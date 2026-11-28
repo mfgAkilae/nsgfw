@@ -105,7 +105,7 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
   ).toBe(409);
   const complete = {
     ...settings,
-    extraPrefixes: ["10.0.1.44/32", "192.0.2.0/24"],
+    extraPrefixes: ["10.0.1.44/32", "203.0.113.0/24"],
     inheritedDefaults: {
       ...settings.inheritedDefaults,
       outboundToInternet: true,
@@ -136,7 +136,7 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
     (
       await putSetting(otherPath, owner, other.token, {
         ...settings,
-        extraPrefixes: ["192.0.2.0/24"],
+        extraPrefixes: ["203.0.113.0/24"],
       })
     ).statusCode,
   ).toBe(200);
@@ -149,8 +149,8 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
     },
     {
       kind: "shared",
-      prefix: "192.0.2.0/24",
-      otherPrefix: "192.0.2.0/24",
+      prefix: "203.0.113.0/24",
+      otherPrefix: "203.0.113.0/24",
       zone: "Second",
     },
   ]);
