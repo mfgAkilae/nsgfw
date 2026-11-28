@@ -188,7 +188,6 @@ export async function historyDraft(
     return await db.transaction().execute(async (trx) => {
       const owner = { tenant_id: tenant, owner_id: author };
       if (selection) {
-        await lockDraftPublication(trx);
         await trx
           .selectFrom("user_preferences")
           .select("object_id")
@@ -196,6 +195,7 @@ export async function historyDraft(
           .where("object_id", "=", author)
           .forUpdate()
           .executeTakeFirstOrThrow();
+        await lockDraftPublication(trx);
       }
       const active = await trx
         .selectFrom("current_change_set")

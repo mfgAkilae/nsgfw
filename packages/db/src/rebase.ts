@@ -6,6 +6,7 @@ import {
   type PlacementInventory,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
+import { replayRules } from "./rule-operations.js";
 import { baseline } from "./rule-edits.js";
 import {
   zoneOperations,
@@ -25,7 +26,9 @@ import {
 } from "./object-edits.js";
 import {
   rebaseRules,
-  positionConflicts,
+  disputedPositions,
+  interactingPositions,
+  pairKey,
   type AuthoredOperation,
 } from "./rebase-rules.js";
 
@@ -76,7 +79,7 @@ export async function conflictsFor(db: Db, setId: string) {
 }
 async function record(
   db: Db,
-  set: OpenSet,
+  set: Pick<OpenSet, "id" | "base_version">,
   version: number,
   kind: ConflictKind,
   id: string,
@@ -124,7 +127,11 @@ export async function replaceRuleOperations(
 export async function advanceDraft(db: Db, set: OpenSet, version: number) {
   await db
     .updateTable("change_set")
-    .set({ revision: ++set.revision, base_version: version })
+    .set({
+      revision: ++set.revision,
+      base_version: version,
+      rebase_positions: JSON.stringify(set.rebase_positions),
+    })
     .where("id", "=", set.id)
     .execute();
   await db
@@ -139,7 +146,6 @@ async function rebaseObject(
   set: OpenSet,
   head: Base,
   ours: Base,
-  candidate: Base,
   id: string,
   ops: Awaited<ReturnType<typeof objectOperations>>,
 ) {
@@ -177,7 +183,6 @@ async function rebaseObject(
         verb,
       })
       .execute();
-    applyObject(candidate, kind, id, value);
   }
   if (remote && local !== remote) await write(remote, null, "delete");
   const localValue = local && ours[local].find((o) => o.id === id);
@@ -238,6 +243,170 @@ function draftOverlap(candidate: RuleBase, pins: PlacementInventory) {
   }
 }
 
+/** Each decision is checked against the actual candidate, including earlier
+ * choices. Keep the original order evidence until this round of review ends. */
+export async function reviewPositions(
+  db: Db,
+  set: OpenSet,
+  head: RuleBase,
+  inventory: PlacementInventory,
+) {
+  if (!set.rebase_positions.length) return;
+  const rules = await ruleOperations(db, set.id),
+    zones = await zoneOperations(db, set.id);
+  const candidate = {
+    ...head,
+    rules: replayRules(head.rules, rules),
+    zones: replayZones(head.zones, zones),
+    addresses: [...head.addresses],
+    services: [...head.services],
+    serviceGroups: [...head.serviceGroups],
+  };
+  for (const op of await objectOperations(db, set.id))
+    applyObject(candidate, op.kind, op.object_id, op.value);
+  const space = await db
+    .selectFrom("internal_space_operation")
+    .select("prefixes")
+    .where("set_id", "=", set.id)
+    .orderBy("revision", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (space) candidate.internalAddressSpace = space.prefixes;
+  const onboard = zones.filter((z) => z.verb === "onboard");
+  const pins = onboard.length
+    ? pinnedInventory(
+        inventory,
+        head.zones,
+        onboard.map((z) => z.pins),
+      )
+    : inventory;
+  const placed = new Set(
+    rules
+      .filter((r) => r.verb === "move" || r.verb === "create")
+      .map((r) => r.rule_id),
+  );
+  let intersects: ReturnType<typeof draftOverlap> | undefined;
+  const active = interactingPositions(
+    set.rebase_positions,
+    candidate.rules,
+    placed,
+    (a, b) => {
+      intersects ??= draftOverlap(candidate, pins);
+      return intersects(a, b);
+    },
+  );
+  const required = new Set<string>();
+  const open = await conflictsFor(db, set.id);
+  const existing = new Map(
+    open
+      .filter((c) => c.kind === "position")
+      .map((c) => [JSON.stringify([c.entity_id, c.peer]), c]),
+  );
+  for (const { position: p, above } of active) {
+    if (p.confirmed === above) continue;
+    delete p.confirmed;
+    const key = JSON.stringify([p.id, p.peer]);
+    required.add(key);
+    const current = existing.get(key);
+    if (
+      current?.theirs_version === p.theirsVersion &&
+      current.theirs === p.theirs &&
+      current.ours === p.ours
+    )
+      continue;
+    await record(
+      db,
+      { id: set.id, base_version: p.baseVersion },
+      p.theirsVersion,
+      "position",
+      p.id,
+      p.peer,
+      p.base,
+      p.theirs,
+      p.ours,
+    );
+  }
+  for (const c of open) {
+    if (
+      c.kind === "position" &&
+      !required.has(JSON.stringify([c.entity_id, c.peer]))
+    ) {
+      await sql`update rebase_conflict set resolved_revision=${set.revision + 1},
+        resolution='{"choice":"noLongerApplicable"}'::jsonb where id=${c.id}`.execute(
+        db,
+      );
+    }
+  }
+  if (!required.size && !open.some((c) => c.kind !== "position"))
+    set.rebase_positions = [];
+}
+
+type ZoneOperation = Awaited<ReturnType<typeof zoneOperations>>[number];
+async function replaceZoneOperation(
+  db: Db,
+  set: OpenSet,
+  op: ZoneOperation,
+  verb: ZoneOperation["verb"],
+  value: ZoneOperation["value"],
+) {
+  await archiveOperations(
+    db,
+    "zone",
+    set.id,
+    set.base_version,
+    set.revision + 1,
+    op.value.id,
+  );
+  op.verb = verb;
+  op.value = value;
+  op.pins = {};
+  op.revision = ++set.revision;
+  await db
+    .insertInto("zone_operation")
+    .values({
+      set_id: set.id,
+      zone_id: value.id,
+      verb,
+      revision: op.revision,
+      author_id: op.author_id,
+      author_tenant: op.author_tenant,
+      value: JSON.stringify(value),
+      pins: "{}",
+    })
+    .execute();
+}
+async function coalesceZones(
+  db: Db,
+  set: OpenSet,
+  head: RuleBase,
+  zones: ZoneOperation[],
+) {
+  // A Restore retains a historical ID. Normal onboarding after removal
+  // allocates a fresh one. Once one publishes, its ID and Azure binding are
+  // canonical for that subnet. Rebind only this draft's desired changes.
+  const aliases = new Map<string, string>();
+  const headSubnets = new Map(
+    head.zones.map((z) => [z.subnetId.toLowerCase(), z]),
+  );
+  for (const op of zones) {
+    if (op.verb !== "onboard" && op.verb !== "reinstate") continue;
+    const remote = headSubnets.get(op.value.subnetId.toLowerCase());
+    if (
+      !remote ||
+      remote.id === op.value.id ||
+      zones.some((z) => z.value.id === remote.id)
+    )
+      continue;
+    aliases.set(op.value.id, remote.id);
+    await replaceZoneOperation(db, set, op, "edit", {
+      ...remote,
+      name: op.value.name,
+      settings: op.value.settings,
+    });
+  }
+  return aliases;
+}
+
 /** Runs inside publication's exclusive lock, including sets that are not current. */
 export async function rebaseOpenSets(
   db: Db,
@@ -245,13 +414,7 @@ export async function rebaseOpenSets(
   head: RuleBase,
   inventory: PlacementInventory,
 ) {
-  // An older editor can hold just its owner row lock while applying an edit.
-  // Acquire those locks before loading the operations or locking any set rows.
   const open = sql`not s.discarded and s.base_version<${version} and not exists(select 1 from version_commit c where c.set_id=s.id)`;
-  await sql`select p.object_id from user_preferences p where exists(select 1 from change_set s where ${open}
-    and (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)) order by p.tenant_id,p.object_id for update`.execute(
-    db,
-  );
   const sets = (
     await sql<OpenSet>`select s.* from change_set s where ${open} order by s.id for update`.execute(
       db,
@@ -262,21 +425,36 @@ export async function rebaseOpenSets(
     const rules = await ruleOperations(db, set.id),
       objects = await objectOperations(db, set.id);
     const zones = await zoneOperations(db, set.id);
+    const aliases = await coalesceZones(db, set, head, zones);
+    const reboundObjects = new Set<string>();
+    if (aliases.size) {
+      const references = (ids: string[]) => [
+        ...new Set(ids.map((id) => aliases.get(id) ?? id)),
+      ];
+      for (const op of rules)
+        op.value = {
+          ...op.value,
+          source: references(op.value.source),
+          destination: references(op.value.destination),
+        };
+      for (const op of objects) {
+        if (
+          op.value?.kind !== "addressGroup" ||
+          !op.value.members.some((id) => aliases.has(id))
+        )
+          continue;
+        op.value = { ...op.value, members: references(op.value.members) };
+        reboundObjects.add(op.object_id);
+      }
+    }
     const merged = rebaseRules(base.rules, head.rules, rules);
     const ours = {
       ...structuredClone(base),
       rules: merged.ours,
       zones: replayZones(base.zones, zones),
     };
-    const candidate = {
-      ...structuredClone(head),
-      rules: merged.rules,
-      zones: replayZones(head.zones, zones),
-    };
-    for (const op of objects) {
+    for (const op of objects)
       applyObject(ours, op.kind, op.object_id, op.value);
-      applyObject(candidate, op.kind, op.object_id, op.value);
-    }
     const editedRules = new Set(
       rules.filter((r) => r.verb !== "move").map((r) => r.rule_id),
     );
@@ -304,8 +482,10 @@ export async function rebaseOpenSets(
         entity(head, touch.kind, touch.id),
         entity(ours, touch.kind, touch.id),
       );
-      if (touch.kind === "object")
-        await rebaseObject(db, set, head, ours, candidate, touch.id, objects);
+      if (touch.kind === "object") {
+        await rebaseObject(db, set, head, ours, touch.id, objects);
+        reboundObjects.delete(touch.id);
+      }
       if (touch.kind === "zone") {
         const op = zones.find((z) => z.value.id === touch.id),
           remote = head.zones.find((z) => z.id === touch.id);
@@ -319,89 +499,45 @@ export async function rebaseOpenSets(
                 ? "onboard"
                 : "reinstate";
         if (verb !== op.verb) {
-          const value = {
+          await replaceZoneOperation(db, set, op, verb, {
             ...op.value,
             prefixes: remote?.prefixes ?? op.value.prefixes,
-          };
-          await archiveOperations(
-            db,
-            "zone",
-            set.id,
-            set.base_version,
-            set.revision + 1,
-            touch.id,
-          );
-          await db
-            .insertInto("zone_operation")
-            .values({
-              set_id: set.id,
-              zone_id: touch.id,
-              revision: ++set.revision,
-              author_id: op.author_id,
-              author_tenant: op.author_tenant,
-              verb,
-              value: JSON.stringify(value),
-              pins: "{}",
-            })
-            .execute();
-          op.verb = verb;
-          op.value = value;
-          op.pins = {};
+          });
         }
       }
     }
-    candidate.zones = replayZones(head.zones, zones);
-    const onboard = zones.filter((z) => z.verb === "onboard");
-    const pins = onboard.length
-      ? pinnedInventory(
-          inventory,
-          head.zones,
-          onboard.map((z) => z.pins),
+    for (const id of reboundObjects)
+      await rebaseObject(db, set, head, ours, id, objects);
+    const evidence = new Map(
+      set.rebase_positions.map((p) => [pairKey(p.id, p.peer), p]),
+    );
+    const unresolvedRules = merged.placed.size
+      ? new Set(
+          (await conflictsFor(db, set.id))
+            .filter((c) => c.kind === "rule")
+            .map((c) => c.entity_id),
         )
-      : inventory;
-    const space = await db
-      .selectFrom("internal_space_operation")
-      .select("prefixes")
-      .where("set_id", "=", set.id)
-      .orderBy("revision", "desc")
-      .limit(1)
-      .executeTakeFirst();
-    if (space) candidate.internalAddressSpace = space.prefixes;
-    let intersects: ReturnType<typeof placementOverlap> | undefined;
-    const positions = positionConflicts(
+      : undefined;
+    for (const p of disputedPositions(
       merged.ours,
       merged.rules,
       merged.placed,
-      (a, b) => {
-        intersects ??= draftOverlap(candidate, pins);
-        return intersects(a, b);
+      {
+        base: base.rules,
+        head: head.rules,
+        moved,
       },
-      { base: base.rules, head: head.rules, moved },
-    );
-    const order = (rows: Rule[]) => new Map(rows.map((r, i) => [r.id, i]));
-    const baseOrder = order(base.rules),
-      headOrder = order(head.rules);
-    function precedes(index: Map<string, number>, a: string, b: string) {
-      const first = index.get(a),
-        second = index.get(b);
-      return first === undefined || second === undefined
-        ? null
-        : first < second;
+      unresolvedRules,
+    )) {
+      evidence.set(pairKey(p.id, p.peer), {
+        ...p,
+        baseVersion: set.base_version,
+        theirsVersion: version,
+      });
     }
-    for (const p of positions) {
-      await record(
-        db,
-        set,
-        version,
-        "position",
-        p.id,
-        p.peer,
-        precedes(baseOrder, p.id, p.peer),
-        precedes(headOrder, p.id, p.peer),
-        p.above,
-      );
-    }
+    set.rebase_positions = [...evidence.values()];
     if (rules.length) await replaceRuleOperations(db, set, merged.normalized);
+    await reviewPositions(db, set, head, inventory);
     await advanceDraft(db, set, version);
   }
 }

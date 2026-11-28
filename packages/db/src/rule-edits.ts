@@ -150,7 +150,6 @@ export function ruleWorkspace(
   edit?: Edit,
 ) {
   return db.transaction().execute(async (trx) => {
-    await lockDraftPublication(trx);
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
     await trx
@@ -160,6 +159,7 @@ export function ruleWorkspace(
       .where("object_id", "=", author.id)
       .forUpdate()
       .executeTakeFirstOrThrow();
+    await lockDraftPublication(trx);
     const owner = { tenant_id: author.tenant, owner_id: author.id };
     const current = await trx
       .selectFrom("current_change_set")

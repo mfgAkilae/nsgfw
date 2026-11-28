@@ -1,5 +1,9 @@
 import { sql } from "kysely";
-import { ruleSchema, type Rule } from "@nsgfw/model";
+import {
+  defaultInternalAddressSpace,
+  ruleSchema,
+  type Rule,
+} from "@nsgfw/model";
 import { baseline } from "./rule-edits.js";
 import { applyObject, prepareObject, type Collection } from "./object-edits.js";
 import {
@@ -12,6 +16,7 @@ import {
   conflictsFor,
   advanceDraft,
   replaceRuleOperations,
+  reviewPositions,
   type Db,
   type Conflict,
   type OpenSet,
@@ -202,7 +207,6 @@ export function resolveConflict(
   request: Resolution,
 ) {
   return db.transaction().execute(async (trx) => {
-    await lockDraftPublication(trx);
     await trx
       .selectFrom("user_preferences")
       .select("object_id")
@@ -210,6 +214,7 @@ export function resolveConflict(
       .where("object_id", "=", owner.id)
       .forUpdate()
       .executeTakeFirstOrThrow();
+    await lockDraftPublication(trx);
     const set = await currentSet(trx, owner);
     if (!set) return 404;
     if (
@@ -303,11 +308,39 @@ export function resolveConflict(
         })
         .execute();
     } else if (request.choice !== "ours") return 422;
-    await advanceDraft(trx, set, set.base_version);
-    await sql`update rebase_conflict set resolved_revision=${set.revision},resolution=${JSON.stringify(request.choice === "edit" ? { choice: request.choice, value: request.value } : { choice: request.choice })}::jsonb,
+    await sql`update rebase_conflict set resolved_revision=${set.revision + 1},resolution=${JSON.stringify(request.choice === "edit" ? { choice: request.choice, value: request.value } : { choice: request.choice })}::jsonb,
       resolver_tenant=${owner.tenant},resolver_id=${owner.id} where id=${conflictId}`.execute(
       trx,
     );
+    if (set.rebase_positions.length) {
+      const decision = set.rebase_positions.find(
+        (p) => p.id === id && p.peer === conflict.peer,
+      );
+      if (
+        decision &&
+        conflict.kind === "position" &&
+        request.choice !== "confirm"
+      )
+        decision.confirmed = request.choice === "above";
+      const head = await baseline(trx, set.base_version);
+      const stored = await trx
+        .selectFrom("version_translation")
+        .select(["inventory", "internal_address_space"])
+        .where("version", "=", set.base_version)
+        .executeTakeFirstOrThrow();
+      await reviewPositions(
+        trx,
+        set,
+        {
+          ...head,
+          internalAddressSpace: [
+            ...(stored.internal_address_space ?? defaultInternalAddressSpace),
+          ],
+        },
+        stored.inventory,
+      );
+    }
+    await advanceDraft(trx, set, set.base_version);
     return 204;
   });
 }

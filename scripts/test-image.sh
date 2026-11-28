@@ -88,7 +88,7 @@ grant select, insert, update on rebase_conflict to nsgfw_runtime, nsgfw_api;
 grant insert on superseded_operation to nsgfw_runtime, nsgfw_api;
 grant insert, delete on rule_operation, object_operation to nsgfw_runtime, nsgfw_api;
 grant delete on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
-grant update(base_version,revision) on change_set to nsgfw_runtime, nsgfw_api;
+grant update(base_version,revision,rebase_positions) on change_set to nsgfw_runtime, nsgfw_api;
 grant update(set_id,token) on current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
   instance_commit_policy to nsgfw_runtime, nsgfw_api;

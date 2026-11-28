@@ -1,4 +1,5 @@
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   engineVersion,
@@ -145,6 +146,45 @@ async function replaceValues(
   );
 }
 
+async function withPublicationLocks<T>(
+  db: Db,
+  tenantId: string,
+  actorId: string,
+  request: CommitRequest,
+  publish: (trx: Transaction<Database>, level: ApprovalLevel) => Promise<T>,
+) {
+  // Older publishers own their author row before requesting the policy lock.
+  // Never queue behind an author while holding that policy lock. Roll back
+  // the entire attempt so the older publisher can finish and issue its receipt.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.transaction().execute(async (trx) => {
+        const level = await approvalLevel(trx, true);
+        await sql`select p.object_id from user_preferences p
+      where (p.tenant_id,p.object_id)=(${tenantId},${actorId}) or exists (
+        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
+        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
+      order by p.tenant_id,p.object_id for update nowait`.execute(trx);
+        const replay = await receipt(trx, tenantId, actorId, request);
+        if (replay) return replay;
+        return publish(trx, level);
+      });
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "55P03"
+      ))
+        throw error;
+      const replay = await receipt(db, tenantId, actorId, request);
+      if (replay) return replay;
+      if (attempt === 3)
+        return { status: 503, body: { reason: "busy" } } as const;
+      await delay(25 * 2 ** attempt);
+    }
+  }
+}
+
 /** The HTTP worker performs materialization ahead of the Instance publication lock.
  * The author lock also serializes with the edit API in older replicas. */
 export async function commitVersion(
@@ -196,17 +236,7 @@ export async function commitVersion(
   };
   for (const [id, value] of Object.entries(historicalSettings))
     facts.push({ kind: "setting", id, value });
-  return db.transaction().execute(async (trx) => {
-    const level = await approvalLevel(trx, true);
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", tenantId)
-      .where("object_id", "=", actor.id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    const replay = await receipt(trx, tenantId, actor.id, request);
-    if (replay) return replay;
+  const publish = async (trx: Transaction<Database>, level: ApprovalLevel) => {
     if (level !== "none")
       return { status: 403, body: { reason: "approvalRequired" } } as const;
     const set = (
@@ -308,7 +338,8 @@ export async function commitVersion(
       .where("owner_id", "=", actor.id)
       .execute();
     return { status: 201, body: { number } } as const;
-  });
+  };
+  return withPublicationLocks(db, tenantId, actor.id, request, publish);
 }
 
 async function historicalValues(db: Db, version: number) {

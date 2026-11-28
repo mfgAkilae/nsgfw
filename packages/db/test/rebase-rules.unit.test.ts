@@ -2,8 +2,27 @@ import { anyService, ruleBaseSchema } from "@nsgfw/model";
 import { placementOverlap, resolveCoverage } from "@nsgfw/engine";
 import { describe, expect, it } from "vitest";
 import { ruleSchema, type Rule } from "@nsgfw/model";
-import { rebaseRules, positionConflicts } from "../src/rebase-rules.js";
+import {
+  rebaseRules,
+  disputedPositions,
+  interactingPositions,
+} from "../src/rebase-rules.js";
 import { replayRules, type Operation } from "../src/rule-operations.js";
+
+function positionConflicts(
+  ours: Rule[],
+  merged: Rule[],
+  placed: Set<string>,
+  overlaps: (a: string, b: string) => unknown,
+  concurrent?: Parameters<typeof disputedPositions>[3],
+) {
+  return interactingPositions(
+    disputedPositions(ours, merged, placed, concurrent),
+    merged,
+    placed,
+    overlaps,
+  ).map(({ position: { id, peer, ours: above } }) => ({ id, peer, above }));
+}
 
 const make = (id: string, action: "allow" | "deny" = "allow") =>
   ruleSchema.parse({

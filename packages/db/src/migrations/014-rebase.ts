@@ -1,6 +1,9 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  await sql`alter table change_set add column rebase_positions jsonb not null default '[]'`.execute(
+    db,
+  );
   await sql`create table rebase_conflict (
     id uuid primary key default gen_random_uuid(), set_id uuid not null references change_set,
     kind text not null check(kind in ('rule','object','zone','position')), entity_id text not null,

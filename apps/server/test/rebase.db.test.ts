@@ -329,45 +329,49 @@ it("places Rules against overlapping opposite actions, with whole Rule edits sur
   ).toEqual([]);
 }, 20000);
 
+const subnetId = vnetId + "/subnets/blue";
+async function prepareOnboarding() {
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "edge-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, onboardingFixture());
+}
+async function onboard(c: Cookies, name: string, includeDns = false) {
+  const p = (
+    await app.inject({
+      cookies: c,
+      url:
+        "/api/zones/onboarding?" +
+        new URLSearchParams({ subnetId, environmentId: envId }).toString(),
+    })
+  ).json<ZoneProposal>();
+  return edit(
+    c,
+    "/api/zones/onboarding",
+    {
+      subnetId,
+      environmentId: envId,
+      name,
+      proposalKey: p.proposalKey,
+      egressPosture: "strict",
+      includeDns,
+    },
+    "POST",
+  );
+}
+
 it.each(["ours", "theirs"] as const)(
   "recognizes concurrent onboarding and publishes the selected Zone and pins (%s)",
   async (choice) => {
     const a = await session("zone-alpha"),
       b = await session("zone-beta");
     await policy(a);
-    await db
-      .updateTable("environment")
-      .set({
-        nsg_pattern: "edge-{subnet}",
-        resource_group_pattern: "{vnetResourceGroup}",
-      })
-      .where("id", "=", envId)
-      .execute();
-    await saveNetworkRead(db, envId, 1, onboardingFixture());
-    const subnetId = vnetId + "/subnets/blue";
-    async function onboard(c: Cookies, name: string) {
-      const p = (
-        await app.inject({
-          cookies: c,
-          url:
-            "/api/zones/onboarding?" +
-            new URLSearchParams({ subnetId, environmentId: envId }).toString(),
-        })
-      ).json<ZoneProposal>();
-      return edit(
-        c,
-        "/api/zones/onboarding",
-        {
-          subnetId,
-          environmentId: envId,
-          name,
-          proposalKey: p.proposalKey,
-          egressPosture: "strict",
-          includeDns: false,
-        },
-        "POST",
-      );
-    }
+    await prepareOnboarding();
     const x = await onboard(a, "First name");
     expect(await warning(b, "zone", subnetId)).toEqual({ touched: true });
     await onboard(b, "Private name");
@@ -476,40 +480,16 @@ it("rebases a parked set and serializes first edits with publication across repl
   });
   await held;
   const writing = write().then((r) => r.statusCode);
-  let publication;
   try {
-    await expect
-      .poll(
-        async () => {
-          try {
-            await db
-              .transaction()
-              .execute((trx) =>
-                trx
-                  .selectFrom("instance_commit_policy")
-                  .select("singleton")
-                  .forUpdate()
-                  .noWait()
-                  .execute(),
-              );
-            return false;
-          } catch (e) {
-            if (e instanceof Error && "code" in e && e.code === "55P03")
-              return true;
-            throw e;
-          }
-        },
-        { interval: 20 },
-      )
-      .toBe(true);
-    publication = post(app, a, publishing).then((r) => r.statusCode);
+    const publication = await post(app, a, publishing);
+    expect(publication.statusCode, publication.body).toBe(201);
   } finally {
     unlock();
     await blocker;
   }
-  expect(await writing).toBe(200);
-  expect(await publication).toBe(201);
-  expect((await workspace(b)).changeSet).toMatchObject({ baseVersion: 1 });
+  expect(await writing).toBe(409);
+  const fresh = await rule(b, baseRule("first"), "create");
+  expect(fresh.changeSet).toMatchObject({ baseVersion: 1 });
   const saved = await db
     .selectFrom("change_set")
     .select(["base_version", "revision"])
@@ -548,4 +528,295 @@ it("reapplies a whole Object from theirs after a private delete and retains only
   expect(
     (await diff(a, 2, 3)).changes.filter((c) => c.kind === "service"),
   ).toMatchObject([{ before: { name: "Theirs" }, after: value }]);
+}, 20000);
+
+async function assertBlocked(c: Cookies, r: Report, count: number) {
+  expect(r.conflicts).toHaveLength(count);
+  const preview = (
+    await app.inject({ cookies: c, url: "/api/change-sets/current/preview" })
+  ).json<unknown>();
+  expect(preview).toMatchObject({
+    setId: r.setId,
+    revision: r.revision,
+    token: r.token,
+    conflicts: count,
+  });
+  const blocked = await post(app, c, {
+    setId: r.setId,
+    revision: r.revision,
+    token: r.token,
+    description: "Pending choices",
+  });
+  expect(blocked.statusCode).toBe(409);
+  expect(blocked.json()).toEqual({ reason: "unresolvedConflicts" });
+}
+
+it.each([false, true])(
+  "requires a position after the other member moved, including after resolving Rule fields (entity conflict %s)",
+  async (entityConflict) => {
+    const a = await session("publisher"),
+      b = await session("editor");
+    await policy(a);
+    const allow = baseRule("B");
+    for (const r of [baseRule("A", "deny"), allow, baseRule("C")])
+      await rule(a, r, "create");
+    await commit(a);
+    await action(b, "move", ["B"], { target: "C", side: "after" });
+    if (entityConflict) {
+      await rule(b, { ...allow, action: "deny" }, "edit");
+      await rule(a, { ...allow, comment: "published Allow" }, "edit");
+    }
+    await action(a, "move", ["A"], { target: "B", side: "after" });
+    await commit(a);
+    let r = await report(b);
+    if (entityConflict) {
+      await assertBlocked(b, r, 1);
+      expect(firstConflict(r)).toMatchObject({ kind: "rule", entity_id: "B" });
+      const old = r;
+      expect(
+        (await resolve(b, r, firstConflict(r).id, "theirs")).statusCode,
+      ).toBe(204);
+      r = await report(b);
+      expect(r.revision).toBeGreaterThan(old.revision);
+      expect(r.token).not.toBe(old.token);
+      expect(
+        (await resolve(b, old, firstConflict(r).id, "above")).statusCode,
+      ).toBe(409);
+    }
+    await assertBlocked(b, r, 1);
+    expect(firstConflict(r)).toMatchObject({
+      kind: "position",
+      entity_id: "B",
+      peer: "A",
+      base: false,
+      theirs: true,
+      ours: false,
+      base_version: 1,
+      theirs_version: 2,
+    });
+    expect((await resolve(b, r, firstConflict(r).id, "below")).statusCode).toBe(
+      204,
+    );
+    expect((await report(b)).conflicts).toHaveLength(0);
+    expect((await workspace(b)).rules.map((r) => r.id)).toEqual([
+      "A",
+      "C",
+      "B",
+    ]);
+    expect(
+      (await ruleOperations(db, r.setId)).map((o) => [o.verb, o.rule_id]),
+    ).toEqual([["move", "B"]]);
+    expect(await commit(b)).toBe(3);
+    expect(
+      (await diff(a, 2, 3)).changes.filter((c) => c.kind === "rule"),
+    ).toEqual([]);
+    expect(
+      (
+        await app.inject({
+          cookies: a,
+          url: "/api/versions/3/revert",
+          method: "POST",
+          headers: { origin },
+          payload: { head: 3, zoneIds: [] },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect((await workspace(a)).rules.map((r) => r.id)).toEqual([
+      "B",
+      "A",
+      "C",
+    ]);
+  },
+  30000,
+);
+
+it("reopens a previously confirmed pair when a later position choice reverses it", async () => {
+  const a = await session("publisher"),
+    b = await session("editor");
+  await policy(a);
+  for (const r of [
+    baseRule("R"),
+    baseRule("anchor"),
+    baseRule("D1", "deny"),
+    baseRule("D2", "deny"),
+  ])
+    await rule(a, r, "create");
+  await commit(a);
+  await action(b, "move", ["R"], { target: "anchor", side: "after" });
+  await action(a, "move", ["D1", "D2"], { target: "anchor", side: "before" });
+  await commit(a);
+  let r = await report(b);
+  await assertBlocked(b, r, 2);
+  const d1 = firstConflict(r);
+  expect(d1.peer).toBe("D1");
+  expect((await resolve(b, r, d1.id, "above")).statusCode).toBe(204);
+  r = await report(b);
+  expect(firstConflict(r).peer).toBe("D2");
+  expect((await resolve(b, r, firstConflict(r).id, "below")).statusCode).toBe(
+    204,
+  );
+  r = await report(b);
+  await assertBlocked(b, r, 1);
+  expect(firstConflict(r)).toMatchObject({ entity_id: "R", peer: "D1" });
+  expect(firstConflict(r).id).not.toBe(d1.id);
+  expect((await resolve(b, r, firstConflict(r).id, "below")).statusCode).toBe(
+    204,
+  );
+  expect(await commit(b)).toBe(3);
+  expect((await workspace(a)).rules.map((r) => r.id)).toEqual([
+    "D1",
+    "D2",
+    "R",
+    "anchor",
+  ]);
+}, 30000);
+
+it.each([
+  ["restore", "ours"],
+  ["restore", "theirs"],
+  ["onboard", "ours"],
+  ["onboard", "theirs"],
+] as const)(
+  "coalesces a competing Restore and onboarding by subnet when %s publishes first, choosing %s",
+  async (first, choice) => {
+    const a = await session("restorer"),
+      b = await session("onboarder");
+    await policy(a);
+    await prepareOnboarding();
+    const initial = await onboard(a, "Historical");
+    const oldId = initial.zones.find((z) => z.subnetId === subnetId)?.id;
+    if (!oldId) throw new Error("Missing historical Zone");
+    await commit(a);
+    const history = async (version: number, action: string, head: number) => {
+      const resp = await app.inject({
+        url: "/api/versions/" + String(version) + "/" + action,
+        method: "POST",
+        headers: { origin },
+        cookies: a,
+        payload: { head, zoneIds: [oldId] },
+      });
+      expect(resp.statusCode, resp.body).toBe(201);
+    };
+    await history(1, "revert", 1);
+    await commit(a);
+    await history(1, "restore", 2);
+    const fresh = await onboard(b, "Fresh", true);
+    const newId = fresh.zones.find((z) => z.subnetId === subnetId)?.id;
+    if (!newId) throw new Error("Missing new Zone");
+    expect(newId).not.toBe(oldId);
+    await edit(b, "/api/objects/addresses/zone-group", {
+      verb: "create",
+      object: {
+        id: "zone-group",
+        kind: "addressGroup",
+        name: "Local Zone group",
+        members: [newId],
+      },
+    });
+
+    const [
+      publisher,
+      editor,
+      publishedId,
+      privateId,
+      publishedName,
+      privateName,
+    ] =
+      first === "restore"
+        ? ([a, b, oldId, newId, "Historical", "Fresh"] as const)
+        : ([b, a, newId, oldId, "Fresh", "Historical"] as const);
+    expect(await commit(publisher)).toBe(3);
+    const r = await report(editor);
+    await assertBlocked(editor, r, 1);
+    const c = firstConflict(r);
+    expect(c).toMatchObject({
+      kind: "zone",
+      entity_id: publishedId,
+      base: null,
+      theirs: { id: publishedId, name: publishedName },
+      ours: { id: publishedId, name: privateName },
+    });
+    expect((await resolve(editor, r, c.id, choice)).statusCode).toBe(204);
+    expect(
+      (await workspace(editor)).zones.filter((z) => z.subnetId === subnetId),
+    ).toEqual([
+      expect.objectContaining({
+        id: publishedId,
+        name: choice === "ours" ? privateName : publishedName,
+      }),
+    ]);
+    expect(
+      (await workspace(editor)).rules.find((r) => r.name === "Fresh DNS")
+        ?.source,
+    ).toEqual([publishedId]);
+    expect(
+      (await workspace(editor)).objects.find((o) => o.id === "zone-group"),
+    ).toMatchObject({ members: [publishedId] });
+    const archived = await db
+      .selectFrom("superseded_operation")
+      .select("operation")
+      .where("set_id", "=", r.setId)
+      .where("kind", "=", "zone")
+      .execute();
+    expect(archived.map((v) => v.operation)).toContainEqual(
+      expect.objectContaining({
+        zone_id: privateId,
+        author_id: first === "restore" ? "onboarder" : "restorer",
+      }),
+    );
+    expect(await commit(editor)).toBe(4);
+    expect(
+      (await diff(publisher, 3, 4)).changes
+        .filter((c) => c.kind === "zone")
+        .map((c) => c.id),
+    ).toEqual(choice === "ours" ? [publishedId] : []);
+  },
+  30000,
+);
+
+it("yields publication to the preceding author-first lock order and replays exactly one receipt", async () => {
+  const a = await session("publisher"),
+    b = await session("other");
+  await policy(a);
+  await rule(a, baseRule("A"), "create");
+  const request = await ready(a);
+  await rule(b, baseRule("B"), "create");
+  // An old publisher already owns a different open set's author. It must
+  // still be able to take policy even as the new binary tries to rebase it.
+  await db.transaction().execute(async (old) => {
+    await old
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("object_id", "=", "other")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const result = await post(app, a, request);
+    expect(result.statusCode, result.body).toBe(503);
+    expect(result.headers["retry-after"]).toBe("1");
+    await old
+      .selectFrom("instance_commit_policy")
+      .select("singleton")
+      .forUpdate()
+      .noWait()
+      .executeTakeFirstOrThrow();
+    expect(
+      await old
+        .selectFrom("rule_base_version")
+        .select("number")
+        .where("number", ">", 0)
+        .execute(),
+    ).toEqual([]);
+  });
+  expect((await post(replica, a, request)).statusCode).toBe(201);
+  const replay = await post(app, a, request);
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json()).toEqual({ number: 1 });
+  expect(
+    await db
+      .selectFrom("rule_base_version")
+      .select("number")
+      .where("number", ">", 0)
+      .execute(),
+  ).toEqual([{ number: 1 }]);
+  expect((await workspace(b)).changeSet).toMatchObject({ baseVersion: 1 });
 }, 20000);

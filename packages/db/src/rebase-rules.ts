@@ -5,7 +5,20 @@ export type AuthoredOperation = Operation & {
   author_id: string;
   author_tenant: string;
 };
-type Position = { id: string; peer: string; above: boolean };
+export interface DisputedPosition {
+  id: string;
+  peer: string;
+  ours: boolean;
+  base: boolean | null;
+  theirs: boolean | null;
+}
+export interface PositionEvidence extends DisputedPosition {
+  baseVersion: number;
+  theirsVersion: number;
+  confirmed?: boolean;
+}
+export const pairKey = (a: string, b: string) =>
+  JSON.stringify(a < b ? [a, b] : [b, a]);
 
 /** Re-anchor the author's placements to surviving base Rules. A move carries
  * position only, so a concurrent edit to that Rule's fields survives. */
@@ -104,52 +117,84 @@ export function normalizeRules(
   return normalized;
 }
 
-/** Only a changed ordering of interacting opposite actions needs an Author.
- * The overlap predicate uses Coverage, packed services and the same NSG and direction. */
-export function positionConflicts(
+/** Keep order evidence independent of fields: a whole-entity resolution may
+ * change the actions or Coverage of either member of a disputed pair. */
+export function disputedPositions(
   ours: readonly Rule[],
   merged: readonly Rule[],
   placed: ReadonlySet<string>,
-  overlaps: (a: string, b: string) => unknown,
   concurrent?: { base: Rule[]; head: Rule[]; moved: Set<string> },
-): Position[] {
+  unresolvedRules: ReadonlySet<string> = new Set(),
+): DisputedPosition[] {
   const original = new Map(ours.map((rule, index) => [rule.id, index]));
   const indices = (rules: Rule[]) => new Map(rules.map((r, i) => [r.id, i]));
   const base = indices(concurrent?.base ?? []),
     head = indices(concurrent?.head ?? []);
   const compared = new Set<string>(),
-    result: Position[] = [];
+    result: DisputedPosition[] = [];
   for (const [i, a] of merged.entries()) {
     const old = original.get(a.id);
-    if (!placed.has(a.id) || !a.enabled || old === undefined) continue;
+    if (!placed.has(a.id) || old === undefined) continue;
     const baseA = base.get(a.id),
       headA = head.get(a.id);
     for (const [j, b] of merged.entries()) {
       const prior = original.get(b.id);
-      if (!b.enabled || a.action === b.action || prior === undefined) continue;
+      if (a.id === b.id || prior === undefined) continue;
+      if (
+        !unresolvedRules.has(a.id) &&
+        !unresolvedRules.has(b.id) &&
+        (!a.enabled || !b.enabled || a.action === b.action)
+      )
+        continue;
       const above = old < prior;
-      if (above === i < j) {
-        // Our own anchor can undo a concurrent move of the very same Rule.
-        // Compare the head with both the base and our intent in this case.
-        if (!concurrent?.moved.has(a.id)) continue;
-        const baseB = base.get(b.id),
-          headB = head.get(b.id);
-        if (
-          baseA === undefined ||
-          baseB === undefined ||
-          headA === undefined ||
-          headB === undefined ||
-          headA < headB === baseA < baseB ||
-          headA < headB === above
-        )
-          continue;
-      }
-      const key = JSON.stringify([a.id, b.id].sort());
+      const baseB = base.get(b.id),
+        headB = head.get(b.id);
+      const before =
+        baseA === undefined || baseB === undefined ? null : baseA < baseB;
+      const published =
+        headA === undefined || headB === undefined ? null : headA < headB;
+      // Either member can carry the published move which our anchor masks.
+      const masked =
+        before !== null &&
+        published !== null &&
+        before !== published &&
+        published !== above &&
+        (concurrent?.moved.has(a.id) || concurrent?.moved.has(b.id));
+      const mergedAbove = i < j;
+      if (above === mergedAbove && !masked) continue;
+      const key = pairKey(a.id, b.id);
       if (compared.has(key)) continue;
       compared.add(key);
-      if (overlaps(a.id, b.id))
-        result.push({ id: a.id, peer: b.id, above: old < prior });
+      result.push({
+        id: a.id,
+        peer: b.id,
+        ours: above,
+        base: before,
+        theirs: published,
+      });
     }
   }
   return result;
+}
+
+export function interactingPositions<T extends DisputedPosition>(
+  positions: T[],
+  rules: readonly Rule[],
+  placed: ReadonlySet<string>,
+  overlaps: (a: string, b: string) => unknown,
+) {
+  const byId = new Map(rules.map((rule, index) => [rule.id, { rule, index }]));
+  return positions.flatMap((position) => {
+    const a = byId.get(position.id),
+      b = byId.get(position.peer);
+    if (
+      !placed.has(position.id) ||
+      !a?.rule.enabled ||
+      !b?.rule.enabled ||
+      a.rule.action === b.rule.action ||
+      !overlaps(position.id, position.peer)
+    )
+      return [];
+    return [{ position, above: a.index < b.index }];
+  });
 }
