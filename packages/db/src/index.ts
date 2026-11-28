@@ -30,6 +30,8 @@ export {
   objectOperations,
   lockDraftPublication,
 } from "./effective-operations.js";
+import * as expiry from "./migrations/015-rule-expiry.js";
+export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -116,6 +118,7 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
+  "015-rule-expiry": expiry,
   "018-admin-settings": adminSettings,
 } satisfies Record<string, Migration>;
 

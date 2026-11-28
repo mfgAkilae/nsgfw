@@ -4,7 +4,11 @@ import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 import { openDatabase, saveNetworkRead } from "../packages/db/dist/index.js";
 import { onboardingFixture } from "./onboarding-fixture.js";
 
-const baseURL = "http://127.0.0.1:18082";
+const baseURL =
+  "http://127.0.0.1:" +
+  (process.env.NSGFW_ACCESS_TEST_PORT ??
+    process.env.IDENTITY_FIXTURE_PORT ??
+    "18082");
 test.use({ baseURL });
 
 test("Instance settings change the warnings for the same saved Rule in the editor", async ({

@@ -250,6 +250,7 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014-rebase",
+    "015-rule-expiry",
     "018-admin-settings",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
@@ -649,6 +650,15 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     owner,
   );
   await sql`grant update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert on superseded_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert,update on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant delete on rule_operation,object_operation,zone_operation,zone_pin_revision to ${identifiers.role}`.execute(
     owner,
   );
   await requireAuditRuntime(writer);

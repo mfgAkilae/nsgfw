@@ -11,6 +11,7 @@ import {
   translateDraft,
   computeDraftPreview,
   type DraftPreview,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
 import {
   currentPreview,
@@ -21,6 +22,7 @@ import {
 import {
   ruleBaseValues,
   translationValues,
+  translationFactKinds,
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
@@ -45,33 +47,40 @@ export interface CommitRequest {
   description: string;
   ticket?: string;
 }
-export interface CommitSettings {
+interface PublicationSettings {
   tenantId: string;
-  accessContact: string;
-  publicOrigin: string;
-  toolClientId?: string;
+  approvalLevel: ApprovalLevel;
+  accessContact?: string;
+  publicOrigin?: string;
+  toolClientId?: string | null;
   toolSubnetIds?: readonly string[];
 }
+export interface CommitSettings extends Omit<
+  PublicationSettings,
+  "approvalLevel"
+> {
+  accessContact: string;
+  publicOrigin: string;
+}
 // Publication holds the shared Access lock. Settings and catalog mutations take its exclusive counterpart.
-export async function commitSettingValues(
+export async function publicationFacts(
   trx: Db,
-  settings: CommitSettings,
-  level: ApprovalLevel,
-  internalAddressSpace: readonly string[],
+  settings: PublicationSettings,
+  snapshot: TranslationSnapshot,
 ): Promise<VersionValue[]> {
   const { tenantId } = settings;
-  const facts: VersionValue[] = [];
-  const historicalSettings = versionSettingsSchema.parse({
-    approvalLevel: level,
+  const facts = translationValues(snapshot);
+  const historicalSettings = versionSettingsSchema.partial().parse({
+    approvalLevel: settings.approvalLevel,
     ...(await instanceSettings(trx, tenantId, settings.accessContact)),
     tenantId: settings.tenantId,
     publicOrigin: settings.publicOrigin,
-    toolClientId: settings.toolClientId ?? null,
-    toolSubnetIds: settings.toolSubnetIds ?? [],
-    internalAddressSpace,
+    toolClientId: settings.toolClientId,
+    toolSubnetIds: settings.toolSubnetIds,
+    internalAddressSpace: snapshot.base.internalAddressSpace,
   });
   for (const [id, value] of Object.entries(historicalSettings))
-    facts.push({ kind: "setting", id, value });
+    if (value !== undefined) facts.push({ kind: "setting", id, value });
 
   const environments = await trx
     .selectFrom("environment")
@@ -214,20 +223,82 @@ async function replaceValues(
   values: VersionValue[],
 ) {
   const name = sql.table(table);
-  const incoming = sql`(select item->>'kind' as kind,item->>'id' as id,item->'value' as value
-    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item)) wanted`;
+  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value
+    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item))`;
+  const sameKey = sql`wanted.kind=prev.kind and wanted.id=prev.id`;
+  // Replace complete engine/catalog collections, including any removed members.
+  // For other fact kinds, only a supplied key can supersede an open interval.
+  const replaced =
+    table === "rule_base_value"
+      ? sql``
+      : sql`and (
+    prev.kind = any(${[...translationFactKinds, "environmentSetting", "environmentSettingsRecorded"]}::text[])
+    or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
-  await sql`update ${name} prev set end_version=${next} where prev.end_version is null
-    and not exists (select 1 from ${incoming} where wanted.kind=prev.kind and wanted.id=prev.id and wanted.value=prev.value)`.execute(
+  await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
+    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value)`.execute(
     db,
   );
-  await sql`insert into ${name} (kind,id,first_version,value)
-    select wanted.kind,wanted.id,${next},wanted.value from ${incoming}
-    where not exists(select 1 from ${name} prev where prev.kind=wanted.kind and prev.id=wanted.id and prev.end_version is null)`.execute(
+  await sql`${wanted} insert into ${name} (kind,id,first_version,value)
+    select wanted.kind,wanted.id,${next},wanted.value from wanted
+    where not exists(select from ${name} prev where ${sameKey} and prev.end_version is null)`.execute(
     db,
   );
 }
 
+/** Caller holds the instance publication lock and has verified the base Version. */
+export async function publishVersion(
+  trx: Transaction<Database>,
+  number: number,
+  actor: { id: string; name: string },
+  request: CommitRequest,
+  baseValues: VersionValue[],
+  facts: VersionValue[],
+  snapshot: TranslationSnapshot,
+  record: (event: AuditEvent) => void,
+) {
+  await trx.insertInto("rule_base_version").values({ number }).execute();
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+    trx,
+  );
+  await replaceValues(trx, "rule_base_value", number, baseValues);
+  await replaceValues(trx, "version_fact", number, facts);
+  await rebaseOpenSets(
+    trx,
+    number,
+    snapshot.base,
+    snapshot.inventory,
+    actor,
+    record,
+  );
+}
+
+/** Acquire after the policy lock. A previous replica can still hold an author row first. */
+export async function lockPublicationAuthors(
+  db: Db,
+  tenantId: string,
+  authorId: string,
+) {
+  await sql`select p.object_id from user_preferences p
+      where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or exists (
+        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
+        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
+      order by p.tenant_id,p.object_id for update nowait`.execute(db);
+}
+function publicationBusy(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "55P03";
+}
+export async function retryPublication<T>(attempt: () => Promise<T>) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!publicationBusy(error) || retry === 3) throw error;
+      await delay(25 * 2 ** retry);
+    }
+  }
+}
 async function withPublicationLocks<T>(
   db: Db,
   tenantId: string,
@@ -243,36 +314,26 @@ async function withPublicationLocks<T>(
   // Older publishers own their author row before requesting the policy lock.
   // Never queue behind an author while holding that policy lock. Roll back
   // the entire attempt so the older publisher can finish and issue its receipt.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await auditTransaction(db, async (trx, record) => {
+  try {
+    return await retryPublication(() =>
+      auditTransaction(db, async (trx, record) => {
         await lockAccess(trx);
         const grants = await sessionGrants(trx, tenantId, actor);
         if (!hasRole(grants, "editor"))
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
-        await sql`select p.object_id from user_preferences p
-      where (p.tenant_id,p.object_id)=(${tenantId},${actor.id}) or exists (
-        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
-        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
-      order by p.tenant_id,p.object_id for update nowait`.execute(trx);
+        await lockPublicationAuthors(trx, tenantId, actor.id);
         const replay = await receipt(trx, tenantId, actor.id, request);
         if (replay) return replay;
         return publish(trx, level, grants, record);
-      });
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "55P03"
-      ))
-        throw error;
-      const replay = await receipt(db, tenantId, actor.id, request);
-      if (replay) return replay;
-      if (attempt === 3)
-        return { status: 503, body: { reason: "busy" } } as const;
-      await delay(25 * 2 ** attempt);
-    }
+      }),
+    );
+  } catch (error) {
+    if (!publicationBusy(error)) throw error;
+    return (
+      (await receipt(db, tenantId, actor.id, request)) ??
+      ({ status: 503, body: { reason: "busy" } } as const)
+    );
   }
 }
 
@@ -437,26 +498,25 @@ export async function commitVersion(
         body: { reason: "pastExpiry", id: expired.id },
       } as const;
     const baseValues = ruleBaseValues(translated.snapshot.base);
-    const facts = translationValues(translated.snapshot);
     const number = head.number + 1;
-    await trx.insertInto("rule_base_version").values({ number }).execute();
-    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+    await publishVersion(
       trx,
-    );
-    await replaceValues(trx, "rule_base_value", number, baseValues);
-    await replaceValues(
-      trx,
-      "version_fact",
       number,
-      facts.concat(
-        await commitSettingValues(
-          trx,
-          settings,
-          level,
-          draft.candidate.internalAddressSpace,
-        ),
+      actor,
+      request,
+      baseValues,
+      await publicationFacts(
+        trx,
+        {
+          ...settings,
+          approvalLevel: level,
+          toolClientId: settings.toolClientId ?? null,
+          toolSubnetIds: settings.toolSubnetIds ?? [],
+        },
+        translated.snapshot,
       ),
+      translated.snapshot,
+      record,
     );
     // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
     for (const { verb, value: zone } of source.zones) {
@@ -478,14 +538,6 @@ export async function commitVersion(
           )
           .execute();
     }
-    await rebaseOpenSets(
-      trx,
-      number,
-      translated.snapshot.base,
-      translated.snapshot.inventory,
-      actor,
-      record,
-    );
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })

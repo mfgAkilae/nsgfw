@@ -49,13 +49,25 @@ export function ruleBaseValues(base: RuleBase): VersionValue[] {
   return out;
 }
 
+// Only these collections are replaced as a complete set by the translation engine.
+export const translationFactKinds = [
+  "nsg",
+  "nsgRule",
+  "usage",
+  "coverage",
+  "inventoryFields",
+  "inventory",
+] as const;
+
 export function translationValues(
   snapshot: Pick<
     TranslationSnapshot,
     "inventory" | "nsgs" | "placements" | "usage"
   >,
 ): VersionValue[] {
-  const out: VersionValue[] = [];
+  const out: (VersionValue & {
+    kind: (typeof translationFactKinds)[number];
+  })[] = [];
   for (const nsg of snapshot.nsgs) {
     const { zoneId, managedNsgId } = nsg;
     out.push({
