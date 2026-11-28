@@ -242,7 +242,7 @@ export function ConsoleShell({
               <ObjectLibrary key={reset} readOnly={!canEdit} />
             </Suspense>
           ) : section.id === "zones" ? (
-            <Zones />
+            <Zones key={String(canEdit)} canEdit={canEdit} />
           ) : section.id === "adminArea" ? (
             <>
               <nav className="admin-links" aria-label={t("adminArea")}>

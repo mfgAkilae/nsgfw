@@ -71,12 +71,12 @@ const grant = (
   flowTableCondition: false,
 });
 let app: Awaited<ReturnType<typeof buildAppServer>>;
-async function session(admin: boolean) {
+async function session(admin: boolean, objectId: string = randomUUID()) {
   const token = randomBytes(32).toString("base64url");
   await replaceSession(db, undefined, {
     display_name: "Fixture",
     tenant_id: tenantId,
-    object_id: randomUUID(),
+    object_id: objectId,
     instance_admin: admin,
     session_hash: createHash("sha256").update(token).digest("base64url"),
   });
@@ -243,6 +243,33 @@ it("dispatches a new Environment through pg-boss, persists its inventory and ret
       classification: "zone",
       zoneName: "Application Zone",
     });
+    const principalId = randomUUID();
+    const scopedUser = await session(false, principalId);
+    const assign = (role: "viewer" | "editor") =>
+      app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          scope: "environment:" + env.id,
+          kind: "user",
+          principalId,
+          role,
+        },
+      });
+    expect((await assign("viewer")).statusCode).toBe(204);
+    const zones = () => app.inject({ url: "/api/zones", cookies: scopedUser });
+    const raw = () => app.inject({ url, cookies: scopedUser });
+    expect((await raw()).statusCode).toBe(403);
+    const viewerZones = await zones();
+    expect(viewerZones.statusCode).toBe(200);
+    expect(
+      viewerZones.json<ZoneOverview[]>()[0]?.subnets.map((s) => s.name),
+    ).toEqual(["apps"]);
+    expect((await assign("editor")).statusCode).toBe(204);
+    expect((await raw()).statusCode).toBe(200);
+    expect((await zones()).json<ZoneOverview[]>()[0]?.subnets).toEqual(subnets);
   } finally {
     await stop();
     await owner.schema.dropSchema(queueSchema).ifExists().cascade().execute();
