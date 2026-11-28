@@ -1,7 +1,30 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 const baseURL = "http://127.0.0.1:" + (process.env.ADMIN_SETUP_PORT ?? "18088");
 test.use({ baseURL, viewport: { width: 390, height: 844 } });
+async function saveSettings(page: Page, expected: object) {
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().endsWith("/settings"),
+  );
+  await page.getByRole("button", { name: "Save settings" }).click();
+  const response = await saved;
+  expect(response.status()).toBe(204);
+  expect(response.request().postDataJSON()).toEqual(expected);
+  await expect(page.getByRole("status")).toContainText("Settings saved");
+  return response.url();
+}
+
+async function concurrentChange(page: Page, url: string, data: object) {
+  const response = await page.request.patch(url, {
+    headers: { origin: baseURL },
+    data,
+  });
+  expect(response.status()).toBe(204);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("visibilitychange")),
+  );
+}
+
 test("completes Setup steps through the normal settings pages and retains them after signing in again", async ({
   page,
   context,
@@ -41,14 +64,19 @@ test("completes Setup steps through the normal settings pages and retains them a
   await page.getByLabel("Hits window (days)").fill("12");
   await page.getByLabel("flushConnection", { exact: true }).check();
   await page.getByLabel(/Automatically overwrite/).check();
-  const saved = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith("/settings"),
-  );
-  await page.getByRole("button", { name: "Save settings" }).click();
-  expect((await saved).status()).toBe(204);
+  const environmentUrl = await saveSettings(page, {
+    driftPollMinutes: 9,
+    hitsWindowDays: 12,
+    flushConnection: true,
+    automaticOverwrite: true,
+  });
+  await page.getByLabel(/Automatically overwrite/).uncheck();
+  await concurrentChange(page, environmentUrl, { hitsWindowDays: 19 });
+  await expect(page.getByLabel("Hits window (days)")).toHaveValue("19");
+  await saveSettings(page, { automaticOverwrite: false });
   await page.reload();
   await page.locator("summary").filter({ hasText: "Setup networks" }).click();
-  await expect(page.getByLabel("Hits window (days)")).toHaveValue("12");
+  await expect(page.getByLabel("Hits window (days)")).toHaveValue("19");
   await expect(
     page.getByLabel("flushConnection", { exact: true }),
   ).toBeChecked();
@@ -69,10 +97,20 @@ test("completes Setup steps through the normal settings pages and retains them a
       .locator(".admin-settings")
       .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   ).toBe(true);
-  await page.getByLabel("Access contact").fill("Setup network desk");
+  const threshold = page.locator('input[name="fanOutThreshold"]');
+  await threshold.fill("117");
   await page.getByLabel("Settle time (seconds)", { exact: true }).fill("17");
-  await page.getByRole("button", { name: "Save settings" }).click();
-  await expect(page.getByRole("status")).toContainText("Settings saved");
+  const instanceUrl = await saveSettings(page, {
+    fanOutThreshold: 117,
+    settleSeconds: 17,
+  });
+  await page.getByLabel("Access contact").fill("Setup network desk");
+  await concurrentChange(page, instanceUrl, { fanOutThreshold: 124 });
+  await expect(threshold).toHaveValue("124");
+  await saveSettings(page, { accessContact: "Setup network desk" });
+  await expect(threshold).toHaveValue("124");
+  await page.locator('textarea[name="managementPorts"]').fill("");
+  await saveSettings(page, { managementPorts: [] });
   await page.getByRole("button", { name: "Save Approval level" }).click();
   await expect(page.getByText("Approval level saved.")).toBeVisible();
   await page.getByRole("link", { name: "Setup", exact: true }).click();
@@ -80,6 +118,13 @@ test("completes Setup steps through the normal settings pages and retains them a
     "Done",
   );
   await expect(item("Configure an alert channel")).toContainText("Done");
+  await page.getByRole("link", { name: "Configure an alert channel" }).click();
+  await page.getByLabel("Channel type").selectOption("none");
+  await saveSettings(page, { alertChannel: null });
+  await page.getByRole("link", { name: "Setup", exact: true }).click();
+  await expect(item("Configure an alert channel")).toContainText(
+    "Still needed",
+  );
   await page.getByRole("button", { name: "Hide Setup" }).click();
   await expect(page).toHaveURL(/#\/admin\/instance$/);
   await page.reload();

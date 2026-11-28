@@ -4,10 +4,13 @@ export async function up(db: Kysely<unknown>) {
   await sql`create table instance_settings (
     tenant_id text primary key, overrides jsonb not null default '{}', bootstrap_seen boolean not null default false
   )`.execute(db);
+  // Sessions disappear at logout. A grant or a successful console sign-in
+  // also implies that an administrator already bootstrapped this tenant.
   await sql`insert into instance_settings(tenant_id, bootstrap_seen)
-    select distinct tenant_id,true from auth_session where instance_admin`.execute(
-    db,
-  );
+    select tenant_id,true from auth_session where instance_admin
+    union select tenant_id,true from scope_assignment
+    union select "tenantId",true from audit_entry
+      where kind='access' and action='signIn' and result='success'`.execute(db);
   // ARM deployments and the console use the same Environment column.
   await sql`alter table environment add column if not exists flush_connection boolean not null default false`.execute(
     db,
@@ -35,7 +38,9 @@ export async function up(db: Kysely<unknown>) {
       if has_table_privilege(api,'instance_approval_event','INSERT') then
         execute format('grant select on instance_approval_event to %I',api);
       end if;
-      if has_table_privilege(api,'environment','INSERT') then
+      if has_table_privilege(api,'environment','INSERT')
+        or has_column_privilege(api,'environment','flush_connection','UPDATE') then
+        execute format('grant select on environment,environment_member,permission_check to %I',api);
         execute format('grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to %I',api);
       end if;
     end loop;
