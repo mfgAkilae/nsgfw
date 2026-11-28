@@ -44,5 +44,13 @@ export async function up(db: Kysely<unknown>) {
         execute format('grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to %I',api);
       end if;
     end loop;
+    -- Migration 015 also supports a dedicated non-owner expiry publisher without API grants.
+    for api in select distinct r.rolname from pg_class c,
+      lateral aclexplode(c.relacl) a join pg_roles r on r.oid=a.grantee
+      where c.oid='rule_expiry_action'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
+    loop
+      execute format('grant select(tenant_id,overrides) on instance_settings to %I',api);
+      execute format('grant select(tenant_id,id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days) on environment to %I',api);
+    end loop;
   end $$`.execute(db);
 }

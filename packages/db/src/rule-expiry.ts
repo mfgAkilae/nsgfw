@@ -1,0 +1,536 @@
+import { randomUUID } from "node:crypto";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
+import {
+  expiryPathHold,
+  resolveCoverage,
+  translateDraft,
+  type Flow,
+} from "@nsgfw/engine";
+import { lockDraftPublication } from "./effective-operations.js";
+import { baseline } from "./rule-edits.js";
+import {
+  approvalLevel,
+  publicationFacts,
+  publishVersion,
+  lockPublicationAuthors,
+  retryPublication,
+  type CommitSettings,
+} from "./versions.js";
+import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { editScopes } from "./edit-audit-scopes.js";
+import { hasRole, scopePath } from "@nsgfw/model/access";
+import {
+  lockAccess,
+  missingEditorScopes,
+  scopeNodes,
+  sessionGrants,
+  type AccessActor,
+} from "./access.js";
+import { type AuditEvent } from "@nsgfw/model";
+import { versionEntities } from "./version-values.js";
+import type { Database } from "./index.js";
+
+type Db = Kysely<Database>;
+const toolActor = "tool:rule-expiry";
+
+async function prepare(
+  db: Db,
+  tenant: string,
+  base: number,
+  rule: Rule,
+  first: number,
+) {
+  await sql`insert into user_preferences (tenant_id,object_id) values (${tenant},${toolActor}) on conflict do nothing`.execute(
+    db,
+  );
+  const set = await db
+    .insertInto("change_set")
+    .values({
+      tenant_id: tenant,
+      owner_id: toolActor,
+      base_version: base,
+      revision: 1,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("rule_operation")
+    .values({
+      set_id: set.id,
+      revision: 1,
+      rule_id: rule.id,
+      author_tenant: tenant,
+      author_id: toolActor,
+      verb: "edit",
+      value: JSON.stringify({ ...rule, enabled: false }),
+      previous_id: null,
+      next_id: null,
+    })
+    .execute();
+  await sql`insert into rule_expiry_action values(${tenant},${rule.id},${first},${set.id})`.execute(
+    db,
+  );
+  return set.id;
+}
+
+export interface ExpirySettings extends Partial<CommitSettings> {
+  paths?: readonly Flow[];
+}
+
+async function expiryBaseline(db: Db, version: number) {
+  const stored = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", version)
+    .executeTakeFirst();
+  const base = ruleBaseSchema.parse({
+    ...(await baseline(db, version)),
+    internalAddressSpace: stored?.internal_address_space ?? undefined,
+  });
+  const snapshot = stored && {
+    base,
+    inventory: stored.inventory,
+    nsgs: stored.nsgs,
+    usage: stored.usage,
+    ...(stored.placements && { placements: stored.placements }),
+  };
+  return { base, snapshot };
+}
+
+function denyImpact(
+  { base, snapshot }: Awaited<ReturnType<typeof expiryBaseline>>,
+  proposed: Rule,
+) {
+  const candidate = {
+    ...base,
+    rules: base.rules.map((rule) =>
+      rule.id === proposed.id ? proposed : rule,
+    ),
+  };
+  return translateDraft({
+    baseline: base,
+    candidate,
+    stored: snapshot ?? null,
+    edits: [],
+  }).preview.affectedZoneIds;
+}
+
+async function affectedScopes(
+  db: Db,
+  tenant: string,
+  zones: RuleBase["zones"],
+  ids: string[],
+) {
+  const nodes = await scopeNodes(db, tenant);
+  return [
+    ...zoneScopes(zones.filter((z) => ids.includes(z.id))),
+    ...ids.flatMap((id) =>
+      scopePath(nodes, "zone:" + id).filter((key) => key !== "instance"),
+    ),
+  ];
+}
+
+async function processRule(
+  db: Transaction<Database>,
+  settings: ExpirySettings,
+  id: string,
+  today: string,
+  record: (event: AuditEvent) => void,
+) {
+  // Serialize with human Commits and other replicas. Each Rule sees the Version
+  // published by its predecessor, including when two Rules protect the same flow.
+  await lockAccess(db);
+  const level = await approvalLevel(db, true);
+  const current = (
+    await sql<{
+      value: Rule;
+      first_version: number;
+    }>`select value,first_version from rule_base_value
+    where kind='rule' and id=${id} and end_version is null and value->>'enabled'='true'
+    and value->>'expiryDate' <= to_char(${today}::date+14,'YYYY-MM-DD')`.execute(
+      db,
+    )
+  ).rows[0];
+  const rule = current?.value;
+  if (!current || !rule?.expiryDate) return;
+  const head = (
+    await sql<{
+      number: number;
+      tenant: string | null;
+    }>`select v.number,s.tenant_id as tenant
+    from rule_base_version v left join version_commit c on c.number=v.number
+    left join change_set s on s.id=c.set_id order by v.number desc limit 1`.execute(
+      db,
+    )
+  ).rows[0];
+  const tenant = settings.tenantId ?? head?.tenant;
+  if (!head || !tenant || (head.tenant !== null && head.tenant !== tenant))
+    return;
+  const identity = { tenantId: tenant, actorId: toolActor, actor: "nsgfw" };
+  if (rule.expiryDate <= today && rule.action === "deny") {
+    const existing =
+      await sql`select 1 from rule_expiry_action where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}`.execute(
+        db,
+      );
+    if (!existing.rows.length) {
+      const setId = await prepare(
+        db,
+        tenant,
+        head.number,
+        rule,
+        current.first_version,
+      );
+      const source = await expiryBaseline(db, head.number);
+      const affected = denyImpact(source, { ...rule, enabled: false });
+      record({
+        ...identity,
+        kind: "changeSets",
+        action: "prepareExpiredDeny",
+        subject: id,
+        setId,
+        reason: "Deny Rule expired on " + rule.expiryDate,
+        result: "success",
+        scopes: await affectedScopes(db, tenant, source.base.zones, affected),
+      });
+    }
+    return;
+  }
+  const { base, snapshot } = await expiryBaseline(db, head.number);
+  const expiryDate = rule.expiryDate;
+  async function notice(
+    kind: "upcoming" | "held",
+    audience: string,
+    target: string,
+    reason: string | null = null,
+  ) {
+    const receipt =
+      await sql`insert into rule_expiry_notice (tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+      values (${tenant},${id},${expiryDate},${kind},${audience},${target},${reason}) on conflict do nothing returning 1`.execute(
+        db,
+      );
+    return receipt.rows.length;
+  }
+  if (rule.expiryDate > today) {
+    let recorded = await notice("upcoming", rule.owner.kind, rule.owner.id);
+    const inventory = snapshot?.inventory ?? {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes: [],
+    };
+    const destinations = resolveCoverage(base, inventory).addressMembers(
+      rule.destination,
+      !snapshot,
+    );
+    const zones = new Set(destinations.flatMap((member) => [...member.zones]));
+    for (const zone of zones)
+      recorded += await notice("upcoming", "zoneEditors", zone);
+    if (recorded)
+      record({
+        ...identity,
+        kind: "automatic",
+        action: "notifyRuleExpiry",
+        subject: id,
+        reason: "Rule expires on " + expiryDate,
+        result: "recorded",
+        scopes: zoneScopes(base.zones.filter((z) => zones.has(z.id))),
+      });
+    return;
+  }
+  const candidate = {
+    ...base,
+    rules: base.rules.map((r) => (r.id === id ? { ...r, enabled: false } : r)),
+  };
+  const translation =
+    snapshot &&
+    translateDraft({ baseline: base, candidate, stored: snapshot, edits: [] });
+  const next = translation?.snapshot;
+  const hold =
+    snapshot && next
+      ? expiryPathHold(snapshot, next, settings.paths)
+      : "missingTranslation";
+  if (hold || !next) {
+    const ownerNotice = await notice(
+      "held",
+      rule.owner.kind,
+      rule.owner.id,
+      hold,
+    );
+    const adminNotice = await notice("held", "instanceAdmins", tenant, hold);
+    if (ownerNotice || adminNotice)
+      record({
+        ...identity,
+        kind: "automatic",
+        action: "holdRuleExpiry",
+        subject: id,
+        reason: hold ?? "missingTranslation",
+        result: "pending",
+        scopes: editScopes(base, [rule], snapshot?.inventory),
+      });
+    return;
+  }
+  await lockPublicationAuthors(db, tenant, toolActor);
+  const setId = await prepare(
+    db,
+    tenant,
+    head.number,
+    rule,
+    current.first_version,
+  );
+  // Preserve Folder layout and every other stored Rule base value verbatim.
+  const values = (await versionEntities(db, head.number).execute()).map(
+    (row) =>
+      row.kind === "rule" && row.id === id
+        ? { ...row, value: { ...row.value, enabled: false } }
+        : row,
+  );
+  await publishVersion(
+    db,
+    head.number + 1,
+    { id: toolActor, name: "Rule expiry" },
+    {
+      setId,
+      token: randomUUID(),
+      revision: 1,
+      description: `Disable expired allow Rule ${id}`,
+    },
+    values,
+    await publicationFacts(
+      db,
+      { ...settings, tenantId: tenant, approvalLevel: level },
+      next,
+    ),
+    next,
+    record,
+  );
+  const affected = new Set(translation.preview.affectedZoneIds);
+  record({
+    ...identity,
+    kind: "commits",
+    action: "commit",
+    subject: "V" + String(head.number + 1) + " · " + setId,
+    setId,
+    reason: "Disable expired allow Rule " + id,
+    result: "success",
+    scopes: zoneScopes(base.zones.filter((z) => affected.has(z.id))),
+  });
+}
+
+export async function runRuleExpiry(
+  db: Db,
+  settings: ExpirySettings,
+  now = new Date(),
+) {
+  const today = now.toISOString().slice(0, 10);
+  const due = await sql<{
+    id: string;
+  }>`select id from rule_base_value where kind='rule' and end_version is null
+    and value->>'enabled'='true' and value ? 'expiryDate'
+    and value->>'expiryDate' <= to_char(${today}::date+14,'YYYY-MM-DD') order by id`.execute(
+    db,
+  );
+  const errors: unknown[] = [];
+  for (const { id } of due.rows) {
+    try {
+      await retryPublication(() =>
+        auditTransaction(db, (trx, record) =>
+          processRule(trx, settings, id, today, record),
+        ),
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length)
+    throw new AggregateError(errors, "Rule expiry processing failed");
+}
+
+export async function expiryReport(db: Db, tenant: string) {
+  const notices =
+    await sql`select rule_id as "ruleId",expiry_date::text as "expiryDate",kind,reason,case when kind='held' then 'high' else 'info' end as severity,audience,recipient_id as "recipientId"
+     , case when audience in ('user','group') then
+      case when recipient_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' then 'pendingDirectory' else 'unresolvedOwner' end
+      else 'scope' end as "targetStatus" from rule_expiry_notice where tenant_id=${tenant} order by rule_id,expiry_date,kind,audience,recipient_id`.execute(
+      db,
+    );
+  return { notices: notices.rows, prepared: await liveProposals(db, tenant) };
+}
+
+function latestVersion(db: Db) {
+  return db
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .limit(1)
+    .executeTakeFirstOrThrow();
+}
+
+async function liveProposals(db: Db, tenant: string) {
+  return (
+    await sql<{
+      setId: string;
+      ruleId: string;
+      baseVersion: number;
+      proposedRule: Rule;
+    }>`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
+    from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id
+    join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded and op.value->>'action'='deny' order by a.rule_id`.execute(
+      db,
+    )
+  ).rows;
+}
+
+export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
+  return db.transaction().execute(async (trx) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "editor")) return [];
+    // Keep the proposal list, translation and current Scope tree on the same head.
+    await trx
+      .selectFrom("instance_commit_policy")
+      .select("approval_level")
+      .where("singleton", "=", true)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const proposals = await liveProposals(trx, tenant);
+    if (!proposals.length || hasRole(grants, "editor", ["instance"]))
+      return proposals;
+    const source = await expiryBaseline(trx, (await latestVersion(trx)).number);
+    const eligible = [];
+    for (const proposal of proposals) {
+      const affected = denyImpact(source, proposal.proposedRule);
+      const missing = await missingEditorScopes(
+        trx,
+        tenant,
+        grants,
+        affected,
+        source.base.zones,
+      );
+      if (!missing.length) eligible.push(proposal);
+    }
+    return eligible;
+  });
+}
+
+export async function expiryNoticesFor(
+  db: Db,
+  tenant: string,
+  sessionHash: string,
+) {
+  return (
+    await sql`with recursive principal as (
+    select object_id, instance_admin, case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups from auth_session where tenant_id=${tenant}
+    and session_hash=${sessionHash} and least(expires_at,idle_until)>clock_timestamp()
+  ), editors(scope,role) as (
+    select a.scope,a.role from scope_assignment a cross join principal p
+      where a.tenant_id=${tenant} and a.role in ('editor','approver','admin')
+      and (a.scope='instance' or exists(select 1 from access_scope n where n.key=a.scope and n.tenant_id=a.tenant_id))
+      and ((a.kind='user' and a.principal_id::text=lower(p.object_id))
+        or (a.kind='group' and a.principal_id::text=any(p.groups)))
+    union select n.key,e.role from access_scope n join editors e on e.scope=n.parent where n.tenant_id=${tenant}
+  )
+    select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",kind,reason
+    from rule_expiry_notice cross join principal p where tenant_id=${tenant} and (
+      (audience='user' and lower(recipient_id)=lower(p.object_id))
+      or (audience='group' and lower(recipient_id)=any(p.groups))
+      or (audience='zoneEditors' and (p.instance_admin or exists(select 1 from editors where scope='instance') or 'zone:'||recipient_id in (select scope from editors)))
+      or (audience='instanceAdmins' and (p.instance_admin or exists(select 1 from editors where scope='instance' and role='admin')))
+    ) order by "expiryDate","ruleId",kind`.execute(db)
+  ).rows;
+}
+
+/** Take the tool's proposed deny edit into the human's ordinary private
+ * workspace. Preserve the operation author and never overwrite an open draft. */
+export async function claimExpiryProposal(
+  db: Db,
+  tenant: string,
+  actor: AccessActor & { name: string },
+  setId: string,
+) {
+  const user = actor.id;
+  return auditTransaction(db, async (trx, record) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "editor")) return 403;
+    await trx
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", tenant)
+      .where("object_id", "=", user)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    await lockDraftPublication(trx);
+    const current = await trx
+      .selectFrom("current_change_set")
+      .select("set_id")
+      .where("tenant_id", "=", tenant)
+      .where("owner_id", "=", user)
+      .executeTakeFirst();
+    const proposal = (
+      await sql<{
+        owner: string;
+        base: number;
+        live: boolean;
+        proposed: Rule;
+      }>`select s.owner_id as owner,s.base_version as base,r.value || '{"enabled":false}'::jsonb as proposed, r.end_version is null as live
+      from rule_expiry_action a join change_set s on s.id=a.set_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version
+      where a.tenant_id=${tenant} and s.id=${setId} and r.value->>'action'='deny'
+      and (not s.discarded or (s.owner_id=${toolActor} and r.end_version is not null)) for update of s`.execute(
+        trx,
+      )
+    ).rows[0];
+    const own = current?.set_id === setId && proposal?.owner === user;
+    if (!proposal || (!own && proposal.owner !== toolActor)) return 404;
+    if (!proposal.live)
+      return own || hasRole(grants, "editor", ["instance"]) ? 409 : 404;
+    const head = await latestVersion(trx);
+    const source = await expiryBaseline(trx, head.number);
+    const affected = denyImpact(source, proposal.proposed);
+    // Waiting on the workspace or publication lock can outlast the Session or
+    // its cached group membership. Recheck after translating the locked head.
+    const missing = await missingEditorScopes(
+      trx,
+      tenant,
+      await sessionGrants(trx, tenant, actor),
+      affected,
+      source.base.zones,
+    );
+    if (missing.length) return 404;
+    if (own) return 200;
+    if (current?.set_id) return 409;
+    await trx
+      .updateTable("change_set")
+      .set({
+        owner_id: user,
+        base_version: head.number,
+        ...(head.number !== proposal.base && {
+          revision: sql<number>`revision+1`,
+        }),
+      })
+      .where("id", "=", setId)
+      .execute();
+    await trx
+      .insertInto("current_change_set")
+      .values({ tenant_id: tenant, owner_id: user, set_id: setId })
+      .onConflict((c) =>
+        c.columns(["tenant_id", "owner_id"]).doUpdateSet({
+          set_id: setId,
+          token: sql<string>`gen_random_uuid()`,
+        }),
+      )
+      .execute();
+    record({
+      tenantId: tenant,
+      actorId: user,
+      actor: actor.name,
+      kind: "changeSets",
+      action: "claimExpiredDeny",
+      subject: setId,
+      setId,
+      reason: "Take expired deny Rule into private Change set",
+      result: "success",
+      scopes: await affectedScopes(trx, tenant, source.base.zones, affected),
+    });
+    return 200;
+  });
+}

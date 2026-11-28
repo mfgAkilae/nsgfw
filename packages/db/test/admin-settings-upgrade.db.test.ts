@@ -20,7 +20,7 @@ import {
   setupStatus,
 } from "../src/index.js";
 
-it.each(["delegated", "signed-out", "denied", "new"] as const)(
+it.each(["delegated", "signed-out", "denied", "new", "expiry-worker"] as const)(
   "preserves bootstrap status upgrading a %s Instance",
   async (state) => {
     const url = process.env.DATABASE_URL;
@@ -54,13 +54,27 @@ it.each(["delegated", "signed-out", "denied", "new"] as const)(
         }),
       });
       const { error } = await legacy.migrateTo(
-        state === "delegated" ? "014-rebase" : "013b-audit-verification",
+        state === "expiry-worker"
+          ? "015-rule-expiry"
+          : state === "delegated"
+            ? "014-rebase"
+            : "013b-audit-verification",
       );
       if (error) throw new Error("Legacy migration failed", { cause: error });
 
       const tenant = randomUUID(),
         bootstrap = randomUUID(),
         delegate = randomUUID();
+      if (state === "expiry-worker") {
+        await sql`create role ${sql.id(role)}`.execute(owner);
+        createdRole = true;
+        await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(role)}`.execute(
+          db,
+        );
+        await sql`grant insert on rule_expiry_action to ${sql.id(role)}`.execute(
+          db,
+        );
+      }
       if (state === "delegated") {
         // The released API could change flushConnection without inserting Environments.
         await sql`create role ${sql.id(role)}`.execute(owner);
@@ -117,7 +131,25 @@ it.each(["delegated", "signed-out", "denied", "new"] as const)(
         });
       }
       await migrate(db);
-      if (createdRole) {
+      if (state === "expiry-worker") {
+        await db.transaction().execute(async (trx) => {
+          await sql`set local role ${sql.id(role)}`.execute(trx);
+          await sql`select overrides from instance_settings where tenant_id=${tenant}`.execute(
+            trx,
+          );
+          await sql`select name,hits_window_days from environment where tenant_id=${tenant}`.execute(
+            trx,
+          );
+          expect(
+            (
+              await sql`select has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as writable`.execute(
+                trx,
+              )
+            ).rows,
+          ).toEqual([{ writable: false }]);
+        });
+      }
+      if (state === "delegated") {
         const { rows } = await sql<{
           settings: boolean;
           permissions: boolean;

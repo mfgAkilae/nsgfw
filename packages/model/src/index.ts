@@ -102,3 +102,4 @@ export {
   instanceSettingsInput,
   type InstanceSettings,
 } from "./version-settings.js";
+export { toolPathsSchema } from "./tool-paths.js";

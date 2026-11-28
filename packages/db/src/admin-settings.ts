@@ -16,11 +16,13 @@ type Db = Kysely<Database>;
 type Patch<T> = { [K in keyof T]?: T[K] | undefined };
 type Actor = AccessActor & { name: string };
 
-export async function instanceSettings(
+export async function instanceSettings<T extends string | undefined>(
   db: Db,
   tenant: string,
-  accessContact: string,
-): Promise<InstanceSettings> {
+  accessContact: T,
+): Promise<
+  Omit<InstanceSettings, "accessContact"> & { accessContact: string | T }
+> {
   const { rows } = await sql<{
     overrides: unknown;
   }>`select overrides from instance_settings where tenant_id=${tenant}`.execute(
