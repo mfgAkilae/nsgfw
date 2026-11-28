@@ -1,0 +1,117 @@
+.dep-page {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.dep-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.dep-card,
+.dep-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 1rem;
+}
+.dep-card {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 0.4rem;
+  text-align: left;
+}
+.dep-card[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+}
+.dep-panel {
+  min-width: 0;
+}
+.dep-panel h2 {
+  margin: 0 0 0.75rem;
+}
+.dep-panel p,
+.dep-panel button {
+  margin-block: 0.5rem;
+}
+.dep-page small,
+.dep-page code {
+  color: var(--secondary);
+}
+.dep-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.dep-links [aria-current="page"] {
+  font-weight: bold;
+}
+.dep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  white-space: nowrap;
+}
+.dep-badge::before,
+.deployment-dot {
+  content: "";
+  display: inline-block;
+  width: 0.65em;
+  height: 0.65em;
+  border-radius: 100%;
+  background: var(--secondary);
+}
+.dep-badge[data-state="failed"]::before,
+.dep-badge[data-state="uncertain"]::before,
+.deployment-dot.failed {
+  background: #d35755;
+}
+.dep-badge[data-state="running"]::before,
+.dep-badge[data-state="queued"]::before,
+.dep-badge[data-state="inflight"]::before,
+.deployment-dot.active {
+  background: #c18a20;
+}
+.dep-badge[data-state="confirmed"]::before,
+.dep-badge[data-state="deployed"]::before {
+  background: #318563;
+}
+.deployment-dot {
+  position: absolute;
+  top: 5px;
+  right: 12px;
+}
+.dep-plan {
+  padding-inline-start: 1.75rem;
+  margin-block: 0;
+}
+.dep-plan > li {
+  padding: 0.75rem 0.25rem;
+  border-top: 1px solid var(--line);
+}
+.dep-write {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.dep-write code,
+.dep-write-result small {
+  display: block;
+}
+.dep-plan,
+.dep-error {
+  overflow-wrap: anywhere;
+}
+.dep-error {
+  color: var(--error);
+}
+.dep-dependencies {
+  margin-block: 0.4rem;
+  padding-inline-start: 1.1rem;
+}
+.dep-version-link {
+  display: block;
+}

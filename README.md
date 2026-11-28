@@ -131,6 +131,12 @@ Migration 013c dispatches ARM Deployments in the Version publication transaction
 
 Grant API roles UPDATE(flush_connection) on `environment`. Grant API and worker roles SELECT and INSERT(environment_id, version) on `arm_deployment`. Workers additionally need UPDATE on that table, SELECT, INSERT and UPDATE on `arm_resource_write` and `arm_write_budget`, SELECT on `nsgfw_instance`, and SELECT, INSERT, UPDATE and DELETE on `deployed_state`. Migration 013c narrows existing INSERT grants on `deployed_state` to the four original onboarding columns. For new API-only roles, grant INSERT(environment_id, kind, resource_id, value). The worker records resource write intents, confirmed readbacks and Deployment outcomes in the Audit log with the originating Change set and Commit ticket. Apply these grants with the migration before restarting workers.
 
+Open **Deployments** to filter the history by Environment and follow a Version into its ordered writes. The console reads persisted ARM results, including partially confirmed plans and worker errors. Each affected Environment on the Versions page links to that Deployment.
+
+Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or an affected Zone in the committed Preview before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
+
+Migration 013d grants existing Version publishers read access to the plan and status columns. For a new API role, grant SELECT(environment_id, version, id, position, resource_id, kind, status, error, attempts, confirmed_at, dependencies, scopes) on `arm_resource_write`.
+
 ## Checks
 
 ```sh

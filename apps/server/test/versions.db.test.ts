@@ -32,6 +32,13 @@ import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { buildAppServer } from "../src/http.js";
+import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
+import type {
+  DeploymentBadge,
+  DeploymentDetail,
+  DeploymentEnvironment,
+  DeploymentSummary,
+} from "@nsgfw/model/deployments";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
 import {
@@ -277,6 +284,160 @@ const post = (
     headers: { origin: requestOrigin },
     payload,
   });
+it("scopes Deployment cards, history, ordered writes, errors and Version badges to the reader", async () => {
+  const { second, idle } = await seedDeploymentView(
+    db,
+    tenantId,
+    envId,
+    zone.id,
+    zone.vnetId,
+  );
+  const foreign = randomUUID();
+  const example = await db
+    .selectFrom("environment")
+    .selectAll()
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("environment")
+    .values({
+      ...example,
+      scope: JSON.stringify(example.scope),
+      id: foreign,
+      name: "Foreign",
+      tenant_id: randomUUID(),
+    })
+    .execute();
+  const admin = await session(randomUUID()),
+    person = randomUUID(),
+    viewer = await session(person, false);
+  const path = (env: string) => "/api/deployments/" + env + "/1";
+  const get = (url: string, cookies: Cookies) => app.inject({ url, cookies });
+  const detail = async (env: string, cookies: Cookies) =>
+    (await get(path(env), cookies)).json<DeploymentDetail>();
+  const badges = async (cookies: Cookies) =>
+    (await get("/api/versions", cookies)).json<
+      { number: number; deployments: DeploymentBadge[] }[]
+    >()[0]?.deployments;
+  async function assign(scope: string, remove = false) {
+    const result = await app.inject({
+      method: remove ? "DELETE" : "PUT",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        scope,
+        kind: "user",
+        principalId: person,
+        ...(!remove && { role: "viewer" }),
+      },
+    });
+    expect(result.statusCode).toBe(204);
+  }
+  for (const url of [
+    "/api/deployments/overview",
+    "/api/deployments",
+    path(envId),
+  ]) {
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await get(url, viewer)).statusCode).toBe(403);
+  }
+  const cards = (await get("/api/deployments/overview", admin)).json<
+    DeploymentEnvironment[]
+  >();
+  expect(cards.map((e) => e.environmentId).sort()).toEqual(
+    [envId, idle, second].sort(),
+  );
+  expect(cards.find((e) => e.environmentId === idle)?.latest).toBeNull();
+  expect(cards.find((e) => e.environmentId === envId)?.latest).toMatchObject({
+    status: "failed",
+    totalWrites: 2,
+    confirmedWrites: 1,
+  });
+  const jobs = (await get("/api/deployments", admin)).json<
+    DeploymentSummary[]
+  >();
+  expect(jobs).toHaveLength(2);
+  expect(await detail(envId, admin)).toMatchObject({
+    status: "failed",
+    error: "ARM HTTP 403",
+    writes: [
+      {
+        resourceId: "app-nsg",
+        status: "confirmed",
+        dependencies: [
+          {
+            resourceId: "west-nsg",
+            environmentId: second,
+            status: "confirmed",
+            seconds: 10,
+          },
+        ],
+      },
+      {
+        resourceId: "app-subnet",
+        status: "failed",
+        error: "ARM HTTP 403",
+        attempts: 2,
+        dependencies: [{ id: "nsg:app", seconds: 0 }],
+      },
+    ],
+  });
+  expect(await badges(admin)).toEqual([
+    { environmentId: envId, environmentName: "Versions", status: "failed" },
+    { environmentId: second, environmentName: "West", status: "deployed" },
+  ]);
+  expect((await get(path(foreign), admin)).statusCode).toBe(404);
+  expect((await get(path(idle), admin)).statusCode).toBe(404);
+  expect((await get(path("bad"), admin)).statusCode).toBe(400);
+  expect(
+    (await get("/api/deployments/" + envId + "/-1", admin)).statusCode,
+  ).toBe(400);
+  for (const scope of [
+    "environment:" + envId,
+    "subscription:" + subscriptionId,
+    "vnet:" + vnetId,
+    "zone:" + zone.id,
+  ]) {
+    await assign(scope);
+    const entire = scope.startsWith("environment:");
+    const view = await detail(envId, viewer);
+    expect(view.error).toBe(entire ? "ARM HTTP 403" : null);
+    expect(view.totalWrites).toBe(entire ? 2 : 1);
+    expect(view.writes.map((w) => w.resourceId)).toEqual(
+      entire ? ["app-nsg", "app-subnet"] : ["app-nsg"],
+    );
+    expect(view.writes[0]?.dependencies).toEqual([
+      {
+        id: null,
+        resourceId: null,
+        environmentId: null,
+        status: null,
+        seconds: 10,
+      },
+    ]);
+    const overview = (await get("/api/deployments/overview", viewer)).json<
+      DeploymentEnvironment[]
+    >();
+    expect(overview).toHaveLength(1);
+    expect(overview[0]?.latest).toMatchObject({
+      environmentId: envId,
+      totalWrites: view.totalWrites,
+      confirmedWrites: 1,
+      error: view.error,
+    });
+    expect(
+      (await get("/api/deployments", viewer)).json<DeploymentSummary[]>(),
+    ).toMatchObject([{ environmentId: envId, totalWrites: view.totalWrites }]);
+    expect(await badges(viewer)).toEqual([
+      { environmentId: envId, environmentName: "Versions", status: "failed" },
+    ]);
+    expect((await get(path(second), viewer)).statusCode).toBe(404);
+    await assign(scope, true);
+  }
+  expect((await get(path(envId), viewer)).statusCode).toBe(403);
+});
+
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -2641,6 +2802,39 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
       .orderBy("version")
       .execute();
   expect(await jobs()).toMatchObject([{ version: 1, status: "queued" }]);
+  const readDeployment = async (version: number, cookies = owner) =>
+    (
+      await app.inject({
+        url: "/api/deployments/" + envId + "/" + String(version),
+        cookies,
+      })
+    ).json<DeploymentDetail>();
+  expect(await readDeployment(1)).toMatchObject({
+    status: "queued",
+    writes: [],
+  });
+  const readerId = randomUUID(),
+    reader = await session(readerId, false);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        headers: { origin },
+        cookies: owner,
+        payload: {
+          scope: "zone:" + added.id,
+          principalId: readerId,
+          kind: "user",
+          role: "viewer",
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(await readDeployment(1, reader)).toMatchObject({
+    status: "queued",
+    writes: [],
+  });
   const fake = deploymentFixture(subnet),
     nsg = added.managedNsgId;
   const gatewaySubnet = fake.resources.get(subnet);
@@ -2737,6 +2931,15 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
       .execute(),
   ).toEqual([{ error: "Drift" }]);
 
+  expect(await readDeployment(1)).toMatchObject({
+    status: "failed",
+    confirmedWrites: 1,
+    totalWrites: 2,
+    writes: [
+      { kind: "createNsg", status: "confirmed" },
+      { kind: "associateSubnet", status: "failed", error: "Drift" },
+    ],
+  });
   delete liveSubnet.properties.networkSecurityGroup;
   const tags = fake.resources.get(nsg)?.tags;
   if (!tags) throw new Error("Missing written NSG tags.");
@@ -2755,6 +2958,7 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
       { timeout: 10000 },
     )
     .toBe("deployed");
+  expect(await readDeployment(2)).toMatchObject({ status: "deployed" });
   expect(fake.writes.filter((id) => id === nsg)).toHaveLength(2);
   expect(fake.writes.filter((id) => id === subnet)).toHaveLength(1);
   expect(fake.resources.get(subnet)?.properties).toMatchObject({

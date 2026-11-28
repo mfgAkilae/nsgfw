@@ -16,6 +16,7 @@ export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
+import * as deploymentReads from "./migrations/013d-deployment-reads.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -37,6 +38,7 @@ export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
+export * from "./deployment-views.js";
 export { exportVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
@@ -92,6 +94,7 @@ const migrations = {
   "013-scope-assignments": access,
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
+  "013d-deployment-reads": deploymentReads,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

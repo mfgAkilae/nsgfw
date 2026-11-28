@@ -89,6 +89,7 @@ grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsg
 grant select, insert, update on arm_write_budget to nsgfw_runtime;
 grant update on arm_deployment to nsgfw_runtime;
 grant select, insert, update on arm_resource_write to nsgfw_runtime;
+grant select(environment_id,version,id,position,resource_id,kind,status,error,attempts,confirmed_at,dependencies,scopes) on arm_resource_write to nsgfw_api;
 grant select on nsgfw_instance to nsgfw_runtime;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin

@@ -7,18 +7,22 @@ import {
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
 import { onboardingFixture } from "./onboarding-fixture.ts";
+import { seedDeploymentView } from "../packages/db/test/deployment-view-fixture.ts";
 
+const deploymentFixture = process.argv.includes("--deployments");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
-const appPort = onboarding
-  ? Number(process.env.ONBOARDING_PORT ?? 18086)
-  : versionFixture
-    ? 18084
-    : Number(
-        process.env.NSGFW_ACCESS_TEST_PORT ??
-          process.env.IDENTITY_FIXTURE_PORT ??
-          18082,
-      );
+const appPort = deploymentFixture
+  ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18088)
+  : onboarding
+    ? Number(process.env.ONBOARDING_PORT ?? 18086)
+    : versionFixture
+      ? 18084
+      : Number(
+          process.env.NSGFW_ACCESS_TEST_PORT ??
+            process.env.IDENTITY_FIXTURE_PORT ??
+            18082,
+        );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -87,7 +91,7 @@ const provider = createServer((req, res) => {
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
 const isolated =
-  versionFixture || onboarding
+  versionFixture || onboarding || deploymentFixture
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -177,6 +181,14 @@ await db
   })
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
+if (deploymentFixture)
+  await seedDeploymentView(
+    db,
+    tenantId,
+    zone.environmentId,
+    zone.id,
+    zone.vnetId,
+  );
 if (onboarding) {
   await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
   await db

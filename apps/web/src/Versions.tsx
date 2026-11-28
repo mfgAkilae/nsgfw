@@ -3,6 +3,9 @@ import { useIntl } from "react-intl";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
 import "./versions.css";
+import { VersionDeploymentBadges } from "./Deployments.js";
+import { useDeploymentRead } from "./deployment-api.js";
+import type { DeploymentEnvironment } from "@nsgfw/model/deployments";
 import { HistoryDialog, type HistoryTarget } from "./HistoryDialog.js";
 
 type Level = "none" | "approver" | "four-eyes";
@@ -211,16 +214,6 @@ export function CommitDialog({
   );
 }
 
-interface Header {
-  number: number;
-  committedAt: string | null;
-  historyAction: HistoryTarget["action"] | null;
-  historyVersion: number | null;
-  actor: string | null;
-  description: string | null;
-  engineVersion: string | null;
-  ticket: string | null;
-}
 interface Difference {
   kind: string;
   id: string;
@@ -250,35 +243,27 @@ function differenceName(row: Difference) {
 export function Versions({
   canExport,
   canEdit,
+  environments,
 }: {
+  environments: DeploymentEnvironment[];
   canExport: boolean;
   canEdit: boolean;
 }) {
   const t = useText(),
     intl = useIntl(),
     [target, setTarget] = useState<HistoryTarget | null>(null),
-    [versions, setVersions] = useState<Header[]>([]),
+    versionRead = useDeploymentRead("/api/versions"),
+    versions = versionRead?.data ?? [],
     [from, setFrom] = useState<number | null>(null),
     [to, setTo] = useState<number | null>(null),
     [diff, setDiff] = useState<Difference[] | null>(null),
     [error, setError] = useState(false);
   useEffect(() => {
-    const controller = new AbortController();
-    void request("/api/versions", { signal: controller.signal })
-      .then((r) => r.json() as Promise<Header[]>)
-      .then((rows) => {
-        if (controller.signal.aborted) return;
-        setVersions(rows);
-        setFrom((rows[1] ?? rows[0])?.number ?? null);
-        setTo(rows[0]?.number ?? null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, []);
+    const rows = versionRead?.data;
+    if (!rows?.length) return;
+    setFrom((value) => value ?? (rows[1] ?? rows[0])?.number ?? null);
+    setTo((value) => value ?? rows[0]?.number ?? null);
+  }, [versionRead]);
   useEffect(() => {
     if (from === null || to === null) return;
     const controller = new AbortController();
@@ -314,7 +299,9 @@ export function Versions({
           }}
         />
       )}
-      {error && <p role="alert">{t("versionFailure")}</p>}
+      {(error || versionRead?.failed) && (
+        <p role="alert">{t("versionFailure")}</p>
+      )}
       <div className="version-table">
         <table>
           <thead>
@@ -324,6 +311,7 @@ export function Versions({
               <th>{t("versionActor")}</th>
               <th>{t("versionTime")}</th>
               <th>{t("versionEngine")}</th>
+              <th>{t("deployments")}</th>
               {canExport && <th>{t("versionExport")}</th>}
               {canEdit && <th>{t("historyActions")}</th>}
             </tr>
@@ -359,6 +347,13 @@ export function Versions({
                   )}
                 </td>
                 <td>{v.engineVersion ?? "—"}</td>
+                <td>
+                  <VersionDeploymentBadges
+                    version={v.number}
+                    badges={v.deployments}
+                    environments={environments}
+                  />
+                </td>
                 {canExport && (
                   <td>
                     <a

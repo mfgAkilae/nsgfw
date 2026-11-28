@@ -215,11 +215,15 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(true);
   const access = await sql<{
     can_dispatch: boolean;
+    can_read_error: boolean;
+    can_read_operation: boolean;
     can_complete: boolean;
     can_confirm: boolean;
     can_onboard: boolean;
   }>`select
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
+    has_column_privilege(current_user,'arm_resource_write','error','SELECT') as can_read_error,
+    has_column_privilege(current_user,'arm_resource_write','operation','SELECT') as can_read_operation,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
     has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
@@ -228,6 +232,8 @@ beforeAll(async () => {
   expect(access.rows).toEqual([
     {
       can_dispatch: true,
+      can_read_error: true,
+      can_read_operation: false,
       can_complete: false,
       can_confirm: false,
       can_onboard: true,
@@ -241,7 +247,7 @@ beforeAll(async () => {
         .orderBy("name")
         .execute()
     )
-      .slice(-6)
+      .slice(-7)
       .map((row) => row.name),
   ).toEqual([
     "011-audit-log",
@@ -250,6 +256,7 @@ beforeAll(async () => {
     "013-scope-assignments",
     "013b-audit-verification",
     "013c-arm-deployment",
+    "013d-deployment-reads",
   ]);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
