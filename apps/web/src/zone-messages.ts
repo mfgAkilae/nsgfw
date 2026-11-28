@@ -64,8 +64,6 @@ export const zoneMessages = {
     extraTitle: "Extra prefixes",
     settingsStaged: "In your Change set",
     settingsCommitted: "committed",
-    settingsFlowCountsUnavailable:
-      "Flow counts for the last 30 days are unavailable.",
     settingsSave: "Save to Change set",
     settingsReload: "Reload settings",
     settingsLoadError: "Could not load these settings.",
@@ -238,8 +236,6 @@ export const zoneMessages = {
     extraTitle: "Zusätzliche Präfixe",
     settingsStaged: "In deinem Change set",
     settingsCommitted: "committed",
-    settingsFlowCountsUnavailable:
-      "Flow Counts für die letzten 30 Tage sind nicht verfügbar.",
     settingsSave: "Im Change set speichern",
     settingsReload: "Settings neu laden",
     settingsLoadError: "Diese Settings konnten nicht geladen werden.",

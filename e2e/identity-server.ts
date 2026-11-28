@@ -1,3 +1,4 @@
+import { flowHelperTraffic } from "../packages/azure/test/traffic-fixture.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
@@ -20,6 +21,7 @@ const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
+const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const appPort = settings
@@ -148,16 +150,20 @@ const zone: Zone = {
       : onboarding
         ? vnetId
         : "vnet-a",
-  subnetId: deploymentFixture
-    ? network + "virtualNetworks/fixture/subnets/app-subnet"
-    : onboarding
-      ? vnetId + "/subnets/subnet-a"
-      : "subnet-a",
-  managedNsgId: deploymentFixture
-    ? network + "networkSecurityGroups/app-nsg"
-    : onboarding
-      ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
-      : "nsg-a",
+  subnetId: flowHelpers
+    ? homeVnet + "/subnets/web"
+    : deploymentFixture
+      ? network + "virtualNetworks/fixture/subnets/app-subnet"
+      : onboarding
+        ? vnetId + "/subnets/subnet-a"
+        : "subnet-a",
+  managedNsgId: flowHelpers
+    ? network + "networkSecurityGroups/flow-helpers"
+    : deploymentFixture
+      ? network + "networkSecurityGroups/app-nsg"
+      : onboarding
+        ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+        : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -413,6 +419,8 @@ const app = await buildAppServer(undefined, {
   tenantId,
   flows: {
     async read(target, direction, days) {
+      if (flowHelpers)
+        return flowHelperTraffic(zone).read(target, direction, days);
       if (days === 7) return { status: "noAccess" };
       const lastSeen = new Date(Date.now() - 22 * 60000).toISOString();
       const records = await db

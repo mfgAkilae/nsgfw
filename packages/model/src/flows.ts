@@ -51,5 +51,43 @@ export type Decider =
 export type ZoneFlows =
   | Exclude<FlowData, { status: "ready" }>
   | (Omit<Extract<FlowData, { status: "ready" }>, "rows"> & {
-      rows: (TrafficFlow & { decider: Decider })[];
+      rows: (TrafficFlow & { decider: Decider; ruleKey?: string })[];
     });
+
+export type FlowTightening =
+  | "strict"
+  | "inboundFromVirtualNetwork"
+  | "outboundToVirtualNetwork"
+  | "outboundToInternet";
+
+export type FlowImpact =
+  | { status: "noAccess" | "unavailable" | "unconfigured" | "busy" }
+  | {
+      status: "ready";
+      changes: Partial<
+        Record<
+          FlowTightening,
+          {
+            rows: (TrafficFlow & { ruleKey?: string })[];
+            uncertain: number;
+            allowRules?: number;
+          }
+        >
+      >;
+      newest: string | null;
+      filtered: boolean;
+      truncated: boolean;
+    };
+
+export function transportProtocol(protocol: string) {
+  switch (protocol.toLowerCase()) {
+    case "t":
+    case "tcp":
+    case "6":
+      return "tcp";
+    case "u":
+    case "udp":
+    case "17":
+      return "udp";
+  }
+}

@@ -3,6 +3,8 @@ import { cachedZoneFlows, openDatabase } from "@nsgfw/db";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import type { EvaluationRow } from "@nsgfw/engine";
+import type { FlowImpact, ZoneFlows } from "@nsgfw/model";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import { buildAppServer } from "../src/http.js";
 import {
   address,
@@ -14,12 +16,16 @@ import {
   options,
   restartServer,
   session,
+  workspace,
   origin,
   app,
   type Cookies,
 } from "./publication-fixture.js";
 import { seedCoverage } from "../../../e2e/coverage-fixture.js";
-import { localTraffic } from "../../../packages/azure/test/traffic-fixture.js";
+import {
+  flowHelperTraffic,
+  localTraffic,
+} from "../../../packages/azure/test/traffic-fixture.js";
 
 it("serves scoped flows through the Logs API, joins emitted NSG names, isolates cache keys, gates five shared slots, and rechecks revoked grants", async () => {
   const home = {
@@ -325,3 +331,137 @@ it("fills and expires cached telemetry with a non-owner API login after migratio
     await sql`drop role ${role}`.execute(root);
   }
 });
+
+it(
+  "stages an allow after all Rules and evaluates tightening against the current draft",
+  { timeout: 20000 },
+  async () => {
+    const home = {
+      ...zone,
+      subnetId: zone.vnetId + "/subnets/web",
+      managedNsgId:
+        "/subscriptions/" +
+        subscriptionId +
+        "/resourceGroups/test/providers/Microsoft.Network/networkSecurityGroups/nsg",
+      settings: {
+        ...zone.settings,
+        egressPosture: "destination-enforced" as const,
+        inheritedDefaults: {
+          ...zone.settings.inheritedDefaults,
+          outboundToInternet: true,
+        },
+      },
+    };
+    await db
+      .updateTable("rule_base_value")
+      .set({ value: JSON.stringify(home) })
+      .where("kind", "=", "zone")
+      .where("id", "=", home.id)
+      .execute();
+    await db.deleteFrom("deployed_state").execute();
+    await seedCoverage(db, home);
+    await restartServer("app", { flows: flowHelperTraffic(home) });
+    const editor = await session("root"),
+      viewer = await session(randomUUID(), false);
+    const path = "/api/zones/" + home.id + "/flows";
+    const get = (url: string, cookies = editor) => app.inject({ url, cookies });
+    const create = (
+      key: string,
+      token: string,
+      direction: "inbound" | "outbound",
+      days: number,
+      cookies = editor,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: path + "/rules",
+        cookies,
+        headers: { origin },
+        payload: { key, token, direction, days },
+      });
+    const impact = async (token: string) => {
+      const res = await get(
+        path + "?direction=outbound&impactToken=" + encodeURIComponent(token),
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<Extract<FlowImpact, { status: "ready" }>>();
+    };
+    const before = await workspace(editor);
+    const originalImpact = await impact(before.token);
+    expect(originalImpact).toMatchObject({
+      status: "ready",
+      changes: {
+        strict: {
+          rows: [{ destination: "10.29.0.42" }],
+          uncertain: 0,
+          allowRules: 0,
+        },
+        outboundToInternet: {
+          rows: [{ destination: "203.0.113.17" }],
+          uncertain: 1,
+        },
+      },
+    });
+    const inbound = (await get(path)).json<
+      Extract<ZoneFlows, { status: "ready" }>
+    >();
+    const key = inbound.rows[0]?.ruleKey;
+    if (!key) throw new Error("Expected New Rule from the denied aggregate");
+    expect(
+      (await create(key, before.token, "inbound", 1, viewer)).statusCode,
+    ).toBe(403);
+    expect(
+      (await create("a".repeat(64), before.token, "inbound", 1)).statusCode,
+    ).toBe(409);
+    const created = await create(key, before.token, "inbound", 1);
+    expect(created.statusCode, created.body).toBe(200);
+    const first = created.json<RuleWorkspace & { createdRuleId: string }>();
+    expect(first.rules.slice(0, -1)).toEqual(before.rules);
+    expect(first.rules.at(-1)).toMatchObject({
+      id: first.createdRuleId,
+      action: "allow",
+    });
+    expect(first.rules.at(-1)?.comment).toContain("203.0.113.5");
+    expect(first.objects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "ip", address: "203.0.113.5" }),
+        expect.objectContaining({
+          kind: "ip",
+          address: "10.0.0.22",
+          vnetBinding: [home.vnetId],
+        }),
+        expect.objectContaining({
+          kind: "service",
+          protocol: "tcp",
+          ports: { from: 8443, to: 8443 },
+        }),
+      ]),
+    );
+    expect((await create(key, before.token, "inbound", 1)).statusCode).toBe(
+      409,
+    );
+    const strictFlow = (await impact(first.token)).changes.strict?.rows[0]
+      ?.ruleKey;
+    if (!strictFlow)
+      throw new Error("Expected allow Rule action for strict egress evidence");
+    const kept = await create(strictFlow, first.token, "outbound", 30);
+    expect(kept.statusCode, kept.body).toBe(200);
+    const second = kept.json<RuleWorkspace>();
+    expect(second.changeSet?.id).toBe(first.changeSet?.id);
+    expect((await impact(second.token)).changes.strict).toMatchObject({
+      rows: [],
+      allowRules: 1,
+    });
+    await expect
+      .poll(
+        async () => {
+          const response = await get("/api/change-sets/current/preview");
+          return response.json<{
+            summary: { status: string; reason: string | null };
+          }>().summary;
+        },
+        { timeout: 6000 },
+      )
+      .toMatchObject({ status: "ready", reason: null });
+  },
+);

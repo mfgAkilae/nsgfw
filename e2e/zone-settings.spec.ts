@@ -12,7 +12,13 @@ const test = browserTest.extend({
     const baseURL = "http://127.0.0.1:" + String(port);
     const server = spawn(
       process.execPath,
-      ["e2e/identity-server.ts", "--settings"],
+      [
+        "e2e/identity-server.ts",
+        "--settings",
+        ...(info.title.startsWith("uses observed flows")
+          ? ["--flow-helpers"]
+          : []),
+      ],
       {
         env: { ...process.env, SETTINGS_PORT: String(port) },
         stdio: ["ignore", "ignore", "inherit"],
@@ -176,6 +182,78 @@ for (const language of ["en", "de"] as const) {
       expect((await space.json()) as { committed: string[] }).toMatchObject({
         committed: internal,
       });
+    },
+  );
+}
+
+for (const language of ["en", "de"] as const) {
+  test(
+    "uses observed flows to tighten a Zone in " + language,
+    async ({ page }) => {
+      const german = language === "de";
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test Rule editor" }).click();
+      await page.getByRole("link", { name: "Zones", exact: true }).click();
+      if (german)
+        await page
+          .getByRole("button", { name: "Deutsch", exact: true })
+          .click();
+      await page.getByRole("link", { name: "App subnet", exact: true }).click();
+      await page.getByRole("tab", { name: "Flows" }).click();
+      const newRule = german ? "Neue Rule" : "New Rule";
+      await page
+        .getByRole("row")
+        .filter({ hasText: "203.0.113.5" })
+        .getByRole("button", { name: newRule })
+        .click();
+      const dialog = page.getByRole("dialog");
+      const name = dialog.getByRole("textbox").first();
+      await expect(name).toHaveValue("Allow TCP 8443");
+      expect(
+        await name.evaluate((el) => {
+          const input = el as HTMLInputElement;
+          return [input.selectionStart, input.selectionEnd];
+        }),
+      ).toEqual([0, "Allow TCP 8443".length]);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await page
+        .getByRole("tab", { name: german ? "Einstellungen" : "Settings" })
+        .click();
+      await page.getByRole("radio", { name: /strict/i }).check();
+      await expect(page.getByText(/10.29.0.42/)).toBeVisible();
+      await page
+        .getByRole("switch", {
+          name: german ? "Outbound zum Internet" : "Outbound to Internet",
+        })
+        .uncheck();
+      await expect(page.getByText(/203.0.113.17/)).toBeVisible();
+      await expect(
+        page.getByText(
+          german ? /ließ sich nicht auswerten/ : /could not be evaluated/,
+        ),
+      ).toBeVisible();
+      await page
+        .getByRole("listitem")
+        .filter({ hasText: "10.29.0.42" })
+        .getByRole("button", { name: newRule })
+        .click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("radio", { name: /strict/i })).toBeChecked();
+      await expect(page.getByText(/10.29.0.42/)).toHaveCount(0);
+      await page
+        .getByRole("button", {
+          name: german ? "Im Change set speichern" : "Save to Change set",
+        })
+        .click();
+      await expect(
+        page.getByText(german ? "In deinem Change set" : "In your Change set", {
+          exact: true,
+        }),
+      ).toBeVisible();
     },
   );
 }
