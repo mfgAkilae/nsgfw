@@ -104,6 +104,27 @@ Migration 010 schedules a fresh network observation for existing Environments. A
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
 
+#### Rule expiry
+
+The worker checks enabled Rules at midnight UTC and on startup. It records each notice once per tenant, Rule, expiry date and audience. Destination Zone audiences follow the Rule's destination Coverage. The window includes the fourteenth day and catches up until the expiry date. The worker then prepares an expired deny Rule for a person or commits the disable of an expired allow Rule at the current Approval level.
+
+Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies source and destination addresses, protocol and destination port. Include the managed NSG ID for each endpoint covered by a Zone, and its pinned ASG IDs if the policy references ASGs. List all applicable source addresses and dependencies. The following flow protects a DNS lookup.
+
+```json
+[
+  {
+    "source": { "address": "10.10.0.4" },
+    "destination": { "address": "10.20.0.5", "managedNsgId": "dns-nsg" },
+    "protocol": "udp",
+    "port": 53
+  }
+]
+```
+
+An absent path configuration, unavailable pinned translation, uncertain verdict or newly denied flow holds the allow Rule and records a high-severity notice for its owner and Instance admins. The next sweep evaluates it again. `GET /api/instance/rule-expiry` shows Instance admins the durable notices and outstanding deny proposals, including their Change set IDs and proposed Rules. A same-origin POST to `/api/instance/rule-expiry/{setId}/claim` takes a current deny proposal into an admin’s empty private workspace for ordinary Review and Commit. `GET /api/me/rule-expiry` returns only the authenticated recipient's notices. The access provider supplies verified directory group IDs and effective editor Zone IDs, including inherited Roles. Legacy owner IDs remain visible in the admin report for correction. Inbox presentation and external delivery consume these notices.
+
+Migration 015 adds `rule_expiry_notice` and `rule_expiry_action`. Grant the worker SELECT and INSERT on both tables, INSERT on `user_preferences`, `change_set` and `rule_operation`, and the Version publication privileges. The API needs SELECT on the two expiry tables. Claiming a proposal also requires UPDATE on `change_set.owner_id`, `base_version` and `revision`, alongside the usual private workspace pointer privileges.
+
 ## Checks
 
 ```sh

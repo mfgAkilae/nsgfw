@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   accessSession,
+  expiryReport,
+  claimExpiryProposal,
+  expiryNoticesFor,
   endSession,
   replaceSession,
   startLogin,
@@ -122,6 +125,48 @@ export async function sessionRoutes(
       });
     return active;
   }
+
+  app.get("/api/instance/rule-expiry", async (request, reply) => {
+    const active = await session(request);
+    if (!active || !options) return reply.code(401).send();
+    if (!active.instanceAdmin) return reply.code(403).send();
+    return expiryReport(options.db, options.tenantId);
+  });
+  app.post<{ Params: { id: string } }>(
+    "/api/instance/rule-expiry/:id/claim",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: { id: { type: "string", format: "uuid" } },
+          required: ["id"],
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!sameOrigin(request)) return reply.code(403).send();
+      const active = await session(request);
+      if (!active || !options) return reply.code(401).send();
+      if (!active.instanceAdmin || !active.objectId)
+        return reply.code(403).send();
+      const status = await claimExpiryProposal(
+        options.db,
+        options.tenantId,
+        active.objectId,
+        request.params.id,
+      );
+      return reply
+        .code(status)
+        .send(status === 200 ? { setId: request.params.id } : undefined);
+    },
+  );
+  app.get("/api/me/rule-expiry", async (request, reply) => {
+    const active = await session(request);
+    if (!active || !options) return reply.code(401).send();
+    const hash = cookieHash(request, sessionCookie);
+    if (!hash) return reply.code(401).send();
+    return expiryNoticesFor(options.db, options.tenantId, hash);
+  });
 
   ruleRoutes(app, options, session);
   inventoryRoutes(app, options, session);
