@@ -235,6 +235,48 @@ export function ruleRoutes(
         edit,
       );
     }
+    scope.get<{ Params: { id: string } }>(
+      "/api/zones/:id/removal",
+      async (req, reply) => {
+        const result = await workspace(req, {
+          verb: "inspectRemoval",
+          id: req.params.id,
+        });
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
+    scope.post<{
+      Params: { id: string };
+      Body: { token: string; removeReferences: boolean };
+    }>(
+      "/api/zones/:id/removal",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "removeReferences"],
+            properties: {
+              token: { type: "string" },
+              removeReferences: { type: "boolean" },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, {
+          ...req.body,
+          verb: "removeZone",
+          id: req.params.id,
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     const target = {
       environmentId: { type: "string", format: "uuid" },
       subnetId: { type: "string", minLength: 1, maxLength: 2048 },

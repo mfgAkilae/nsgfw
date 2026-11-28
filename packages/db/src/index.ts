@@ -33,6 +33,8 @@ export {
   objectOperations,
   lockDraftPublication,
 } from "./effective-operations.js";
+import * as retiredScopeRead from "./migrations/016b-retired-scope-read.js";
+import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -128,6 +130,8 @@ const migrations = {
   "015a-session-auth-time": stepUp,
   "015b-bearer-access": bearerAccess,
   "015c-bearer-refresh": bearerRefresh,
+  "016-retired-vnet-scopes": retiredScopes,
+  "016b-retired-scope-read": retiredScopeRead,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

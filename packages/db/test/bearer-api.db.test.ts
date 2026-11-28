@@ -750,6 +750,11 @@ it("projects cross-Zone draft overlap only for its script author and rechecks a 
   const initial = await read(script);
   expect(initial.ruleNumbers).toEqual({ "local-a": 1, "local-b": 4 });
   expect(initial.changeSet).toBeNull();
+  const removalUrl = "/api/zones/" + home.id + "/removal";
+  const proposal = await call(script, removalUrl);
+  expect(proposal.status).toBe(200);
+  expect(await proposal.json()).toMatchObject({ token: initial.token });
+  expect((await call(viewer, removalUrl)).status).toBe(403);
   expect(
     await db
       .selectFrom("user_preferences")

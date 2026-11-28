@@ -43,6 +43,14 @@ const candidate = {
   zoneId: { type: "null" },
   zoneName: { type: "null" },
 };
+export const zoneRemovalResponse = object({
+  token: string,
+  gateway: { type: "boolean" },
+  rules: array(
+    object({ id: string, name: string, deleted: { type: "boolean" } }),
+  ),
+  groups: array(object({ id: string, name: string })),
+});
 export const zoneOverviewResponse = {
   description:
     "Committed Zones visible at Viewer level. Onboarding candidates require Editor access to their VNet.",
@@ -56,9 +64,22 @@ export const zoneOverviewResponse = {
       subnets: array({
         oneOf: [
           object(
-            { ...observed, ...optionalObservation, ...managed },
+            {
+              ...observed,
+              ...optionalObservation,
+              ...managed,
+              canRemove: { type: "boolean" },
+            },
             Object.keys(managed),
           ),
+          object({
+            ...subnet,
+            classification: { const: "retired" },
+            canOnboard: { type: "boolean" },
+            managedNsgId: string,
+            zoneId: { type: "null" },
+            zoneName: { type: "null" },
+          }),
           object(
             { ...optionalObservation, ...candidate },
             Object.keys(candidate),

@@ -82,6 +82,12 @@ export interface ZoneOnboardingInput {
   includeDns: boolean;
   nsgName?: string;
 }
+export interface ZoneRemovalProposal {
+  token: string;
+  gateway: boolean;
+  rules: { id: string; name: string; deleted: boolean }[];
+  groups: { id: string; name: string }[];
+}
 export interface ZoneProposal {
   gateway: boolean;
   unfilteredEndpoints: boolean;
@@ -100,22 +106,31 @@ export interface InventoryState {
   observedAt: string | null;
   attemptedAt: string | null;
 }
-type ManagedZoneEntry = Pick<
+type SubnetSummary = Pick<
   ObservedSubnet,
   "id" | "name" | "vnetId" | "prefixes" | "reasons"
-> &
+>;
+type ManagedZoneEntry = SubnetSummary &
   Partial<ObservedSubnet> & {
     classification: "zone";
+    canRemove?: boolean;
     zoneId: string;
     zoneName: string;
   };
+type RetiredEntry = SubnetSummary & {
+  classification: "retired";
+  canOnboard: boolean;
+  managedNsgId: string;
+  zoneId: null;
+  zoneName: null;
+};
 type CandidateEntry = ObservedSubnet & {
   classification: "notZone" | "notOnboardable";
   zoneId: null;
   zoneName: null;
 };
 export interface ZoneOverview extends InventoryState {
-  subnets: (ManagedZoneEntry | CandidateEntry)[];
+  subnets: (ManagedZoneEntry | RetiredEntry | CandidateEntry)[];
 }
 
 // Each admitted request consumes budget, including transport failures and retries.

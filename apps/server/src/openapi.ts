@@ -2,7 +2,11 @@ import { ruleBaseSchema } from "@nsgfw/model";
 import { environmentInput } from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
-import { zoneOverviewResponse, zoneRulesResponse } from "./zone-openapi.js";
+import {
+  zoneOverviewResponse,
+  zoneRemovalResponse,
+  zoneRulesResponse,
+} from "./zone-openapi.js";
 import { browserOnly } from "./api-principal.js";
 
 const empty = (description: string) => ({ type: "null", description });
@@ -97,6 +101,15 @@ function successResponses(url: string, method: string) {
     };
   }
   if (url === "/api/zones") return { 200: zoneOverviewResponse };
+  if (url === "/api/zones/:id/removal") {
+    return method === "GET"
+      ? { 200: zoneRemovalResponse }
+      : {
+          204: empty("Zone removal staged"),
+          409: empty("Draft or proposal changed"),
+          422: { description: "Reference cleanup or Rule validation required" },
+        };
+  }
   if (url === "/api/zones/:id/rules")
     return {
       200: zoneRulesResponse,

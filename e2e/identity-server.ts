@@ -6,9 +6,14 @@ import {
   openDatabase,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
-import { onboardingFixture } from "./onboarding-fixture.ts";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
-import type { Zone } from "../packages/model/dist/index.js";
+import {
+  ruleBaseSchema,
+  anyService,
+  type Zone,
+} from "../packages/model/dist/index.js";
+import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
+import { onboardingFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
@@ -121,9 +126,11 @@ const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: coverage ? homeVnet : "vnet-a",
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
+  vnetId: coverage ? homeVnet : onboarding ? vnetId : "vnet-a",
+  subnetId: onboarding ? vnetId + "/subnets/subnet-a" : "subnet-a",
+  managedNsgId: onboarding
+    ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+    : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -165,7 +172,7 @@ await db
       zoneId: zone.id,
       vnetId: zone.vnetId,
       prefixes: zone.prefixes,
-      nsgId: null,
+      nsgId: onboarding ? zone.managedNsgId : null,
     }),
   })
   .onConflict((oc) =>
@@ -185,6 +192,48 @@ await db
   .execute();
 if (coverage) await seedCoverage(db, zone);
 if (onboarding) {
+  const rule = {
+    id: "app-local",
+    name: "App subnet health check",
+    source: [zone.id],
+    destination: [zone.id],
+    service: [anyService.id],
+    action: "allow",
+    enabled: true,
+    comment: "",
+    ticketReference: "",
+    owner: { kind: "group", id: "network" },
+  };
+  const snapshotBase = ruleBaseSchema.parse({
+    zones: [zone],
+    rules: [rule],
+    addresses: [],
+    services: [],
+    serviceGroups: [],
+  });
+  const initial = createTranslationSnapshot(snapshotBase, {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  });
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "rule",
+      id: rule.id,
+      value: JSON.stringify(rule),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  await db
+    .insertInto("deployed_state")
+    .values({
+      environment_id: zone.environmentId,
+      kind: "nsg",
+      resource_id: zone.managedNsgId,
+      value: JSON.stringify(initial.nsgs[0]),
+    })
+    .execute();
   await db
     .insertInto("environment_member")
     .values({
@@ -201,6 +250,16 @@ if (onboarding) {
       snapshot.privateEndpointSubnetIds.push(subnet.id);
     }
   }
+  // A stale observation still reports the protected subnet as unassociated.
+  const template = snapshot.subnets[0];
+  if (!template) throw new Error("Missing subnet fixture");
+  snapshot.subnets.push({
+    ...template,
+    id: zone.subnetId,
+    name: "subnet-a",
+    prefixes: zone.prefixes,
+    applicationGatewayV2: false,
+  });
   await saveNetworkRead(db, zone.environmentId, 1, snapshot);
   await db
     .updateTable("instance_commit_policy")
