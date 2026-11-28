@@ -102,13 +102,43 @@ function successResponses(url: string, method: string) {
   }
   if (url === "/api/zones") return { 200: zoneOverviewResponse };
   if (url === "/api/zones/:id/removal") {
-    return method === "GET"
-      ? { 200: zoneRemovalResponse }
-      : {
-          204: empty("Zone removal staged"),
-          409: empty("Draft or proposal changed"),
-          422: { description: "Reference cleanup or Rule validation required" },
-        };
+    const absent = empty("Zone or Environment absent");
+    if (method === "GET") {
+      return {
+        200: zoneRemovalResponse,
+        404: absent,
+        409: empty("Draft needs Rebase or already contains a Zone edit"),
+      };
+    }
+    return {
+      204: empty("Zone removal staged"),
+      404: absent,
+      409: {
+        description: "Draft or proposal changed, or Rebase conflicts remain",
+        anyOf: [
+          { type: "null" },
+          {
+            type: "object",
+            required: ["reason"],
+            properties: { reason: { const: "unresolvedConflicts" } },
+          },
+        ],
+      },
+      422: {
+        description: "Reference cleanup or Rule validation required",
+        oneOf: [
+          zoneRemovalResponse,
+          {
+            type: "object",
+            required: ["reason", "id"],
+            properties: {
+              reason: { const: "pastExpiry" },
+              id: { type: "string" },
+            },
+          },
+        ],
+      },
+    };
   }
   if (url === "/api/zones/:id/rules")
     return {
