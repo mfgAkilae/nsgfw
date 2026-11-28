@@ -188,20 +188,25 @@ afterAll(async () => {
   await db.destroy();
   await root.destroy();
 });
-async function session(id: string, admin = true) {
+async function session(id: string, admin = true, groups?: string[]) {
   const token = randomBytes(32).toString("base64url");
   // The authorization query compares auth_time to the database clock.
   const { authenticatedAt } = await db
     .selectNoFrom(sql<Date>`clock_timestamp()`.as("authenticatedAt"))
     .executeTakeFirstOrThrow();
-  await replaceSession(db, undefined, {
-    session_hash: createHash("sha256").update(token).digest("base64url"),
-    tenant_id: tenantId,
-    object_id: id,
-    display_name: "Editor " + id,
-    instance_admin: admin,
-    auth_time: authenticatedAt,
-  });
+  await replaceSession(
+    db,
+    undefined,
+    {
+      session_hash: createHash("sha256").update(token).digest("base64url"),
+      tenant_id: tenantId,
+      object_id: id,
+      display_name: "Editor " + id,
+      instance_admin: admin,
+      auth_time: authenticatedAt,
+    },
+    groups,
+  );
   return { "__Host-nsgfw-session": token };
 }
 type Cookies = Awaited<ReturnType<typeof session>>;

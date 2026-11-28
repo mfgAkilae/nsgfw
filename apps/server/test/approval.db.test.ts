@@ -151,20 +151,41 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
     ).statusCode,
   ).toBe(204);
   expect((await grant("viewer")).statusCode).toBe(204);
-  await sql`update auth_session set group_ids=${[group]}::text[],group_checked_at=clock_timestamp() where object_id=${id}`.execute(
-    db,
-  );
+  const positive = await session(id, false, [group]);
   const state = async () =>
     (
       await app.inject({ url: "/api/change-sets/reviews", cookies: admin })
     ).json<{ state: string }[]>()[0]?.state;
   expect(await state()).toBe("approved");
-  await sql`update auth_session set group_checked_at=clock_timestamp()-interval '16 minutes' where object_id=${id}`.execute(
-    db,
-  );
+  const groups = vi.fn(() => Promise.resolve<string[]>([]));
+  await restartServer("app", {
+    identityProvider: {
+      ...options.identityProvider,
+      directory: { groups, search: () => Promise.resolve([]) },
+    },
+  });
+  const negative = await session(id, false);
+  expect(
+    (await app.inject({ url: "/api/session", cookies: negative })).statusCode,
+  ).toBe(200);
+  expect(groups).toHaveBeenCalledWith(id);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/auth/logout",
+        cookies: negative,
+        headers: { origin },
+      })
+    ).statusCode,
+  ).toBe(204);
   expect(await state()).toBe("submitted");
-  expect((await grant("approver")).statusCode).toBe(204);
-  for (const cookies of [reviewer, fresh])
+  expect((await post(app, admin, request)).json()).toEqual({
+    reason: "approvalRequired",
+  });
+  const restored = await session(id, false, [group]);
+  expect(await state()).toBe("approved");
+  for (const cookies of [reviewer, fresh, positive, restored])
     expect(
       (
         await app.inject({
@@ -175,6 +196,12 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
         })
       ).statusCode,
     ).toBe(204);
+  expect(await state()).toBe("approved");
+  await sql`update bearer_membership set checked_at=clock_timestamp()-interval '16 minutes' where tenant_id=${tenantId} and object_id=${id}::uuid`.execute(
+    db,
+  );
+  expect(await state()).toBe("submitted");
+  expect((await grant("approver")).statusCode).toBe(204);
   expect(await state()).toBe("approved");
   await restartServer("replica", {
     verifyBearer: (token) => {
@@ -276,11 +303,24 @@ it.each([false, true])(
     ).json<{ id: string; revision: number }[]>();
     const row = rows[0];
     if (!row) throw new Error("Missing expiry submission");
+    const reviewerId = randomUUID(),
+      group = randomUUID();
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          scope: "instance",
+          kind: "group",
+          role: "approver",
+          principalId: group,
+        })
+      ).statusCode,
+    ).toBe(204);
+    const reviewer = await session(reviewerId, false, [group]);
     const approve = () =>
       app.inject({
         method: "POST",
         url: "/api/change-sets/" + row.id + "/decision",
-        cookies: owner,
+        cookies: reviewer,
         headers: { origin },
         payload: { decision: "approve", revision: row.revision },
       });
@@ -296,6 +336,31 @@ it.each([false, true])(
       ).json<unknown>();
     const before = await versions();
     const checked = vi.fn(() => Promise.resolve("fixture denies write"));
+    const removed = await session(reviewerId, false, []);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/auth/logout",
+          cookies: removed,
+          headers: { origin },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await approve()).statusCode).toBe(403);
+    await publishApprovedExpiries(db, settings, checked);
+    expect(checked).not.toHaveBeenCalled();
+    expect(await versions()).toEqual(before);
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          scope: "instance",
+          kind: "user",
+          role: "approver",
+          principalId: reviewerId,
+        })
+      ).statusCode,
+    ).toBe(204);
     await publishApprovedExpiries(db, settings, checked);
     if (mixed) {
       expect(checked).not.toHaveBeenCalled();
@@ -466,3 +531,64 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
   await edit(owner, "pending", "Authored edit", "edit");
   expect(await inbox()).toEqual([]);
 }, 30000);
+
+it("audits only the Zones where the author actually approved", async () => {
+  const owner = await session(randomUUID());
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  expect(
+    (
+      await put(owner, "/api/access/approval-level", {
+        scope: "zone:other",
+        level: "approver",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const draft = await edit(owner, "mixed-review", "Mixed review", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const list = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  expect(
+    (
+      await put(owner, path + "/details", {
+        token: list.token,
+        description: "Mixed review",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+  for (const decision of ["submit", "approve"])
+    expect(
+      (
+        await app.inject({
+          url: path + "/decision",
+          method: "POST",
+          cookies: owner,
+          headers: { origin },
+          payload: { revision: draft.revision, decision },
+        })
+      ).statusCode,
+    ).toBe(204);
+  const entries = async (cookies: Cookies) =>
+    (await app.inject({ url: "/api/audit-log", cookies }))
+      .json<{
+        entries: { action: string; scopes: string[]; setId: string }[];
+      }>()
+      .entries.filter((e) => e.setId === draft.setId && e.action === "approve");
+  expect(await entries(owner)).toMatchObject([{ scopes: ["zone:other"] }]);
+  for (const scope of ["zone:edge", "zone:other"]) {
+    const id = randomUUID(),
+      reader = await session(id, false);
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          scope,
+          kind: "user",
+          role: "admin",
+          principalId: id,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(await entries(reader)).toHaveLength(scope === "zone:other" ? 1 : 0);
+  }
+});

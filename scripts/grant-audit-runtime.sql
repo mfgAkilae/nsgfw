@@ -20,6 +20,9 @@ grant select, delete on bearer_denial to :"runtime_role";
 grant insert, update(attempts) on bearer_denial to :"runtime_role";
 grant select, insert(tenant_id,object_id,refresh_until), update(groups,checked_at,refresh_until)
   on bearer_membership to :"runtime_role";
+\else
+-- The expiry publisher locks the latest directory observation at Commit.
+grant select,update(refresh_until) on bearer_membership to :"runtime_role";
 \endif
 grant select, insert on audit_entry to :"runtime_role";
 grant select, update(delivered) on audit_stdout to :"runtime_role";

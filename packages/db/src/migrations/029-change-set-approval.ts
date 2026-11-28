@@ -1,6 +1,23 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // Browser and bearer directory observations describe the same Entra principal.
+  // A completed browser lookup supersedes an older observation and fences a
+  // bearer lookup already in flight. Logout only removes the browser session.
+  await sql`create function retain_directory_membership() returns trigger language plpgsql as $$
+    begin
+      if new.group_checked_at is null or not pg_input_is_valid(new.object_id,'uuid') then return new; end if;
+      insert into bearer_membership(tenant_id,object_id) values(new.tenant_id,new.object_id::uuid) on conflict do nothing;
+      update bearer_membership set groups=case when checked_at=new.group_checked_at and groups is distinct from new.group_ids then null else new.group_ids end,
+        checked_at=new.group_checked_at,refresh_until=null
+        where tenant_id=new.tenant_id and object_id=new.object_id::uuid and (checked_at is null or checked_at<=new.group_checked_at);
+      return new;
+    end $$`.execute(db);
+  await sql`create trigger retain_directory_membership after insert or update of group_checked_at,group_ids on auth_session
+    for each row execute function retain_directory_membership()`.execute(db);
+  await sql`update auth_session set group_checked_at=group_checked_at where group_checked_at>=clock_timestamp()-interval '15 minutes'`.execute(
+    db,
+  );
   await sql`create table scope_approval_level (
     tenant_id text not null,
     scope text not null check (scope <> 'instance'),
@@ -87,6 +104,7 @@ export async function up(db: Kysely<unknown>) {
       from pg_class c,lateral aclexplode(c.relacl) a where c.oid='change_set_coeditor'::regclass
         and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
+      execute format('grant select,update(refresh_until) on bearer_membership to %s',principal.name);
       execute format('grant select,insert,delete,update(level) on scope_approval_level to %s',principal.name);
       execute format('grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review) on change_set_submission to %s',principal.name);
       execute format('grant select,insert,update(invalidated_at) on change_set_approval to %s',principal.name);

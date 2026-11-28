@@ -456,7 +456,7 @@ type Publisher = (AccessActor & { name: string }) | typeof expiryPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
   return "automatic" in actor
     ? Promise.resolve<AccessGrant[]>([])
-    : sessionGrants(db, tenant, actor);
+    : sessionGrants(db, tenant, actor, true);
 }
 function openExpiryProposal(tenant: string, setId: string) {
   return sql`from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id

@@ -137,9 +137,10 @@ async function validApprovals(
     select object_id,instance_admin,group_ids,group_checked_at from auth_session
       where tenant_id=${tenant} and object_id in (select approver_id from reviewed)
         and least(expires_at,idle_until)>clock_timestamp() order by session_hash for share
-  ), membership as (
-    select active.* from active join (select object_id,max(group_checked_at) as latest from active group by object_id) m
-    on active.object_id=m.object_id and active.group_checked_at=m.latest
+  ), membership as materialized (
+    select object_id::text as object_id,groups,checked_at from bearer_membership
+    where tenant_id=${tenant} and object_id::text in(select lower(approver_id) from reviewed)
+    order by object_id for share
   )
   select r.scope,r.approver_id as approver,r.approved_at::text as at,r.revision from reviewed r
     where (r.level<>'four-eyes' or not exists(select from authors where lower(author_id)=lower(r.approver_id)))
@@ -147,8 +148,8 @@ async function validApprovals(
       or exists(select from scope_assignment g where g.tenant_id=${tenant} and g.scope=any(r.path)
         and g.role in ('admin','approver') and (
           (g.kind='user' and g.principal_id::text=lower(r.approver_id)) or
-          (g.kind='group' and exists(select from membership where object_id=r.approver_id
-            and group_checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() group by object_id having bool_and(coalesce(g.principal_id::text=any(group_ids),false)))))))
+          (g.kind='group' and exists(select from membership where object_id=lower(r.approver_id)
+            and checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() and g.principal_id::text=any(groups))))))
     order by r.scope,r.approved_at,r.approver_id`.execute(db);
   return rows;
 }
@@ -231,7 +232,12 @@ export async function applyReview(
     and not exists(select from version_commit c where c.set_id=s.id) for update of s`.execute(
     trx,
   );
-  const grants = await sessionGrants(trx, tenant, actor);
+  const grants = await sessionGrants(
+    trx,
+    tenant,
+    actor,
+    decision === "approve",
+  );
   if (
     !set ||
     !hasRole(
@@ -285,6 +291,7 @@ export async function applyReview(
   const eligible = requirements.filter(
     (r) => r.level !== "none" && hasRole(grants, "approver", r.path),
   );
+  let audited = decision === "submit" ? requirements : eligible;
   if (decision === "submit") {
     if (
       !set.description.trim() ||
@@ -298,6 +305,7 @@ export async function applyReview(
     if (!("sessionHash" in actor)) return { status: 403 } as const;
     const author = await isChangeSetAuthor(trx, setId, actor.id);
     const covered = eligible.filter((r) => r.level !== "four-eyes" || !author);
+    audited = covered;
     if (!covered.length) return { status: 403 } as const;
     const artifactKey = createHash("sha256")
       .update(JSON.stringify([set.submissionVersion, covered]))
@@ -347,9 +355,7 @@ export async function applyReview(
     setId,
     reason: comment || decision,
     result: "success",
-    scopes: (decision === "submit" ? requirements : eligible).map(
-      (r) => r.scope,
-    ),
+    scopes: audited.map((r) => r.scope),
   });
   return { status: 204 } as const;
 }

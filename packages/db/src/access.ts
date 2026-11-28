@@ -59,13 +59,22 @@ export function activePrincipal(tenant: string, actor: AccessActor) {
       from bearer_membership where tenant_id=${tenant} and object_id=${actor.id}::uuid
         and tenant_id=${actor.tenantId} and to_timestamp(${actor.expiresAt})>clock_timestamp()`;
 }
-function grantsQuery(tenant: string, actor: AccessActor) {
+function grantsQuery(
+  tenant: string,
+  actor: AccessActor,
+  currentMembership = false,
+) {
+  const groups =
+    currentMembership && "sessionHash" in actor
+      ? sql`(select m.groups from bearer_membership m where m.tenant_id=${tenant} and m.object_id=case when pg_input_is_valid(s.object_id,'uuid') then s.object_id::uuid end
+        and m.checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() for share)`
+      : sql`s.groups`;
   return sql<AccessGrant>`
     with active as (${activePrincipal(tenant, actor)})
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on
       (a.kind=s.kind and a.principal_id::text=lower(s.object_id)) or
-      (a.kind='group' and a.principal_id::text=any(s.groups))
+      (a.kind='group' and a.principal_id::text=any(${groups}::text[]))
     where a.tenant_id=${tenant} and (a.scope='instance' or exists
       (select 1 from access_scope n where n.tenant_id=a.tenant_id and n.key=a.scope))`;
 }
@@ -73,8 +82,9 @@ export async function sessionGrants(
   db: Db,
   tenant: string,
   actor: AccessActor,
+  currentMembership = false,
 ) {
-  return (await grantsQuery(tenant, actor).execute(db)).rows;
+  return (await grantsQuery(tenant, actor, currentMembership).execute(db)).rows;
 }
 
 type CandidateZone = { id: string; vnetId: string; environmentId: string };
