@@ -37,7 +37,11 @@ export function translationValues(
     out.push({
       kind: "nsg",
       id: managedNsgId,
-      value: { zoneId, managedNsgId },
+      value: {
+        zoneId,
+        managedNsgId,
+        ...(nsg.retiredSubnet && { retiredSubnet: nsg.retiredSubnet }),
+      },
     });
     for (const direction of ["inbound", "outbound"] as const) {
       for (const rule of nsg[direction])

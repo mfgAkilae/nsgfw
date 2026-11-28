@@ -26,7 +26,7 @@ export interface OnboardingTables {
     set_id: string;
     revision: number;
     zone_id: string;
-    verb: "onboard";
+    verb: "onboard" | "reinstate" | "edit" | "remove";
     author_tenant: string;
     author_id: string;
     value: JSONColumnType<Zone>;
@@ -43,9 +43,10 @@ export interface OnboardingTables {
 export async function zoneOperations(db: Kysely<Database>, setId: string) {
   const { rows } = await sql<{
     value: Zone;
+    verb: OnboardingTables["zone_operation"]["verb"];
     pins: Pins;
     revision: number;
-  }>`select o.value,coalesce(p.pins,o.pins) pins,o.revision
+  }>`select o.verb,o.value,coalesce(p.pins,o.pins) pins,o.revision
     from zone_operation o left join lateral(select pins from zone_pin_revision where set_id=o.set_id and zone_id=o.zone_id
       order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
     db,
@@ -99,8 +100,19 @@ export function pinnedInventory(
   };
 }
 
-export function replayZones(committed: Zone[], operations: { value: Zone }[]) {
-  return [...committed, ...operations.map((op) => op.value)];
+export function replayZones(
+  committed: Zone[],
+  operations: {
+    verb: OnboardingTables["zone_operation"]["verb"];
+    value: Zone;
+  }[],
+) {
+  const zones = new Map(committed.map((z) => [z.id, z]));
+  for (const op of operations) {
+    if (op.verb === "remove") zones.delete(op.value.id);
+    else zones.set(op.value.id, op.value);
+  }
+  return [...zones.values()];
 }
 
 type Base = Omit<RuleBase, "internalAddressSpace">;
@@ -246,6 +258,7 @@ export async function refreshOnboardingPins(
     set_id: string;
   }[] = [];
   for (const op of source.zones) {
+    if (op.verb !== "onboard") continue;
     const candidate = await onboardingCandidate(
       db,
       tenant,

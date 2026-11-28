@@ -39,6 +39,8 @@ export interface CommitSettings {
 export interface VersionHeader {
   number: number;
   committedAt: Date | null;
+  historyAction: "restore" | "revert" | null;
+  historyVersion: number | null;
   description: string | null;
   ticket: string | null;
   actor: string | null;
@@ -80,7 +82,7 @@ export function setApprovalLevel(
 export async function versionList(db: Db, tenant: string) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",
+    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join change_set s on s.id=c.set_id
@@ -271,7 +273,8 @@ export async function commitVersion(
     await replaceValues(trx, "rule_base_value", number, baseValues);
     await replaceValues(trx, "version_fact", number, facts);
     // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { value: zone } of source.zones) {
+    for (const { verb, value: zone } of source.zones) {
+      if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
       );
