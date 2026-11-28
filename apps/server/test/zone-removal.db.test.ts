@@ -443,6 +443,9 @@ it("checks each retired Zone against its committed Environment after membership 
     resourceGroups: [],
     nsgIds: [zone.managedNsgId],
   };
+  Object.assign(snapshot, {
+    nsgs: [{ id: zone.managedNsgId, subnetIds: [zone.subnetId] }],
+  });
   snapshot.privateEndpoints.push({
     id: "ep",
     subnetId: zone.subnetId,

@@ -1,26 +1,31 @@
-import { sql, type Kysely } from "kysely";
+import { sql, type RawBuilder, type Kysely } from "kysely";
 import { createAccessScope } from "./013-scope-assignments.js";
+
+export function retiredZoneValues(version: RawBuilder<unknown>) {
+  return sql`
+    with headers as (
+      select value from version_fact where kind='nsg' and value ? 'retiredSubnet'
+        and first_version<=${version} and (end_version is null or end_version>${version})
+      union all
+      select n from legacy_version_translation, lateral jsonb_array_elements(nsgs) n
+        where version=${version} and n ? 'retiredSubnet'
+    )
+    select z.value || jsonb_build_object('prefixes',h.value->'retiredSubnet'->'prefixes',
+      'vnetId',h.value->'retiredSubnet'->>'vnetId')
+    from headers h cross join lateral (
+      select value from rule_base_value where kind='zone' and id=h.value->>'zoneId'
+        and first_version<=${version} and lower(value->>'managedNsgId')=lower(h.value->>'managedNsgId')
+        and lower(value->>'subnetId')=lower(h.value->'retiredSubnet'->>'id')
+      order by first_version desc limit 1
+    ) z`;
+}
 
 export async function up(db: Kysely<unknown>) {
   // Resolve the association from the Version, including pre-interval snapshots.
   // A subnet can outlive both its Zone and its last complete observation.
   await sql`create function retired_zones_at(v integer) returns setof jsonb
     language sql stable as $$
-    with headers as (
-      select value from version_fact where kind='nsg' and value ? 'retiredSubnet'
-        and first_version<=v and (end_version is null or end_version>v)
-      union all
-      select n from legacy_version_translation, lateral jsonb_array_elements(nsgs) n
-        where version=v and n ? 'retiredSubnet'
-    )
-    select z.value || jsonb_build_object('prefixes',h.value->'retiredSubnet'->'prefixes',
-      'vnetId',h.value->'retiredSubnet'->>'vnetId')
-    from headers h cross join lateral (
-      select value from rule_base_value where kind='zone' and id=h.value->>'zoneId'
-        and first_version<=v and lower(value->>'managedNsgId')=lower(h.value->>'managedNsgId')
-        and lower(value->>'subnetId')=lower(h.value->'retiredSubnet'->>'id')
-      order by first_version desc limit 1
-    ) z $$`.execute(db);
+    ${retiredZoneValues(sql`v`)} $$`.execute(db);
   // Removing the last active Zone cannot erase its VNet Scope simply because
   // the observed inventory is missing. The former Zone Scope itself expires.
   await createAccessScope(

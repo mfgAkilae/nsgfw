@@ -183,7 +183,6 @@ function readableObservation(
     return true;
   });
   return {
-    ...snapshot,
     subnets,
     vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
     networkInterfaces: snapshot.networkInterfaces.filter(
@@ -198,7 +197,8 @@ function readableObservation(
     ),
     ...(snapshot.naming && {
       naming: {
-        ...snapshot.naming,
+        resourceGroups: snapshot.naming.resourceGroups,
+        subscriptions: snapshot.naming.subscriptions,
         nsgIds: snapshot.naming.nsgIds.filter(
           (id) => !hiddenNsgs.has(id.toLowerCase()),
         ),
@@ -244,13 +244,17 @@ async function inventoryZones(
 // Match observed ARM IDs case-insensitively. Reserve unreadable managed subnets
 // too, so they cannot reappear as onboarding candidates.
 function overviewSubnets(
-  observed: NetworkObservation["subnets"],
+  snapshot: NetworkObservation | null,
+  environmentId: string,
   zones: Awaited<ReturnType<typeof inventoryZones>>,
   canSeeCandidates: boolean,
 ): ZoneOverview["subnets"] {
-  const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
+  const observed = snapshot?.subnets ?? [];
+  const visible = snapshot ? readableObservation(snapshot, zones).subnets : [];
+  const remaining = new Map(visible.map((s) => [s.id.toLowerCase(), s]));
   const result: ZoneOverview["subnets"] = [];
   for (const { value, readable, retired, editable } of zones) {
+    if (value.environmentId !== environmentId) continue;
     const key = value.subnetId.toLowerCase();
     const subnet = remaining.get(key);
     remaining.delete(key);
@@ -305,11 +309,7 @@ export async function zoneOverview(
   const zones = await inventoryZones(db, tenantId, access);
   const candidates = hasRole(access.grants, "editor");
   return rows.flatMap((row) => {
-    const subnets = overviewSubnets(
-      row.snapshot ? readableObservation(row.snapshot, zones).subnets : [],
-      zones.filter((z) => z.value.environmentId === row.id),
-      candidates,
-    );
+    const subnets = overviewSubnets(row.snapshot, row.id, zones, candidates);
     return subnets.length ||
       access.instance ||
       hasRole(access.grants, "viewer", ["environment:" + row.id])

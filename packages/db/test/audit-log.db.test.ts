@@ -211,8 +211,16 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("013b-audit-verification");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("016-retired-vnet-scopes");
+  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
+  // A pre-existing grant to the view survives the upgrade without granting
+  // the reader access to the Version facts behind it.
+  expect(
+    (await sql`select count(*) from access_scope`.execute(writer)).rows,
+  ).toHaveLength(1);
   const access = await sql<{
     can_dispatch: boolean;
     can_complete: boolean;
@@ -252,6 +260,7 @@ beforeAll(async () => {
     "014-rebase",
     "015-rule-expiry",
     "016-retired-vnet-scopes",
+    "016b-retired-scope-read",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
@@ -269,7 +278,6 @@ beforeAll(async () => {
   await sql`revoke update(anchor_hash) on audit_verification from ${identifiers.role}`.execute(
     owner,
   );
-  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
   await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
     owner,
   );
