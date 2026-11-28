@@ -10,6 +10,7 @@ import { previewSummary, type PreviewSummary } from "@nsgfw/engine";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import { replayRules } from "./rule-operations.js";
 import { applyObject } from "./object-edits.js";
@@ -104,11 +105,13 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     historyAction: "restore" | "revert" | null;
     historyVersion: number | null;
     editCount: number;
+    conflicts: number;
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
     select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
+      (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(
         (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
@@ -128,6 +131,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
             history: { action: row.historyAction, version: row.historyVersion },
           }),
         editCount: row.editCount,
+        conflicts: row.conflicts,
         summary: row.summary,
         affectedZoneIds: row.affectedZoneIds,
         token: JSON.stringify([row.token, row.base]),
@@ -173,18 +177,6 @@ export function loadPreview(
       if (!set) return;
       const base = await baseline(trx, set.base_version);
       const zones = await zoneOperations(trx, claim.set_id);
-      const rules = await trx
-        .selectFrom("rule_operation")
-        .select(["revision", "verb", "value", "previous_id", "next_id"])
-        .where("set_id", "=", claim.set_id)
-        .orderBy("revision")
-        .execute();
-      const objects = await trx
-        .selectFrom("object_operation")
-        .select(["revision", "kind", "object_id", "verb", "value"])
-        .where("set_id", "=", claim.set_id)
-        .orderBy("revision")
-        .execute();
       const spaceEdits = await trx
         .selectFrom("internal_space_operation")
         .select(["revision", "prefixes"])
@@ -192,24 +184,13 @@ export function loadPreview(
         .where("revision", "<=", claim.revision)
         .orderBy("revision")
         .execute();
+      const rules = await ruleOperations(trx, claim.set_id);
+      const objects = await objectOperations(trx, claim.set_id);
       const stored = await trx
         .selectFrom("version_translation")
         .selectAll()
         .where("version", "=", set.base_version)
         .executeTakeFirst();
-      const resources = await sql<
-        | { kind: "nsg"; value: WriteState["nsgs"][number] }
-        | { kind: "subnet"; value: WriteState["subnets"][number] }
-      >`
-      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
-      where e.tenant_id=${set.tenant_id} order by d.kind,d.resource_id`.execute(
-        trx,
-      );
-      const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
-      select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
-      where o.complete and e.tenant_id=${set.tenant_id} order by e.id`.execute(
-        trx,
-      );
       return {
         base,
         zones,
@@ -225,10 +206,25 @@ export function loadPreview(
           : null,
         spaceEdits,
         internalAddressSpace: stored?.internal_address_space,
-        resources: resources.rows,
-        observedVnets: peering.rows.flatMap((r) => r.vnets),
+        ...(await observedPreviewState(trx, set.tenant_id)),
       };
     });
+}
+
+export async function observedPreviewState(trx: Db, tenantId: string) {
+  const resources = await sql<
+    | { kind: "nsg"; value: WriteState["nsgs"][number] }
+    | { kind: "subnet"; value: WriteState["subnets"][number] }
+  >`
+      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
+      where e.tenant_id=${tenantId} order by d.kind,d.resource_id`.execute(trx);
+  const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
+      select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
+      where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);
+  return {
+    resources: resources.rows,
+    observedVnets: peering.rows.flatMap((r) => r.vnets),
+  };
 }
 
 export type PreviewSource = NonNullable<

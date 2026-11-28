@@ -245,6 +245,7 @@ beforeAll(async () => {
     "013-scope-assignments",
     "013b-audit-verification",
     "013c-arm-deployment",
+    "014-rebase",
     "014a-session-auth-time",
     "014b-bearer-access",
   ];
@@ -255,6 +256,12 @@ beforeAll(async () => {
     .orderBy("name")
     .execute();
   expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);
+  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );

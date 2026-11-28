@@ -13,7 +13,7 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
   await page.goto("/#/admin/access");
   await page.getByRole("button", { name: "Deutsch" }).click();
   await page.getByRole("link", { name: "Zustand" }).click();
-  await expect(page.getByRole("status")).toContainText("auth_time");
+  await expect(page.getByRole("status").filter({hasText:"auth_time"})).toBeVisible();
   await page.getByRole("link", { name: "Zugriff", exact: true }).click();
   await page
     .getByRole("button", { name: "App networks (0)", exact: true })
@@ -102,7 +102,17 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
     await expect(console.getByRole("button", { name: "New Rule" })).toHaveCount(
       0,
     );
-    await expect(console.getByText(rowName, { exact: true })).toBeVisible();
+    const overlapRequests: string[] = [];
+    console.on("request", (request) => {
+      if (request.url().includes("/change-sets/overlap"))
+        overlapRequests.push(request.url());
+    });
+    await console.getByText(rowName, { exact: true }).click();
+    await expect(console.locator(".draft-bar")).toHaveCount(0);
+    await expect(
+      console.getByRole("button", { name: "Resolve conflicts" }),
+    ).toHaveCount(0);
+    expect(overlapRequests).toEqual([]);
     await console.getByRole("button", { name: "Deutsch" }).click();
     await expect(console.getByText(/Leser · Nur lesen/)).toBeVisible();
     await console.goto("/#/versions");
@@ -123,9 +133,7 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
     await page.getByRole("button", { name: "Entfernen" }).click();
     await expect(page.getByText("Keine Zuweisungen")).toBeVisible();
     await page.getByRole("link", { name: "Zustand" }).click();
-    await expect(page.getByRole("status")).toContainText(
-      "gültigen Anmeldezeitpunkt",
-    );
+    await expect(page.getByRole("status").filter({hasText:"gültigen Anmeldezeitpunkt"})).toBeVisible();
     await console.reload();
     await expect(
       console.getByText("access@example.test", { exact: true }),
