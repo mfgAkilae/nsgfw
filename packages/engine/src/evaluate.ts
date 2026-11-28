@@ -103,7 +103,7 @@ function azureDefault(
   };
 }
 
-const azureDefaults = {
+export const azureDefaults = {
   inbound: [
     azureDefault(
       "AllowVnetInBound",
@@ -143,7 +143,7 @@ function within(address: Address, prefix: string) {
   return address.kind() === network.kind() && address.match(network, bits);
 }
 
-function vnetSpaces(managedNsgId: string, facts: EvaluationFacts) {
+export function vnetSpaces(managedNsgId: string, facts: EvaluationFacts) {
   const scope = facts.scopes.find(
     (s) => s.managedNsgId.toLowerCase() === managedNsgId.toLowerCase(),
   );

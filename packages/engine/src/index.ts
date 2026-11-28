@@ -20,6 +20,7 @@ export {
   type TranslationSnapshot,
 } from "./incremental.js";
 export { previewResources } from "./preview.js";
+export * from "./write-plan.js";
 
 export {
   evaluateFlow,
