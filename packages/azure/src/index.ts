@@ -6,6 +6,7 @@ export { recoveryObservation } from "./recovery-observation.js";
 export { azureRead } from "./read.js";
 export { changedNetworkResources } from "./resource-changes.js";
 export { readNetworkInventory } from "./resource-graph.js";
+export { readAvnmRules, readSubnetLayers } from "./security-layers.js";
 export { requiredActions } from "./actions.js";
 
 export function managedIdentityAssertion(clientId: string) {

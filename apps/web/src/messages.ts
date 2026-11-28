@@ -28,6 +28,16 @@ const en = {
   warningsAfterSave:
     "Warnings are available once this Rule edit is saved to the Change set.",
   loadingRuleWarnings: "Checking Rule warnings…",
+  layerWarningHigh: "High",
+  layerWarningMedium: "Medium",
+  layerWarningInbound: "inbound",
+  layerWarningOutbound: "outbound",
+  blockedByAvnm:
+    "{zoneName} ({direction}): AVNM rule {layerRuleName} can block matching traffic where admin rules apply.",
+  bypassedByAvnm:
+    "{zoneName} ({direction}): AVNM rule {layerRuleName} can bypass this deny for matching traffic where admin rules apply.",
+  blockedByNic:
+    "{zoneName} ({direction}): rule {layerRuleName} in NIC NSG {group} can block matching traffic that reaches that NSG.",
   ruleWarningsUnavailable: "Rule warnings are unavailable.",
   noRuleWarnings: "No Rule warnings.",
   ruleCost:
@@ -245,6 +255,16 @@ const de: Record<keyof typeof en, string> = {
   warningsAfterSave:
     "Die Warnungen erscheinen, sobald die Rule-Änderung im Change set gespeichert ist.",
   loadingRuleWarnings: "Rule-Warnungen werden geprüft…",
+  layerWarningHigh: "Hoch",
+  layerWarningMedium: "Mittel",
+  layerWarningInbound: "eingehend",
+  layerWarningOutbound: "ausgehend",
+  blockedByAvnm:
+    "{zoneName} ({direction}): Die AVNM-Regel {layerRuleName} kann passenden Verkehr blockieren, wo Admin-Regeln gelten.",
+  bypassedByAvnm:
+    "{zoneName} ({direction}): Die AVNM-Regel {layerRuleName} kann diese Sperre für passenden Verkehr umgehen, wo Admin-Regeln gelten.",
+  blockedByNic:
+    "{zoneName} ({direction}): Die Regel {layerRuleName} in der NIC-NSG {group} kann passenden Verkehr blockieren, der diese NSG erreicht.",
   ruleWarningsUnavailable: "Rule-Warnungen sind nicht verfügbar.",
   noRuleWarnings: "Keine Rule-Warnungen.",
   ruleCost:

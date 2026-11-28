@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { Rule } from "@nsgfw/model";
-import type { RuleWarning } from "@nsgfw/engine";
+import type { RuleWarning, SecurityLayerWarning } from "@nsgfw/engine";
 import type { RuleWorkspace } from "./rule-api.js";
 import { useText } from "./Console.js";
 import { request } from "./session.js";
 
 interface EditorWarnings {
   cost: { managedNsgCount: number; nsgRuleCount: number } | null;
-  warnings: Exclude<RuleWarning, { code: "unusedObject" }>[];
+  warnings: (
+    Exclude<RuleWarning, { code: "unusedObject" }> | SecurityLayerWarning
+  )[];
 }
 
 export function RuleWarnings({
@@ -76,22 +78,66 @@ export function RuleWarnings({
           <p>{value.cost ? t("ruleCost", value.cost) : t("ruleCostScoped")}</p>
           {value.warnings.length > 0 ? (
             <ul>
-              {value.warnings.map((w) => (
-                <li key={w.code}>
-                  {w.code === "internetManagementPort"
-                    ? t(w.code, {
-                        ports: w.params.managementPorts
-                          .map(
-                            (p) =>
-                              p.protocol.toUpperCase() + " " + String(p.port),
-                          )
-                          .join(", "),
-                      })
-                    : w.code === "manyManagedNsgs"
-                      ? t(w.code, w.params)
-                      : t(w.code)}
-                </li>
-              ))}
+              {value.warnings.map((w) => {
+                if (w.severity !== "warning") {
+                  const {
+                    layer,
+                    layerRuleId,
+                    nicGroupId,
+                    zoneName,
+                    direction,
+                  } = w.params;
+                  const message =
+                    layer === "nic"
+                      ? "blockedByNic"
+                      : w.code === "blockedBySecurityLayer"
+                        ? "blockedByAvnm"
+                        : "bypassedByAvnm";
+                  return (
+                    <li
+                      key={JSON.stringify([
+                        layerRuleId,
+                        nicGroupId,
+                        zoneName,
+                        direction,
+                      ])}
+                    >
+                      <strong className={`layer-severity-${w.severity}`}>
+                        {t(
+                          w.severity === "high"
+                            ? "layerWarningHigh"
+                            : "layerWarningMedium",
+                        )}
+                      </strong>{" "}
+                      {t(message, {
+                        ...w.params,
+                        direction: t(
+                          direction === "inbound"
+                            ? "layerWarningInbound"
+                            : "layerWarningOutbound",
+                        ),
+                        group: nicGroupId?.split("/").at(-1) ?? "",
+                      })}
+                    </li>
+                  );
+                }
+                return (
+                  <li key={w.code}>
+                    {w.code === "internetManagementPort"
+                      ? t(w.code, {
+                          ports: w.params.managementPorts
+                            .map(
+                              (p) =>
+                                p.protocol.toUpperCase() + " " + String(p.port),
+                            )
+                            .join(", "),
+                        })
+                      : w.code === "manyManagedNsgs"
+                        ? t(w.code, w.params)
+                        : t(w.code)}
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             value.cost && <p>{t("noRuleWarnings")}</p>

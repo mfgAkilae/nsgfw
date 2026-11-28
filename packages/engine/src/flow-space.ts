@@ -438,3 +438,84 @@ export function witness(box: Box): CrossingWitness | undefined {
     tags,
   };
 }
+
+export interface ExcludedPolicyMatch {
+  match: PolicyRow;
+  /** Proven earlier passes that make this exclusion unreachable. */
+  exceptions?: readonly PolicyRow[];
+}
+
+function subtractMatch(pending: readonly Box[], match: Box) {
+  return pending.flatMap((box) => {
+    const overlap = intersection(box, match);
+    return overlap ? remainder(box, overlap) : [box];
+  });
+}
+
+/** Find a concrete overlap after excluding every possible earlier match. */
+export function hasPolicyOverlap(
+  rule: PolicyRow,
+  layer: PolicyRow,
+  excluded: readonly ExcludedPolicyMatch[],
+  direction: Direction,
+  prefixes: readonly string[],
+  wholeLocal: boolean,
+) {
+  const local = direction === "inbound" ? "destination" : "source";
+  const subnet = addressUnion(prefixes);
+  for (const family of ["ipv4", "ipv6"] as const) {
+    const scope = subnet.filter((range) => range.family === family);
+    if (!scope.length) continue;
+    for (const protocol of protocols) {
+      const universe = {
+        family,
+        protocol,
+        source: all[family],
+        destination: all[family],
+        [local]: scope,
+        sourcePort: allPorts,
+        destinationPort: allPorts,
+        terms: noTerms,
+      };
+      const boxes = (row: PolicyRow) =>
+        ruleBoxes(row, "", universe, { local: [] });
+      const [a] = boxes(rule);
+      const [b] = boxes(layer);
+      if (!a || !b) continue;
+      const pair = intersection(a, b);
+      const hit = pair && intersection(pair, universe);
+      if (!hit) continue;
+      let pending = [hit];
+      for (const { match, exceptions } of excluded) {
+        const [bounds] = boxes(match);
+        const overlap = bounds && intersection(hit, bounds);
+        if (!overlap) continue;
+        let removed = [overlap];
+        for (const exception of exceptions ?? []) {
+          const [pass] = boxes(exception);
+          if (pass) removed = subtractMatch(removed, pass);
+          if (removed.length > 256) {
+            // Keep the entire possible exclusion if its exceptions fragment it.
+            removed = [overlap];
+            break;
+          }
+        }
+        for (const box of removed) {
+          pending = subtractMatch(pending, box);
+          if (!pending.length || pending.length > 256) break;
+        }
+        if (!pending.length || pending.length > 256) break;
+      }
+      // The NIC observation gives associations, not endpoint IPs. Require
+      // the same remote address and service to match anywhere on the local side.
+      if (
+        pending.length <= 256 &&
+        pending.some(
+          (box) => !wholeLocal || minus(scope, box[local]).length === 0,
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}

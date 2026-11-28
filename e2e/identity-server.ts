@@ -17,41 +17,46 @@ import {
   zoneRules,
   refreshRuleHits,
 } from "../packages/db/dist/index.js";
+import { saveSecurityLayers } from "../packages/db/src/security-layers.ts";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
   ruleBaseSchema,
   anyService,
   type Zone,
+  type LayerRule,
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
-const versionFixture = process.argv.includes("--versions");
+const layerWarnings = process.argv.includes("--layer-warnings");
+const versionFixture = layerWarnings || process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
 const appPort = health
   ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
-  : settings
-    ? Number(process.env.SETTINGS_PORT ?? 18102)
-    : deploymentFixture
-      ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-      : adminSetup
-        ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-        : coverage
-          ? Number(process.env.COVERAGE_PORT ?? 18090)
-          : onboarding
-            ? Number(process.env.ONBOARDING_PORT ?? 18086)
-            : versionFixture
-              ? Number(process.env.VERSIONS_PORT ?? 18084)
-              : Number(
-                  process.env.NSGFW_ACCESS_TEST_PORT ??
-                    process.env.IDENTITY_FIXTURE_PORT ??
-                    18082,
-                );
+  : layerWarnings
+    ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
+    : settings
+      ? Number(process.env.SETTINGS_PORT ?? 18102)
+      : deploymentFixture
+        ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+        : adminSetup
+          ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+          : coverage
+            ? Number(process.env.COVERAGE_PORT ?? 18090)
+            : onboarding
+              ? Number(process.env.ONBOARDING_PORT ?? 18086)
+              : versionFixture
+                ? Number(process.env.VERSIONS_PORT ?? 18084)
+                : Number(
+                    process.env.NSGFW_ACCESS_TEST_PORT ??
+                      process.env.IDENTITY_FIXTURE_PORT ??
+                      18082,
+                  );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -184,7 +189,7 @@ const zone: Zone = {
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
   vnetId:
-    deploymentFixture || health
+    deploymentFixture || health || layerWarnings
       ? network + "virtualNetworks/fixture"
       : coverage || settings
         ? homeVnet
@@ -192,13 +197,13 @@ const zone: Zone = {
           ? vnetId
           : "vnet-a",
   subnetId:
-    deploymentFixture || health
+    deploymentFixture || health || layerWarnings
       ? network + "virtualNetworks/fixture/subnets/app-subnet"
       : onboarding
         ? vnetId + "/subnets/subnet-a"
         : "subnet-a",
   managedNsgId:
-    deploymentFixture || health
+    deploymentFixture || health || layerWarnings
       ? network + "networkSecurityGroups/app-nsg"
       : onboarding
         ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
@@ -265,7 +270,7 @@ if (!adminSetup) {
       oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
     )
     .execute();
-  if (health) {
+  if (health || layerWarnings) {
     await db
       .insertInto("environment_member")
       .values({
@@ -273,6 +278,8 @@ if (!adminSetup) {
         resource: "/subscriptions/" + subscription,
       })
       .execute();
+  }
+  if (health) {
     const peers = [
       { ...zone, id: "fixture-second", name: "Second subnet" },
       { ...zone, id: "fixture-hidden", name: "Hidden peer" },
@@ -374,6 +381,95 @@ if (!adminSetup) {
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
+  }
+
+  if (layerWarnings) {
+    await db
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "none" })
+      .execute();
+    const env = await db
+      .selectFrom("environment")
+      .select("revision")
+      .where("id", "=", zone.environmentId)
+      .executeTakeFirstOrThrow();
+    const nic: LayerRule = {
+      id: "fixture-nic-nsg/block-https",
+      name: "nic-block-https",
+      direction: "inbound",
+      priority: 100,
+      action: "Deny",
+      protocol: "Tcp",
+      sources: [{ kind: "prefix", value: "203.0.113.0/24" }],
+      destinations: [{ kind: "prefix", value: "*" }],
+      sourcePorts: ["*"],
+      destinationPorts: ["443"],
+      defaultRule: false,
+    };
+    await saveSecurityLayers(
+      db,
+      zone.environmentId,
+      env.revision,
+      new Date(),
+      { avnm: [zone.vnetId.toLowerCase()], nic: [zone.subnetId.toLowerCase()] },
+      {
+        avnm: new Map([
+          [
+            zone.vnetId.toLowerCase(),
+            [
+              {
+                ...nic,
+                id: "fixture-manager/always-allow-ingress",
+                name: "always-allow-ingress",
+                managerId: "fixture-manager",
+                groupIds: [],
+                action: "AlwaysAllow",
+              },
+              {
+                id: "fixture-manager/always-allow-egress",
+                name: "always-allow-egress",
+                managerId: "fixture-manager",
+                groupIds: [],
+                direction: "outbound",
+                priority: 100,
+                action: "AlwaysAllow",
+                protocol: "Tcp",
+                sources: [{ kind: "prefix", value: "*" }],
+                destinations: [{ kind: "prefix", value: "203.0.113.0/24" }],
+                sourcePorts: ["*"],
+                destinationPorts: ["443"],
+                defaultRule: false,
+              },
+            ],
+          ],
+        ]),
+        applicability: new Map([[zone.subnetId.toLowerCase(), "applies"]]),
+        nic: new Map([
+          [
+            zone.subnetId.toLowerCase(),
+            {
+              interfaceCount: 1,
+              groups: [
+                {
+                  id: "fixture-nic-nsg",
+                  interfaceIds: ["fixture-nic"],
+                  rules: [
+                    nic,
+                    {
+                      ...nic,
+                      id: "fixture-nic-nsg/block-alt-https",
+                      name: "nic-block-alt-https",
+                      priority: 101,
+                      destinationPorts: ["8443"],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        ]),
+      },
+    );
   }
 
   if (coverage || settings) await seedCoverage(db, zone);

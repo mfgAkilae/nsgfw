@@ -2,12 +2,13 @@ import { ZoneFlowsPanel } from "./ZoneFlows.js";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EvaluationRow } from "@nsgfw/engine";
-import type { Zone } from "@nsgfw/model";
+import type { Zone, ZoneSecurityLayers } from "@nsgfw/model";
 import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import { formatPorts } from "./format-ports.js";
 
 import { PolicySettings } from "./PolicySettings.js";
+import { ZoneSecurityBand } from "./ZoneSecurityBands.js";
 
 export const zoneRulesPath = /^#\/zones\/([^/]+)\/(rules|settings|flows)$/;
 const zoneTabs = [
@@ -28,6 +29,7 @@ interface Detail {
   exceptions: { gateway: boolean | null; unfilteredEndpoints: boolean | null };
   rules: RuleLabel[];
   directions: Record<Direction, EvaluationRow[]> | null;
+  securityLayers?: ZoneSecurityLayers;
 }
 
 const order = [
@@ -166,8 +168,15 @@ export function ZoneRules({
       </p>
     );
   if (!query.data) return <p role="status">{t("loadingRules")}</p>;
-  const { zone, rules, directions, environment, version, exceptions } =
-    query.data;
+  const {
+    zone,
+    rules,
+    directions,
+    environment,
+    version,
+    exceptions,
+    securityLayers,
+  } = query.data;
   const labels = new Map(rules.map((rule) => [rule.id, rule]));
   return (
     <section className="zone-overview zone-rules" aria-labelledby="zone-title">
@@ -264,51 +273,69 @@ export function ZoneRules({
           id="zone-rules-panel"
           aria-labelledby="zone-rules-tab"
         >
+          <div
+            className="zone-controls"
+            role="group"
+            aria-label={t("zoneDirection")}
+          >
+            {(["inbound", "outbound"] as const).map((d) => (
+              <button
+                className="basic-button"
+                key={d}
+                aria-pressed={d === direction}
+                onClick={() => {
+                  setDirection(d);
+                }}
+              >
+                {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
+              </button>
+            ))}
+          </div>
+          <ZoneSecurityBand
+            layers={securityLayers}
+            layer="avnm"
+            direction={direction}
+            referenceTime={query.dataUpdatedAt}
+          />
+          {direction === "outbound" && (
+            <ZoneSecurityBand
+              layers={securityLayers}
+              layer="nic"
+              direction={direction}
+              referenceTime={query.dataUpdatedAt}
+            />
+          )}
           {!directions ? (
             <p role="status">{t("zoneNoTranslation")}</p>
           ) : (
-            <>
-              <div
-                className="zone-controls"
-                role="group"
-                aria-label={t("zoneDirection")}
-              >
-                {(["inbound", "outbound"] as const).map((d) => (
-                  <button
-                    className="basic-button"
-                    key={d}
-                    aria-pressed={d === direction}
-                    onClick={() => {
-                      setDirection(d);
-                    }}
-                  >
-                    {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
-                  </button>
-                ))}
-              </div>
-              {order
-                .filter(
-                  (key) => key !== "zoneEgress" || direction === "outbound",
-                )
-                .map((key) => {
-                  const rows = directions[direction].filter(
-                    (row) => band(row) === key,
-                  );
-                  return key === "rules" ? (
-                    <section key={key}>
-                      <h3>{t(key)}</h3>
-                      <RuleTable rows={rows} labels={labels} />
-                    </section>
-                  ) : (
-                    <details key={key}>
-                      <summary>
-                        {t(key)} ({rows.length})
-                      </summary>
-                      <RuleTable rows={rows} />
-                    </details>
-                  );
-                })}
-            </>
+            order
+              .filter((key) => key !== "zoneEgress" || direction === "outbound")
+              .map((key) => {
+                const rows = directions[direction].filter(
+                  (row) => band(row) === key,
+                );
+                return key === "rules" ? (
+                  <section key={key}>
+                    <h3>{t(key)}</h3>
+                    <RuleTable rows={rows} labels={labels} />
+                  </section>
+                ) : (
+                  <details key={key}>
+                    <summary>
+                      {t(key)} ({rows.length})
+                    </summary>
+                    <RuleTable rows={rows} />
+                  </details>
+                );
+              })
+          )}
+          {direction === "inbound" && (
+            <ZoneSecurityBand
+              layers={securityLayers}
+              layer="nic"
+              direction={direction}
+              referenceTime={query.dataUpdatedAt}
+            />
           )}
         </div>
       )}

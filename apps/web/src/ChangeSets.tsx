@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
-import { draftChanged } from "./draft-events.js";
+import { draftChanged, DraftWriteEvent } from "./draft-events.js";
 import "./change-sets.css";
 
 interface DraftEntry {
@@ -28,6 +28,7 @@ export function useChangeSets(onSwitch: () => void) {
   useEffect(() => {
     let controller: AbortController | undefined;
     let previousId: string | null | undefined;
+    let localFirstWrite = false;
     async function load() {
       controller?.abort();
       const active = new AbortController();
@@ -40,7 +41,14 @@ export function useChangeSets(onSwitch: () => void) {
         if (!active.signal.aborted) {
           const currentId = data.sets.find((s) => s.current)?.id ?? null;
           // A co-editor can close the draft from another browser.
-          if (previousId !== undefined && previousId !== currentId) onSwitch();
+          // A first local edit creates its own draft and already updates the open editor.
+          if (
+            previousId !== undefined &&
+            previousId !== currentId &&
+            !(previousId === null && localFirstWrite)
+          )
+            onSwitch();
+          localFirstWrite = false;
           previousId = currentId;
           setList(data);
           setLoadFailed(false);
@@ -49,7 +57,11 @@ export function useChangeSets(onSwitch: () => void) {
         if (!active.signal.aborted) setLoadFailed(true);
       }
     }
-    const refresh = () => void load();
+    const refresh = (event?: Event) => {
+      if (event instanceof DraftWriteEvent && previousId === null)
+        localFirstWrite = true;
+      void load();
+    };
     refresh();
     const timer = setInterval(refresh, 5000);
     window.addEventListener(draftChanged, refresh);
