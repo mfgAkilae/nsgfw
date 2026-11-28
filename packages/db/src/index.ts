@@ -12,6 +12,7 @@ import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
+import * as deployment from "./migrations/012c-arm-deployment.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -82,6 +83,7 @@ const migrations = {
   "011-audit-log": audit,
   "012-history-zone-operations": historyZones,
   "012b-history-retirement-guard": historyGuards,
+  "012c-arm-deployment": deployment,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -144,3 +146,4 @@ export async function hasRequiredSchema(
     throw error;
   }
 }
+export * from "./arm-deployments.js";

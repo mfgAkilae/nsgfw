@@ -17,6 +17,7 @@ export interface EnvironmentTables {
     name: string;
     scope: JSONColumnType<EnvironmentScope>;
     deployment_mode: "ARM";
+    flush_connection: Generated<boolean>;
     nsg_pattern: string;
     resource_group_pattern: string;
     inventory: PermissionCheck["inventory"];
@@ -63,6 +64,7 @@ export async function environmentCatalog(
       name: row.name,
       scope: row.scope,
       deploymentMode: row.deployment_mode,
+      flushConnection: row.flush_connection,
       nsgPattern: row.nsg_pattern,
       resourceGroupPattern: row.resource_group_pattern,
       subscriptionIds: members
@@ -186,6 +188,7 @@ export async function saveObservations(
           name: env.name,
           scope: JSON.stringify(env.scope),
           deployment_mode: env.deploymentMode,
+          flush_connection: env.flushConnection ?? false,
           nsg_pattern: env.nsgPattern,
           resource_group_pattern: env.resourceGroupPattern,
           ...result,
