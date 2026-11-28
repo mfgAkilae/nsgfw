@@ -33,8 +33,22 @@ app=
 echo "Applying the migration"
 docker run --rm "${options[@]}" "$image" --role migrate
 
+# The serving processes run as a non-owner with no schema creation privileges.
+docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+create role nsgfw_runtime login;
+grant select on kysely_migration to nsgfw_runtime;
+grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
+grant usage on schema pgboss to nsgfw_runtime;
+grant select, insert, update, delete on all tables in schema pgboss to nsgfw_runtime;
+grant usage on all sequences in schema pgboss to nsgfw_runtime;
+insert into environment(id, tenant_id, name, scope, deployment_mode, nsg_pattern, resource_group_pattern, checked_at, next_check_at, inventory)
+values(gen_random_uuid(), gen_random_uuid()::text, 'Fixture', jsonb_build_object('kind','subscriptions','subscriptionIds',jsonb_build_array(gen_random_uuid())), 'ARM','nsg-{subnet}','{vnetResourceGroup}',now(),now(),'verified');
+SQL
+options=(--network "container:$db" --env DATABASE_URL=postgresql://nsgfw_runtime@127.0.0.1/postgres)
+
 for role in all api worker; do
   echo "Checking image role $role"
+  docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -c "update environment set inventory='verified', next_check_at=now()" >/dev/null
   app=$(docker run --detach "${options[@]}" "$image" --role "$role")
   for _ in {1..30}; do
     if docker exec "$app" node -e 'fetch("http://127.0.0.1:8081/readyz").then(r => process.exitCode = r.status === 200 ? 0 : 1)' 2>/dev/null; then break; fi
@@ -56,6 +70,17 @@ for role in all api worker; do
       assert.match(response.headers.get("content-type"), /text\/html/);
     }
   ' "$role"
+  if [[ "$role" != api ]]; then
+    # With no Tool credential configured, real worker dispatch persists unknown actions without contacting Azure.
+    check="select count(*) from permission_check c join environment e on e.id=c.environment_id where e.inventory='unreadable' and next_check_at>now() and cardinality(c.missing)=0 and cardinality(c.unverified)>0"
+    for _ in {1..20}; do
+      [[ $(docker exec "$db" psql -U postgres -Atc "$check") == 2 ]] && break
+      sleep 1
+    done
+    [[ $(docker exec "$db" psql -U postgres -Atc "$check") == 2 ]]
+  else
+    [[ $(docker exec "$db" psql -U postgres -Atc "select inventory from environment") == verified ]]
+  fi
   docker stop "$app" >/dev/null
   docker rm "$app" >/dev/null
   app=

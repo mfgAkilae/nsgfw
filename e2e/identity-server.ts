@@ -6,8 +6,9 @@ import { migrate, openDatabase } from "../packages/db/dist/index.js";
 const origin = "http://127.0.0.1:18082";
 const issuer = "http://127.0.0.1:18083";
 const tenantId = randomUUID();
-const admin = randomUUID();
-const guest = randomUUID();
+const identities = new Map(
+  ["/admin", "/guest", "/setup"].map((path) => [path, randomUUID()] as const),
+);
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
@@ -39,14 +40,13 @@ const provider = createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<a href="/admin?${query}">Test administrator</a>
              <a href="/editor?${query}">Test Rule editor</a>
-             <a href="/guest?${query}">Test guest</a>`);
+             <a href="/guest?${query}">Test guest</a>
+             <a href="/setup?${query}">Environment administrator</a>`);
     return;
   }
-  if (
-    url.pathname !== "/admin" &&
-    url.pathname !== "/guest" &&
-    url.pathname !== "/editor"
-  ) {
+  const objectId =
+    url.pathname === "/editor" ? randomUUID() : identities.get(url.pathname);
+  if (!objectId) {
     res.writeHead(404).end();
     return;
   }
@@ -55,12 +55,7 @@ const provider = createServer((req, res) => {
   grants.set(code, {
     ...request,
     isAdmin: url.pathname !== "/guest",
-    objectId:
-      url.pathname === "/admin"
-        ? admin
-        : url.pathname === "/guest"
-          ? guest
-          : randomUUID(),
+    objectId,
   });
   const callback = new URL(request.redirectUri);
   callback.search = new URLSearchParams({ code, state }).toString();
@@ -115,6 +110,12 @@ const app = await buildAppServer(undefined, {
   db,
   origin,
   tenantId,
+  azure: {
+    verifySubscription: () => Promise.resolve(),
+    groupInventory: () => Promise.reject(new Error("No group fixture")),
+    permissions: () =>
+      Promise.resolve([{ actions: ["*"], notActions: [], conditional: false }]),
+  },
   accessContact: "access@example.test",
   identityProvider: {
     authorizationUrl(request) {

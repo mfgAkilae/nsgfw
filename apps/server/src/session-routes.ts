@@ -11,10 +11,12 @@ import {
 } from "@nsgfw/db";
 import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
-
+import type { EnvironmentAccess } from "@nsgfw/azure";
+import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
 export interface SessionOptions {
+  azure?: EnvironmentAccess;
   db: ReturnType<typeof openDatabase>;
   origin: string;
   tenantId: string;
@@ -78,6 +80,17 @@ export async function sessionRoutes(
   }
 
   ruleRoutes(app, options, session);
+
+  environmentRoutes(
+    app,
+    options?.azure && { ...options, azure: options.azure },
+    async (request) => {
+      if (request.method === "POST" && !sameOrigin(request)) return 403;
+      const active = await session(request);
+      if (!active) return 401;
+      return active.preferences ? 200 : 403;
+    },
+  );
 
   app.get("/api/session", async (request) => {
     const active = await session(request);

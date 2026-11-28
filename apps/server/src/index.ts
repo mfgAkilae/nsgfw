@@ -1,4 +1,10 @@
-import { hasRequiredSchema, migrate, openDatabase } from "@nsgfw/db";
+import {
+  hasRequiredSchema,
+  migrate,
+  migrateJobQueue,
+  startPermissionWorker,
+  openDatabase,
+} from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
 import { readConfig, StartupError } from "./config.js";
 
@@ -10,6 +16,7 @@ async function main(): Promise<void> {
   );
   if (config.role === "migrate") {
     try {
+      await migrateJobQueue(config.databaseUrl);
       await migrate(db);
     } finally {
       await db.destroy();
@@ -18,15 +25,17 @@ async function main(): Promise<void> {
   }
 
   const servers: FastifyInstance[] = [];
+  let stopWorker: (() => Promise<void>) | undefined;
   let stopping = false;
   async function close() {
     if (stopping) return;
     stopping = true;
     const deadline = setTimeout(() => process.exit(1), 10_000).unref();
     try {
-      const results = await Promise.allSettled(
-        servers.map((server) => server.close()),
-      );
+      const results = await Promise.allSettled([
+        ...servers.map((server) => server.close()),
+        stopWorker?.(),
+      ]);
       await db.destroy();
       if (results.some((result) => result.status === "rejected"))
         process.exitCode = 1;
@@ -42,16 +51,24 @@ async function main(): Promise<void> {
       );
     }
     const { buildAppServer, buildHealthServer } = await import("./http.js");
+    const { readToolIdentity, readEntraConfig } =
+      await import("./entra-config.js");
+    const identity = readToolIdentity(process.env);
+    const { armCredential, azureEnvironmentAccess } =
+      await import("@nsgfw/azure");
+    const azure =
+      identity &&
+      azureEnvironmentAccess(identity.tenantId, armCredential(identity));
     const health = buildHealthServer(() => hasRequiredSchema(db));
     servers.push(health);
     if (config.role !== "worker") {
-      const { readEntraConfig } = await import("./entra-config.js");
       const entra = readEntraConfig(process.env);
       const sessions = entra && {
         db,
         origin: entra.origin,
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
+        ...(azure && { azure }),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
         ),
@@ -59,6 +76,17 @@ async function main(): Promise<void> {
       const app = await buildAppServer(undefined, sessions);
       servers.push(app);
       await app.listen({ port: config.appPort, host: "0.0.0.0" });
+    }
+    if (config.role !== "api") {
+      const { refreshDuePermissions } =
+        await import("./environment-service.js");
+      stopWorker = await startPermissionWorker(config.databaseUrl, () =>
+        refreshDuePermissions(
+          identity && azure
+            ? { db, tenantId: identity.tenantId, azure }
+            : { db },
+        ),
+      );
     }
     await health.listen({ port: config.healthPort, host: "0.0.0.0" });
   } catch (error) {
