@@ -1,6 +1,6 @@
 export const accessRoles = ["viewer", "editor", "approver", "admin"] as const;
 export type AccessRole = (typeof accessRoles)[number];
-export type PrincipalKind = "user" | "group";
+export type PrincipalKind = "user" | "group" | "servicePrincipal";
 export type ScopeKind =
   "instance" | "environment" | "subscription" | "vnet" | "zone";
 export interface ScopeNode {

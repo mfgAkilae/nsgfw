@@ -16,6 +16,7 @@ export type Session =
       displayName: string;
       role: "InstanceAdmin" | AccessRole;
       grants: AccessGrant[];
+      freshUntil: number | null;
       preferences: Preferences;
     };
 
@@ -78,6 +79,8 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
         return {
           status: data.status,
           displayName: data.displayName,
+          freshUntil:
+            typeof data.freshUntil === "number" ? data.freshUntil : null,
           role: data.role as AccessRole | "InstanceAdmin",
           grants:
             data.role === "InstanceAdmin"

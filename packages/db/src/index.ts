@@ -8,6 +8,9 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
+import * as bearerRefresh from "./migrations/015c-bearer-refresh.js";
+import * as bearerAccess from "./migrations/015b-bearer-access.js";
+export * from "./bearer-access.js";
 import * as auditVerification from "./migrations/013b-audit-verification.js";
 import type { AuditVerificationTable } from "./audit-verification.js";
 export * from "./audit-verification.js";
@@ -20,6 +23,7 @@ import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
+import * as stepUp from "./migrations/015a-session-auth-time.js";
 export * from "./access.js";
 export { scopedRead } from "./coverage-access.js";
 export { zoneOperations } from "./zone-onboarding.js";
@@ -63,6 +67,7 @@ export {
   replaceSession,
   startLogin,
   takeLogin,
+  type StepUpIntent,
   type Preferences,
 } from "./sessions.js";
 
@@ -120,6 +125,9 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
+  "015a-session-auth-time": stepUp,
+  "015b-bearer-access": bearerAccess,
+  "015c-bearer-refresh": bearerRefresh,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

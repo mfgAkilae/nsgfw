@@ -1,10 +1,10 @@
+import { type ResolvePrincipal } from "./api-principal.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   observedNetwork,
   zoneOverview,
   scopedRead,
   type AccessActor,
-  type accessSession,
   type openDatabase,
 } from "@nsgfw/db";
 
@@ -12,15 +12,15 @@ export function inventoryRoutes(
   app: FastifyInstance,
   options:
     { db: ReturnType<typeof openDatabase>; tenantId: string } | undefined,
-  session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
+  session: ResolvePrincipal,
 ) {
   app.register((router, _opts, done) => {
     const actors = new WeakMap<FastifyRequest, AccessActor>();
     router.addHook("onRequest", async (req, res) => {
       const active = await session(req);
       if (!active || !options) return res.code(401).send();
-      if (!active.preferences || !active.objectId) return res.code(403).send();
-      actors.set(req, { id: active.objectId, sessionHash: active.sessionHash });
+      if (!active.grants.length) return res.code(403).send();
+      actors.set(req, active.actor);
     });
     router.get("/api/zones", async (req, res) => {
       const actor = actors.get(req);

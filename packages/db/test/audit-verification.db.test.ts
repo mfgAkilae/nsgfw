@@ -89,7 +89,10 @@ beforeEach(async () => {
   await sql`grant select,update on preview_request to ${sql.id(role)}`.execute(
     owner,
   );
-  await requireAuditRuntime(writer, true);
+  await sql`grant select,delete on bearer_denial to ${sql.id(role)}`.execute(
+    owner,
+  );
+  await requireAuditRuntime(writer, true, false);
   app = await buildAppServer(undefined, {
     db: writer,
     origin,
@@ -389,7 +392,7 @@ it("retries failed publication and preserves a newer request and tail while fini
   await sql`revoke update(checked_at) on audit_verification from ${sql.id(role)}`.execute(
     owner,
   );
-  await expect(requireAuditRuntime(writer, true)).rejects.toThrow();
+  await expect(requireAuditRuntime(writer, true, false)).rejects.toThrow();
   await expect(verifyAuditIfDue(writer)).rejects.toMatchObject({
     code: "42501",
   });

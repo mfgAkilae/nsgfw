@@ -36,9 +36,9 @@ import {
 
 import { hasRole } from "@nsgfw/model/access";
 import type { AccessActor } from "./access.js";
-import { coverageAccess, authoredRules } from "./coverage-access.js";
+import { withCoverage, authoredRules } from "./coverage-access.js";
 import { readableRules } from "@nsgfw/engine";
-import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
+import { changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
@@ -152,7 +152,9 @@ export function ruleWorkspace(
   author: Author,
   edit?: Edit,
 ) {
-  return auditTransaction(db, async (trx, record) => {
+  const scope = { db, tenant: author.tenant, actor: author };
+  const mode = edit && edit.verb !== "proposeZone" ? "draft" : "read";
+  return withCoverage(scope, mode, async (trx, access, record) => {
     const identity = {
       tenantId: author.tenant,
       actorId: author.id,
@@ -160,12 +162,6 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
-    const access = await coverageAccess(
-      trx,
-      author.tenant,
-      author,
-      Boolean(edit),
-    );
     if (!hasRole(access.grants, edit ? "editor" : "viewer"))
       return { status: 403 } as const;
     const owner = { tenant_id: author.tenant, owner_id: author.id };
@@ -413,7 +409,10 @@ export function ruleWorkspace(
         } as const;
       }
       if (edit.proposalKey !== key)
-        return { status: 409, body: { reason: "staleZoneProposal" } } as const;
+        return {
+          status: 409,
+          body: { reason: "staleZoneProposal" },
+        } as const;
       const plan = planOnboarding(
         candidate,
         { ...base, rules },

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { DraftPreview } from "@nsgfw/engine";
 import {
+  finishPreview,
   lockAccess,
   ruleOperations,
   objectOperations,
@@ -777,6 +779,62 @@ it.each([
   },
   30000,
 );
+
+it("completes a Preview while publication rebases its open Change Set", async () => {
+  const publisher = await session("publisher"),
+    editor = await session("editor");
+  await policy(publisher);
+  await rule(publisher, baseRule("A"), "create");
+  const publishing = await ready(publisher);
+  await rule(editor, baseRule("B"), "create");
+  const draft = await ready(editor);
+  const claim = {
+    set_id: draft.setId,
+    revision: draft.revision,
+    claim: randomUUID(),
+  };
+  // Keep the real computed artifact and reserve its request for the controlled
+  // completion below. Other Preview workers cannot take this live lease.
+  const {
+    rows: [artifact],
+  } = await sql<{ result: DraftPreview }>`delete from change_set_preview
+    where set_id=${draft.setId} and revision=${draft.revision} returning result`.execute(
+    db,
+  );
+  await sql`insert into preview_request(set_id,revision,due_at,claim,claim_until)
+    values(${claim.set_id},${claim.revision},now(),${claim.claim},now()+interval '1 minute')`.execute(
+    db,
+  );
+  if (!artifact) throw new Error("Missing computed Preview");
+  const { publication } = await db.transaction().execute(async (preview) => {
+    const {
+      rows: [claimRow],
+    } = await sql<{
+      pid: number;
+    }>`select pg_backend_pid() pid from preview_request
+        where set_id=${claim.set_id} and claim=${claim.claim} for update`.execute(
+      preview,
+    );
+    if (!claimRow) throw new Error("Preview claim missing before publication");
+    const publication = Promise.resolve(post(replica, publisher, publishing));
+    await vi.waitFor(
+      async () => {
+        const {
+          rows: [activity],
+        } = await sql<{ waiting: boolean }>`select exists(
+          select from pg_stat_activity a where ${claimRow.pid}=any(pg_blocking_pids(a.pid))
+          and a.query like 'update "change_set" set %') waiting`.execute(db);
+        expect(activity?.waiting).toBe(true);
+      },
+      { timeout: 2500, interval: 20 },
+    );
+    expect(await finishPreview(preview, claim, artifact.result)).toBe(true);
+    return { publication };
+  });
+  const published = await publication;
+  expect(published.statusCode, published.body).toBe(201);
+  expect((await ready(editor)).revision).toBeGreaterThan(draft.revision);
+}, 30000);
 
 it("yields publication to the preceding author-first lock order and replays exactly one receipt", async () => {
   const a = await session("publisher"),
