@@ -3759,13 +3759,14 @@ it.each(["unknown membership", "legacy outside /32"])(
       (await app.inject({ cookies: owner, url: "/api/versions" })).json(),
     ).toHaveLength(2);
     const entries = (
-      await app.inject({ cookies: owner, url: "/api/audit-log?kind=commits" })
+      await app.inject({ cookies: owner, url: "/api/audit-log" })
     ).json<{ entries: AuditEntry[] }>().entries;
     expect(entries).toContainEqual(
       expect.objectContaining({
         action: "holdRuleExpiry",
+        kind: "automatic",
         reason: "unknownToolPath",
-        result: "held",
+        result: "pending",
       }),
     );
     expect(entries.some((e) => e.action === "confirmToolPathClosure")).toBe(
