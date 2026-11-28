@@ -1,5 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
+import { versionSettingsSchema } from "@nsgfw/model";
 import {
   engineVersion,
   defaultWarningSettings,
@@ -76,16 +77,16 @@ export function setApprovalLevel(
   });
 }
 
-export async function versionList(db: Db, tenant: string) {
+export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
     c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join change_set s on s.id=c.set_id
-    where c.set_id is null or s.tenant_id=${tenant} order by v.number desc`.execute(
-      db,
-    );
+    where (c.set_id is null or s.tenant_id=${tenant})
+    ${number === undefined ? sql`` : sql`and v.number=${number}`}
+    order by v.number desc`.execute(db);
   return result.rows;
 }
 
@@ -175,7 +176,7 @@ export async function commitVersion(
   const actual = computeDraftPreview(draft, translated);
   const baseValues = ruleBaseValues(translated.snapshot.base);
   const facts = translationValues(translated.snapshot);
-  const historicalSettings = {
+  const historicalSettings = versionSettingsSchema.parse({
     approvalLevel: "none",
     accessContact: settings.accessContact,
     tenantId: settings.tenantId,
@@ -187,7 +188,7 @@ export async function commitVersion(
     settleSeconds: 10,
     privateEndpointSettleSeconds: 30,
     alertChannel: null,
-  };
+  });
   for (const [id, value] of Object.entries(historicalSettings))
     facts.push({ kind: "setting", id, value });
   return db.transaction().execute(async (trx) => {
