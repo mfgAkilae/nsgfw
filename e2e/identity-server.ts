@@ -318,6 +318,7 @@ if (!adminSetup) {
             ],
           ],
         ]),
+        applicability: new Map([[zone.subnetId, "applies"]]),
         nic: new Map([
           [
             zone.subnetId,

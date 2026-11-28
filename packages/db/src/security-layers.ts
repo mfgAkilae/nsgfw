@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type {
   AdminLayerRule,
+  AvnmApplicability,
   LayerRead,
   NicLayerFacts,
   Zone,
@@ -11,6 +12,7 @@ import type { Database } from "./index.js";
 type Db = Kysely<Database>;
 export interface SecurityLayerFacts {
   avnm: ReadonlyMap<string, AdminLayerRule[] | null>;
+  applicability: ReadonlyMap<string, AvnmApplicability | null>;
   nic: ReadonlyMap<string, NicLayerFacts | null>;
 }
 
@@ -47,14 +49,24 @@ export async function saveSecurityLayers(
   targets: ReturnType<typeof layerTargets>,
   facts: SecurityLayerFacts | undefined,
 ) {
-  for (const layer of ["avnm", "nic"] as const) {
-    const ids = targets[layer];
+  const avnm = [
+    ...targets.avnm.map((id) => ({ id, facts: facts?.avnm.get(id) ?? null })),
+    ...targets.nic.map((id) => ({
+      id,
+      facts: facts?.applicability.get(id) ?? null,
+    })),
+  ];
+  const nic = targets.nic.map((id) => {
+    const value = facts?.nic.get(id);
+    return { id, facts: value ? { ...value, evidence: "arm" } : null };
+  });
+  for (const [layer, reads] of [
+    ["avnm", avnm],
+    ["nic", nic],
+  ] as const) {
+    const ids = reads.map(({ id }) => id);
     await sql`delete from security_layer_read where environment_id=${environment} and layer=${layer}
       and not(resource_id=any(${ids}::text[]))`.execute(db);
-    const reads = ids.map((id) => ({
-      id,
-      facts: facts?.[layer].get(id) ?? null,
-    }));
     await sql`insert into security_layer_read as r
         (environment_id, environment_revision, layer, resource_id, attempted_at, observed_at, complete, facts)
         select ${environment}::uuid,${revision},${layer},read.id,${attemptedAt}::timestamptz,
@@ -101,29 +113,44 @@ export async function securityLayersForZones(
     vnet: zone.vnetId.toLowerCase(),
     subnet: zone.subnetId.toLowerCase(),
   }));
-  const { rows } = await sql<StoredRead & { zone_id: string }>`
-    select z.id as zone_id,s.layer,s.complete,s.attempted_at,s.observed_at,s.facts
+  const { rows } = await sql<
+    StoredRead & { zone_id: string; applicability: boolean }
+  >`
+    select z.id as zone_id,s.layer,s.resource_id=z.subnet as applicability,s.attempted_at,
+      case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then false else s.complete end as complete,
+      case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then null else s.observed_at end as observed_at,
+      case when s.layer='nic' then s.facts-'evidence' else s.facts end as facts
     from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb)
       as z(id text, environment_id text, vnet text, subnet text)
     join environment e on e.id::text=z.environment_id and e.tenant_id=${tenant}
     join security_layer_read s
       on s.environment_id=e.id and s.environment_revision=e.revision
-      and ((s.layer='avnm' and s.resource_id=z.vnet)
-        or (s.layer='nic' and s.resource_id=z.subnet))
+      and ((s.layer='avnm' and s.resource_id=z.vnet) or s.resource_id=z.subnet)
   `.execute(db);
   const layers = new Map<string, ZoneSecurityLayers>();
   for (const zone of zones) layers.set(zone.id, emptySecurityLayers());
   for (const row of rows) {
     const zone = layers.get(row.zone_id);
     if (!zone) continue;
-    if (row.layer === "avnm") zone.avnm = view<AdminLayerRule[]>(row);
-    else zone.nic = view<NicLayerFacts>(row);
+    if (row.layer === "nic") zone.nic = view<NicLayerFacts>(row);
+    else if (row.applicability) {
+      const state = view<AvnmApplicability>(row);
+      if (state.status === "complete")
+        zone.avnmApplicability = {
+          status: state.facts,
+          observedAt: state.observedAt,
+        };
+    } else zone.avnm = view<AdminLayerRule[]>(row);
   }
   return layers;
 }
 
 function emptySecurityLayers(): ZoneSecurityLayers {
-  return { avnm: view(undefined), nic: view(undefined) };
+  return {
+    avnm: view(undefined),
+    avnmApplicability: { status: "unknown", observedAt: null },
+    nic: view(undefined),
+  };
 }
 
 export async function securityLayersForZone(

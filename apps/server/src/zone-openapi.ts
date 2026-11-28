@@ -164,6 +164,10 @@ export const zoneRulesResponse = {
     rules: array(object({ id: string, name: string, number: integer })),
     securityLayers: object({
       avnm: layerRead(array(adminLayerRule)),
+      avnmApplicability: object({
+        status: { enum: ["applies", "exempt", "unknown"] },
+        observedAt: nullableString,
+      }),
       nic: layerRead(
         object({
           interfaceCount: integer,

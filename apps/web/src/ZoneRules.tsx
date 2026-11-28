@@ -261,12 +261,14 @@ export function ZoneRules({
             layers={securityLayers}
             layer="avnm"
             direction={direction}
+            referenceTime={query.dataUpdatedAt}
           />
           {direction === "outbound" && (
             <ZoneSecurityBand
               layers={securityLayers}
               layer="nic"
               direction={direction}
+              referenceTime={query.dataUpdatedAt}
             />
           )}
           {!directions ? (
@@ -298,6 +300,7 @@ export function ZoneRules({
               layers={securityLayers}
               layer="nic"
               direction={direction}
+              referenceTime={query.dataUpdatedAt}
             />
           )}
         </div>

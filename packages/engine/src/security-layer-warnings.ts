@@ -163,12 +163,7 @@ function avnmExclusions(
 export function securityLayerWarnings(
   nsg: ManagedNsg,
   zone: Zone,
-  layers: ZoneSecurityLayers & {
-    avnmApplicability?: {
-      status: "applies" | "exempt" | "unknown";
-      observedAt: string | null;
-    };
-  },
+  layers: ZoneSecurityLayers,
   ruleId: string,
 ): SecurityLayerWarning[] {
   const warnings: SecurityLayerWarning[] = [];
@@ -245,7 +240,7 @@ export function securityLayerWarnings(
         });
     }
   };
-  const applicability = layers.avnmApplicability?.status;
+  const applicability = layers.avnmApplicability.status;
   const admin =
     applicability === "applies" && layers.avnm.status === "complete"
       ? layers.avnm.facts

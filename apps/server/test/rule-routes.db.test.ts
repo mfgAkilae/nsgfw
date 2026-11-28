@@ -7,7 +7,11 @@ import {
 } from "@nsgfw/db";
 import { beforeAll, afterAll, it, expect } from "vitest";
 import type { SecurityLayerWarning } from "@nsgfw/engine";
-import type { AdminLayerRule, LayerRule } from "@nsgfw/model";
+import type {
+  AdminLayerRule,
+  AvnmApplicability,
+  LayerRule,
+} from "@nsgfw/model";
 import { saveSecurityLayers } from "../../../packages/db/src/security-layers.js";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
@@ -809,9 +813,15 @@ it(
         .where("id", "=", envId)
         .executeTakeFirstOrThrow();
       const targets = { avnm: [vnetId], nic: zones.map((z) => z.subnetId) };
-      const observe = (avnm: AdminLayerRule[] | null) =>
+      const observe = (
+        avnm: AdminLayerRule[] | null,
+        applicability: AvnmApplicability | null = "applies",
+      ) =>
         saveSecurityLayers(db, envId, env.revision, new Date(), targets, {
           avnm: new Map([[vnetId, avnm]]),
+          applicability: new Map(
+            zones.map((zone) => [zone.subnetId, applicability]),
+          ),
           nic: new Map([
             [
               publicZone.subnetId,
@@ -894,6 +904,12 @@ it(
       // The failed AVNM read retains its old observedAt, with insufficient
       // facts to prove that traffic reaches the NIC.
       await observe(null);
+      expect(await scopedLayerNames()).toEqual([]);
+      await observe([adminRule], "exempt");
+      expect(await scopedLayerNames()).toEqual([nic.name]);
+      await observe([adminRule], "unknown");
+      expect(await scopedLayerNames()).toEqual([]);
+      await observe([adminRule], null);
       expect(await scopedLayerNames()).toEqual([]);
       const draft = await put(scoped, view.token, {
         ...sample,

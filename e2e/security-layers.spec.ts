@@ -32,6 +32,22 @@ for (const de of [false, true]) {
     ).toBeHidden();
     await summary.first().click();
     await expect(
+      page.getByText(
+        de
+          ? "AVNM Rules gelten für dieses Subnet."
+          : "AVNM rules apply to this subnet.",
+      ),
+    ).toBeVisible();
+    await expect(
+      page
+        .locator(".zone-security-band")
+        .first()
+        .getByText(de ? /Zuletzt beobachtet/ : /Last observed/),
+    ).toBeVisible();
+    await expect(
+      page.locator(".zone-security-band").first().locator("time").first(),
+    ).toHaveAttribute("datetime", /^\d{4}-/);
+    await expect(
       page.getByRole("row", { name: /block-admin-ssh/ }),
     ).toContainText("Deny");
     await expect(page.getByText("netops", { exact: true })).toBeVisible();
@@ -61,5 +77,27 @@ for (const de of [false, true]) {
     await expect(
       page.getByRole("row", { name: /AllowInternetOutBound/ }),
     ).toContainText(de ? "Azure Default" : "Azure default");
+
+    for (const [zone, label] of [
+      [
+        "drift-exempt",
+        de
+          ? "Dieses Subnet ist von AVNM Rules ausgenommen."
+          : "This subnet is exempt from AVNM rules.",
+      ],
+      [
+        "drift-unknown",
+        de
+          ? "AVNM-Anwendbarkeit für dieses Subnet unbekannt."
+          : "AVNM applicability is unknown for this subnet.",
+      ],
+    ] as const) {
+      await page.evaluate((id) => {
+        location.hash = "#/zones/" + id + "/rules";
+      }, zone);
+      await expect(page.getByRole("heading", { name: zone })).toBeVisible();
+      await summary.first().click();
+      await expect(page.getByText(label, { exact: false })).toBeVisible();
+    }
   });
 }

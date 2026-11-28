@@ -71,6 +71,54 @@ export async function observeBrowserDrift(
   const subnet = zone.subnetId;
   const fake = driftFixture(subnet);
   seedSecurityLayers(fake, subnet, id + "-nic");
+  for (const [detail, facts] of [
+    [
+      "drift-exempt",
+      {
+        ipConfigurations: [],
+        resourceNavigationLinks: [
+          {
+            properties: {
+              linkedResourceType: "Microsoft.Network/virtualNetworkGateways",
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "drift-unknown",
+      {
+        privateEndpoints: [
+          { id: id.replace("/networksecuritygroups/", "/privateendpoints/") },
+        ],
+      },
+    ],
+  ] as const) {
+    const alternate = {
+      ...zone,
+      id: detail,
+      name: detail,
+      subnetId: subnet + "-" + detail,
+      managedNsgId: id + "-" + detail,
+    };
+    await db
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: detail,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(alternate),
+      })
+      .execute();
+    fake.resources.set(alternate.subnetId, {
+      id: alternate.subnetId,
+      properties: {
+        provisioningState: "Succeeded",
+        ...facts,
+      },
+    });
+  }
   const target = {
     kind: "nsg",
     location: "eastus",

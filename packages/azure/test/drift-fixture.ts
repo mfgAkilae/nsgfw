@@ -11,7 +11,8 @@ export function driftFixture(subnet: string) {
   }[] = [];
   const flags = { reader: true, graph: true, avnm: true, nics: true };
   const adminRules: object[] = [];
-  const nicRows: object[] = [];
+  const ipConfigPages = new Map<string, object[][]>();
+  const armReads: string[] = [];
   const avnmCalls: object[] = [];
   const layers = { onAvnmRead: async () => {} };
   let hits: string[] = [];
@@ -31,7 +32,23 @@ export function driftFixture(subnet: string) {
       }
       if (request.method === "GET" && url.pathname.endsWith("/permissions"))
         return json(200, {
-          value: flags.reader ? [{ actions: ["*"], notActions: [] }] : [],
+          value: flags.reader
+            ? [
+                {
+                  actions: ["*"],
+                  notActions: [
+                    ...(!flags.avnm
+                      ? [
+                          "Microsoft.Network/virtualNetworks/listNetworkManagerEffectiveSecurityAdminRules/read",
+                        ]
+                      : []),
+                    ...(!flags.nics
+                      ? ["Microsoft.Network/networkInterfaces/read"]
+                      : []),
+                  ],
+                },
+              ]
+            : [],
         });
       if (
         request.method === "POST" &&
@@ -43,7 +60,7 @@ export function driftFixture(subnet: string) {
         const body = JSON.parse(request.body) as { skipToken?: string };
         avnmCalls.push(body);
         await layers.onAvnmRead();
-        if (!flags.avnm) return json(403, {});
+        if (!flags.avnm || !flags.reader) return json(403, {});
         const offset = Number(body.skipToken ?? "0");
         return json(200, {
           value: adminRules.slice(offset, offset + 1),
@@ -58,22 +75,6 @@ export function driftFixture(subnet: string) {
         typeof request.body === "string"
       ) {
         const query = JSON.parse(request.body) as (typeof batches)[number];
-        if (!query.query.startsWith("resourcechanges")) {
-          if (!flags.nics) return json(403, {});
-          const data = [
-            ...query.subscriptions.map((sub) => ({
-              id: "/subscriptions/" + sub,
-              type: "microsoft.resources/subscriptions",
-            })),
-            ...nicRows,
-          ];
-          return json(200, {
-            data,
-            count: data.length,
-            totalRecords: data.length,
-            resultTruncated: "false",
-          });
-        }
         batches.push(query);
         if (!flags.graph) return json(403, {});
         const offset = Number(query.options.$skipToken ?? "0");
@@ -90,6 +91,23 @@ export function driftFixture(subnet: string) {
         });
       }
       if (request.method !== "GET") throw new Error("Drift attempted a write.");
+      const page = url.searchParams.get("page");
+      armReads.push(url.pathname + (page === null ? "" : "?page=" + page));
+      if (
+        !flags.reader ||
+        (!flags.nics && url.pathname.includes("/networkinterfaces/"))
+      )
+        return json(403, {});
+      const pages = ipConfigPages.get(url.pathname);
+      if (pages) {
+        const index = Number(url.searchParams.get("page") ?? "0");
+        const next = new URL(url);
+        next.searchParams.set("page", String(index + 1));
+        return json(200, {
+          value: pages[index] ?? [],
+          ...(index + 1 < pages.length && { nextLink: next.href }),
+        });
+      }
       return arm.transport.sendRequest(request);
     },
   };
@@ -99,7 +117,8 @@ export function driftFixture(subnet: string) {
     batches,
     avnmCalls,
     adminRules,
-    nicRows,
+    ipConfigPages,
+    armReads,
     layers,
     transport,
     changes: (...ids: string[]) => {
@@ -143,20 +162,45 @@ export function seedSecurityLayers(
       },
     });
   }
-  for (const [name, selectedSubnet, nsgId] of [
-    ["edge-nic", subnet, nsg],
-    ["edge-open-nic", subnet, null],
-    ["other-nic", subnet + "-sibling", nsg],
+  const scaleSet =
+    provider.replace(/\/microsoft\.network$/i, "/Microsoft.Compute") +
+    "/virtualmachinescalesets/pool/virtualmachines/0";
+  const subnetResource = fake.resources.get(subnet);
+  if (!subnetResource) throw new Error("Missing fixture subnet.");
+  const subnetConfigs: { id: string }[] = [];
+  for (const [owner, name, selectedSubnet, nsgId, count] of [
+    [provider, "edge-nic", subnet, nsg, 2],
+    [scaleSet, "edge-open-nic", subnet, null, 1],
+    [provider, "other-nic", subnet + "-sibling", nsg, 1],
   ] as const) {
-    fake.nicRows.push({
-      id: provider + "/networkinterfaces/" + name,
-      type: "microsoft.network/networkinterfaces",
+    const id = (owner + "/networkinterfaces/" + name).toLowerCase();
+    const configs = Array.from({ length: count }, (_, index) => ({
+      id: id + "/ipconfigurations/ip" + String(index),
       properties: {
-        ipConfigurations: [{ properties: { subnet: { id: selectedSubnet } } }],
+        provisioningState: "Succeeded",
+        subnet: { id: selectedSubnet },
+      },
+    }));
+    const references = configs.map(({ id }) => ({ id }));
+    fake.resources.set(id, {
+      id,
+      properties: {
+        provisioningState: "Succeeded",
+        ipConfigurations: references,
         ...(nsgId && { networkSecurityGroup: { id: nsgId } }),
       },
     });
+    fake.ipConfigPages.set(
+      id + "/ipconfigurations",
+      configs.map((config) => [config]),
+    );
+    if (selectedSubnet === subnet) subnetConfigs.push(...references);
+    else {
+      const other = fake.resources.get(selectedSubnet);
+      if (other) other.properties.ipConfigurations = references;
+    }
   }
+  subnetResource.properties.ipConfigurations = subnetConfigs;
   const ruleFields = {
     sourceAddressPrefix: "*",
     destinationAddressPrefix: "*",

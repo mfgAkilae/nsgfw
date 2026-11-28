@@ -97,6 +97,7 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
 export type { TableAction } from "./rule-action.js";
 export type {
   AdminLayerRule,
+  AvnmApplicability,
   LayerAddress,
   LayerRead,
   LayerRule,
