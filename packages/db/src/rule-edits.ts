@@ -10,8 +10,11 @@ import {
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 
+import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
+
 type Author = { tenant: string; id: string };
 type Edit = { token: string } & (
+  | ObjectEdit
   | { verb: "discard" }
   | { verb: "create" | "edit"; id: string; value: unknown; after?: string }
 );
@@ -156,6 +159,24 @@ export function ruleWorkspace(
       base.rules,
       operations,
     );
+    const objectOps = set
+      ? await trx
+          .selectFrom("object_operation")
+          .select(["kind", "object_id", "value"])
+          .where("set_id", "=", set.id)
+          .orderBy("revision")
+          .execute()
+      : [];
+    for (const op of objectOps)
+      applyObject(base, op.kind, op.object_id, op.value);
+    const changedObjects = new Set(objectOps.map((op) => op.object_id));
+    const catalog = await trx
+      .selectFrom("service_tag_catalog")
+      .select("names")
+      .execute();
+    const serviceTags = [
+      ...new Set(catalog.flatMap((row) => row.names)),
+    ].sort();
     function workspace() {
       const option = ({ id, name }: { id: string; name: string }) => ({
         id,
@@ -173,8 +194,12 @@ export function ruleWorkspace(
                 revision: set.revision,
                 baseVersion: set.base_version,
                 changedRuleIds: [...changed],
+                changedObjectIds: [...changedObjects],
               }
             : null,
+          objects: [...base.addresses, ...base.services, ...base.serviceGroups],
+          zones: base.zones,
+          serviceTags,
           addresses: [anyAddress, ...base.addresses, ...base.zones].map(option),
           services: [anyService, ...base.services, ...base.serviceGroups].map(
             option,
@@ -183,6 +208,57 @@ export function ruleWorkspace(
       } as const;
     }
     if (!edit) return workspace();
+    async function advanceRevision() {
+      set ??= await trx
+        .insertInto("change_set")
+        .values({ ...owner, base_version: head })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      set.revision++;
+      return set;
+    }
+    async function updatePointer(active: NonNullable<typeof set>) {
+      await trx
+        .updateTable("change_set")
+        .set({ revision: active.revision })
+        .where("id", "=", active.id)
+        .execute();
+      const pointer = await trx
+        .insertInto("current_change_set")
+        .values({ ...owner, set_id: active.id })
+        .onConflict((oc) =>
+          oc.columns(["tenant_id", "owner_id"]).doUpdateSet((eb) => ({
+            set_id: eb.ref("excluded.set_id"),
+            token: eb.ref("excluded.token"),
+          })),
+        )
+        .returning("token")
+        .executeTakeFirstOrThrow();
+      token = JSON.stringify([pointer.token, active.base_version]);
+    }
+    if (edit.verb === "object") {
+      const result = prepareObject({ ...base, rules }, edit);
+      if (result.status !== 200) return result;
+      if (result.unchanged) return workspace();
+      const active = await advanceRevision();
+      await trx
+        .insertInto("object_operation")
+        .values({
+          set_id: active.id,
+          revision: active.revision,
+          object_id: edit.id,
+          author_tenant: author.tenant,
+          author_id: author.id,
+          kind: edit.collection,
+          verb: edit.action,
+          value: result.value === null ? null : JSON.stringify(result.value),
+        })
+        .execute();
+      applyObject(base, edit.collection, edit.id, result.value);
+      changedObjects.add(edit.id);
+      await updatePointer(active);
+      return workspace();
+    }
     const index = indexById.get(edit.id);
     if (edit.verb === "create" && index !== undefined)
       return { status: 409 } as const;
@@ -229,17 +305,12 @@ export function ruleWorkspace(
           errors: [{ code: "pastExpiry", params: { path: ["expiryDate"] } }],
         },
       } as const;
-    set ??= await trx
-      .insertInto("change_set")
-      .values({ ...owner, base_version: head })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    set.revision++;
+    const active = await advanceRevision();
     await trx
       .insertInto("rule_operation")
       .values({
-        set_id: set.id,
-        revision: set.revision,
+        set_id: active.id,
+        revision: active.revision,
         rule_id: rule.id,
         author_tenant: author.tenant,
         author_id: author.id,
@@ -249,23 +320,7 @@ export function ruleWorkspace(
         next_id: edit.verb === "create" ? next : null,
       })
       .execute();
-    await trx
-      .updateTable("change_set")
-      .set({ revision: set.revision })
-      .where("id", "=", set.id)
-      .execute();
-    const pointer = await trx
-      .insertInto("current_change_set")
-      .values({ ...owner, set_id: set.id })
-      .onConflict((oc) =>
-        oc.columns(["tenant_id", "owner_id"]).doUpdateSet((eb) => ({
-          set_id: eb.ref("excluded.set_id"),
-          token: eb.ref("excluded.token"),
-        })),
-      )
-      .returning("token")
-      .executeTakeFirstOrThrow();
-    token = JSON.stringify([pointer.token, set.base_version]);
+    await updatePointer(active);
     changed.add(rule.id);
     apply(rule, next);
     return workspace();

@@ -108,6 +108,13 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
                   count: String(data.changeSet.changedRuleIds.length),
                 })}
               </small>
+              {data.changeSet.changedObjectIds.length > 0 && (
+                <small>
+                  {t("changedObjects", {
+                    count: String(data.changeSet.changedObjectIds.length),
+                  })}
+                </small>
+              )}
             </div>
             <button
               className="basic-button"

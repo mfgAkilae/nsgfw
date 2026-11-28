@@ -69,6 +69,48 @@ const provider = createServer((req, res) => {
 
 const db = openDatabase(databaseUrl, "migrate");
 await migrate(db);
+// Inventory and ARM observations for the picker, kept local to the browser fixture.
+await db
+  .insertInto("service_tag_catalog")
+  .values({
+    region: "eastus",
+    refreshed_at: new Date(),
+    names: ["Storage.EastUS"],
+    tags: JSON.stringify([
+      { name: "Storage.EastUS", prefixes: ["192.0.2.0/24"] },
+    ]),
+  })
+  .onConflict((oc) => oc.column("region").doNothing())
+  .execute();
+const zone = {
+  id: "fixture-zone",
+  name: "App subnet",
+  environmentId: "test",
+  vnetId: "vnet-a",
+  subnetId: "subnet-a",
+  managedNsgId: "nsg-a",
+  prefixes: ["10.0.0.0/24"],
+  settings: {
+    egressPosture: "destination-enforced",
+    extraPrefixes: [],
+    inheritedDefaults: {
+      inboundFromVirtualNetwork: true,
+      outboundToVirtualNetwork: true,
+      outboundToInternet: true,
+    },
+  },
+};
+await db
+  .insertInto("rule_base_value")
+  .values({
+    kind: "zone",
+    id: zone.id,
+    first_version: 0,
+    end_version: null,
+    value: JSON.stringify(zone),
+  })
+  .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
+  .execute();
 const app = await buildAppServer(undefined, {
   db,
   origin,

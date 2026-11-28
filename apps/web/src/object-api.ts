@@ -1,0 +1,49 @@
+import type { LibraryObject } from "./rule-api.js";
+
+export function writeObject(
+  token: string,
+  object: LibraryObject,
+  verb: "create" | "edit" | "delete",
+) {
+  const collection =
+    object.kind === "service"
+      ? "services"
+      : object.kind === "serviceGroup"
+        ? "serviceGroups"
+        : "addresses";
+  return fetch(
+    "/api/objects/" + collection + "/" + encodeURIComponent(object.id),
+    {
+      method: verb === "delete" ? "DELETE" : "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        verb === "delete" ? { token } : { token, verb, object },
+      ),
+    },
+  );
+}
+
+export function objectDetail(object: LibraryObject) {
+  switch (object.kind) {
+    case "ip":
+      return object.address;
+    case "cidr":
+      return object.prefix;
+    case "vnet":
+      return object.vnetId;
+    case "subnet":
+      return object.subnetId;
+    case "serviceTag":
+      return object.tag;
+    case "service":
+      return "ports" in object
+        ? object.protocol.toUpperCase() +
+            " " +
+            String(object.ports.from) +
+            "–" +
+            String(object.ports.to)
+        : object.protocol.toUpperCase();
+    default:
+      return "";
+  }
+}

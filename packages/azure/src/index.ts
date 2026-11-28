@@ -11,3 +11,4 @@ export function managedIdentityAssertion(clientId: string) {
     return token.accessToken;
   };
 }
+export type { ServiceTagAccess } from "./service-tag-access.js";

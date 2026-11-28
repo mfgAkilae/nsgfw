@@ -18,6 +18,10 @@ const RuleWorkspace = lazy(async () => ({
   default: (await import("./RuleWorkspace.js")).RuleWorkspace,
 }));
 
+const ObjectLibrary = lazy(async () => ({
+  default: (await import("./ObjectLibrary.js")).ObjectLibrary,
+}));
+
 export function useText() {
   const intl = useIntl();
   return (id: MessageId, values?: Record<string, string>) =>
@@ -45,7 +49,6 @@ const sections = [
   {
     id: "objects",
     title: "objects",
-    notice: "objectPending",
     Icon: Cube24Regular,
   },
   {
@@ -182,6 +185,10 @@ export function ConsoleShell({
                 key={section.id}
                 changes={section.id === "changes"}
               />
+            </Suspense>
+          ) : section.id === "objects" ? (
+            <Suspense fallback={<p role="status">{t("loading")}</p>}>
+              <ObjectLibrary />
             </Suspense>
           ) : (
             <section className="sheet" aria-label={t(section.title)}>

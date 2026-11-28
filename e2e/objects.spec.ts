@@ -1,0 +1,68 @@
+import { test, expect } from "@playwright/test";
+test.use({ baseURL: "http://127.0.0.1:18082" });
+for (const de of [false, true])
+  test(
+    "Object library and Rule picker " + (de ? "DE" : "EN"),
+    async ({ page }) => {
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test Rule editor" }).click();
+      if (de) await page.getByRole("button", { name: "Deutsch" }).click();
+      await page.getByRole("link", { name: "Objects", exact: true }).click();
+      const create = de ? "Neues Object" : "New Object",
+        save = de ? "Object speichern" : "Save Object",
+        remove = de ? "Object entfernen" : "Remove Object";
+      await page.getByRole("button", { name: create }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Name", { exact: true }).fill("Resolver");
+      await dialog
+        .getByLabel(de ? "IP-Adresse" : "IP address", { exact: true })
+        .fill("10.0.0.8");
+      await dialog.getByRole("button", { name: save }).click();
+      await expect(
+        page.getByRole("button", { name: "Resolver" }),
+      ).toBeVisible();
+      await page.getByRole("link", { name: "Rules", exact: true }).click();
+      await page
+        .getByRole("button", { name: de ? "Neue Rule" : "New Rule" })
+        .click();
+      await dialog.getByLabel("Name", { exact: true }).fill("DNS");
+      const source = dialog.getByLabel("Source", { exact: true });
+      await source.selectOption({ label: "Resolver" });
+      await dialog.getByRole("button", { name: "Resolver" }).click();
+      const objectPanel = page.getByRole("dialog", {
+        name: de ? "Object bearbeiten" : "Edit Object",
+      });
+      await objectPanel
+        .getByLabel("Name", { exact: true })
+        .fill("Core resolver");
+      await objectPanel.getByRole("button", { name: save }).click();
+      await expect(source.locator("option:checked")).toHaveText(
+        "Core resolver",
+      );
+      const destination = dialog.getByLabel("Destination", { exact: true });
+      await destination.selectOption({ label: "App subnet" });
+      await dialog
+        .getByLabel(de ? "Azure Service Tags" : "Azure service tags", {
+          exact: true,
+        })
+        .nth(1)
+        .selectOption("Storage.EastUS");
+      await page
+        .getByRole("dialog", { name: create })
+        .getByRole("button", { name: save })
+        .click();
+      await expect(destination.locator("option:checked")).toHaveText([
+        "Storage.EastUS",
+        "App subnet",
+      ]);
+      await dialog
+        .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
+        .click();
+      await expect(page.getByRole("gridcell", { name: /^DNS/ })).toBeVisible();
+      await page.getByRole("link", { name: "Objects", exact: true }).click();
+      await page.getByRole("button", { name: "Core resolver" }).click();
+      await dialog.getByRole("button", { name: remove }).click();
+      await expect(dialog.getByRole("alert")).toContainText("DNS");
+    },
+  );

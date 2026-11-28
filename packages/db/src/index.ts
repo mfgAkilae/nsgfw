@@ -4,8 +4,11 @@ import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
 import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
+import * as objects from "./migrations/005-objects.js";
+import type { ObjectTables } from "./object-edits.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
+export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export {
   accessSession,
@@ -16,7 +19,7 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables, RuleTables {
+export interface Database extends SessionTables, RuleTables, ObjectTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -25,6 +28,7 @@ const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
   "003-rule-edits": ruleEdits,
+  "005-objects": objects,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

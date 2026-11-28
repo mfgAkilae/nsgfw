@@ -1,11 +1,16 @@
-import type { Rule } from "@nsgfw/model";
+import type { Rule, RuleBase } from "@nsgfw/model";
 
+export type LibraryObject = RuleBase[
+  "addresses" | "services" | "serviceGroups"][number];
 export interface Option {
   id: string;
   name: string;
 }
 export interface RuleWorkspace {
   rules: Rule[];
+  objects: LibraryObject[];
+  zones: RuleBase["zones"];
+  serviceTags: string[];
   addresses: Option[];
   services: Option[];
   token: string;
@@ -14,6 +19,7 @@ export interface RuleWorkspace {
     id: string;
     revision: number;
     baseVersion: number;
+    changedObjectIds: string[];
     changedRuleIds: string[];
   } | null;
 }
