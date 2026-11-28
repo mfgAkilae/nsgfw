@@ -218,6 +218,7 @@ export function loadPreview(
       const pinned = await pinnedTranslation(trx, set.base_version);
       const policy = await readToolPaths(trx, set.tenant_id);
       return {
+        baseVersion: set.base_version,
         toolPaths: reviewToolPaths(
           claim.set_id,
           claim.revision,

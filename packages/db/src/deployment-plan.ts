@@ -16,6 +16,28 @@ import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { versionEntities } from "./version-values.js";
 
+export function plannedArmTarget(
+  value: WriteState["nsgs"][number] | WriteState["subnets"][number] | undefined,
+  instanceId: string,
+  version: number,
+  location: string | null,
+  flushConnection: boolean,
+): ArmTarget | null {
+  if (!value) return null;
+  if (!("managedNsgId" in value)) return { kind: "subnet", nsgId: value.nsgId };
+  return {
+    kind: "nsg",
+    rules: armSecurityRules(value),
+    location,
+    tags: {
+      "nsgfw-managed-by": instanceId,
+      "nsgfw-zone": value.zoneId,
+      "nsgfw-version": String(version),
+    },
+    flushConnection,
+  };
+}
+
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 export async function prepareDeployment(
   db: Kysely<Database>,
@@ -199,21 +221,14 @@ export async function prepareDeployment(
       const owner = zone?.environmentId ?? owners.get(id)?.environment_id;
       if (!owner) throw new Error("Deployment resource without Environment.");
       const value = subnet ? associations.get(id) : policies.get(id);
-      let arm: ArmTarget | null = null;
-      if (value && "managedNsgId" in value) {
-        const region = zone && regions.get(zone.subnetId.toLowerCase());
-        arm = {
-          kind: "nsg",
-          rules: armSecurityRules(value),
-          location: region ?? null,
-          tags: {
-            "nsgfw-managed-by": instance.id,
-            "nsgfw-zone": value.zoneId,
-            "nsgfw-version": String(version),
-          },
-          flushConnection: envs.get(owner) ?? false,
-        };
-      } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
+      const region = zone && regions.get(zone.subnetId.toLowerCase());
+      const arm = plannedArmTarget(
+        value,
+        instance.id,
+        version,
+        region ?? null,
+        envs.get(owner) ?? false,
+      );
       return {
         previous_value: owners.get(id)?.value ?? null,
         due_at: deadlines.has(write.id)

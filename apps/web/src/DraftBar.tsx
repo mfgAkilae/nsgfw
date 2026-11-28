@@ -76,6 +76,87 @@ function ruleLine(rule: NsgRule) {
     formatPorts(rule.destinationPorts),
   ].join(" · ");
 }
+interface PolicyResult {
+  blocked: boolean;
+  findings: {
+    resourceId: string;
+    effect: string;
+    assignmentId?: string;
+    displayName?: string;
+    reason?: string;
+    ruleId?: string | null;
+  }[];
+}
+function PolicyCheck({ set }: { set: Summary }) {
+  const t = useText();
+  const [result, setResult] = useState<PolicyResult | null>(null);
+  const [state, setState] = useState<"idle" | "running" | "failed">("idle");
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function run() {
+    controller.current?.abort();
+    const run = new AbortController();
+    controller.current = run;
+    setResult(null);
+    setState("running");
+    try {
+      const response = await request(
+        "/api/change-sets/" +
+          encodeURIComponent(set.setId) +
+          "/previews/" +
+          String(set.revision) +
+          "/policy-check",
+        { method: "POST", signal: run.signal },
+      );
+      const data = (await response.json()) as PolicyResult;
+      if (!run.signal.aborted) {
+        setResult(data);
+        setState("idle");
+      }
+    } catch {
+      if (!run.signal.aborted) setState("failed");
+    }
+  }
+  return (
+    <section>
+      <h3>{t("policyFindings")}</h3>
+      <button
+        type="button"
+        disabled={state === "running"}
+        onClick={() => void run()}
+      >
+        {t("checkPolicies")}
+      </button>
+      {state === "failed" && <p role="alert">{t("workspaceFailure")}</p>}
+      {result && (
+        <>
+          <p role="status">
+            {t(
+              result.blocked
+                ? "policyDenied"
+                : result.findings.length
+                  ? "policyInformation"
+                  : "noPolicyFindings",
+            )}
+          </p>
+          <ul>
+            {result.findings.map((f, i) => (
+              <li key={i}>
+                <strong>
+                  {f.effect} · {f.displayName ?? f.resourceId}
+                </strong>
+                {f.assignmentId && <p>{f.assignmentId}</p>}
+                {f.displayName && <p>{f.resourceId}</p>}
+                {f.reason && <p>{f.reason}</p>}
+                {f.ruleId && <p>Rule {f.ruleId}</p>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
 function Review({ set, close }: { set: Summary; close: () => void }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null);
@@ -142,7 +223,10 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
       ) : (
         <>
           {artifact.status === "ready" && (
-            <PathImpact review={artifact.toolPaths} />
+            <>
+              <PathImpact review={artifact.toolPaths} />
+              <PolicyCheck key={set.token + String(set.revision)} set={set} />
+            </>
           )}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>

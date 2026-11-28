@@ -174,7 +174,16 @@ async function deliver(
     if (!armMatches(live, step.previous))
       return {
         status: "failed",
-        reason: "Drift",
+        reason:
+          step.status === "inflight" &&
+          step.accepted &&
+          !operationFailed &&
+          !step.superseded &&
+          live &&
+          step.target &&
+          state === "succeeded"
+            ? "Changed by Azure Policy on write."
+            : "Drift",
         resolved: terminal,
       };
     if (

@@ -5229,6 +5229,7 @@ it("deploys a disjoint Environment while an older monitor times out and fences i
 }, 20000);
 
 it.each([
+  "Changed by Azure Policy on write.",
   "ETag",
   "412",
   "prefixes",
@@ -5247,7 +5248,7 @@ it.each([
     expect((await post(app, owner, request)).statusCode).toBe(201);
     const live = fake.resources.get(subnet);
     if (!live) throw new Error("Missing fixture subnet.");
-    fake.control.loseResponse = true;
+    fake.control.loseResponse = issue !== "Changed by Azure Policy on write.";
     // First reconcile a lost create acknowledgement. Rebuild the worker on each sweep.
     const run = () =>
       armDeploymentJobs(
@@ -5259,6 +5260,11 @@ it.each([
     await worker.deploy(tenantId, id);
     const nsg = fake.writes[0];
     if (!nsg) throw new Error("Expected first NSG write.");
+    if (issue === "Changed by Azure Policy on write.") {
+      const policy = fake.resources.get(nsg);
+      if (!policy) throw new Error("Missing written NSG.");
+      policy.properties.securityRules = [];
+    }
     if (issue === "412") fake.control.concurrentRouteChange = true;
     if (issue === "ETag") {
       delete live.etag;
@@ -5344,3 +5350,44 @@ it.each([
   },
   20000,
 );
+
+it("discards Policy evidence if the verified Environment changes during the REST pre-check", async () => {
+  const owner = await armSession();
+  const { id, request } = await onboard(owner, "Policy scope recheck");
+  let reads = 0;
+  await restartServer("replica", {
+    checkPlannedPolicies: async (writes) => {
+      reads += writes.length;
+      await db
+        .updateTable("environment")
+        .set({ inventory: "unreadable" })
+        .where("id", "=", id)
+        .execute();
+      return {
+        blocked: true,
+        findings: writes.map((w) => ({
+          resourceId: w.resourceId,
+          assignmentId: "private-assignment",
+          displayName: "private-name",
+          reason: "private-reason",
+          effect: "Deny",
+          ruleName: null,
+        })),
+      };
+    },
+  });
+  const res = await replica.inject({
+    method: "POST",
+    headers: { origin },
+    cookies: owner,
+    url:
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision) +
+      "/policy-check",
+  });
+  expect(reads).toBe(2);
+  expect(res.statusCode).toBe(403);
+  expect(res.body).not.toContain("private");
+});

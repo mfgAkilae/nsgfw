@@ -1,5 +1,10 @@
 export const previewMessages = {
   en: {
+    policyFindings: "Policy findings",
+    checkPolicies: "Check Azure Policy",
+    policyDenied: "Azure Policy blocks this Commit.",
+    policyInformation: "Informational Policy findings",
+    noPolicyFindings: "No Policy findings.",
     computingPreview: "Computing Preview…",
     previewUnavailable: "Preview unavailable. Retrying…",
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
@@ -32,6 +37,11 @@ export const previewMessages = {
     previewAfter: "After",
   },
   de: {
+    policyFindings: "Policy Findings",
+    checkPolicies: "Azure Policy prüfen",
+    policyDenied: "Azure Policy blockiert diesen Commit.",
+    policyInformation: "Informative Policy Findings",
+    noPolicyFindings: "Keine Policy Findings.",
     computingPreview: "Preview wird berechnet…",
     previewUnavailable: "Preview nicht verfügbar. Neuer Versuch läuft…",
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",

@@ -1,3 +1,4 @@
+import { policyPrecheck } from "../apps/server/dist/policy-precheck.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
@@ -292,6 +293,44 @@ if (onboarding) {
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
+  ...(onboarding && {
+    checkPlannedPolicies: policyPrecheck(
+      (url, body) => {
+        const assignmentId =
+          group +
+          "/providers/Microsoft.Authorization/policyAssignments/subnet-guard";
+        if (url.pathname === assignmentId)
+          return Promise.resolve({
+            properties: { displayName: "Subnet guardrail" },
+          });
+        if (url.pathname.endsWith("/policyExemptions"))
+          return Promise.resolve({ value: [] });
+        if (!url.pathname.endsWith("/checkPolicyRestrictions"))
+          throw new Error("Unexpected mock ARM path.");
+        const content = (
+          body as { resourceDetails: { resourceContent: { name: string } } }
+        ).resourceDetails.resourceContent;
+        return Promise.resolve({
+          fieldRestrictions:
+            content.name === "nsg-blue"
+              ? [
+                  {
+                    restrictions: [
+                      {
+                        policy: { policyAssignmentId: assignmentId },
+                        policyEffect: "Deny",
+                        result: "Required",
+                        reason: "Management access requires an exception.",
+                      },
+                    ],
+                  },
+                ]
+              : [],
+        });
+      },
+      { get: () => Promise.resolve({ properties: {} }) },
+    ),
+  }),
   paths: [
     {
       source: { address: "192.0.2.4" },

@@ -2,6 +2,7 @@ import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  draftPolicyCheck,
   historyDraft,
   type HistoryAction,
   type HistorySelection,
@@ -43,6 +44,35 @@ export function versionRoutes(
     await Promise.all([...running].map((worker) => worker.terminate()));
   });
   const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
+  app.post<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/policy-check",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+          required: ["id", "revision"],
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      if (!options.checkPlannedPolicies) return reply.code(503).send();
+      const result = await draftPolicyCheck(
+        db,
+        tenantId,
+        actor(req),
+        req.params.id,
+        req.params.revision,
+        options.checkPlannedPolicies,
+        options.paths,
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
   app.get("/api/versions", async () => versionList(db, tenantId));
   app.get<{ Params: { number: number } }>(
     "/api/versions/:number/export",

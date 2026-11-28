@@ -94,3 +94,11 @@ export type ArmTarget =
     };
 
 export type ArmBaseline = ArmTarget | { kind: "adoptedNsg"; rules: unknown[] };
+
+export interface PolicyFinding {
+  assignmentId: string;
+  displayName: string;
+  effect: string;
+  reason: string;
+  ruleName: string | null;
+}

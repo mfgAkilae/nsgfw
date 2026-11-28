@@ -101,6 +101,11 @@ async function main(): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
+        ...(read && {
+          checkPlannedPolicies: (
+            await import("./policy-precheck.js")
+          ).policyPrecheck(read, deploymentArm(credential, budget)),
+        }),
         verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
           entra.tenantId,
           entra.clientId,
