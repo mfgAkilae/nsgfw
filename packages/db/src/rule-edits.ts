@@ -15,7 +15,9 @@ import type { Database } from "./index.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 
-type Author = { tenant: string; id: string };
+import { auditTransaction, changeSetScopes } from "./audit-log.js";
+import { editScopes, usersOfObject } from "./edit-audit-scopes.js";
+type Author = { tenant: string; id: string; name?: string };
 type Edit = { token: string } & (
   { verb: "discard" } | ObjectEdit | RuleEdit | TableAction
 );
@@ -73,7 +75,14 @@ export function ruleWorkspace(
   author: Author,
   edit?: Edit,
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
+    const identity = {
+      tenantId: author.tenant,
+      actorId: author.id,
+      actor: author.name ?? author.id,
+      kind: "changeSets",
+      result: "success",
+    };
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
     await trx
@@ -121,6 +130,14 @@ export function ruleWorkspace(
         .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
         .where((eb) => eb.and(owner))
         .execute();
+      record({
+        ...identity,
+        action: "discardChangeSet",
+        setId: set.id,
+        subject: set.id,
+        reason: "Discarded the current Change set",
+        scopes: await changeSetScopes(trx, set.id),
+      });
       return { status: 204 } as const;
     }
     const base = await baseline(trx, set?.base_version ?? head);
@@ -210,6 +227,15 @@ export function ruleWorkspace(
         .executeTakeFirstOrThrow();
       token = JSON.stringify([pointer.token, active.base_version]);
     }
+    async function pinnedInventory() {
+      if (!base.zones.length) return;
+      const row = await trx
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", set?.base_version ?? head)
+        .executeTakeFirst();
+      return row?.inventory;
+    }
     if (edit.verb === "object") {
       const result = prepareObject({ ...base, rules }, edit, serviceTags);
       if (result.status !== 200) return result;
@@ -228,7 +254,23 @@ export function ruleWorkspace(
           value: result.value === null ? null : JSON.stringify(result.value),
         })
         .execute();
+      const usedBy = usersOfObject(base, rules, edit.id);
+      const previous = base[edit.collection].find((o) => o.id === edit.id);
+      const inventory = usedBy.length ? await pinnedInventory() : undefined;
+      const scopes = editScopes(base, usedBy, inventory);
       applyObject(base, edit.collection, edit.id, result.value);
+      record({
+        ...identity,
+        action: edit.action + "Object",
+        setId: active.id,
+        subject:
+          (result.value?.name ?? previous?.name ?? edit.id) +
+          " [" +
+          edit.id +
+          "]",
+        reason: "Changed " + edit.collection + " in the current Change set",
+        scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+      });
       changedObjects.add(edit.id);
       await updatePointer(active);
       return workspace();
@@ -236,7 +278,8 @@ export function ruleWorkspace(
     const plan = planRuleOperations(rules, base, changed, edit);
     if ("status" in plan) return plan;
     const pending = plan.operations;
-    if (!pending.length) return workspace();
+    const first = pending[0]?.value;
+    if (!first) return workspace();
     const active = await ensureChangeSet();
     // Keep large selections below PostgreSQL's bind-parameter limit. The
     // whole request shares the author's transaction and a single new token.
@@ -253,6 +296,25 @@ export function ruleWorkspace(
       await trx.insertInto("rule_operation").values(entries).execute();
     }
     await updatePointer(active);
+    const touched = new Set(pending.map((op) => op.value.id));
+    const scopeRules = [
+      ...rules.filter((r) => touched.has(r.id)),
+      ...pending.map((op) => op.value),
+    ];
+    const subject = pending
+      .map((op) => op.value.name + " [" + op.value.id + "]")
+      .join(", ");
+    record({
+      ...identity,
+      action: edit.verb + "Rule",
+      setId: active.id,
+      subject,
+      reason:
+        (pending.length === 1 && first.comment.trim()) ||
+        "Changed Rules in the current Change set",
+      ticket: pending.length === 1 ? first.ticketReference : null,
+      scopes: editScopes(base, scopeRules, await pinnedInventory()),
+    });
     for (const op of pending) changed.add(op.value.id);
     rules = replayRules(rules, pending);
     return workspace();

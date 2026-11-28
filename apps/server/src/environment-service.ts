@@ -122,6 +122,7 @@ export async function onboard(
   ctx: EnvironmentContext,
   input: EnvironmentInput,
   preview: boolean,
+  actor: { id: string; name: string },
 ) {
   const before = await environmentCatalog(ctx.db, ctx.tenantId);
   const candidate = await inspect(ctx.azure, input.scope);
@@ -155,9 +156,13 @@ export async function onboard(
     subscriptionIds: candidate.subscriptionIds,
     check,
   };
-  const saved = await saveObservations(ctx.db, ctx.tenantId, before, [
-    { environment: env, members: candidate.members },
-  ]);
+  const saved = await saveObservations(
+    ctx.db,
+    ctx.tenantId,
+    before,
+    [{ environment: env, members: candidate.members }],
+    actor,
+  );
   return saved
     ? { status: 201, body: env }
     : { status: 409, body: { code: "catalogChanged" } };
@@ -263,5 +268,6 @@ export async function refreshEnvironmentServiceTags(
     azure,
     now,
     scopeVerified,
+    tenantId,
   );
 }

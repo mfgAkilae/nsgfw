@@ -7,6 +7,9 @@ import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
+import * as audit from "./migrations/011-audit-log.js";
+import type { AuditTables } from "./audit-log.js";
+export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -35,6 +38,7 @@ export {
 
 export interface Database
   extends
+    AuditTables,
     SessionTables,
     RuleTables,
     EnvironmentTables,
@@ -60,6 +64,7 @@ const migrations = {
   "007-network-inventory": inventory,
   "008-draft-preview": preview,
   "009-versions": versions,
+  "011-audit-log": audit,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
