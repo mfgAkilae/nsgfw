@@ -1,3 +1,7 @@
+import type { Zone } from "@nsgfw/model";
+import { hasRole, scopePath } from "@nsgfw/model/access";
+import { scopeNodes, sessionGrants, type AccessActor } from "./access.js";
+import { versionEntities } from "./version-values.js";
 import { auditTransaction } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
@@ -149,37 +153,96 @@ export async function observedNetwork(
     .executeTakeFirst();
   return row && { ...state(row), snapshot: row.snapshot };
 }
-export async function zoneOverview(
+// Match observed ARM IDs case-insensitively. Reserve unreadable managed subnets
+// too, so they cannot reappear as onboarding candidates.
+function overviewSubnets(
+  observed: NetworkObservation["subnets"],
+  zones: { value: Zone; readable: boolean }[],
+  canSeeCandidate: (vnetId: string) => boolean,
+): ZoneOverview["subnets"] {
+  const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
+  const result: ZoneOverview["subnets"] = [];
+  for (const { value, readable } of zones) {
+    const key = value.subnetId.toLowerCase();
+    const subnet = remaining.get(key);
+    remaining.delete(key);
+    if (readable)
+      result.push({
+        ...(subnet ?? {
+          id: value.subnetId,
+          name: value.subnetId.split("/").at(-1) ?? value.subnetId,
+          vnetId: value.vnetId,
+          prefixes: value.prefixes,
+          reasons: [],
+        }),
+        classification: "zone",
+        zoneId: value.id,
+        zoneName: value.name,
+      });
+  }
+  for (const s of remaining.values()) {
+    if (canSeeCandidate(s.vnetId))
+      result.push({
+        ...s,
+        classification: s.reasons.length ? "notOnboardable" : "notZone",
+        zoneId: null,
+        zoneName: null,
+      });
+  }
+  return result;
+}
+
+export function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
-): Promise<ZoneOverview[]> {
-  const rows = await inventoryRows(db, tenantId).execute();
-  const committed = await db
-    .selectFrom("rule_base_value")
-    .select(["id", "value"])
-    .where("kind", "=", "zone")
-    .where("end_version", "is", null)
-    .execute();
-  const zones = new Map(
-    committed.map(({ id, value }) => [
-      String(value.environmentId) + ":" + String(value.subnetId).toLowerCase(),
-      { id, name: String(value.name) },
-    ]),
-  );
-  return rows.map((row) => ({
-    ...state(row),
-    subnets: (row.snapshot?.subnets ?? []).map((s) => {
-      const zone = zones.get(row.id + ":" + s.id.toLowerCase());
-      return {
-        ...s,
-        zoneId: zone?.id ?? null,
-        zoneName: zone?.name ?? null,
-        classification: zone
-          ? "zone"
-          : s.reasons.length
-            ? "notOnboardable"
-            : "notZone",
-      };
-    }),
-  }));
+  actor: AccessActor,
+) {
+  return db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const grants = await sessionGrants(trx, tenantId, actor, "snapshot");
+      const nodes = await scopeNodes(trx, tenantId);
+      const rows = await inventoryRows(trx, tenantId).execute();
+      const head = await trx
+        .selectFrom("rule_base_version")
+        .select("number")
+        .orderBy("number", "desc")
+        .executeTakeFirstOrThrow();
+      const committed = await versionEntities(trx, head.number)
+        .where("kind", "=", "zone")
+        .execute();
+      return rows.flatMap((row) => {
+        const environment = ["instance", "environment:" + row.id];
+        const zones = committed.flatMap((z) => {
+          if (z.kind !== "zone" || z.value.environmentId !== row.id) return [];
+          const path = scopePath(nodes, "zone:" + z.id);
+          return [
+            {
+              value: z.value,
+              readable: hasRole(
+                grants,
+                "viewer",
+                path.length ? path : environment,
+              ),
+            },
+          ];
+        });
+        const subnets = overviewSubnets(
+          row.snapshot?.subnets ?? [],
+          zones,
+          (vnetId) => {
+            const path = scopePath(nodes, "vnet:" + vnetId.toLowerCase());
+            return hasRole(
+              grants,
+              "editor",
+              path.includes("environment:" + row.id) ? path : environment,
+            );
+          },
+        );
+        return subnets.length || hasRole(grants, "viewer", environment)
+          ? [{ ...state(row), subnets }]
+          : [];
+      });
+    });
 }

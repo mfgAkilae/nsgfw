@@ -17,6 +17,7 @@ interface Detail {
   zone: Zone;
   environment: string;
   version: number;
+  exceptions: { gateway: boolean | null; unfilteredEndpoints: boolean | null };
   rules: RuleLabel[];
   directions: Record<Direction, EvaluationRow[]> | null;
 }
@@ -138,7 +139,8 @@ export function ZoneRules({ encodedId }: { encodedId: string }) {
       </p>
     );
   if (!query.data) return <p role="status">{t("loadingRules")}</p>;
-  const { zone, rules, directions, environment, version } = query.data;
+  const { zone, rules, directions, environment, version, exceptions } =
+    query.data;
   const labels = new Map(rules.map((rule) => [rule.id, rule]));
   return (
     <section className="zone-overview zone-rules" aria-labelledby="zone-title">
@@ -161,6 +163,12 @@ export function ZoneRules({ encodedId }: { encodedId: string }) {
         )}{" "}
         · {t("zoneVersion", { version })}
       </p>
+      {exceptions.gateway && <p>{t("zoneGatewayException")}</p>}
+      {exceptions.unfilteredEndpoints && <p>{t("unfilteredEndpoints")}</p>}
+      {exceptions.gateway === null && <p>{t("zoneGatewayUnknown")}</p>}
+      {exceptions.unfilteredEndpoints === null && (
+        <p>{t("zoneEndpointsUnknown")}</p>
+      )}
       <div role="tablist" aria-label={t("zoneTabs")} className="zone-tabs">
         <button
           role="tab"

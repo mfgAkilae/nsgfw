@@ -1,5 +1,11 @@
 export const zoneMessages = {
   en: {
+    zoneGatewayException:
+      "Azure requires open outbound access for Application Gateway v2. The managed NSG omits outbound deny rules.",
+    zoneGatewayUnknown:
+      "This Version does not record whether the Application Gateway v2 exception applies.",
+    zoneEndpointsUnknown:
+      "This Version does not establish whether private endpoints bypass NSG filtering.",
     zoneTabs: "Zone detail",
     zoneDirection: "Traffic direction",
     zoneInbound: "Inbound",
@@ -49,7 +55,7 @@ export const zoneMessages = {
     inventoryPending: "Waiting for the first network inventory.",
     inventoryIncomplete: "The latest network inventory is incomplete.",
     lastObservation: "Last complete observation",
-    noManagedZones: "No managed Zones in this observation.",
+    noManagedZones: "No managed Zones to show.",
     noCandidates: "No candidates in this observation.",
     noObservation: "No complete observation is available yet.",
     subnetName: "Subnet",
@@ -68,6 +74,12 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    zoneGatewayException:
+      "Azure verlangt offenen ausgehenden Zugriff für Application Gateway v2. Die Managed NSG lässt ausgehende Deny-Regeln weg.",
+    zoneGatewayUnknown:
+      "Diese Version enthält keine Angabe dazu, ob die Ausnahme für Application Gateway v2 gilt.",
+    zoneEndpointsUnknown:
+      "Aus dieser Version geht nicht hervor, ob Private Endpoints die NSG-Filterung umgehen.",
     zoneTabs: "Zone-Details",
     zoneDirection: "Traffic-Richtung",
     zoneInbound: "Inbound",
@@ -117,7 +129,7 @@ export const zoneMessages = {
     inventoryPending: "Der erste Inventory-Read steht aus.",
     inventoryIncomplete: "Der letzte Inventory-Read ist unvollständig.",
     lastObservation: "Letzter vollständiger Snapshot",
-    noManagedZones: "Keine verwalteten Zones in diesem Snapshot.",
+    noManagedZones: "Keine verwalteten Zones zur Anzeige.",
     noCandidates: "Keine Kandidaten in diesem Snapshot.",
     noObservation: "Es liegt noch kein vollständiger Snapshot vor.",
     subnetName: "Subnet",
