@@ -17,8 +17,8 @@ run "default_arm_assignments" {
   command = plan
   assert {
     condition = (
-      toset([for a in azurerm_role_assignment.reader : a.scope]) == var.environment_scopes &&
-      toset([for a in azurerm_role_assignment.write : a.scope]) == var.environment_scopes &&
+      toset([for a in azurerm_role_assignment.reader : a.scope]) == toset(var.environment_scopes) &&
+      toset([for a in azurerm_role_assignment.write : a.scope]) == toset(var.environment_scopes) &&
       alltrue([for a in azurerm_role_assignment.write : a.role_definition_id == var.role_definition_ids.Writer && a.principal_id == var.tool_principal_id]) &&
       alltrue([for a in azurerm_role_assignment.reader : a.role_definition_id == var.role_definition_ids.Reader && a.principal_id == var.tool_principal_id]) &&
       length(azurerm_role_assignment.flow) == 0

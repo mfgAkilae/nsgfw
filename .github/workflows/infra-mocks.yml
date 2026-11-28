@@ -1,0 +1,50 @@
+name: Terraform module checks
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - "packages/azure/src/roles.json"
+      - ".github/workflows/infra-mocks.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "packages/azure/src/roles.json"
+      - ".github/workflows/infra-mocks.yml"
+permissions:
+  contents: read
+jobs:
+  mock-plans:
+    strategy:
+      matrix:
+        cli: [terraform, tofu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.cli == 'terraform'
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.15.7
+          terraform_wrapper: false
+      - if: matrix.cli == 'tofu'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+      - name: Validate and run mocked plans
+        env:
+          CLI: ${{ matrix.cli }}
+        run: |
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/terraform-providers"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          "$CLI" fmt -check -recursive infra
+          for module in infra/instance infra/environment-access infra/tests/linked-access; do
+            options=(-input=false -backend=false)
+            if [[ "$CLI" == terraform ]]; then options+=(-lockfile=readonly); fi
+            "$CLI" -chdir="$module" init "${options[@]}"
+            "$CLI" -chdir="$module" validate
+            "$CLI" -chdir="$module" test
+          done

@@ -24,3 +24,5 @@ module "environment_access" {
 Set `asg_writer_scopes` only where the Tool writes NIC membership. Each assignment needs a covering Writer scope. Terraform-mode Environments receive Reader access for observation. For flow analysis, pass the Log Analytics workspace resource ID as `flow_workspace = { id = var.workspace_id }`. If that workspace lies beyond the definition scope, include its subscription in `additional_flow_subscription_ids` on the Instance module. The Flow Reader assignment includes the table condition from the shared catalog.
 
 The module tests use a mocked provider and cover subscription, management-group, read-only, linked workspace and narrower write scopes. Run `terraform test` in each module after initialization.
+
+The [linked-resource fixture](../tests/linked-access/README.md) exercises subnet association and NIC membership with the scoped Tool identity in the dedicated nightly suite.
