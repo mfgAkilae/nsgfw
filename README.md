@@ -114,3 +114,5 @@ pnpm test:unit
 ```
 
 For `pnpm test:db`, set `DATABASE_URL` to a disposable local PostgreSQL database. For `pnpm test:e2e`, use a separate disposable database, run `pnpm exec playwright install chromium`, and build the workspace first. The Playwright suite starts the built server. CI also starts each role from the built image and publishes the tested image to GHCR on a successful main build.
+
+The [nightly Azure setup](docs/runbooks/nightly-azure.md) describes the dedicated subscription, federated principal, protected GitHub Environment and NSG lifecycle test.
