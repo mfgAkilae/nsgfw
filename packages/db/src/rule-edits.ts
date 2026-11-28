@@ -29,7 +29,7 @@ import {
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
-import { editScopes, usersOfObject } from "./edit-audit-scopes.js";
+import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
@@ -135,29 +135,16 @@ export function ruleWorkspace(
     ]);
     if (edit && "token" in edit && edit.token !== token)
       return { status: 409 } as const;
-    if (edit?.verb === "discard") {
-      if (!set) return { status: 404 } as const;
-      await trx
-        .updateTable("change_set")
-        .set({ discarded: true })
-        .where("id", "=", set.id)
-        .execute();
-      await trx
-        .updateTable("current_change_set")
-        .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
-        .where((eb) => eb.and(owner))
-        .execute();
-      record({
-        ...identity,
-        action: "discardChangeSet",
-        setId: set.id,
-        subject: set.id,
-        reason: "Discarded the current Change set",
-        scopes: await changeSetScopes(trx, set.id),
-      });
-      return { status: 204 } as const;
-    }
-    const base = await baseline(trx, set?.base_version ?? head);
+    const committed = await baseline(trx, set?.base_version ?? head);
+    const base =
+      edit?.verb === "discard"
+        ? {
+            ...committed,
+            addresses: [...committed.addresses],
+            services: [...committed.services],
+            serviceGroups: [...committed.serviceGroups],
+          }
+        : committed;
     const zoneOps = set ? await zoneOperations(trx, set.id) : [];
     const committedZones = base.zones;
     base.zones = replayZones(committedZones, zoneOps);
@@ -182,6 +169,45 @@ export function ruleWorkspace(
     for (const op of objectOps)
       applyObject(base, op.kind, op.object_id, op.value);
     const changedObjects = new Set(objectOps.map((op) => op.object_id));
+    if (edit?.verb === "discard") {
+      if (!set) return { status: 404 } as const;
+      // Drafts can predate the Audit log or receive edits from an older replica.
+      // Reconstruct Scopes from retained operations on both sides of the edit.
+      const inventory = await draftInventory();
+      const before = [
+        ...committed.rules.filter((r) => changed.has(r.id)),
+        ...usersOfObjects(committed, committed.rules, changedObjects),
+      ];
+      const after = [
+        ...operations.map((op) => op.value),
+        ...usersOfObjects(base, rules, changedObjects),
+      ];
+      const scopes = [
+        ...(await changeSetScopes(trx, set.id)),
+        ...zoneScopes(zoneOps.map((op) => op.value)),
+        ...editScopes(committed, before, inventory),
+        ...editScopes(base, after, inventory),
+      ];
+      await trx
+        .updateTable("change_set")
+        .set({ discarded: true })
+        .where("id", "=", set.id)
+        .execute();
+      await trx
+        .updateTable("current_change_set")
+        .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
+        .where((eb) => eb.and(owner))
+        .execute();
+      record({
+        ...identity,
+        action: "discardChangeSet",
+        setId: set.id,
+        subject: set.id,
+        reason: "Discarded the current Change set",
+        scopes,
+      });
+      return { status: 204 } as const;
+    }
     const catalog = await trx
       .selectFrom("service_tag_catalog")
       .select("names")
@@ -392,7 +418,7 @@ export function ruleWorkspace(
           value: result.value === null ? null : JSON.stringify(result.value),
         })
         .execute();
-      const usedBy = usersOfObject(base, rules, edit.id);
+      const usedBy = usersOfObjects(base, rules, [edit.id]);
       const previous = base[edit.collection].find((o) => o.id === edit.id);
       const inventory = usedBy.length ? await draftInventory() : undefined;
       const scopes = editScopes(base, usedBy, inventory);

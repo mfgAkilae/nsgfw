@@ -44,11 +44,13 @@ export function editScopes(
   return zoneScopes(base.zones.filter((z) => ids.has(z.id)));
 }
 
-export function usersOfObject(
+export function usersOfObjects(
   base: Pick<RuleBase, "addresses" | "serviceGroups">,
   rules: Rule[],
-  id: string,
+  objectIds: Iterable<string>,
 ) {
+  const ids = new Set(objectIds);
+  if (!ids.size) return [];
   const parents = new Map<string, string[]>();
   for (const group of [...base.addresses, ...base.serviceGroups]) {
     if (!("members" in group)) continue;
@@ -58,7 +60,6 @@ export function usersOfObject(
       parents.set(child, list);
     }
   }
-  const ids = new Set([id]);
   for (const child of ids)
     for (const parent of parents.get(child) ?? []) ids.add(parent);
   return rules.filter((r) =>
