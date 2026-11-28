@@ -10,6 +10,8 @@ import * as preview from "./migrations/008-draft-preview.js";
 import * as versions from "./migrations/009-versions.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
+import * as expiry from "./migrations/015-rule-expiry.js";
+export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -64,6 +66,7 @@ const migrations = {
   "008-draft-preview": preview,
   "009-versions": versions,
   "013-scope-assignments": access,
+  "015-rule-expiry": expiry,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

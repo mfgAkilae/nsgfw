@@ -96,3 +96,4 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
 }
 export type { TableAction } from "./rule-action.js";
 export { versionSettingsSchema } from "./version-settings.js";
+export { toolPathsSchema } from "./tool-paths.js";
