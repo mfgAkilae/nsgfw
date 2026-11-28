@@ -108,9 +108,9 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
-    zoneSettingsTab: "Settings",
-    spaceTitle: "Internal address space",
-    extraTitle: "Extra prefixes",
+    zoneSettingsTab: "Einstellungen",
+    spaceTitle: "Interner Adressraum",
+    extraTitle: "Zusätzliche Präfixe",
     settingsStaged: "In deinem Change set",
     settingsCommitted: "committed",
     settingsFlowCountsUnavailable:

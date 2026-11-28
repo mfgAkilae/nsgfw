@@ -48,6 +48,11 @@ for (const language of ["en", "de"] as const) {
       const other = german ? "App subnet" : "Production";
       const extra = german ? "10.0.0.42/32" : "10.29.0.42/32";
       const internal = ["10.0.0.0/8", german ? "fd12::/16" : "fd34::/16"];
+      const settings = german ? "Einstellungen" : "Settings";
+      const extraPrefixes = german ? "Zusätzliche Präfixe" : "Extra prefixes";
+      const addressSpace = german
+        ? "Interner Adressraum"
+        : "Internal address space";
       await page.goto("/");
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
       await page.getByRole("link", { name: "Test Rule editor" }).click();
@@ -57,7 +62,7 @@ for (const language of ["en", "de"] as const) {
           .getByRole("button", { name: "Deutsch", exact: true })
           .click();
       await page.getByRole("link", { name, exact: true }).click();
-      await page.getByRole("tab", { name: "Settings" }).click();
+      await page.getByRole("tab", { name: settings }).click();
       await expect(page).toHaveURL(
         new RegExp("#/zones/" + target + "/settings$"),
       );
@@ -70,13 +75,13 @@ for (const language of ["en", "de"] as const) {
           name: german ? "Outbound zum Internet" : "Outbound to Internet",
         })
         .uncheck();
-      await page.getByRole("textbox", { name: "Extra prefixes" }).fill(extra);
+      await page.getByRole("textbox", { name: extraPrefixes }).fill(extra);
       await save.click();
       await expect(page.getByRole("note")).toContainText(other);
       await expect(page.getByRole("note")).toContainText(extra);
       await page.reload();
       await expect(
-        page.getByRole("textbox", { name: "Extra prefixes" }),
+        page.getByRole("textbox", { name: extraPrefixes }),
       ).toHaveValue(extra);
       await expect(page.getByRole("radio", { name: /strict/i })).toBeChecked();
       await expect(
@@ -85,9 +90,9 @@ for (const language of ["en", "de"] as const) {
         }),
       ).not.toBeChecked();
       await page.getByRole("link", { name: "Admin", exact: true }).click();
-      await page.getByRole("link", { name: "Internal address space" }).click();
+      await page.getByRole("link", { name: addressSpace }).click();
       await page
-        .getByRole("textbox", { name: "Internal address space" })
+        .getByRole("textbox", { name: addressSpace })
         .fill(internal.join("\n"));
       await save.click();
       await expect(
