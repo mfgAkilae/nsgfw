@@ -15,20 +15,23 @@ import {
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import { onboardingFixture, vnetId, group } from "./onboarding-fixture.ts";
 
+const deploymentFixture = process.argv.includes("--deployments");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const coverage = process.argv.includes("--coverage");
-const appPort = coverage
-  ? Number(process.env.COVERAGE_PORT ?? "18088")
-  : onboarding
-    ? Number(process.env.ONBOARDING_PORT ?? 18086)
-    : versionFixture
-      ? 18084
-      : Number(
-          process.env.NSGFW_ACCESS_TEST_PORT ??
-            process.env.IDENTITY_FIXTURE_PORT ??
-            18082,
-        );
+const appPort = deploymentFixture
+  ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18090)
+  : coverage
+    ? Number(process.env.COVERAGE_PORT ?? "18088")
+    : onboarding
+      ? Number(process.env.ONBOARDING_PORT ?? 18086)
+      : versionFixture
+        ? 18084
+        : Number(
+            process.env.NSGFW_ACCESS_TEST_PORT ??
+              process.env.IDENTITY_FIXTURE_PORT ??
+              18082,
+          );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -95,11 +98,10 @@ const provider = createServer((req, res) => {
   res.writeHead(302, { Location: callback.href }).end();
 });
 
-// Publishing a Version changes the shared baseline for every editor. Give the
-// publication browser flow its own Instance so other suites can run concurrently.
+// Give stateful browser fixtures their own Instances so suites can run concurrently.
 const runtimeUrl = process.env.NSGFW_FIXTURE_API_URL;
 const isolated =
-  !runtimeUrl && (versionFixture || onboarding || coverage)
+  !runtimeUrl && (versionFixture || onboarding || coverage || deploymentFixture)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -123,15 +125,32 @@ await db
   })
   .onConflict((oc) => oc.column("region").doNothing())
   .execute();
+const subscription = "aaa00000-0000-4000-8000-000000000002";
+const network =
+  "/subscriptions/" +
+  subscription +
+  "/resourceGroups/net/providers/Microsoft.Network/";
 const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: coverage ? homeVnet : onboarding ? vnetId : "vnet-a",
-  subnetId: onboarding ? vnetId + "/subnets/subnet-a" : "subnet-a",
-  managedNsgId: onboarding
-    ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
-    : "nsg-a",
+  vnetId: deploymentFixture
+    ? network + "virtualNetworks/fixture"
+    : coverage
+      ? homeVnet
+      : onboarding
+        ? vnetId
+        : "vnet-a",
+  subnetId: deploymentFixture
+    ? network + "virtualNetworks/fixture/subnets/app-subnet"
+    : onboarding
+      ? vnetId + "/subnets/subnet-a"
+      : "subnet-a",
+  managedNsgId: deploymentFixture
+    ? network + "networkSecurityGroups/app-nsg"
+    : onboarding
+      ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+      : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -214,6 +233,44 @@ else if (versionFixture || onboarding) {
       usage: JSON.stringify(snapshot.usage),
     })
     .execute();
+}
+const offlineAccess = {
+  verifySubscription: () => Promise.resolve(),
+  groupInventory: () => Promise.reject(new Error("No group fixture")),
+  permissions: () =>
+    Promise.resolve([
+      {
+        actions: ["*"],
+        notActions: [],
+        dataActions: [],
+        notDataActions: [],
+        conditional: false,
+        flowTableCondition: false,
+      },
+    ]),
+};
+let stopRecovery: (() => Promise<void>) | undefined;
+if (deploymentFixture) {
+  const { seedDeploymentView } =
+    await import("../packages/db/test/deployment-view-fixture.ts");
+  const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
+  await seedDeploymentView(
+    db,
+    tenantId,
+    zone.environmentId,
+    zone.id,
+    zone.vnetId,
+    resources,
+  );
+  const { startBrowserRecovery } =
+    await import("./deployment-retry-fixture.ts");
+  stopRecovery = await startBrowserRecovery(
+    db,
+    tenantId,
+    zone,
+    subscription,
+    offlineAccess,
+  );
 }
 if (onboarding) {
   const rule = {
@@ -303,21 +360,7 @@ const app = await buildAppServer(undefined, {
   db: runtime,
   origin,
   tenantId,
-  azure: {
-    verifySubscription: () => Promise.resolve(),
-    groupInventory: () => Promise.reject(new Error("No group fixture")),
-    permissions: () =>
-      Promise.resolve([
-        {
-          actions: ["*"],
-          notActions: [],
-          dataActions: [],
-          notDataActions: [],
-          conditional: false,
-          flowTableCondition: false,
-        },
-      ]),
-  },
+  azure: offlineAccess,
   accessContact: "access@example.test",
   identityProvider: {
     directory: {
@@ -395,6 +438,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await stopRecovery?.();
   await app.close();
   if (runtime !== db) await runtime.destroy();
   await db.destroy();

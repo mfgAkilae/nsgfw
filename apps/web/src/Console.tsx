@@ -3,6 +3,7 @@ import {
   ArrowExit20Regular,
   Branch24Regular,
   Cube24Regular,
+  ArrowUpload24Regular,
   Globe24Regular,
   Layer24Regular,
   List24Regular,
@@ -21,7 +22,9 @@ import {
 } from "react";
 import { AuditLog } from "./AuditLog.js";
 import { AuditChain } from "./AuditChain.js";
+import { useDeploymentOverview } from "./deployment-api.js";
 import { DraftBar } from "./DraftBar.js";
+import { Deployments, DeploymentIndicator } from "./Deployments.js";
 import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
@@ -72,6 +75,7 @@ const sections = [
   },
   { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
   { id: "versions", title: "versions", Icon: Branch24Regular },
+  { id: "deployments", title: "deployments", Icon: ArrowUpload24Regular },
   {
     id: "adminArea",
     title: "adminArea",
@@ -88,6 +92,8 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
+  if (window.location.hash.startsWith("#/deployments/"))
+    return sections.find((s) => s.id === "deployments") ?? sections[0];
   if (
     [
       "#/admin/access",
@@ -141,6 +147,7 @@ export function ConsoleShell({
     }
   }, [freshUntil]);
   const section = useSyncExternalStore(observeSection, currentSection);
+  const overview = useDeploymentOverview();
   const canEdit = hasRole(session.grants, "editor"),
     canAdmin = hasRole(session.grants, "admin"),
     instanceViewer = hasRole(session.grants, "viewer", ["instance"]),
@@ -185,6 +192,9 @@ export function ConsoleShell({
             >
               <Icon aria-hidden="true" />
               <span>{t(id)}</span>
+              {id === "deployments" && (
+                <DeploymentIndicator environments={overview?.data} />
+              )}
             </a>
           ))}
         </nav>
@@ -345,10 +355,13 @@ export function ConsoleShell({
                 </>
               )}
             </>
+          ) : section.id === "deployments" ? (
+            <Deployments path={page} overview={overview} />
           ) : section.id === "versions" ? (
             <Versions
               key={String(reset) + ":" + String(canEdit)}
               canEdit={canEdit}
+              environments={overview?.data ?? []}
               canExport={hasRole(session.grants, "viewer", ["instance"])}
             />
           ) : (

@@ -21,6 +21,15 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
+      command: "node e2e/identity-server.ts --deployments",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.DEPLOYMENT_FIXTURE_PORT ?? "18090") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --onboarding",
       url:
         "http://127.0.0.1:" +
