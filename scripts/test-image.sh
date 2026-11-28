@@ -81,6 +81,12 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on environment to nsgfw_api;
+grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
+  instance_commit_policy to nsgfw_runtime, nsgfw_api;
+grant insert on version_commit, rule_base_version, version_fact, rule_base_value,
+  instance_approval_event to nsgfw_api, nsgfw_runtime;
+grant update (end_version) on version_fact, rule_base_value to nsgfw_api, nsgfw_runtime;
+grant update (approval_level) on instance_commit_policy to nsgfw_api, nsgfw_runtime;
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
 grant insert on pgboss.bam to nsgfw_runtime;

@@ -149,7 +149,7 @@ beforeAll(async () => {
   const captured = createTranslationSnapshot(base, inventory),
     actual = versionWriteState(captured);
   await db
-    .insertInto("version_translation")
+    .insertInto("legacy_version_translation")
     .values({
       version: 0,
       inventory: JSON.stringify(inventory),
@@ -391,7 +391,7 @@ it("publishes a blocking Azure quota finding with the exact measured count", asy
     .execute();
   const baseline = createTranslationSnapshot({ ...base, rules }, inventory);
   await db
-    .insertInto("version_translation")
+    .insertInto("legacy_version_translation")
     .values({
       version: 1,
       inventory: JSON.stringify(inventory),

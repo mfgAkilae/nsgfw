@@ -1,0 +1,64 @@
+.version-history .version-table {
+  overflow-x: auto;
+}
+.version-history table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.version-history th,
+.version-history td {
+  padding: 0.7rem 0.8rem;
+  border-bottom: 1px solid var(--border, #8886);
+}
+.version-history td small,
+.version-policy label,
+.version-controls label,
+.version-commit label {
+  display: grid;
+  gap: 0.25rem;
+}
+.version-policy,
+.version-controls,
+.version-commit footer,
+.version-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+}
+.version-policy {
+  margin-top: 1.5rem;
+}
+.version-history details {
+  padding: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+.version-values {
+  align-items: start;
+}
+.version-values pre {
+  white-space: pre-wrap;
+}
+.version-commit {
+  width: min(28rem, 90vw);
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid;
+  border-radius: 0.5rem;
+  padding: 1.25rem;
+}
+.version-commit form {
+  display: grid;
+  gap: 0.85rem;
+}
+.version-commit h2 {
+  margin: 0;
+}
+.version-commit textarea {
+  min-height: 4rem;
+  resize: vertical;
+}
+.version-commit footer {
+  justify-content: flex-end;
+}

@@ -3,8 +3,11 @@ import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import { migrate, openDatabase } from "../packages/db/dist/index.js";
 
-const origin = "http://127.0.0.1:18082";
-const issuer = "http://127.0.0.1:18083";
+const versionFixture = process.argv.includes("--versions");
+const appPort = versionFixture ? 18084 : 18082;
+const identityPort = appPort + 1;
+const origin = "http://127.0.0.1:" + String(appPort);
+const issuer = "http://127.0.0.1:" + String(identityPort);
 const tenantId = randomUUID();
 const identities = new Map(
   ["/admin", "/guest", "/setup"].map((path) => [path, randomUUID()] as const),
@@ -62,7 +65,18 @@ const provider = createServer((req, res) => {
   res.writeHead(302, { Location: callback.href }).end();
 });
 
-const db = openDatabase(databaseUrl, "migrate");
+// Publishing a Version changes the shared baseline for every editor. Give the
+// publication browser flow its own Instance so other suites can run concurrently.
+const isolated = versionFixture
+  ? openDatabase(databaseUrl, "migrate")
+  : undefined;
+const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
+const fixtureUrl = new URL(databaseUrl);
+if (isolated) {
+  await isolated.schema.createSchema(schema).execute();
+  fixtureUrl.searchParams.set("options", "-c search_path=" + schema);
+}
+const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 await db
@@ -195,13 +209,17 @@ const app = await buildAppServer(undefined, {
   },
 });
 
-provider.listen(18083, "127.0.0.1");
-await app.listen({ host: "127.0.0.1", port: 18082 });
+provider.listen(identityPort, "127.0.0.1");
+await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
   await app.close();
   await db.destroy();
+  if (isolated) {
+    await isolated.schema.dropSchema(schema).cascade().execute();
+    await isolated.destroy();
+  }
 }
 process.once("SIGINT", () => void stop());
 process.once("SIGTERM", () => void stop());

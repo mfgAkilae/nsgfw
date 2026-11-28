@@ -39,6 +39,10 @@ const defaultPorts: ManagementPort[] = [22, 3389, 5985, 5986].map((port) => ({
   protocol: "tcp",
   port,
 }));
+export const defaultWarningSettings = {
+  managementPorts: defaultPorts,
+  fanOutThreshold: 100,
+} as const;
 
 function reachable(
   roots: Iterable<string>,
@@ -61,7 +65,8 @@ export function ruleWarnings(
   settings: WarningSettings = {},
 ): RuleWarning[] {
   const ports = settings.managementPorts ?? defaultPorts;
-  const threshold = settings.fanOutThreshold ?? 100;
+  const threshold =
+    settings.fanOutThreshold ?? defaultWarningSettings.fanOutThreshold;
   const costs = new Map(ruleCosts.map((cost) => [cost.ruleId, cost]));
   const children = new Map<string, readonly string[]>();
   const parents = new Map<string, string[]>();

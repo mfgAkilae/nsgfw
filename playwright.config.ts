@@ -25,5 +25,11 @@ export default defineConfig({
       reuseExistingServer: false,
       stderr: "pipe",
     },
+    {
+      command: "node e2e/identity-server.ts --versions",
+      url: "http://127.0.0.1:18084/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
   ],
 });

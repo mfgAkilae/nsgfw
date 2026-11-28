@@ -1,0 +1,396 @@
+import { useEffect, useRef, useState } from "react";
+import { useIntl } from "react-intl";
+import { useText } from "./messages.js";
+import { request } from "./session.js";
+import "./versions.css";
+
+type Level = "none" | "approver" | "four-eyes";
+const levelNames = {
+  none: "versionNone",
+  approver: "versionApprover",
+  "four-eyes": "versionFourEyes",
+} as const;
+export function ApprovalSetting() {
+  const t = useText(),
+    [level, setLevel] = useState<Level | null>(null),
+    [saved, setSaved] = useState<Level | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(false),
+    [done, setDone] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request("/api/instance/approval", { signal: controller.signal })
+      .then((r) => r.json() as Promise<{ level: Level }>)
+      .then((r) => {
+        if (!controller.signal.aborted) {
+          setLevel(r.level);
+          setSaved(r.level);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  async function save() {
+    setBusy(true);
+    setError(false);
+    setDone(false);
+    try {
+      await request("/api/instance/approval", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ level }),
+      });
+      setSaved(level);
+      setDone(true);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="version-policy">
+      <label>
+        {t("versionPolicy")}
+        <select
+          disabled={!level || busy}
+          value={level ?? ""}
+          onChange={(e) => {
+            setLevel(e.target.value as Level);
+            setDone(false);
+          }}
+        >
+          {!level && <option value="" />}
+          {(Object.keys(levelNames) as Level[]).map((l) => (
+            <option key={l} value={l}>
+              {t(levelNames[l])}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        className="basic-button"
+        disabled={!level || level === saved || busy}
+        onClick={() => void save()}
+      >
+        {t("versionPolicyApply")}
+      </button>
+      {error && <span role="alert">{t("versionFailure")}</span>}
+      {done && <span role="status">{t("versionPolicySaved")}</span>}
+    </section>
+  );
+}
+export function CommitDialog({
+  draft,
+  close,
+  published,
+}: {
+  draft: { token: string; revision: number; setId: string };
+  close: () => void;
+  published: () => void;
+}) {
+  const t = useText(),
+    dialog = useRef<HTMLDialogElement>(null),
+    [description, setDescription] = useState(""),
+    [ticket, setTicket] = useState(""),
+    [busy, setBusy] = useState(false),
+    [reason, setReason] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  async function commit() {
+    if (busy || !description.trim()) return;
+    setBusy(true);
+    setReason("");
+    try {
+      const response = await fetch("/api/versions", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          setId: draft.setId,
+          token: draft.token,
+          revision: draft.revision,
+          description,
+          ticket,
+        }),
+      });
+      if (!response.ok) {
+        const result = (await response.json()) as { reason?: string };
+        setReason(result.reason ?? "unknown");
+        return;
+      }
+      published();
+    } catch {
+      setReason("unknown");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog
+      ref={dialog}
+      className="version-commit"
+      aria-labelledby="version-commit-title"
+      onCancel={(e) => {
+        if (busy) e.preventDefault();
+        else close();
+      }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void commit();
+        }}
+      >
+        <h2 id="version-commit-title">{t("commitDialog")}</h2>
+        <label>
+          {t("commitDescription")}
+          <textarea
+            required
+            maxLength={2000}
+            value={description}
+            onChange={(e) => {
+              setDescription(e.target.value);
+            }}
+          />
+        </label>
+        <label>
+          {t("commitTicket")}
+          <input
+            maxLength={256}
+            value={ticket}
+            onChange={(e) => {
+              setTicket(e.target.value);
+            }}
+          />
+        </label>
+        {reason && (
+          <p role="alert">
+            {t(
+              reason === "approvalRequired"
+                ? "commitApproval"
+                : reason === "rebaseRequired"
+                  ? "commitRebase"
+                  : reason === "busy"
+                    ? "commitBusy"
+                    : reason === "unknown"
+                      ? "versionFailure"
+                      : "commitStale",
+            )}
+          </p>
+        )}
+        <footer>
+          <button
+            className="basic-button"
+            disabled={busy}
+            type="button"
+            onClick={close}
+          >
+            {t("cancel")}
+          </button>
+          <button
+            className="basic-button"
+            disabled={busy || !description.trim()}
+          >
+            {t(busy ? "publishingVersion" : "publishVersion")}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}
+
+interface Header {
+  number: number;
+  committedAt: string | null;
+  actor: string | null;
+  description: string | null;
+  engineVersion: string | null;
+  ticket: string | null;
+}
+interface Difference {
+  kind: string;
+  id: string;
+  change: "added" | "removed" | "changed";
+  before?: unknown;
+  after?: unknown;
+}
+const changeMessage = {
+  added: "previewAdded",
+  removed: "previewRemoved",
+  changed: "previewChanged",
+} as const;
+function differenceName(row: Difference) {
+  const value = row.after ?? row.before;
+  if (value && typeof value === "object") {
+    if ("name" in value && typeof value.name === "string") return value.name;
+    if (
+      "rule" in value &&
+      value.rule &&
+      typeof value.rule === "object" &&
+      "name" in value.rule
+    )
+      return String(value.rule.name);
+  }
+  return row.id;
+}
+export function Versions() {
+  const t = useText(),
+    intl = useIntl(),
+    [versions, setVersions] = useState<Header[]>([]),
+    [from, setFrom] = useState<number | null>(null),
+    [to, setTo] = useState<number | null>(null),
+    [diff, setDiff] = useState<Difference[] | null>(null),
+    [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request("/api/versions", { signal: controller.signal })
+      .then((r) => r.json() as Promise<Header[]>)
+      .then((rows) => {
+        if (controller.signal.aborted) return;
+        setVersions(rows);
+        setFrom((rows[1] ?? rows[0])?.number ?? null);
+        setTo(rows[0]?.number ?? null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (from === null || to === null) return;
+    const controller = new AbortController();
+    setDiff(null);
+    setError(false);
+    void request(
+      "/api/versions/compare?from=" + String(from) + "&to=" + String(to),
+      { signal: controller.signal },
+    )
+      .then((r) => r.json() as Promise<{ changes: Difference[] }>)
+      .then((r) => {
+        if (!controller.signal.aborted) setDiff(r.changes);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [from, to]);
+  const choices = versions.map((v) => (
+    <option key={v.number} value={v.number}>
+      V{v.number}
+    </option>
+  ));
+  return (
+    <section className="version-history">
+      {error && <p role="alert">{t("versionFailure")}</p>}
+      <div className="version-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>{t("versionReason")}</th>
+              <th>{t("versionActor")}</th>
+              <th>{t("versionTime")}</th>
+              <th>{t("versionEngine")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {versions.map((v) => (
+              <tr key={v.number}>
+                <th>V{v.number}</th>
+                <td>
+                  {v.description ??
+                    t(v.number === 0 ? "versionGenesis" : "versionLegacy")}
+                  {v.ticket && <small>{v.ticket}</small>}
+                </td>
+                <td>{v.actor ?? "—"}</td>
+                <td>
+                  {v.committedAt && (
+                    <time dateTime={v.committedAt}>
+                      {intl.formatDate(new Date(v.committedAt), {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </time>
+                  )}
+                </td>
+                <td>{v.engineVersion ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {versions.length > 1 && (
+        <>
+          <h2>{t("versionCompare")}</h2>
+          <div className="version-controls">
+            <label>
+              {t("versionFrom")}
+              <select
+                value={from ?? ""}
+                onChange={(e) => {
+                  setFrom(Number(e.target.value));
+                }}
+              >
+                {choices}
+              </select>
+            </label>
+            <label>
+              {t("versionTo")}
+              <select
+                value={to ?? ""}
+                onChange={(e) => {
+                  setTo(Number(e.target.value));
+                }}
+              >
+                {choices}
+              </select>
+            </label>
+          </div>
+          {diff === null ? (
+            !error && <p role="status">{t("versionCompareLoading")}</p>
+          ) : diff.length === 0 ? (
+            <p>{t("versionSame")}</p>
+          ) : (
+            diff.map((row) => (
+              <details key={JSON.stringify([row.kind, row.id])}>
+                <summary>
+                  {t(changeMessage[row.change])} · {row.kind} ·{" "}
+                  {differenceName(row)}
+                </summary>
+                <div className="version-values">
+                  {["before", "after"].map((side) => {
+                    const value = side === "before" ? row.before : row.after;
+                    return (
+                      value !== undefined && (
+                        <div key={side}>
+                          <strong>
+                            {t(
+                              side === "before"
+                                ? "versionBefore"
+                                : "versionAfter",
+                            )}
+                          </strong>
+                          <pre>{JSON.stringify(value, null, 2)}</pre>
+                        </div>
+                      )
+                    );
+                  })}
+                </div>
+              </details>
+            ))
+          )}
+        </>
+      )}
+    </section>
+  );
+}

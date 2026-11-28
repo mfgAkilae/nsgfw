@@ -1,0 +1,374 @@
+import { sql, type Kysely } from "kysely";
+import { isDeepStrictEqual } from "node:util";
+import {
+  engineVersion,
+  defaultWarningSettings,
+  translateDraft,
+  computeDraftPreview,
+  type DraftPreview,
+} from "@nsgfw/engine";
+import {
+  currentPreview,
+  loadPreview,
+  materializePreview,
+} from "./draft-previews.js";
+import {
+  ruleBaseValues,
+  translationValues,
+  type VersionValue,
+} from "./version-values.js";
+import type { Database } from "./index.js";
+
+type Db = Kysely<Database>;
+export type ApprovalLevel = "none" | "approver" | "four-eyes";
+export interface CommitRequest {
+  setId: string;
+  token: string;
+  revision: number;
+  description: string;
+  ticket?: string;
+}
+export interface CommitSettings {
+  tenantId: string;
+  accessContact: string;
+  publicOrigin: string;
+  toolClientId?: string;
+  toolSubnetIds?: readonly string[];
+}
+export interface VersionHeader {
+  number: number;
+  committedAt: Date | null;
+  description: string | null;
+  ticket: string | null;
+  actor: string | null;
+  actorId: string | null;
+  engineVersion: string | null;
+  setId: string | null;
+  revision: number | null;
+}
+
+export async function approvalLevel(
+  db: Db,
+  lock = false,
+): Promise<ApprovalLevel> {
+  const query = db
+    .selectFrom("instance_commit_policy")
+    .select("approval_level")
+    .where("singleton", "=", true);
+  return (await (lock ? query.forUpdate() : query).executeTakeFirstOrThrow())
+    .approval_level;
+}
+
+export function setApprovalLevel(
+  db: Db,
+  level: ApprovalLevel,
+  tenant: string,
+  actor: string,
+) {
+  return db.transaction().execute(async (trx) => {
+    const before = await approvalLevel(trx, true);
+    if (before === level) return;
+    await sql`update instance_commit_policy set approval_level=${level} where singleton`.execute(
+      trx,
+    );
+    await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
+      values(${tenant},${actor},${before},${level})`.execute(trx);
+  });
+}
+
+export async function versionList(db: Db, tenant: string) {
+  const result =
+    await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
+    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",
+    c.engine_version as "engineVersion",c.set_id as "setId",c.revision
+    from rule_base_version v left join version_commit c on c.number=v.number
+    left join change_set s on s.id=c.set_id
+    where c.set_id is null or s.tenant_id=${tenant} order by v.number desc`.execute(
+      db,
+    );
+  return result.rows;
+}
+
+async function receipt(
+  db: Db,
+  tenant: string,
+  actor: string,
+  request: CommitRequest,
+) {
+  const row = (
+    await sql<{
+      number: number;
+      revision: number;
+      edit_token: string;
+      description: string;
+      ticket: string;
+    }>`
+    select c.number,c.revision,c.edit_token,c.description,c.ticket from version_commit c
+    join change_set s on s.id=c.set_id
+    where c.set_id=${request.setId} and s.tenant_id=${tenant} and s.owner_id=${actor}`.execute(
+      db,
+    )
+  ).rows[0];
+  if (!row) return;
+  if (
+    row.revision === request.revision &&
+    row.edit_token === request.token &&
+    row.description === request.description.trim() &&
+    row.ticket === (request.ticket?.trim() ?? "")
+  )
+    return { status: 200, body: { number: row.number } } as const;
+  return { status: 409, body: { reason: "alreadyCommitted" } } as const;
+}
+
+async function replaceValues(
+  db: Db,
+  table: "rule_base_value" | "version_fact",
+  next: number,
+  values: VersionValue[],
+) {
+  const name = sql.table(table);
+  const incoming = sql`(select item->>'kind' as kind,item->>'id' as id,item->'value' as value
+    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item)) wanted`;
+  // Close first so the exclusion constraint holds after each statement.
+  await sql`update ${name} prev set end_version=${next} where prev.end_version is null
+    and not exists (select 1 from ${incoming} where wanted.kind=prev.kind and wanted.id=prev.id and wanted.value=prev.value)`.execute(
+    db,
+  );
+  await sql`insert into ${name} (kind,id,first_version,value)
+    select wanted.kind,wanted.id,${next},wanted.value from ${incoming}
+    where not exists(select 1 from ${name} prev where prev.kind=wanted.kind and prev.id=wanted.id and prev.end_version is null)`.execute(
+    db,
+  );
+}
+
+/** The HTTP worker performs materialization ahead of the Instance publication lock.
+ * The author lock also serializes with the edit API in older replicas. */
+export async function commitVersion(
+  db: Db,
+  actor: { id: string; name: string },
+  settings: CommitSettings,
+  request: CommitRequest,
+) {
+  const { tenantId } = settings;
+  const prior = await receipt(db, tenantId, actor.id, request);
+  if (prior) return prior;
+  const current = await currentPreview(db, tenantId, actor.id);
+  if (!current || current.setId !== request.setId)
+    return (
+      (await receipt(db, tenantId, actor.id, request)) ??
+      ({ status: 404, body: { reason: "missingChangeSet" } } as const)
+    );
+  if (current.revision !== request.revision || current.token !== request.token)
+    return { status: 409, body: { reason: "staleRevision" } } as const;
+  if (current.summary?.status !== "ready")
+    return { status: 409, body: { reason: "previewRequired" } } as const;
+  if ((await approvalLevel(db)) !== "none")
+    return { status: 403, body: { reason: "approvalRequired" } } as const;
+  const source = await loadPreview(db, {
+    set_id: request.setId,
+    revision: request.revision,
+  });
+  if (!source)
+    return { status: 409, body: { reason: "staleRevision" } } as const;
+  const draft = materializePreview(source);
+  const translated = translateDraft(draft);
+  const actual = computeDraftPreview(draft, translated);
+  const baseValues = ruleBaseValues(translated.snapshot.base);
+  const facts = translationValues(translated.snapshot);
+  const historicalSettings = {
+    approvalLevel: "none",
+    accessContact: settings.accessContact,
+    tenantId: settings.tenantId,
+    publicOrigin: settings.publicOrigin,
+    toolClientId: settings.toolClientId ?? null,
+    toolSubnetIds: settings.toolSubnetIds ?? [],
+    internalAddressSpace: draft.candidate.internalAddressSpace,
+    ...defaultWarningSettings,
+    settleSeconds: 10,
+    privateEndpointSettleSeconds: 30,
+    alertChannel: null,
+  };
+  for (const [id, value] of Object.entries(historicalSettings))
+    facts.push({ kind: "setting", id, value });
+  return db.transaction().execute(async (trx) => {
+    await trx
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", tenantId)
+      .where("object_id", "=", actor.id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const level = await approvalLevel(trx, true);
+    const replay = await receipt(trx, tenantId, actor.id, request);
+    if (replay) return replay;
+    if (level !== "none")
+      return { status: 403, body: { reason: "approvalRequired" } } as const;
+    const set = (
+      await sql<{
+        base: number;
+        revision: number;
+        token: string;
+        result: DraftPreview | null;
+      }>`
+      select s.base_version as base,s.revision,c.token,p.result from current_change_set c
+      join change_set s on s.id=c.set_id left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
+      where c.tenant_id=${tenantId} and c.owner_id=${actor.id} and s.id=${request.setId} and not s.discarded`.execute(
+        trx,
+      )
+    ).rows[0];
+    if (
+      !set ||
+      set.revision !== request.revision ||
+      JSON.stringify([set.token, set.base]) !== request.token
+    )
+      return { status: 409, body: { reason: "staleRevision" } } as const;
+    const head = await trx
+      .selectFrom("rule_base_version")
+      .select("number")
+      .orderBy("number", "desc")
+      .limit(1)
+      .executeTakeFirstOrThrow();
+    if (head.number !== set.base)
+      return { status: 409, body: { reason: "rebaseRequired" } } as const;
+    if (
+      actual.status !== "ready" ||
+      !isDeepStrictEqual(
+        set.result,
+        JSON.parse(JSON.stringify(actual)) as unknown,
+      )
+    ) {
+      // The deployed inputs can change after Review. Keep the artifact the
+      // editor saw and enqueue a new revision using the same operations.
+      await trx
+        .updateTable("change_set")
+        .set({ revision: request.revision + 1 })
+        .where("id", "=", request.setId)
+        .execute();
+      await trx
+        .updateTable("current_change_set")
+        .set({ token: sql<string>`gen_random_uuid()` })
+        .where("set_id", "=", request.setId)
+        .execute();
+      return { status: 409, body: { reason: "previewChanged" } } as const;
+    }
+    const number = head.number + 1;
+    await trx.insertInto("rule_base_version").values({ number }).execute();
+    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+      trx,
+    );
+    await replaceValues(trx, "rule_base_value", number, baseValues);
+    await replaceValues(trx, "version_fact", number, facts);
+    await trx
+      .updateTable("current_change_set")
+      .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
+      .where("tenant_id", "=", tenantId)
+      .where("owner_id", "=", actor.id)
+      .execute();
+    return { status: 201, body: { number } } as const;
+  });
+}
+
+async function historicalValues(db: Db, version: number) {
+  const rows = (
+    await sql<VersionValue>`
+    select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
+    union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
+      and kind not in ('usage','coverage')`.execute(db)
+  ).rows;
+  const legacy = await db
+    .selectFrom("legacy_version_translation")
+    .selectAll()
+    .where("version", "=", version)
+    .executeTakeFirst();
+  if (legacy) {
+    rows.push(
+      ...translationValues({
+        ...legacy,
+        placements: legacy.placements ?? [],
+      }).filter((row) => !["usage", "coverage"].includes(row.kind)),
+    );
+    if (legacy.internal_address_space)
+      rows.push({
+        kind: "setting",
+        id: "internalAddressSpace",
+        value: legacy.internal_address_space,
+      });
+  }
+  return rows;
+}
+
+export async function compareVersions(
+  db: Db,
+  tenant: string,
+  from: number,
+  to: number,
+) {
+  const result = await sql<{
+    number: number;
+    published: boolean;
+  }>`select v.number,(c.number is not null) as published from rule_base_version v
+    left join version_commit c on c.number=v.number left join change_set s on s.id=c.set_id
+    where v.number in (${from},${to}) and (c.set_id is null or s.tenant_id=${tenant})`.execute(
+    db,
+  );
+  if (result.rows.length !== (from === to ? 1 : 2)) return;
+  if (from === to) return { from, to, changes: [] };
+  if (result.rows.every((row) => row.published)) {
+    // Only interval boundaries between the two Versions can produce a difference.
+    // A value changed and restored between them still compares equal.
+    const lo = Math.min(from, to),
+      hi = Math.max(from, to);
+    const { rows } = await sql<{
+      kind: string;
+      id: string;
+      change: string;
+      before: unknown;
+      after: unknown;
+    }>`
+      with vals as not materialized (
+        select kind,id,first_version,end_version,value from rule_base_value
+        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage')
+      ), touched as (
+        select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})
+          or (end_version>${lo} and end_version<=${hi})
+      )
+      select t.kind,t.id,case when a.id is null then 'added' when b.id is null then 'removed' else 'changed' end as change,
+        a.value as before,b.value as after from touched t
+      left join vals a on (a.kind,a.id)=(t.kind,t.id) and a.first_version<=${from} and (a.end_version is null or a.end_version>${from})
+      left join vals b on (b.kind,b.id)=(t.kind,t.id) and b.first_version<=${to} and (b.end_version is null or b.end_version>${to})
+      where a.value is distinct from b.value order by t.kind,t.id`.execute(db);
+    const changes = rows.map(({ kind, id, change, before, after }) => ({
+      kind,
+      id,
+      change,
+      ...(change !== "added" && { before }),
+      ...(change !== "removed" && { after }),
+    }));
+    return { from, to, changes };
+  }
+  const [before, after] = await Promise.all([
+    historicalValues(db, from),
+    historicalValues(db, to),
+  ]);
+  const index = (rows: VersionValue[]) =>
+    new Map(rows.map((r) => [JSON.stringify([r.kind, r.id]), r]));
+  const left = index(before),
+    right = index(after);
+  const changes = [];
+  for (const key of [...new Set([...left.keys(), ...right.keys()])].sort()) {
+    const a = left.get(key),
+      b = right.get(key);
+    if (a && b && isDeepStrictEqual(a.value, b.value)) continue;
+    const row = a ?? b;
+    if (!row) continue;
+    changes.push({
+      kind: row.kind,
+      id: row.id,
+      change: a ? (b ? "changed" : "removed") : "added",
+      before: a?.value,
+      after: b?.value,
+    });
+  }
+  return { from, to, changes };
+}

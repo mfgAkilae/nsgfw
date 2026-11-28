@@ -5,8 +5,10 @@ import { discardChangeSet } from "./rule-api.js";
 import { request } from "./session.js";
 import { useText } from "./messages.js";
 import "./preview.css";
+import { CommitDialog } from "./Versions.js";
 
 interface Summary {
+  editCount: number;
   setId: string;
   revision: number;
   token: string;
@@ -247,6 +249,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
   const t = useText(),
     [set, setCurrent] = useState<Summary | null>(null),
     [review, setReview] = useState(false),
+    [commit, setCommit] = useState<Summary | null>(null),
     [refreshing, setRefreshing] = useState(false),
     [failed, setFailed] = useState(false),
     [deleting, setDeleting] = useState(false);
@@ -266,6 +269,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         const data = (await response.json()) as Summary | null;
         if (current.signal.aborted) return;
         setCurrent(data);
+        if (!data) setCommit(null);
         setFailed(false);
         setRefreshing(false);
         if (!data) setReview(false);
@@ -314,7 +318,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
     <aside className="draft-bar" aria-label={t("currentSet")}>
       <div aria-live="polite">
         <strong>
-          {t("currentSet")} · {t("previewEdits", { count: set.revision })}
+          {t("currentSet")} · {t("previewEdits", { count: set.editCount })}
         </strong>
         {failed ? (
           <div>{t("previewUnavailable")}</div>
@@ -339,6 +343,31 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       >
         {t("reviewDraft")}
       </button>
+      <button
+        className="basic-button"
+        disabled={failed || refreshing || summary?.status !== "ready"}
+        onClick={() => {
+          setCommit(set);
+        }}
+      >
+        {t("commitAction")}
+      </button>
+      {commit && (
+        <CommitDialog
+          draft={commit}
+          close={() => {
+            setCommit(null);
+          }}
+          published={() => {
+            setCurrent(null);
+            setReview(false);
+            setCommit(null);
+            onDiscard();
+            window.location.hash = "#/versions";
+            window.dispatchEvent(new Event(draftChanged));
+          }}
+        />
+      )}
       <button
         className="basic-button"
         disabled={deleting || refreshing}

@@ -2,13 +2,16 @@ import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { versionRoutes } from "./version-routes.js";
 
 export function ruleRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
   session: (
     req: FastifyRequest,
-  ) => Promise<{ objectId?: string; preferences: unknown } | undefined>,
+  ) => Promise<
+    { objectId?: string; displayName: string; preferences: unknown } | undefined
+  >,
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
@@ -30,11 +33,16 @@ export function ruleRoutes(
       if (!options || !active) return reply.code(401).send();
       if (!active.preferences || !active.objectId)
         return reply.code(403).send();
-      authors.set(req, active.objectId);
+      authors.set(req, { id: active.objectId, name: active.displayName });
     });
-    const authors = new WeakMap<FastifyRequest, string>();
+    const authors = new WeakMap<FastifyRequest, { id: string; name: string }>();
+    versionRoutes(scope, options, (req) => {
+      const who = authors.get(req);
+      if (!who) throw new Error("Missing authenticated committer");
+      return who;
+    });
     function author(req: FastifyRequest) {
-      const id = authors.get(req);
+      const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");
       return [options.db, options.tenantId, id] as const;
     }
@@ -75,7 +83,7 @@ export function ruleRoutes(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
     ) {
-      const id = authors.get(req);
+      const id = authors.get(req)?.id;
       if (!options || !id)
         throw new Error("Missing authenticated Rule workspace");
       return ruleWorkspace(options.db, { tenant: options.tenantId, id }, edit);
