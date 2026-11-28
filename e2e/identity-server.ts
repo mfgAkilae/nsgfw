@@ -18,7 +18,7 @@ const appPort = coverage
   : onboarding
     ? Number(process.env.ONBOARDING_PORT ?? 18086)
     : versionFixture
-      ? 18084
+      ? Number(process.env.VERSIONS_PORT ?? 18084)
       : Number(
           process.env.NSGFW_ACCESS_TEST_PORT ??
             process.env.IDENTITY_FIXTURE_PORT ??
@@ -104,6 +104,11 @@ if (isolated) {
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
+if (versionFixture)
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ sharing_enabled: true })
+    .execute();
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 await db
   .insertInto("service_tag_catalog")

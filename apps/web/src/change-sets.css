@@ -1,0 +1,39 @@
+.sets-page {
+  padding: 1rem;
+}
+.set-row {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.set-row h2 {
+  font-size: 1rem;
+  margin: 0;
+}
+.set-row p {
+  margin: 0.4rem 0;
+}
+.set-details summary {
+  cursor: pointer;
+}
+.set-details form {
+  display: flex;
+  gap: 0.6rem;
+  align-items: end;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+.set-details label {
+  display: grid;
+  gap: 0.25rem;
+}
+.draft-switcher {
+  max-width: min(26rem, 85vw);
+}
+.missing-description {
+  color: #805400;
+  display: block;
+}
+:root[data-theme="dark"] .missing-description {
+  color: #f7c76e;
+}

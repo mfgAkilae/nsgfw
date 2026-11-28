@@ -34,9 +34,10 @@ import {
   type AccessActor,
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
-import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { hasRole } from "@nsgfw/model/access";
 import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
+import { participant, selectRemainingDraft } from "./change-sets.js";
 
 import { scopedRead } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
@@ -207,7 +208,7 @@ export async function applyApprovalLevel(
 export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
+    c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join change_set s on s.id=c.set_id
@@ -233,7 +234,7 @@ async function receipt(
     }>`
     select c.number,c.revision,c.edit_token,c.description,c.ticket from version_commit c
     join change_set s on s.id=c.set_id
-    where c.set_id=${request.setId} and s.tenant_id=${tenant} and s.owner_id=${actor}`.execute(
+    where c.set_id=${request.setId} and s.tenant_id=${tenant} and coalesce(c.actor_id,s.owner_id)=${actor}`.execute(
       db,
     )
   ).rows[0];
@@ -302,9 +303,14 @@ export async function publishVersion(
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
 ) {
+  const selections = await trx
+    .selectFrom("current_change_set")
+    .select(["tenant_id", "owner_id"])
+    .where("set_id", "=", request.setId)
+    .execute();
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version)
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
     trx,
   );
   await replaceValues(trx, "rule_base_value", number, baseValues);
@@ -317,6 +323,11 @@ export async function publishVersion(
     actor,
     record,
   );
+  for (const person of selections)
+    await selectRemainingDraft(trx, {
+      tenant: person.tenant_id,
+      id: person.owner_id,
+    });
 }
 
 /** Acquire after the policy lock. A previous replica can still hold an author row first. */
@@ -325,10 +336,19 @@ export async function lockPublicationAuthors(
   tenantId: string,
   authorId: string,
 ) {
-  await sql`select p.object_id from user_preferences p
-      where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or exists (
-        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
-        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
+  // Rebase can reinsert an Edit by a former co-editor. Its Actor FK needs
+  // a key-share lock even after that person has left the Change set.
+  await sql`with drafts as (select s.id,s.tenant_id,s.owner_id from change_set s where not s.discarded
+      and not exists(select from version_commit c where c.set_id=s.id)),
+    authors as (select tenant_id,owner_id from drafts
+      union all select c.tenant_id,c.owner_id from drafts s join current_change_set c on c.set_id=s.id
+      union all select o.author_tenant,o.author_id from drafts s join internal_space_operation o on o.set_id=s.id
+      union all select o.author_tenant,o.author_id from drafts s join rule_operation o on o.set_id=s.id
+      union all select o.author_tenant,o.author_id from drafts s join object_operation o on o.set_id=s.id
+      union all select o.author_tenant,o.author_id from drafts s join zone_operation o on o.set_id=s.id)
+    select p.object_id from user_preferences p
+      where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or
+        (p.tenant_id,p.object_id) in (select tenant_id,owner_id from authors)
       order by p.tenant_id,p.object_id for update nowait`.execute(db);
 }
 function publicationBusy(error: unknown) {
@@ -352,7 +372,6 @@ async function withPublicationLocks<T>(
   publish: (
     trx: Transaction<Database>,
     level: ApprovalLevel,
-    grants: AccessGrant[],
     record: (event: AuditEvent) => void,
   ) => Promise<T>,
 ) {
@@ -370,7 +389,7 @@ async function withPublicationLocks<T>(
         await lockPublicationAuthors(trx, tenantId, actor.id);
         const replay = await receipt(trx, tenantId, actor.id, request);
         if (replay) return replay;
-        return publish(trx, level, grants, record);
+        return publish(trx, level, record);
       }),
     );
   } catch (error) {
@@ -418,7 +437,6 @@ export async function commitVersion(
   const publish = async (
     trx: Transaction<Database>,
     level: ApprovalLevel,
-    grants: AccessGrant[],
     record: (event: AuditEvent) => void,
   ) => {
     if (level !== "none")
@@ -432,9 +450,8 @@ export async function commitVersion(
       }>`
       select s.base_version as base,s.revision,c.token,p.result from current_change_set c
       join change_set s on s.id=c.set_id left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
-      where c.tenant_id=${tenantId} and c.owner_id=${actor.id} and s.id=${request.setId} and not s.discarded`.execute(
-        trx,
-      )
+      where c.tenant_id=${tenantId} and c.owner_id=${actor.id} and s.id=${request.setId} and not s.discarded
+        and ${participant({ tenant: tenantId, id: actor.id })}`.execute(trx)
     ).rows[0];
     if (
       !set ||
@@ -465,7 +482,7 @@ export async function commitVersion(
     const missing = await missingEditorScopes(
       trx,
       tenantId,
-      grants,
+      await sessionGrants(trx, tenantId, actor),
       translated.preview.affectedZoneIds,
       draft.candidate.zones,
     );
@@ -582,12 +599,6 @@ export async function commitVersion(
           )
           .execute();
     }
-    await trx
-      .updateTable("current_change_set")
-      .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
-      .where("tenant_id", "=", tenantId)
-      .where("owner_id", "=", actor.id)
-      .execute();
     const affected = new Set(actual.preview.affectedZoneIds);
     const scopes = zoneScopes(
       [...draft.baseline.zones, ...draft.candidate.zones].filter((z) =>

@@ -12,6 +12,7 @@ import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
+import { participant } from "./change-sets.js";
 import { replayRules } from "./rule-operations.js";
 import { applyObject } from "./object-edits.js";
 import {
@@ -98,7 +99,12 @@ export async function finishPreview(
   return result.rows.length === 1;
 }
 
-export async function currentPreview(db: Db, tenant: string, author: string) {
+export async function currentPreview(
+  db: Db,
+  tenant: string,
+  author: string,
+  allowShared = true,
+) {
   const { rows } = await sql<{
     setId: string;
     revision: number;
@@ -107,11 +113,14 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     historyAction: "restore" | "revert" | null;
     historyVersion: number | null;
     editCount: number;
+    owned: boolean;
+    description: string;
+    ticket: string;
     conflicts: number;
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+    select s.id as "setId",s.description,s.ticket,s.owner_id=${author} as owned,s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(
@@ -120,7 +129,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
         (select count(*) from internal_space_operation where set_id=s.id)+
         (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
     join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
-    where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded`.execute(
+    where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded and ${participant({ tenant, id: author }, allowShared)}`.execute(
     db,
   );
   const row = rows[0];
@@ -133,6 +142,9 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
             history: { action: row.historyAction, version: row.historyVersion },
           }),
         editCount: row.editCount,
+        owned: row.owned,
+        description: row.description,
+        ticket: row.ticket,
         conflicts: row.conflicts,
         summary: row.summary,
         affectedZoneIds: row.affectedZoneIds,
@@ -146,6 +158,7 @@ export async function readDraftPreview(
   author: string,
   setId: string,
   revision: number,
+  allowShared = true,
 ) {
   const { rows } = await sql<{
     id: string;
@@ -154,7 +167,7 @@ export async function readDraftPreview(
   }>`
     select s.id,${revision}::integer revision,p.result from change_set s
     left join change_set_preview p on p.set_id=s.id and p.revision=${revision}
-    where s.tenant_id=${tenant} and s.owner_id=${author} and s.id=${setId}
+    where ${participant({ tenant, id: author }, allowShared)} and s.id=${setId}
       and (p.set_id is not null or (not s.discarded and s.revision=${revision}))`.execute(
     db,
   );

@@ -28,6 +28,7 @@ import {
   type Conflict,
   type OpenSet,
 } from "./rebase.js";
+import { isChangeSetAuthor, lockSelection } from "./change-sets.js";
 import { normalizeRules, type AuthoredOperation } from "./rebase-rules.js";
 import { replayRules, planRuleOperations } from "./rule-operations.js";
 import { zoneOperations, replayZones } from "./zone-onboarding.js";
@@ -45,7 +46,7 @@ export async function readConflicts(
   owner: Owner,
   access: CoverageAccess,
 ) {
-  const set = await currentSet(trx, owner);
+  const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
   if (!set) return null;
   const conflicts = await conflictsFor(trx, set.id);
   const view = await draftVisibility(trx, access, owner, set);
@@ -261,8 +262,10 @@ export function resolveConflict(
   const scope = { db, tenant: owner.tenant, actor: owner };
   return withCoverage(scope, "existing", async (trx, access, record) => {
     if (!hasRole(access.grants, "editor")) return 403;
-    const set = await currentSet(trx, owner);
+    await lockSelection(trx, owner);
+    const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
     if (!set) return 404;
+    if (!(await isChangeSetAuthor(trx, set.id, owner.id))) return 403;
     if (
       set.revision !== request.revision ||
       JSON.stringify([set.token, set.base_version]) !== request.token
@@ -440,7 +443,7 @@ export async function editingElsewhere(
       db,
       access,
       owner,
-      await currentSet(db, owner),
+      await currentSet(db, owner, hasRole(access.grants, "editor")),
     );
     if (kind === "rule" && !view.visible.has(id)) return { touched: false };
     if (kind === "object" && !view.objects.some((o) => o.id === id))

@@ -2,7 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 import { readFile } from "node:fs/promises";
 
-test.use({ baseURL: "http://127.0.0.1:18084" });
+test.use({
+  baseURL: "http://127.0.0.1:" + (process.env.VERSIONS_PORT ?? "18084"),
+});
 test("publishes a described Change set, reopens its Version and compares the stored Rule", async ({
   page,
 }) => {
@@ -311,6 +313,173 @@ for (const language of ["en", "de"] as const) {
             }),
           ]),
         });
+      } finally {
+        await other.close();
+      }
+    },
+  );
+}
+
+for (const language of ["en", "de"] as const) {
+  test(
+    "shares a private Change set and switches between drafts in " + language,
+    async ({ page, browser, baseURL }) => {
+      test.setTimeout(60000);
+      if (!baseURL) throw new Error("Missing fixture origin");
+      const de = language === "de",
+        other = await browser.newContext({ baseURL }),
+        editor = await other.newPage();
+      async function signIn(p: Page) {
+        await p.goto("/");
+        await p.getByRole("link", { name: "Sign in with Microsoft" }).click();
+        await p.getByRole("link", { name: "Test Rule editor" }).click();
+        await expect(p.getByRole("button", { name: "New Rule" })).toBeVisible();
+        if (de) await p.getByRole("button", { name: "Deutsch" }).click();
+      }
+      try {
+        await signIn(page);
+        await signIn(editor);
+        const editorId = (
+          (await (
+            await editor.request.get("/api/rule-base")
+          ).json()) as RuleWorkspace
+        ).authorId;
+        const level = await page.request.put("/api/instance/approval", {
+          headers: { origin: baseURL },
+          data: { level: "none" },
+        });
+        expect(level.ok()).toBe(true);
+        await page.goto("/#/changes");
+        await page
+          .getByRole("button", {
+            name: de ? "Neues Change set" : "New Change set",
+          })
+          .click();
+        const switcher = page.getByLabel(
+          de ? "Change set wechseln" : "Switch Change set",
+        );
+        await expect(switcher).toBeVisible();
+        const first = await switcher.inputValue();
+        expect(first).toMatch(/^[a-f0-9-]{36}$/);
+        const details = page.locator("summary").filter({
+          hasText: de ? "Change-set-Details" : "Change set details",
+        });
+        await details.click();
+        const name = "Urgent " + language;
+        await page
+          .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
+          .fill(name);
+        await page
+          .getByRole("button", {
+            name: de ? "Details speichern" : "Save details",
+          })
+          .click();
+        await expect(
+          page.getByRole("heading", { name: new RegExp(name) }),
+        ).toBeVisible();
+        if (
+          !(await page
+            .getByLabel(
+              de
+                ? "Entra Object ID des Co-Editors"
+                : "Co-editor Entra object ID",
+            )
+            .isVisible())
+        )
+          await details.click();
+        await page
+          .getByLabel(
+            de ? "Entra Object ID des Co-Editors" : "Co-editor Entra object ID",
+          )
+          .fill(editorId);
+        await page
+          .getByRole("button", {
+            name: de ? "Co-Editor hinzufügen" : "Add co-editor",
+          })
+          .click();
+        await expect(
+          page.getByRole("button", {
+            name: de ? "Co-Editor entfernen" : "Remove co-editor",
+          }),
+        ).toBeVisible();
+        await switcher.selectOption("new");
+        await expect(switcher).not.toHaveValue(first);
+        const second = await switcher.inputValue();
+        await page.reload();
+        await expect(switcher).toHaveValue(second);
+        const shared = page.locator("article").filter({
+          has: page.getByRole("heading", { name: new RegExp(name) }),
+        });
+        await shared
+          .getByRole("button", { name: de ? "Aktuell machen" : "Make current" })
+          .click();
+        await expect(switcher).toHaveValue(first);
+        const rulesTab = await other.newPage();
+        await rulesTab.goto("/#/rules");
+        await expect(
+          rulesTab.getByRole("button", { name: de ? "Neue Rule" : "New Rule" }),
+        ).toBeVisible();
+        await expect
+          .poll(async () =>
+            (
+              await rulesTab
+                .getByLabel(de ? "Change set wechseln" : "Switch Change set")
+                .locator("option")
+                .allTextContents()
+            ).join(" "),
+          )
+          .toContain(name);
+        const selectedWorkspace = rulesTab.waitForResponse(
+          async (response) =>
+            response.url().endsWith("/api/rule-base") &&
+            response.ok() &&
+            ((await response.json()) as RuleWorkspace).changeSet?.id === first,
+        );
+        await editor.goto("/#/changes");
+        await expect(editor.locator("article")).toHaveCount(1);
+        await editor
+          .getByRole("button", { name: de ? "Aktuell machen" : "Make current" })
+          .click();
+        await expect(
+          editor.getByLabel(de ? "Change set wechseln" : "Switch Change set"),
+        ).toHaveValue(first);
+        await selectedWorkspace;
+        await rulesTab.close();
+        await editor.goto("/#/rules");
+        await editor
+          .getByRole("button", { name: de ? "Neue Rule" : "New Rule" })
+          .click();
+        const dialog = editor.getByRole("dialog");
+        await dialog
+          .getByLabel("Name", { exact: true })
+          .fill("Shared " + language);
+        await dialog
+          .getByLabel("Source", { exact: true })
+          .selectOption("fixture-zone");
+        await dialog
+          .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
+          .click();
+        await editor
+          .getByRole("button", { name: "Commit", exact: true })
+          .click();
+        await expect(
+          editor.getByRole("dialog").getByRole("textbox", {
+            name: de ? "Beschreibung" : "Description",
+            exact: true,
+          }),
+        ).toHaveValue(name);
+        await editor
+          .getByRole("button", {
+            name: de ? "Version erstellen" : "Create Version",
+          })
+          .click();
+        await expect(editor).toHaveURL(/#\/versions$/);
+        await page.reload();
+        await expect(page.locator("article")).toHaveCount(1);
+        await expect(switcher).toHaveValue(second);
+        await expect(page.locator("article").getByRole("heading")).toHaveText(
+          second.slice(0, 8),
+        );
       } finally {
         await other.close();
       }

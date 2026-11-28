@@ -34,6 +34,8 @@ export {
   lockDraftPublication,
 } from "./effective-operations.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
+import * as coeditors from "./migrations/023-change-set-coeditors.js";
+export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -100,6 +102,7 @@ export interface Database
   audit_verification: AuditVerificationTable;
   instance_commit_policy: {
     singleton: boolean;
+    sharing_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
@@ -128,6 +131,7 @@ const migrations = {
   "015a-session-auth-time": stepUp,
   "015b-bearer-access": bearerAccess,
   "015c-bearer-refresh": bearerRefresh,
+  "023-change-set-coeditors": coeditors,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

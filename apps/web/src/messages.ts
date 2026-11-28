@@ -7,6 +7,20 @@ import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
+  switchSet: "Switch Change set",
+  editAuthor: "Author",
+  newSet: "New Change set",
+  makeCurrent: "Make current",
+  openSet: "Open",
+  setOwner: "Change set owner",
+  coeditors: "Co-editors",
+  coeditorId: "Co-editor Entra object ID",
+  addCoeditor: "Add co-editor",
+  removeCoeditor: "Remove co-editor",
+  draftDetails: "Change set details",
+  saveSetDetails: "Save details",
+  setFailure: "Could not update the Change sets. Refresh and try again.",
+  descriptionMissing: "Description missing",
   ...environmentMessages.en,
   ...accessMessages.en,
   newObject: "New Object",
@@ -140,6 +154,21 @@ const en = {
 };
 
 const de: Record<keyof typeof en, string> = {
+  switchSet: "Change set wechseln",
+  editAuthor: "Author",
+  newSet: "Neues Change set",
+  makeCurrent: "Aktuell machen",
+  openSet: "Offen",
+  setOwner: "Change-set-Owner",
+  coeditors: "Co-Editors",
+  coeditorId: "Entra Object ID des Co-Editors",
+  addCoeditor: "Co-Editor hinzufügen",
+  removeCoeditor: "Co-Editor entfernen",
+  draftDetails: "Change-set-Details",
+  saveSetDetails: "Details speichern",
+  setFailure:
+    "Change sets konnten nicht aktualisiert werden. Bitte neu laden und erneut versuchen.",
+  descriptionMissing: "Beschreibung fehlt",
   ...environmentMessages.de,
   ...accessMessages.de,
   newObject: "Neues Object",

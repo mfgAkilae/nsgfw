@@ -6,9 +6,9 @@ import {
 import { type Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { createHash } from "node:crypto";
-import { ownRuleEditsAt } from "./effective-operations.js";
-import { currentSet, draftVisibility } from "./draft-visibility.js";
-import { versionVisibility } from "./version-visibility.js";
+
+import { hasRole } from "@nsgfw/model/access";
+import { visibleDraftEdits } from "./draft-visibility.js";
 import { readConflicts } from "./conflict-resolution.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
 import { scopedRead, type CoverageAccess } from "./coverage-access.js";
@@ -61,56 +61,20 @@ async function projectPreview(
   }
   for (const id of denied) resources.delete(id);
   const resource = (id: string) => resources.has(id.toLowerCase());
-  const ruleEdits = artifact.edits.filter((e) => e.kind === "rule");
-  const active = ruleEdits.length ? await currentSet(db, owner) : undefined;
-  const current = active?.id === setId && active.revision === revision;
-  const view = current
-    ? await draftVisibility(db, access, owner, active)
-    : undefined;
-  const retainedOwn =
-    !current && ruleEdits.length
-      ? await ownRuleEditsAt(db, setId, revision, owner)
-      : undefined;
-  const needsBaseline = ruleEdits.some((e) => !view || e.verb === "delete");
-  let historical: ReadonlySet<string> | undefined;
-  if (needsBaseline) {
-    historical = (
-      await versionVisibility(
-        db,
-        access,
-        owner.tenant,
-        owner.id,
-        snapshot.version,
-      )
-    ).rules;
-  }
-  const placed = new Set<string>();
-  if (!view && "preview" in artifact) {
-    for (const nsg of artifact.preview.nsgs) {
-      if (!resource(nsg.managedNsgId)) continue;
-      for (const change of nsg.rules) {
-        for (const at of [
-          "before" in change && change.before,
-          "after" in change && change.after,
-        ]) {
-          if (at && at.rule.origin.kind === "rule")
-            placed.add(at.rule.origin.ruleId);
-        }
-      }
-    }
-  }
+  const { visible, readableZoneEdits } = await visibleDraftEdits(
+    db,
+    access,
+    owner,
+    {
+      id: setId,
+      base_version: snapshot.version,
+      revision,
+    },
+  );
   const edits = artifact.edits
-    .filter(
-      (e) =>
-        e.kind !== "rule" ||
-        (view && e.verb !== "delete"
-          ? view.visible.has(e.id)
-          : historical?.has(e.id) ||
-            placed.has(e.id) ||
-            retainedOwn?.has(e.id)),
-    )
+    .filter((e) => visible.has(e.revision))
     .map((e) => {
-      if (e.pins && !zones.has(e.id)) {
+      if (e.pins && !readableZoneEdits.has(e.revision)) {
         return {
           id: e.id,
           revision: e.revision,
@@ -202,7 +166,14 @@ export function personalPreview(
   revision: number,
 ) {
   return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const row = await readDraftPreview(trx, tenant, actor.id, setId, revision);
+    const row = await readDraftPreview(
+      trx,
+      tenant,
+      actor.id,
+      setId,
+      revision,
+      hasRole(access.grants, "editor"),
+    );
     if (!row) return;
     return {
       setId,
@@ -227,7 +198,12 @@ export function personalPreviewSummary(
   actor: AccessActor,
 ) {
   return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const current = await currentPreview(trx, tenant, actor.id);
+    const current = await currentPreview(
+      trx,
+      tenant,
+      actor.id,
+      hasRole(access.grants, "editor"),
+    );
     if (!current) return null;
     const missing =
       current.affectedZoneIds &&
@@ -260,6 +236,7 @@ export function personalPreviewSummary(
       actor.id,
       current.setId,
       current.revision,
+      hasRole(access.grants, "editor"),
     );
     if (!row?.result) return null;
     const artifact = await projectPreview(
