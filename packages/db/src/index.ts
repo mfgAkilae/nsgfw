@@ -8,6 +8,9 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
+import * as auditVerification from "./migrations/013b-audit-verification.js";
+import type { AuditVerificationTable } from "./audit-verification.js";
+export * from "./audit-verification.js";
 import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
@@ -63,6 +66,7 @@ export interface Database
     author_id: string;
   };
   legacy_version_translation: PreviewTables["version_translation"];
+  audit_verification: AuditVerificationTable;
   instance_commit_policy: {
     singleton: boolean;
     approval_level: import("./versions.js").ApprovalLevel;
@@ -86,6 +90,7 @@ const migrations = {
   "012-history-zone-operations": historyZones,
   "012b-history-retirement-guard": historyGuards,
   "013-scope-assignments": access,
+  "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
 } satisfies Record<string, Migration>;
 

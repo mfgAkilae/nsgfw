@@ -79,3 +79,11 @@
 .audit-detail button {
   margin-top: 1rem;
 }
+.audit-chain {
+  margin-block-end: 1rem;
+}
+.audit-broken {
+  color: var(--error);
+  background: var(--error-tint);
+  padding: 0.75rem;
+}
