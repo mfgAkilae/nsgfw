@@ -1,7 +1,4 @@
 import type { Zone } from "@nsgfw/model";
-import { hasRole, scopePath } from "@nsgfw/model/access";
-import { scopeNodes, sessionGrants, type AccessActor } from "./access.js";
-import { versionEntities } from "./version-values.js";
 import { auditTransaction } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
@@ -10,6 +7,9 @@ import type {
   ZoneOverview,
 } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { hasRole } from "@nsgfw/model/access";
+import type { CoverageAccess } from "./coverage-access.js";
+import { versionEntities } from "./version-values.js";
 
 export interface InventoryTables {
   network_observation: {
@@ -147,18 +147,75 @@ export async function observedNetwork(
   db: Kysely<Database>,
   tenantId: string,
   environmentId: string,
+  access: CoverageAccess,
 ) {
   const row = await inventoryRows(db, tenantId)
     .where("environment.id", "=", environmentId)
     .executeTakeFirst();
-  return row && { ...state(row), snapshot: row.snapshot };
+  if (!row) return;
+  if (!row.snapshot || access.instance)
+    return { ...state(row), snapshot: row.snapshot };
+  const zones = await inventoryZones(db, access);
+  const restricted = zones.filter(
+    (z) => !z.readable && z.value.environmentId === environmentId,
+  );
+  const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
+  const hiddenNsgs = new Set(
+    restricted.map((z) => z.value.managedNsgId.toLowerCase()),
+  );
+  const hiddenVnets = new Set(
+    restricted.map((z) => z.value.vnetId.toLowerCase()),
+  );
+  const snapshot = row.snapshot;
+  const subnets = snapshot.subnets.filter((s) => {
+    if (!hidden.has(s.id.toLowerCase())) {
+      hiddenVnets.delete(s.vnetId.toLowerCase());
+      return true;
+    }
+    if (s.nsgId) hiddenNsgs.add(s.nsgId.toLowerCase());
+    return false;
+  });
+  return {
+    ...state(row),
+    snapshot: {
+      ...snapshot,
+      subnets,
+      vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
+      privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+        (id) => !hidden.has(id.toLowerCase()),
+      ),
+      ...(snapshot.naming && {
+        naming: {
+          ...snapshot.naming,
+          nsgIds: snapshot.naming.nsgIds.filter(
+            (id) => !hiddenNsgs.has(id.toLowerCase()),
+          ),
+        },
+      }),
+    },
+  };
+}
+async function inventoryZones(db: Kysely<Database>, access: CoverageAccess) {
+  const head = await db
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirstOrThrow();
+  const zones = await versionEntities(db, head.number)
+    .where("kind", "=", "zone")
+    .execute();
+  return zones.flatMap((row) =>
+    row.kind === "zone"
+      ? [{ value: row.value, readable: access.canReadZone(row.value) }]
+      : [],
+  );
 }
 // Match observed ARM IDs case-insensitively. Reserve unreadable managed subnets
 // too, so they cannot reappear as onboarding candidates.
 function overviewSubnets(
   observed: NetworkObservation["subnets"],
   zones: { value: Zone; readable: boolean }[],
-  canSeeCandidate: (vnetId: string) => boolean,
+  canSeeCandidates: boolean,
 ): ZoneOverview["subnets"] {
   const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
   const result: ZoneOverview["subnets"] = [];
@@ -180,8 +237,8 @@ function overviewSubnets(
         zoneName: value.name,
       });
   }
-  for (const s of remaining.values()) {
-    if (canSeeCandidate(s.vnetId))
+  if (canSeeCandidates) {
+    for (const s of remaining.values())
       result.push({
         ...s,
         classification: s.reasons.length ? "notOnboardable" : "notZone",
@@ -192,57 +249,24 @@ function overviewSubnets(
   return result;
 }
 
-export function zoneOverview(
+export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
-  actor: AccessActor,
-) {
-  return db
-    .transaction()
-    .setIsolationLevel("repeatable read")
-    .execute(async (trx) => {
-      const grants = await sessionGrants(trx, tenantId, actor, "snapshot");
-      const nodes = await scopeNodes(trx, tenantId);
-      const rows = await inventoryRows(trx, tenantId).execute();
-      const head = await trx
-        .selectFrom("rule_base_version")
-        .select("number")
-        .orderBy("number", "desc")
-        .executeTakeFirstOrThrow();
-      const committed = await versionEntities(trx, head.number)
-        .where("kind", "=", "zone")
-        .execute();
-      return rows.flatMap((row) => {
-        const environment = ["instance", "environment:" + row.id];
-        const zones = committed.flatMap((z) => {
-          if (z.kind !== "zone" || z.value.environmentId !== row.id) return [];
-          const path = scopePath(nodes, "zone:" + z.id);
-          return [
-            {
-              value: z.value,
-              readable: hasRole(
-                grants,
-                "viewer",
-                path.length ? path : environment,
-              ),
-            },
-          ];
-        });
-        const subnets = overviewSubnets(
-          row.snapshot?.subnets ?? [],
-          zones,
-          (vnetId) => {
-            const path = scopePath(nodes, "vnet:" + vnetId.toLowerCase());
-            return hasRole(
-              grants,
-              "editor",
-              path.includes("environment:" + row.id) ? path : environment,
-            );
-          },
-        );
-        return subnets.length || hasRole(grants, "viewer", environment)
-          ? [{ ...state(row), subnets }]
-          : [];
-      });
-    });
+  access: CoverageAccess,
+): Promise<ZoneOverview[]> {
+  const rows = await inventoryRows(db, tenantId).execute();
+  const zones = await inventoryZones(db, access);
+  const candidates = hasRole(access.grants, "editor");
+  return rows.flatMap((row) => {
+    const subnets = overviewSubnets(
+      row.snapshot?.subnets ?? [],
+      zones.filter((z) => z.value.environmentId === row.id),
+      candidates,
+    );
+    return subnets.length ||
+      access.instance ||
+      hasRole(access.grants, "viewer", ["environment:" + row.id])
+      ? [{ ...state(row), subnets }]
+      : [];
+  });
 }

@@ -67,6 +67,7 @@ export function columns(
           detail = document.createElement("small");
         title.textContent = data.rule.name;
         detail.textContent = [
+          data.throughChangeSet ? t("throughChangeSet") : "",
           data.changed ? t("edited") : "",
           data.rule.ticketReference,
           data.rule.owner.id,

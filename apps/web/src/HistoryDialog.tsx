@@ -10,11 +10,12 @@ export const historyReviewEvent = "nsgfw:history-review";
 interface Proposal {
   head: number;
   edits: number;
+  hasEdits?: boolean;
   zones: {
     id: string;
     name: string;
-    subnet: string;
-    gateway: boolean;
+    subnet?: string;
+    gateway?: boolean;
     conflict?: boolean;
     verb: "create" | "delete";
   }[];
@@ -130,22 +131,29 @@ export function HistoryDialog({
                     );
                   }}
                 />{" "}
-                {t(
-                  z.verb === "create"
-                    ? "historyOnboard"
-                    : z.gateway
-                      ? "historyRemoveGateway"
-                      : "historyRemove",
-                  {
-                    name: z.name,
-                    subnet: z.subnet,
-                  },
-                )}
+                {z.subnet === undefined
+                  ? t(
+                      z.verb === "create"
+                        ? "historyAddByName"
+                        : "historyRemoveByName",
+                      { name: z.name },
+                    )
+                  : t(
+                      z.verb === "create"
+                        ? "historyOnboard"
+                        : z.gateway
+                          ? "historyRemoveGateway"
+                          : "historyRemove",
+                      {
+                        name: z.name,
+                        subnet: z.subnet,
+                      },
+                    )}
                 {z.conflict && " " + t("historyConflict")}
               </span>
             </label>
           ))}
-          {!proposal.edits && !proposal.zones.length && (
+          {!(proposal.hasEdits ?? proposal.edits) && !proposal.zones.length && (
             <p>{t("historyEmpty")}</p>
           )}
         </>
@@ -162,7 +170,10 @@ export function HistoryDialog({
         <button
           className="basic-button"
           disabled={
-            busy || !!reason || !proposal || (!proposal.edits && !zones.length)
+            busy ||
+            !!reason ||
+            !proposal ||
+            (!(proposal.hasEdits ?? proposal.edits) && !zones.length)
           }
           onClick={() => void create()}
         >
