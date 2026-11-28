@@ -20,6 +20,7 @@ import {
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
+import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
   lockAccess,
   sessionGrants,
@@ -27,7 +28,6 @@ import {
   type AccessActor,
 } from "./access.js";
 import { hasRole } from "@nsgfw/model/access";
-import { refreshOnboardingPins } from "./zone-onboarding.js";
 
 type Db = Kysely<Database>;
 export type ApprovalLevel = "none" | "approver" | "four-eyes";

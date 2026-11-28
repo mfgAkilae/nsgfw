@@ -159,6 +159,8 @@ export function ruleRoutes(
         },
       },
       async (req, reply) => {
+        if (!hasRole(actor(req).grants, "editor"))
+          return reply.code(403).send({ reason: "editorRequired" });
         const result = await workspace(req, {
           ...req.query,
           verb: "proposeZone",

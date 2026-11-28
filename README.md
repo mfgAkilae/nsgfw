@@ -38,6 +38,8 @@ Choose one credential method. With sign-in unconfigured, the console shows its s
 
 Open **Admin → Access** to assign a viewer, editor, approver or admin Role to an Entra user or group. Select the Instance, an Environment, subscription, VNet or committed Zone. Each Role includes the lower Roles and applies to descendant Scopes. Search Entra by name or enter the object ID. The Entra `InstanceAdmin` app role grants admin at the Instance and provides the bootstrap path.
 
+Each Role change and its Audit Entry commit together. In **Admin → Audit log**, search for the principal's object ID to see who changed the assignment, the previous and new Roles, and the affected Scope. Repeating an assignment leaves its history unchanged.
+
 The app registration uses application permissions `GroupMember.Read.All` for transitive group membership and `User.ReadBasic.All` for user lookup. The API resolves all membership pages at sign-in and again on the first request after 15 minutes. When Graph fails, group assignments grant no access until a successful refresh. Direct assignments continue to apply. The API checks current assignments on each request and again before publication. After migration `013-scope-assignments`, grant API and combined runtime roles SELECT on `access_scope` and SELECT, INSERT, UPDATE and DELETE on `scope_assignment` alongside their existing Session privileges.
 
 ### Environment onboarding
@@ -141,3 +143,5 @@ pnpm test:unit
 ```
 
 For `pnpm test:db`, set `DATABASE_URL` to a disposable local PostgreSQL database. For `pnpm test:e2e`, use a separate disposable database, run `pnpm exec playwright install chromium`, and build the workspace first. The Playwright suite starts the built server. CI also starts each role from the built image and publishes the tested image to GHCR on a successful main build.
+
+The [nightly Azure setup](docs/runbooks/nightly-azure.md) describes the dedicated subscription, federated principal, protected GitHub Environment and NSG lifecycle test.

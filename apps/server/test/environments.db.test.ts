@@ -261,7 +261,18 @@ it("dispatches a new Environment through pg-boss, persists its inventory and ret
     expect((await assign("viewer")).statusCode).toBe(204);
     const zones = () => app.inject({ url: "/api/zones", cookies: scopedUser });
     const raw = () => app.inject({ url, cookies: scopedUser });
+    const proposal =
+      "/api/zones/onboarding?" +
+      new URLSearchParams({
+        environmentId: env.id,
+        subnetId: fixture.vnet + "/subnets/workload",
+      }).toString();
     expect((await raw()).statusCode).toBe(403);
+    for (const method of ["GET", "HEAD"] as const)
+      expect(
+        (await app.inject({ url: proposal, method, cookies: scopedUser }))
+          .statusCode,
+      ).toBe(403);
     const viewerZones = await zones();
     expect(viewerZones.statusCode).toBe(200);
     expect(
@@ -269,6 +280,11 @@ it("dispatches a new Environment through pg-boss, persists its inventory and ret
     ).toEqual(["apps"]);
     expect((await assign("editor")).statusCode).toBe(204);
     expect((await raw()).statusCode).toBe(200);
+    const adminProposal = await app.inject({ url: proposal, cookies: admin });
+    expect([200, 409, 422]).toContain(adminProposal.statusCode);
+    expect(
+      (await app.inject({ url: proposal, cookies: scopedUser })).statusCode,
+    ).toBe(adminProposal.statusCode);
     expect((await zones()).json<ZoneOverview[]>()[0]?.subnets).toEqual(subnets);
   } finally {
     await stop();

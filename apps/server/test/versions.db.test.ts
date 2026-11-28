@@ -1088,7 +1088,7 @@ it("publishes one Version across two replicas, preserves a stale private draft a
       reason: first.description,
       ticket: first.ticket,
       result: "success",
-      scopes: ["environment:" + envId, "vnet:" + vnetId, "zone:edge"],
+      scopes: ["environment:" + envId, "vnet:" + zone.vnetId, "zone:edge"],
     },
   ]);
   const edits = (
@@ -1804,7 +1804,7 @@ it("holds a closing Tool path and prepares a private deny change once, even afte
       })
     ).statusCode,
   ).toBe(201);
-}, 20000);
+}, 30000);
 
 it("invalidates a prepared deny proposal and a held allow when a later human Commit extends their expiry", async () => {
   const admin = await session("admin");

@@ -1,0 +1,38 @@
+name: Nightly Azure tests
+on:
+  schedule:
+    - cron: "11 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly-azure-tests
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.repository == 'mfgAkilae/nsgfw' && github.ref == 'refs/heads/main' && vars.NSGFW_AZURE_NIGHTLY == '1'
+    runs-on: ubuntu-latest
+    environment: azure-nightly
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NSGFW_AZURE_NIGHTLY: "1"
+      NSGFW_TEST_SUBSCRIPTION_ID: ${{ vars.NSGFW_TEST_SUBSCRIPTION_ID }}
+      NSGFW_TEST_REGION: ${{ vars.NSGFW_TEST_REGION }}
+      NSGFW_TEST_RESOURCE_GROUP: ${{ vars.NSGFW_TEST_RESOURCE_GROUP }}
+      AZURE_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -b packages/azure
+      - run: pnpm exec vitest run --project azure

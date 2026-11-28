@@ -9,7 +9,6 @@ import {
   type AccessRole,
 } from "@nsgfw/model/access";
 import type { Database } from "./index.js";
-
 import { auditTransaction } from "./audit-log.js";
 
 type Db = Kysely<Database>;
@@ -134,28 +133,44 @@ export async function changeAssignment(
     const grants = await sessionGrants(trx, tenant, actor);
     const path = scopePath(await scopeNodes(trx, tenant), change.scope);
     if (!path.length || !hasRole(grants, "admin", path)) return 403;
-    const changed = change.role
-      ? await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    const { rows } = await sql<{
+      role: AccessRole;
+    }>`select role from scope_assignment
+      where tenant_id=${tenant} and scope=${change.scope} and kind=${change.kind}
+        and principal_id=${change.principalId}::uuid`.execute(trx);
+    const previous = rows[0]?.role;
+    if (previous === change.role) return 204;
+    if (change.role) {
+      await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
         values (${tenant},${change.scope},${change.kind},${change.principalId}::uuid,${change.role},${actor.id})
         on conflict(tenant_id,scope,kind,principal_id) do update set
         role=excluded.role,assigned_by=excluded.assigned_by,assigned_at=clock_timestamp()
-        where scope_assignment.role<>excluded.role returning role`.execute(trx)
-      : await sql`delete from scope_assignment where tenant_id=${tenant} and scope=${change.scope}
-        and kind=${change.kind} and principal_id=${change.principalId}::uuid returning role`.execute(
-          trx,
-        );
-    if (changed.rows.length)
-      record({
-        tenantId: tenant,
-        actorId: actor.id,
-        actor: actor.name,
-        kind: "access",
-        action: change.role ? "assignRole" : "removeRole",
-        subject: change.kind + ":" + change.principalId,
-        reason: change.role ?? "Remove Role assignment",
-        result: "success",
-        scopes: [change.scope],
-      });
+        where scope_assignment.role<>excluded.role`.execute(trx);
+    } else {
+      await sql`delete from scope_assignment where tenant_id=${tenant} and scope=${change.scope}
+        and kind=${change.kind} and principal_id=${change.principalId}::uuid`.execute(
+        trx,
+      );
+    }
+    record({
+      tenantId: tenant,
+      actorId: actor.id,
+      actor: actor.name,
+      kind: "access",
+      action: change.role ? "assignRole" : "removeRole",
+      subject: change.kind + " " + change.principalId,
+      reason:
+        (previous ?? "unassigned") +
+        " → " +
+        (change.role ?? "unassigned") +
+        " (" +
+        change.scope +
+        ")",
+      result: "success",
+      scopes: path.filter(
+        (scope) => scope !== "instance" || scope === change.scope,
+      ),
+    });
     return 204;
   });
 }
