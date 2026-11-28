@@ -3,6 +3,7 @@ import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
 import { rebaseMessages } from "./rebase-messages.js";
+import { flowMessages } from "./flow-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
@@ -125,6 +126,7 @@ const en = {
   pathConfirm: "I confirm the listed Tool path closures.",
   pathReason: "Reason for closing these Tool paths",
 
+  ...flowMessages.en,
   ...auditMessages.en,
   ...previewMessages.en,
   ...versionMessages.en,
@@ -312,6 +314,7 @@ const de: Record<keyof typeof en, string> = {
   pathConfirm: "Ich bestätige das Schließen der aufgeführten Tool Paths.",
   pathReason: "Begründung für das Schließen dieser Tool Paths",
 
+  ...flowMessages.de,
   ...auditMessages.de,
   ...previewMessages.de,
   ...versionMessages.de,

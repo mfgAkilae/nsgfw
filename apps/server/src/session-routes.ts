@@ -49,6 +49,8 @@ import type { PrepareStepUp } from "./step-up.js";
 export interface SessionOptions {
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
+  flows?: import("@nsgfw/model").FlowReader;
+  flowIdentity?: string;
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;

@@ -5,6 +5,7 @@ import {
   migrate,
   openDatabase,
   saveNetworkRead,
+  zoneRules,
 } from "../packages/db/dist/index.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
@@ -404,6 +405,73 @@ const app = await buildAppServer(undefined, {
   db: runtime,
   origin,
   tenantId,
+  flows: {
+    async read(target, direction, days) {
+      if (days === 7) return { status: "noAccess" };
+      const lastSeen = new Date(Date.now() - 22 * 60000).toISOString();
+      const records = await db
+        .selectFrom("rule_base_value")
+        .select(["id", "value"])
+        .where("kind", "=", "zone")
+        .where("end_version", "is", null)
+        .execute();
+      const zoneId = records.find(
+        (row) => row.value.managedNsgId === target.managedNsgId,
+      )?.id;
+      const rules =
+        zoneId &&
+        (await zoneRules(
+          db,
+          tenantId,
+          { instance: true, grants: [], canReadZone: () => true },
+          zoneId,
+        ));
+      const emitted =
+        rules &&
+        rules.directions?.[direction].find((row) => row.origin.kind === "rule")
+          ?.name;
+      const sample = {
+        source: "203.0.113.5",
+        destination: "10.0.0.22",
+        sourceHere: direction === "outbound",
+        destinationHere: direction === "inbound",
+        protocol: "T",
+        port: 443,
+        count: 23,
+        lastSeen,
+        allowed: false,
+        aclGroup: target.managedNsgId,
+        aclRule:
+          direction === "inbound"
+            ? "DefaultRule_DenyAllInBound"
+            : "DefaultRule_DenyAllOutBound",
+        layer: null,
+        interfaces: [],
+      };
+      return {
+        status: "ready",
+        newest: days === 30 ? null : lastSeen,
+        intervals: [10],
+        filtered: false,
+        truncated: false,
+        rows:
+          days === 30
+            ? []
+            : [
+                sample,
+                ...(emitted
+                  ? [
+                      {
+                        ...sample,
+                        source: "10.0.0.19",
+                        aclRule: "UserRule_" + emitted,
+                      },
+                    ]
+                  : []),
+              ],
+      };
+    },
+  },
   azure: offlineAccess,
   accessContact: "access@example.test",
   identityProvider: {

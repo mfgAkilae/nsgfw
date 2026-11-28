@@ -1,3 +1,4 @@
+import { ZoneFlowsPanel } from "./ZoneFlows.js";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EvaluationRow } from "@nsgfw/engine";
@@ -8,7 +9,12 @@ import { formatPorts } from "./format-ports.js";
 
 import { PolicySettings } from "./PolicySettings.js";
 
-export const zoneRulesPath = /^#\/zones\/([^/]+)\/(rules|settings)$/;
+export const zoneRulesPath = /^#\/zones\/([^/]+)\/(rules|settings|flows)$/;
+const zoneTabs = [
+  { id: "rules", label: "rules" },
+  { id: "settings", label: "zoneSettingsTab" },
+  { id: "flows", label: "flows" },
+] as const;
 type Direction = "inbound" | "outbound";
 interface RuleLabel {
   id: string;
@@ -89,7 +95,7 @@ function RuleTable({
             const rule =
               row.origin.kind === "rule" && labels?.get(row.origin.ruleId);
             return (
-              <tr key={row.priority}>
+              <tr key={row.priority} tabIndex={-1} data-nsg-rule={row.name}>
                 {labels && (
                   <th scope="row">
                     {rule ? `#${String(rule.number)} · ${rule.name}` : row.name}
@@ -115,17 +121,28 @@ function RuleTable({
 
 export function ZoneRules({
   encodedId,
-  settings,
+  activeTab,
   canEdit,
 }: {
   encodedId: string;
-  settings: boolean;
+  activeTab: (typeof zoneTabs)[number]["id"];
   canEdit: boolean;
 }) {
   const t = useText();
   const client = useQueryClient();
   const [viewKey] = useState(() => crypto.randomUUID());
   const [direction, setDirection] = useState<Direction>("inbound");
+  const [focusRule, setFocusRule] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab === "rules" && focusRule) {
+      document
+        .querySelector<HTMLElement>(
+          '[data-nsg-rule="' + CSS.escape(focusRule) + '"]',
+        )
+        ?.focus();
+      setFocusRule(null);
+    }
+  }, [activeTab, focusRule]);
   const query = useQuery({
     queryKey: ["zone-rules", encodedId, viewKey],
     gcTime: 0,
@@ -187,42 +204,59 @@ export function ZoneRules({
           const { key } = event;
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
           event.preventDefault();
+          const current = zoneTabs.findIndex(({ id }) => id === activeTab);
+          const count = zoneTabs.length;
           const destination =
             key === "Home"
-              ? "rules"
+              ? 0
               : key === "End"
-                ? "settings"
-                : settings
-                  ? "rules"
-                  : "settings";
-          const tab = event.currentTarget.querySelector<HTMLAnchorElement>(
-            "#zone-" + destination + "-tab",
-          );
-          tab?.focus();
-          tab?.click();
+                ? count - 1
+                : (current + (key === "ArrowLeft" ? -1 : 1) + count) % count;
+          const tab = event.currentTarget
+            .querySelectorAll<HTMLAnchorElement>('a[role="tab"]')
+            .item(destination);
+          tab.focus();
+          tab.click();
         }}
       >
-        {(["rules", "settings"] as const).map((tab) => (
+        {zoneTabs.map(({ id, label }) => (
           <a
-            key={tab}
+            key={id}
             role="tab"
-            href={"#/zones/" + encodedId + "/" + tab}
-            id={"zone-" + tab + "-tab"}
-            aria-controls={"zone-" + tab + "-panel"}
-            tabIndex={tab === (settings ? "settings" : "rules") ? 0 : -1}
-            aria-selected={tab === (settings ? "settings" : "rules")}
+            href={"#/zones/" + encodedId + "/" + id}
+            id={"zone-" + id + "-tab"}
+            aria-controls={"zone-" + id + "-panel"}
+            tabIndex={id === activeTab ? 0 : -1}
+            aria-selected={id === activeTab}
           >
-            {t(tab === "settings" ? "zoneSettingsTab" : "rules")}
+            {t(label)}
           </a>
         ))}
       </div>
-      {settings ? (
+      {activeTab === "settings" ? (
         <div
           role="tabpanel"
           id="zone-settings-panel"
           aria-labelledby="zone-settings-tab"
         >
           <PolicySettings encodedId={encodedId} canEdit={canEdit} />
+        </div>
+      ) : activeTab === "flows" ? (
+        <div
+          role="tabpanel"
+          id="zone-flows-panel"
+          aria-labelledby="zone-flows-tab"
+        >
+          <ZoneFlowsPanel
+            encodedId={encodedId}
+            zoneName={zone.name}
+            vnet={zone.vnetId}
+            onRule={(next, name) => {
+              setDirection(next);
+              window.location.hash = "/zones/" + encodedId + "/rules";
+              setFocusRule(name);
+            }}
+          />
         </div>
       ) : (
         <div

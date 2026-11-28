@@ -1,4 +1,4 @@
-import { zoneSchema } from "@nsgfw/model";
+import { zoneSchema, type TrafficFlow, type ZoneFlows } from "@nsgfw/model";
 
 const string = { type: "string" };
 const integer = { type: "integer" };
@@ -126,4 +126,98 @@ export const zoneRulesResponse = {
       ],
     },
   }),
+};
+
+export const zoneFlowsQuery = object(
+  {
+    direction: {
+      ...string,
+      enum: ["inbound", "outbound"],
+      default: "inbound",
+    },
+    days: {
+      ...string,
+      enum: ["1", "7", "30"],
+      default: "1",
+      description: "Traffic Analytics lookback in days.",
+    },
+  },
+  [],
+);
+
+const flow = object({
+  source: string,
+  destination: string,
+  sourceHere: { type: "boolean" },
+  destinationHere: { type: "boolean" },
+  protocol: string,
+  port: { type: ["integer", "null"], minimum: 0, maximum: 65535 },
+  allowed: { type: "boolean" },
+  count: { ...integer, minimum: 0 },
+  lastSeen: { ...string, format: "date-time" },
+  aclGroup: string,
+  aclRule: string,
+  layer: { ...nullableString, enum: ["nic", "avnm", null] },
+  interfaces: array(string),
+  decider: {
+    oneOf: [
+      object({
+        kind: { const: "rule" },
+        id: string,
+        name: string,
+        number: integer,
+        emittedName: string,
+      }),
+      object({ kind: { const: "default" }, element: string }),
+      object({ kind: { enum: ["layer", "unknown"] } }),
+    ],
+  },
+} satisfies Record<keyof TrafficFlow | "decider", object>);
+
+function flowStatus(status: Exclude<ZoneFlows["status"], "ready">) {
+  return object({ status: { const: status } });
+}
+
+export const zoneFlowsResponses = {
+  200: {
+    description:
+      "Traffic Analytics for the committed Zone at Viewer level. With no access to the flow table or no configured flow log, only the status is returned.",
+    oneOf: [
+      object({
+        status: { const: "ready" },
+        rows: array(flow),
+        newest: { ...nullableString, format: "date-time" },
+        intervals: array(integer),
+        filtered: { type: "boolean" },
+        truncated: { type: "boolean" },
+      }),
+      flowStatus("noAccess"),
+      flowStatus("unconfigured"),
+    ],
+  },
+  400: { type: "null", description: "Invalid direction or lookback window" },
+  404: {
+    type: "null",
+    description: "Zone absent or outside the granted Scope",
+  },
+  409: {
+    type: "null",
+    description: "Zone placement changed while the query was in flight",
+  },
+  429: {
+    ...flowStatus("busy"),
+    description:
+      "The Flow query is busy or the hourly no-Role request limit was reached. The no-Role response has an empty body.",
+    headers: {
+      "Retry-After": {
+        ...integer,
+        description:
+          "Seconds before retrying. Busy Flow queries return 5. The no-Role limit returns seconds until the next UTC hour.",
+      },
+    },
+  },
+  503: {
+    ...flowStatus("unavailable"),
+    description: "Traffic Analytics is unavailable",
+  },
 };
