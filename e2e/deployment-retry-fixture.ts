@@ -44,12 +44,15 @@ export async function startBrowserRecovery(
         environment_id: string;
         id: string;
         target: string;
+        region: string;
         engine_value: string;
       };
     }>()
     .updateTable("arm_resource_write")
     .set({
       target: JSON.stringify(target),
+      // The planner normally persists the Subnet's region for Stage 2 and pacing.
+      region: "eastus",
       engine_value: JSON.stringify({
         subnetId: zone.subnetId,
         zoneId: zone.id,
