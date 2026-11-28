@@ -2,16 +2,26 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as sessions from "./migrations/002-sessions.js";
+import type { SessionTables } from "./sessions.js";
+export {
+  accessSession,
+  endSession,
+  replaceSession,
+  startLogin,
+  takeLogin,
+  type Preferences,
+} from "./sessions.js";
 
-interface Database {
+export interface Database extends SessionTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
 
-const migrations = { "001-instance": instance } satisfies Record<
-  string,
-  Migration
->;
+const migrations = {
+  "001-instance": instance,
+  "002-sessions": sessions,
+} satisfies Record<string, Migration>;
 
 export function openDatabase(
   connectionString: string,

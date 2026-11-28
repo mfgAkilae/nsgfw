@@ -16,8 +16,16 @@ const licenses = Object.entries(JSON.parse(readFileSync(0, "utf8")));
 if (!licenses.length) throw new Error("pnpm reported no dependencies");
 for (const [license, packages] of licenses) {
   // Review unfamiliar SPDX expressions before extending the allowlist.
-  if (!allowed.has(license)) {
+  if (allowed.has(license)) continue;
+  const rejected = packages.filter(
+    (pkg) =>
+      !(
+        license === "OFL-1.1" &&
+        pkg.name === "@fontsource-variable/atkinson-hyperlegible-next"
+      ),
+  );
+  if (rejected.length) {
     process.exitCode = 1;
-    console.error(license, packages.map((pkg) => pkg.name).join(", "));
+    console.error(license, rejected.map((pkg) => pkg.name).join(", "));
   }
 }

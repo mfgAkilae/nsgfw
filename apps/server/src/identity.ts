@@ -1,0 +1,118 @@
+import { createPrivateKey, X509Certificate } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import {
+  ConfidentialClientApplication,
+  ResponseMode,
+  type IdTokenClaims,
+} from "@azure/msal-node";
+import { managedIdentityAssertion } from "@nsgfw/azure";
+import type { EntraConfig } from "./entra-config.js";
+
+interface LoginRequest {
+  state: string;
+  nonce: string;
+  redirectUri: string;
+}
+export interface IdentityProvider {
+  authorizationUrl(
+    request: LoginRequest & { codeChallenge: string },
+  ): Promise<string>;
+  redeem(
+    request: LoginRequest & { code: string; codeVerifier: string },
+  ): Promise<{
+    tenantId: string;
+    objectId: string;
+    displayName: string;
+    roles: string[];
+  }>;
+}
+
+// The ID token comes directly from MSAL's confidential code exchange against
+// the configured tenant's TLS endpoint. Browser-provided tokens are never used.
+function principal(claims: IdTokenClaims, config: EntraConfig, nonce: string) {
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    claims.iss !==
+      `https://login.microsoftonline.com/${config.tenantId}/v2.0` ||
+    claims.tid !== config.tenantId ||
+    claims.aud !== config.clientId ||
+    claims.nonce !== nonce ||
+    typeof claims.exp !== "number" ||
+    claims.exp <= now ||
+    (claims.nbf !== undefined &&
+      (typeof claims.nbf !== "number" || claims.nbf > now)) ||
+    typeof claims.oid !== "string" ||
+    !claims.oid
+  )
+    throw new Error("Invalid identity claims.");
+  return {
+    tenantId: claims.tid,
+    objectId: claims.oid,
+    displayName:
+      typeof claims.name === "string" && claims.name.trim()
+        ? claims.name
+        : "Microsoft Entra user",
+    roles: Array.isArray(claims.roles)
+      ? claims.roles.filter((role): role is string => typeof role === "string")
+      : [],
+  };
+}
+
+async function readCertificate(path: string) {
+  const pem = await readFile(path, "utf8");
+  const cert = new X509Certificate(pem);
+  const privateKey = createPrivateKey(pem);
+  if (!cert.checkPrivateKey(privateKey))
+    throw new Error("Sign-in certificate and key do not match.");
+  return {
+    thumbprintSha256: cert.fingerprint256.replaceAll(":", ""),
+    privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+}
+
+export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
+  const credential =
+    "managedIdentityClientId" in config.credential
+      ? {
+          clientAssertion: managedIdentityAssertion(
+            config.credential.managedIdentityClientId,
+          ),
+        }
+      : config.credential;
+  // A fresh MSAL client per leg avoids retaining user tokens across requests
+  // and lets the next exchange pick up a rotated certificate at the same path.
+  async function client() {
+    const auth =
+      "certificatePath" in credential
+        ? {
+            clientCertificate: await readCertificate(
+              credential.certificatePath,
+            ),
+          }
+        : credential;
+    return new ConfidentialClientApplication({
+      auth: {
+        ...auth,
+        clientId: config.clientId,
+        authority: `https://login.microsoftonline.com/${config.tenantId}`,
+      },
+    });
+  }
+  const scopes = ["openid", "profile"];
+  return {
+    async authorizationUrl(request) {
+      const msal = await client();
+      return msal.getAuthCodeUrl({
+        ...request,
+        scopes,
+        codeChallengeMethod: "S256",
+        responseMode: ResponseMode.QUERY,
+      });
+    },
+    async redeem(request) {
+      const msal = await client();
+      const result = await msal.acquireTokenByCode({ ...request, scopes });
+      return principal(result.idTokenClaims, config, request.nonce);
+    },
+  };
+}

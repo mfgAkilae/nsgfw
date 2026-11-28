@@ -10,12 +10,20 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${appPort}`,
     browserName: "chromium",
   },
-  webServer: {
-    command:
-      "node apps/server/dist/index.js --role migrate && node apps/server/dist/index.js --role api",
-    env: { APP_PORT: appPort, HEALTH_PORT: healthPort },
-    url: `http://127.0.0.1:${healthPort}/readyz`,
-    reuseExistingServer: false,
-    stderr: "pipe",
-  },
+  webServer: [
+    {
+      command:
+        "node apps/server/dist/index.js --role migrate && node apps/server/dist/index.js --role api",
+      env: { APP_PORT: appPort, HEALTH_PORT: healthPort },
+      url: `http://127.0.0.1:${healthPort}/readyz`,
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
+      command: "node e2e/identity-server.ts",
+      url: "http://127.0.0.1:18082/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+  ],
 });

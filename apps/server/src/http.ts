@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import { StartupError } from "./config.js";
+import { sessionRoutes, type SessionOptions } from "./session-routes.js";
 
 export function buildHealthServer(isReady: () => Promise<boolean>) {
   const health = Fastify();
@@ -19,6 +20,8 @@ function isReserved(path: string) {
   return (
     path === "/api" ||
     path.startsWith("/api/") ||
+    path === "/auth" ||
+    path.startsWith("/auth/") ||
     path === "/livez" ||
     path === "/readyz"
   );
@@ -26,6 +29,7 @@ function isReserved(path: string) {
 
 export async function buildAppServer(
   webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url)),
+  sessions?: SessionOptions,
 ) {
   try {
     await access(join(webRoot, "index.html"));
@@ -33,10 +37,11 @@ export async function buildAppServer(
     throw new StartupError("The web build is missing its index.html.");
   }
   const app = Fastify();
+  await app.register((scope) => sessionRoutes(scope, sessions));
   await app.register(fastifyStatic, {
     root: webRoot,
     wildcard: false,
-    globIgnore: ["api", "api/**", "livez", "readyz"],
+    globIgnore: ["api", "api/**", "auth", "auth/**", "livez", "readyz"],
   });
   app.setNotFoundHandler((request, reply) => {
     const path = request.url.split("?", 1)[0] ?? "/";

@@ -51,6 +51,7 @@ jobs:
       - run: pnpm test:unit
       - run: pnpm test:db
       - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm --filter @nsgfw/model test:browser
       - name: Test the console with a fresh database
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

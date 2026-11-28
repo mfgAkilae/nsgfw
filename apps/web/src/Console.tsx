@@ -1,0 +1,195 @@
+import {
+  ArrowExit20Regular,
+  Branch24Regular,
+  Cube24Regular,
+  Globe24Regular,
+  Layer24Regular,
+  List24Regular,
+  Mail24Regular,
+  WeatherMoon24Regular,
+  WeatherSunny24Regular,
+} from "@fluentui/react-icons";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { useIntl } from "react-intl";
+import type { MessageId } from "./messages.js";
+import type { Preferences, Session } from "./session.js";
+
+export function useText() {
+  const intl = useIntl();
+  return (id: MessageId, values?: Record<string, string>) =>
+    intl.formatMessage({ id }, values);
+}
+
+export function BrandMark() {
+  return (
+    <span className="brand-mark" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+const sections = [
+  {
+    id: "rules",
+    title: "ruleBase",
+    notice: "ruleEditorPending",
+    Icon: List24Regular,
+  },
+  { id: "zones", title: "zones", notice: "zonePending", Icon: Layer24Regular },
+  {
+    id: "objects",
+    title: "objects",
+    notice: "objectPending",
+    Icon: Cube24Regular,
+  },
+  {
+    id: "changes",
+    title: "changes",
+    notice: "changePending",
+    Icon: Branch24Regular,
+  },
+  { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
+] as const;
+
+function observeSection(notify: () => void) {
+  window.addEventListener("hashchange", notify);
+  return () => {
+    window.removeEventListener("hashchange", notify);
+  };
+}
+
+function currentSection() {
+  return (
+    sections.find((section) => `#/${section.id}` === window.location.hash) ??
+    sections[0]
+  );
+}
+
+export function ConsoleShell({
+  session,
+  busy,
+  onSave,
+  onLogout,
+  feedback,
+}: {
+  session: Extract<Session, { status: "signed-in" }>;
+  busy: boolean;
+  onSave: (value: Preferences) => void;
+  onLogout: () => void;
+  feedback: ReactNode;
+}) {
+  const t = useText();
+  const section = useSyncExternalStore(observeSection, currentSection);
+  const { preferences } = session;
+  const dark = preferences.theme === "dark";
+  const nextLanguage = preferences.language === "en" ? "de" : "en";
+  const languageName = nextLanguage === "de" ? "Deutsch" : "English";
+  return (
+    <div className="console-frame">
+      <a
+        className="skip"
+        href="#content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("content")?.focus();
+        }}
+      >
+        {t("skip")}
+      </a>
+      <aside className="rail">
+        <a className="rail-brand" href="#/rules" aria-label="nsgfw">
+          <BrandMark />
+        </a>
+        <nav aria-label={t("primary")} className="rail-sections">
+          {sections.map(({ id, Icon }) => (
+            <a
+              key={id}
+              className="rail-item"
+              href={`#/${id}`}
+              aria-current={section.id === id ? "page" : undefined}
+            >
+              <Icon aria-hidden="true" />
+              <span>{t(id)}</span>
+            </a>
+          ))}
+        </nav>
+        <div className="rail-settings">
+          <button
+            type="button"
+            className="rail-item utility"
+            disabled={busy}
+            aria-label={t(dark ? "useLight" : "useDark")}
+            title={t(dark ? "useLight" : "useDark")}
+            onClick={() => {
+              onSave({ ...preferences, theme: dark ? "light" : "dark" });
+            }}
+          >
+            {dark ? (
+              <WeatherSunny24Regular aria-hidden="true" />
+            ) : (
+              <WeatherMoon24Regular aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="rail-item utility language"
+            aria-label={languageName}
+            title={languageName}
+            disabled={busy}
+            onClick={() => {
+              onSave({ ...preferences, language: nextLanguage });
+            }}
+          >
+            <Globe24Regular aria-hidden="true" />
+            <span>{nextLanguage.toUpperCase()}</span>
+          </button>
+        </div>
+      </aside>
+      <div className="workspace">
+        <header className="topbar">
+          <div className="wordmark">
+            nsgfw<span>{t("console")}</span>
+          </div>
+          <div className="account">
+            <div className="account-name">
+              <strong>{session.displayName}</strong>
+              <small>{t("admin")}</small>
+            </div>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={t("signOut")}
+              title={t("signOut")}
+              disabled={busy}
+              onClick={onLogout}
+            >
+              <ArrowExit20Regular aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <main className="page" id="content" tabIndex={-1}>
+          <h1>{t(section.title)}</h1>
+          {feedback}
+          <section className="sheet" aria-label={t(section.title)}>
+            {section.id === "rules" && (
+              <div className="rule-columns" aria-hidden="true">
+                <span>#</span>
+                <span>Rule</span>
+                <span>{t("source")}</span>
+                <span>{t("destination")}</span>
+                <span>{t("service")}</span>
+                <span>{t("action")}</span>
+              </div>
+            )}
+            <div className="empty-state">
+              <section.Icon aria-hidden="true" />
+              <p>{t(section.notice)}</p>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  );
+}
