@@ -1,4 +1,5 @@
 import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import {
   openDatabase,
@@ -185,13 +186,17 @@ afterAll(async () => {
 });
 async function session(id: string, admin = true) {
   const token = randomBytes(32).toString("base64url");
+  // The authorization query compares auth_time to the database clock.
+  const { authenticatedAt } = await db
+    .selectNoFrom(sql<Date>`clock_timestamp()`.as("authenticatedAt"))
+    .executeTakeFirstOrThrow();
   await replaceSession(db, undefined, {
     session_hash: createHash("sha256").update(token).digest("base64url"),
     tenant_id: tenantId,
     object_id: id,
     display_name: "Editor " + id,
     instance_admin: admin,
-    auth_time: new Date(),
+    auth_time: authenticatedAt,
   });
   return { "__Host-nsgfw-session": token };
 }

@@ -68,11 +68,13 @@ export type WriteResult =
       resolved?: boolean;
       reason?: string;
       rejected?: boolean;
+      recheck?: boolean;
       cooldownMs?: number;
       deferred?: boolean;
     };
 export type WritePermit =
   | { waitMs: number }
+  | "precheckRequired"
   | "inventoryChanged"
   | "unknownRegion"
   | "ready"
@@ -124,15 +126,13 @@ async function checkDeploymentStart(
   guard: LeaseGuard,
   check: StartCheck,
 ) {
+  // Reconcile old in-flight intents before checking the remaining pending plan.
   const gate = await sql<{
     version: number;
-    started: boolean;
-  }>`select version,exists(select from arm_resource_write w where
-      (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('confirmed','inflight','uncertain'))
-      and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-        and w.precheck_denied and w.status='pending') started
-    from arm_deployment d where environment_id=${env} and status='running'
-    and not prechecked and (precheck_due_at is null or precheck_due_at<=clock_timestamp()) order by version desc limit 1`.execute(
+  }>`select version from arm_deployment d
+    where environment_id=${env} and status='running' and not prechecked
+    and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp()) order by version desc limit 1`.execute(
     db,
   );
   const job = gate.rows[0];
@@ -156,11 +156,8 @@ async function checkDeploymentStart(
   );
   let decision: Awaited<ReturnType<StartCheck>>;
   try {
-    // Existing pre-022 deployments can already have an accepted operation.
-    // Reconcile it using the original lease protocol before any new plan.
-    decision = job.started
-      ? null
-      : await check(
+    decision = writes.length
+      ? await check(
           writes.map((w) => ({
             environmentId: env,
             resourceId: w.resource_id,
@@ -171,7 +168,8 @@ async function checkDeploymentStart(
             ...(w.related && { related: w.related }),
           })),
           { stage: "deployment", version: job.version, environmentId: env },
-        );
+        )
+      : null;
   } catch {
     decision = "Deployment pre-check unavailable.";
   }
@@ -263,12 +261,13 @@ async function runWrites(
       scopes: string[];
       previous_id: string | null;
       has_prior: boolean;
+      prechecked: boolean;
       imported_subnet: boolean;
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
   >`select w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
-    w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+    d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
@@ -331,6 +330,7 @@ async function runWrites(
       const permit = await auditTransaction(db, async (trx, record) => {
         const held = await sendBarrier(trx);
         if (held) return held;
+        if (!step.prechecked) return "precheckRequired" as const;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
@@ -485,6 +485,15 @@ async function runWrites(
           outcome.status === "retry" ? (outcome.cooldownMs ?? 0) : 0,
         );
       if (outcome.status === "retry") {
+        if (outcome.recheck) {
+          // Readback resolved the old intent against its baseline. Admit a fresh
+          // attempt only after Stage 2 has checked this pending target as well.
+          await sql`update arm_resource_write set status='pending',accepted=false,operation=null,recovering=false,succeeded_at=null,
+            retry_started_at=null,due_at=clock_timestamp(),error=null where ${where}`.execute(
+            trx,
+          );
+          return;
+        }
         const attempts = step.attempts + (outcome.deferred ? 0 : 1);
         const busy = outcome.deferred && step.status === "pending";
         if (busy || !step.expired || (outcome.deferred && step.recovering)) {
