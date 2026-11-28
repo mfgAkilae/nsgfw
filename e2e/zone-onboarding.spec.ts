@@ -86,6 +86,24 @@ for (const language of ["en", "de"] as const) {
         await picker.selectOption({ label: name });
         await expect(picker.locator("option:checked")).toHaveText(name);
       }
+      await page.goto("/#/versions");
+      const version = page
+        .getByRole("row")
+        .filter({ has: page.getByRole("cell", { name, exact: true }) });
+      await version.getByRole("button", { name: /Revert.*Commit/ }).click();
+      const setup = page.getByRole("dialog");
+      const remove = setup.getByRole("checkbox", { name: new RegExp(name) });
+      await expect(remove).not.toBeChecked();
+      await expect(setup).toContainText(/deny-all/i);
+      await remove.check();
+      await setup
+        .getByRole("button", {
+          name: german ? "Change set erstellen" : "Create Change set",
+        })
+        .click();
+      const rollback = page.getByRole("dialog", { name: "Review" });
+      await expect(rollback).toContainText(name + " DNS");
+      await expect(rollback).toContainText(/Revert.*Commit/);
     },
   );
 }

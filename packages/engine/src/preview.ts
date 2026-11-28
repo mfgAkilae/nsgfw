@@ -50,13 +50,20 @@ export interface Association {
   managedNsgId: string;
 }
 
-function associations(base: RuleBase) {
-  return new Map(
+function associations({ base, nsgs }: TargetVersion) {
+  const links = new Map(
     base.zones.map(({ subnetId, managedNsgId }) => [
       subnetId.toLowerCase(),
       { subnetId, managedNsgId },
     ]),
   );
+  for (const { managedNsgId, retiredSubnet } of nsgs)
+    if (retiredSubnet)
+      links.set(retiredSubnet.id.toLowerCase(), {
+        subnetId: retiredSubnet.id,
+        managedNsgId,
+      });
+  return links;
 }
 
 interface TargetVersion {
@@ -89,8 +96,8 @@ export function previewResources(before: TargetVersion, after: TargetVersion) {
     else if (b && rules.length)
       nsgs.push({ managedNsgId: b.managedNsgId, kind: "changed", rules });
   }
-  const oldLinks = associations(before.base);
-  const newLinks = associations(after.base);
+  const oldLinks = associations(before);
+  const newLinks = associations(after);
   const links: Change<Association>[] = [];
   for (const id of new Set([...oldLinks.keys(), ...newLinks.keys()])) {
     const a = oldLinks.get(id);

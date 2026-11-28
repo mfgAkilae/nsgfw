@@ -95,13 +95,16 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     revision: number;
     token: string;
     base: number;
+    historyAction: "restore" | "revert" | null;
+    historyVersion: number | null;
     editCount: number;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       coalesce((p.summary->>'edits')::integer,(
         (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
+        (select count(*) from internal_space_operation where set_id=s.id)+
         (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
     join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
     where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded`.execute(
@@ -112,6 +115,10 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     ? {
         setId: row.setId,
         revision: row.revision,
+        ...(row.historyAction &&
+          row.historyVersion !== null && {
+            history: { action: row.historyAction, version: row.historyVersion },
+          }),
         editCount: row.editCount,
         summary: row.summary,
         token: JSON.stringify([row.token, row.base]),
@@ -169,6 +176,13 @@ export function loadPreview(
         .where("set_id", "=", claim.set_id)
         .orderBy("revision")
         .execute();
+      const spaceEdits = await trx
+        .selectFrom("internal_space_operation")
+        .select(["revision", "prefixes"])
+        .where("set_id", "=", claim.set_id)
+        .where("revision", "<=", claim.revision)
+        .orderBy("revision")
+        .execute();
       const stored = await trx
         .selectFrom("version_translation")
         .selectAll()
@@ -200,6 +214,7 @@ export function loadPreview(
               ...(stored.placements && { placements: stored.placements }),
             }
           : null,
+        spaceEdits,
         internalAddressSpace: stored?.internal_address_space,
         resources: resources.rows,
         observedVnets: peering.rows.flatMap((r) => r.vnets),
@@ -221,6 +236,8 @@ export function materializePreview(source: PreviewSource): DraftInput {
   const candidate = {
     ...baseline,
     zones: replayZones(baseline.zones, source.zones),
+    internalAddressSpace:
+      source.spaceEdits.at(-1)?.prefixes ?? baseline.internalAddressSpace,
     addresses: [...baseline.addresses],
     services: [...baseline.services],
     serviceGroups: [...baseline.serviceGroups],
@@ -233,6 +250,14 @@ export function materializePreview(source: PreviewSource): DraftInput {
     id: r.value.id,
     name: r.value.name,
   }));
+  for (const { revision } of source.spaceEdits)
+    edits.push({
+      revision,
+      kind: "internalAddressSpace",
+      verb: "edit",
+      id: "internalAddressSpace",
+      name: "Internal address space",
+    });
   for (const o of objects) {
     const name =
       o.value?.name ??
@@ -255,12 +280,18 @@ export function materializePreview(source: PreviewSource): DraftInput {
     edits.push({
       revision: op.revision,
       kind: "zone",
-      verb: "create",
+      verb:
+        op.verb === "remove"
+          ? "delete"
+          : op.verb === "edit"
+            ? "edit"
+            : "create",
       id: op.value.id,
       name: op.value.name,
       pins: op.pins,
     });
     if (
+      op.verb === "onboard" &&
       !deployed.subnets.some(
         (s) => s.subnetId.toLowerCase() === op.value.subnetId.toLowerCase(),
       )
@@ -275,14 +306,14 @@ export function materializePreview(source: PreviewSource): DraftInput {
   }
   return {
     baseline,
-    candidate,
-    ...(source.zones.length && {
+    ...(source.zones.some((op) => op.verb === "onboard") && {
       candidateInventory: pinnedInventory(
         stored?.inventory,
         baseline.zones,
-        source.zones.map((z) => z.pins),
+        source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
       ),
     }),
+    candidate: ruleBaseSchema.parse(candidate),
     stored,
     deployed,
     observedVnets,

@@ -62,4 +62,27 @@ test("publishes a described Change set, reopens its Version and compares the sto
       .filter({ hasText: /rule · / })
       .first(),
   ).toBeVisible();
+
+  await expect(
+    page.getByRole("button", { name: "Revert für Commit V1" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "English" }).click();
+  for (const [action, description] of [
+    ["Revert Commit V1", "Undo public policy"],
+    ["Restore to V1", "Restore public policy"],
+  ] as const) {
+    await page.getByRole("button", { name: action, exact: true }).click();
+    const setup = page.getByRole("dialog", { name: action, exact: true });
+    await setup.getByRole("button", { name: "Create Change set" }).click();
+    const review = page.getByRole("dialog", { name: "Review", exact: true });
+    await expect(review).toContainText(action);
+    await expect(review).toContainText("Deny public traffic");
+    await review.getByRole("button", { name: "Close Review" }).click();
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
+    await dialog.getByLabel("Description").fill(description);
+    await publish.click();
+    await expect(
+      page.getByRole("row").filter({ hasText: description }),
+    ).toBeVisible();
+  }
 });
