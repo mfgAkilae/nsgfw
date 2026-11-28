@@ -7,6 +7,7 @@ import {
   type Zone,
 } from "@nsgfw/model";
 import { describe, expect, it } from "vitest";
+import { portRanges } from "../src/packing.js";
 import {
   translate,
   type ManagedNsg,
@@ -107,9 +108,9 @@ function intraZoneWinner(rules: NsgRule[]) {
   return rules.find(
     (entry) =>
       (entry.protocol === "Tcp" || entry.protocol === "*") &&
-      (entry.destinationPorts === "*" ||
-        (entry.destinationPorts.from <= 1433 &&
-          1433 <= entry.destinationPorts.to)) &&
+      portRanges(entry.destinationPorts).some(
+        (p) => p.from <= 1433 && 1433 <= p.to,
+      ) &&
       [entry.source, entry.destination].every(
         (side) => side.includes("10.1.3.0/24") || side.includes("*"),
       ),
@@ -133,8 +134,12 @@ describe("Zone placement", () => {
       sourcePorts: "*",
       destinationPorts: { from: 1433, to: 1433 },
     };
-    expect(fromRules(target(result, "web").outbound)).toEqual([expected]);
-    expect(fromRules(target(result, "db").inbound)).toEqual([expected]);
+    expect(fromRules(target(result, "web").outbound)).toMatchObject([
+      { ...expected, name: "nsgfw-r1-out-5a053af7" },
+    ]);
+    expect(fromRules(target(result, "db").inbound)).toMatchObject([
+      { ...expected, name: "nsgfw-r1-in-5a053af7" },
+    ]);
     expect(result.map((nsg) => nsg.managedNsgId)).toEqual([
       "nsg-spoke1-web",
       "nsg-spoke1-db",
@@ -342,9 +347,13 @@ describe("Zone placement", () => {
       ports: { from: 53, to: 53 },
     });
     base.rules[1] = rule("multi", { service: ["mssql", "dns"] });
-    expect(() => translate(ruleBaseSchema.parse(base), inventory)).toThrow(
-      /one Service/,
-    );
+    expect(
+      fromRules(
+        target(translate(ruleBaseSchema.parse(base), inventory), "db").inbound,
+      )
+        .slice(-2)
+        .map((r) => r.protocol),
+    ).toEqual(["Tcp", "Udp"]);
     base.rules[1].service.push(anyService.id);
     expect(
       fromRules(
@@ -371,7 +380,7 @@ describe("Managed NSG frame", () => {
       const prefix = nsg.zoneId === "db" ? "10.1.3.0/24" : "10.1.1.0/24";
       const frameRows = (rules: NsgRule[]) =>
         rules.map((r) => [
-          "name" in r ? r.name : "",
+          r.name,
           r.priority,
           r.access,
           r.source,
@@ -462,15 +471,13 @@ describe("Managed NSG frame", () => {
     },
   );
 
-  it("never assigns a user Rule the priority of a frame rule, even at band exhaustion", () => {
-    const rules = Array.from({ length: 3960 }, (_, i) => rule(String(i)));
-    const base = estate(rules);
-    const outbound = target(translate(base, inventory), "web").outbound;
-    expect(fromRules(outbound).map((entry) => entry.priority)).toEqual(
-      rules.map((_, i) => 120 + i),
+  it("rejects oversized policies against the Azure quota before exhausting the Rules band", () => {
+    const base = estate(
+      Array.from({ length: 3961 }, (_, i) => rule(String(i))),
     );
-    base.rules.push(rule("overflow"));
-    expect(() => translate(base, inventory)).toThrow(/priority band/);
+    expect(() => translate(base, inventory)).toThrow(
+      /nsg-spoke1-web: 3966 rulesPerNsg, limit 1994/,
+    );
   });
 
   it("refuses active Inherited defaults until their translation is available", () => {
@@ -504,3 +511,30 @@ it.each(["icmp", "esp", "ah", "udp", "tcp"] as const)(
     });
   },
 );
+
+it("retains an outbound augmented allow when a later deny intersects its second port range", () => {
+  const model = estate(
+    [],
+    [zone("web", "10.1.1.0/24"), zone("db", "10.1.3.0/24")],
+  );
+  model.services.push({
+    kind: "service",
+    id: "alt",
+    name: "alternate",
+    protocol: "tcp",
+    ports: { from: 8443, to: 8443 },
+  });
+  model.rules.push(
+    rule("allow", { service: ["mssql", "alt"] }),
+    rule("deny", { action: "deny", service: ["alt"] }),
+  );
+  const facts = { ...inventory, outsideZonePrefixes: ["10.1.3.3/32"] };
+  expect(ids(target(translate(model, facts), "web").outbound)).toEqual([
+    "allow",
+    "deny",
+  ]);
+  model.rules[0]?.service.splice(1);
+  expect(ids(target(translate(model, facts), "web").outbound)).toEqual([
+    "deny",
+  ]);
+});
