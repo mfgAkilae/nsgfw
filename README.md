@@ -60,6 +60,20 @@ The script replaces earlier direct queue grants in one transaction. Check effect
 
 Recheck the grants and the image test with each pg-boss upgrade or partition change. All three current queues use `job_common`. pg-boss addresses it directly for fetch, retry and cleanup, and uses the partitioned parent `job` for scheduled inserts and dependency resolution. The script stops before replacing grants if it finds a dedicated job partition. Review the partition's runtime operations and add its explicit grants and assertions before rollout. Preserve the startup patch until the pinned scheduler supports a pre-provisioned queue. When upgrading from the previous grants, replace workers that still call `create_queue` at startup before withdrawing their access.
 
+#### Audit log
+
+After each migration and before starting the new revision, use the schema owner's psql connection to apply the audit grants to **each** API and worker login. Pass the login used in that deployment.
+
+```sh
+psql -v runtime_role=nsgfw_runtime -f scripts/grant-audit-runtime.sql
+```
+
+Authenticated API and worker processes check that the login owns no application table and can only read and append Audit entries. Indirect ownership or conflicting grants must be removed before startup. Leave the migration credential with the one-shot migrate process.
+
+Admin → Audit log lists each entry and its two hashes. Filter by action kind, Scope, date range, actor, subject, description or ticket. A successful domain change commits atomically with its Audit entry. Read-only previews, session keepalives, queue leases, authentication challenges and periodic refreshes of unchanged inventory are operational state. The log stores no request bodies, headers, session identifiers or OAuth material.
+
+Each committed entry goes to stdout as one JSON line. An independent delivery checkpoint retries pending lines after a restart. A crash between stdout delivery and the checkpoint can repeat an entry with the same ID and hash. The SHA-256 input is the UTF-8 JSON array `["nsgfw-audit-v1", id, timestamp, tenantId, actorId, actor, kind, action, subject, reason, ticket, result, scopes, setId, previousHash]`. The ID is a decimal string, the timestamp is ISO UTC with milliseconds and Scopes are unique sorted strings. The first previous hash and absent tickets or Change set IDs use JSON null.
+
 #### Change set Preview
 
 Each Rule or Object edit updates its author's Preview request in the same PostgreSQL transaction. After 500 ms without another edit, a worker thread in `api` or `all` replays the revision against its base Version. The commit bar reads counts from `GET /api/change-sets/current/preview`. Review reads the cached edits, resource changes and ordered writes from `GET /api/change-sets/{id}/previews/{revision}`. Both routes use the signed-in author's Session. A newer edit cancels an active computation. The completed artifact stays available to its author after Discard.

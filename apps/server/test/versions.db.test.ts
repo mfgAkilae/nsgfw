@@ -4,6 +4,7 @@ import {
   openDatabase,
   migrate,
   replaceSession,
+  type AuditEntry,
   type CommitRequest,
   type VersionHeader,
 } from "@nsgfw/db";
@@ -286,6 +287,30 @@ it("publishes one Version across two replicas, preserves a stale private draft a
       await app.inject({ url: "/api/rule-base", cookies: owner })
     ).json<RuleWorkspace>().changeSet,
   ).toBeNull();
+  const audit = (
+    await app.inject({ url: "/api/audit-log?kind=commits", cookies: owner })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toMatchObject([
+    {
+      action: "commit",
+      setId: first.setId,
+      actor: "Editor alpha",
+      actorId: "alpha",
+      reason: first.description,
+      ticket: first.ticket,
+      result: "success",
+      scopes: ["environment:" + envId, "vnet:vnet-a", "zone:edge"],
+    },
+  ]);
+  const edits = (
+    await app.inject({
+      url: "/api/audit-log?kind=changeSets&scope=zone:edge&q=r-a",
+      cookies: owner,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(edits.entries).toMatchObject([
+    { action: "createRule", setId: first.setId },
+  ]);
   const third = await edit(owner, "r-a", "Renamed policy", "edit");
   const firstContact =
     pair[0].statusCode === 201 ? "contact-one" : "contact-two";

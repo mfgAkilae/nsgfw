@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   accessSession,
+  auditTransaction,
   endSession,
   replaceSession,
   startLogin,
@@ -76,10 +77,53 @@ export async function sessionRoutes(
   const sameOrigin = (request: FastifyRequest) =>
     Boolean(options && request.headers.origin === options.origin);
 
+  const auditActors = new WeakMap<
+    FastifyRequest,
+    { id: string; name: string }
+  >();
+  app.addHook("onSend", async (request, reply, payload) => {
+    const who = auditActors.get(request);
+    const path = request.routeOptions.url;
+    if (
+      options &&
+      who &&
+      path?.startsWith("/api/") &&
+      path !== "/api/environments/check" &&
+      !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      reply.statusCode >= 400
+    ) {
+      auditActors.delete(request);
+      await auditTransaction(options.db, (_trx, record) => {
+        record({
+          tenantId: options.tenantId,
+          actorId: who.id,
+          actor: who.name,
+          kind: reply.statusCode === 403 ? "denied" : "failed",
+          action: "attemptMutation",
+          subject: request.method + " " + path,
+          reason: "Requested a console change",
+          result: "HTTP " + String(reply.statusCode),
+          scopes: ["instance"],
+        });
+      });
+    }
+    return payload;
+  });
   async function session(request: FastifyRequest, preferences?: Preferences) {
     const hash = cookieHash(request, sessionCookie);
     if (!options || !hash) return undefined;
-    return accessSession(options.db, options.tenantId, hash, preferences);
+    const active = await accessSession(
+      options.db,
+      options.tenantId,
+      hash,
+      preferences,
+    );
+    if (active?.preferences && active.objectId)
+      auditActors.set(request, {
+        id: active.objectId,
+        name: active.displayName,
+      });
+    return active;
   }
 
   ruleRoutes(app, options, session);
@@ -92,7 +136,9 @@ export async function sessionRoutes(
       if (request.method === "POST" && !sameOrigin(request)) return 403;
       const active = await session(request);
       if (!active) return 401;
-      return active.preferences ? 200 : 403;
+      return active.preferences && active.objectId
+        ? { id: active.objectId, name: active.displayName }
+        : 403;
     },
   );
 
