@@ -8,17 +8,20 @@ import {
 } from "../packages/db/dist/index.js";
 import { onboardingFixture } from "./onboarding-fixture.ts";
 
+const adminSetup = process.argv.includes("--admin-setup");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
-const appPort = onboarding
-  ? Number(process.env.ONBOARDING_PORT ?? 18086)
-  : versionFixture
-    ? 18084
-    : Number(
-        process.env.NSGFW_ACCESS_TEST_PORT ??
-          process.env.IDENTITY_FIXTURE_PORT ??
-          18082,
-      );
+const appPort = adminSetup
+  ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+  : onboarding
+    ? Number(process.env.ONBOARDING_PORT ?? 18086)
+    : versionFixture
+      ? 18084
+      : Number(
+          process.env.NSGFW_ACCESS_TEST_PORT ??
+            process.env.IDENTITY_FIXTURE_PORT ??
+            18082,
+        );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -87,7 +90,7 @@ const provider = createServer((req, res) => {
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
 const isolated =
-  versionFixture || onboarding
+  versionFixture || onboarding || adminSetup
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -99,90 +102,92 @@ if (isolated) {
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
-await db
-  .insertInto("service_tag_catalog")
-  .values({
-    region: "eastus",
-    refreshed_at: new Date(),
-    names: ["Storage.EastUS"],
-    tags: JSON.stringify([
-      { name: "Storage.EastUS", prefixes: ["192.0.2.0/24"] },
-    ]),
-  })
-  .onConflict((oc) => oc.column("region").doNothing())
-  .execute();
-const zone = {
-  id: "fixture-zone",
-  name: "App subnet",
-  environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: "vnet-a",
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
-  prefixes: ["10.0.0.0/24"],
-  settings: {
-    egressPosture: "destination-enforced",
-    extraPrefixes: [],
-    inheritedDefaults: {
-      inboundFromVirtualNetwork: true,
-      outboundToVirtualNetwork: true,
-      outboundToInternet: true,
-    },
-  },
-};
-await db
-  .insertInto("environment")
-  .values({
-    id: zone.environmentId,
-    tenant_id: tenantId,
-    name: "App networks",
-    scope: JSON.stringify({
-      kind: "subscriptions",
-      subscriptionIds: ["aaa00000-0000-4000-8000-000000000002"],
-    }),
-    deployment_mode: "ARM",
-    nsg_pattern: "nsg-{subnet}",
-    resource_group_pattern: "{vnetResourceGroup}",
-    inventory: "verified",
-    checked_at: new Date(),
-    next_check_at: new Date(),
-  })
-  .onConflict((oc) => oc.column("id").doUpdateSet({ tenant_id: tenantId }))
-  .execute();
-await db
-  .insertInto("deployed_state")
-  .values({
-    environment_id: zone.environmentId,
-    resource_id: zone.subnetId,
-    kind: "subnet",
-    value: JSON.stringify({
-      subnetId: zone.subnetId,
-      zoneId: zone.id,
-      vnetId: zone.vnetId,
-      prefixes: zone.prefixes,
-      nsgId: null,
-    }),
-  })
-  .onConflict((oc) =>
-    oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
-  )
-  .execute();
-await db
-  .insertInto("rule_base_value")
-  .values({
-    kind: "zone",
-    id: zone.id,
-    first_version: 0,
-    end_version: null,
-    value: JSON.stringify(zone),
-  })
-  .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
-  .execute();
-if (onboarding) {
-  await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
+if (!adminSetup) {
   await db
-    .updateTable("instance_commit_policy")
-    .set({ approval_level: "none" })
+    .insertInto("service_tag_catalog")
+    .values({
+      region: "eastus",
+      refreshed_at: new Date(),
+      names: ["Storage.EastUS"],
+      tags: JSON.stringify([
+        { name: "Storage.EastUS", prefixes: ["192.0.2.0/24"] },
+      ]),
+    })
+    .onConflict((oc) => oc.column("region").doNothing())
     .execute();
+  const zone = {
+    id: "fixture-zone",
+    name: "App subnet",
+    environmentId: "aaa00000-0000-4000-8000-000000000001",
+    vnetId: "vnet-a",
+    subnetId: "subnet-a",
+    managedNsgId: "nsg-a",
+    prefixes: ["10.0.0.0/24"],
+    settings: {
+      egressPosture: "destination-enforced",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: true,
+        outboundToVirtualNetwork: true,
+        outboundToInternet: true,
+      },
+    },
+  };
+  await db
+    .insertInto("environment")
+    .values({
+      id: zone.environmentId,
+      tenant_id: tenantId,
+      name: "App networks",
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: ["aaa00000-0000-4000-8000-000000000002"],
+      }),
+      deployment_mode: "ARM",
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .onConflict((oc) => oc.column("id").doUpdateSet({ tenant_id: tenantId }))
+    .execute();
+  await db
+    .insertInto("deployed_state")
+    .values({
+      environment_id: zone.environmentId,
+      resource_id: zone.subnetId,
+      kind: "subnet",
+      value: JSON.stringify({
+        subnetId: zone.subnetId,
+        zoneId: zone.id,
+        vnetId: zone.vnetId,
+        prefixes: zone.prefixes,
+        nsgId: null,
+      }),
+    })
+    .onConflict((oc) =>
+      oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+    )
+    .execute();
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(zone),
+    })
+    .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
+    .execute();
+  if (onboarding) {
+    await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
+    await db
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "none" })
+      .execute();
+  }
 }
 const app = await buildAppServer(undefined, {
   db,

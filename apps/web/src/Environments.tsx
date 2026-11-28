@@ -1,3 +1,4 @@
+import { EnvironmentForm } from "./AdminSettings.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type SubmitEvent } from "react";
 import { useIntl } from "react-intl";
@@ -87,7 +88,13 @@ function Report({ check }: { check: PermissionCheck }) {
   );
 }
 
-export function Environments() {
+export function Environments({
+  canAdd = true,
+  scopeKey = "",
+}: {
+  canAdd?: boolean;
+  scopeKey?: string;
+}) {
   const t = useText(),
     client = useQueryClient();
   const [step, setStep] = useState<"list" | "scope" | "settings">("list");
@@ -103,7 +110,8 @@ export function Environments() {
       await client.invalidateQueries({ queryKey: ["session"] });
   };
   const list = useQuery({
-    queryKey: ["environments"],
+    queryKey: ["environments", scopeKey],
+    gcTime: 0,
     queryFn: async ({ signal }) => {
       const res = await fetch(endpoint, { signal, cache: "no-store" });
       await invalidateSession(res);
@@ -190,14 +198,9 @@ export function Environments() {
   const error = mutation.error;
   return (
     <div className="environment-admin">
-      <nav aria-label={t("adminArea")}>
-        <a href="#/admin/environments" aria-current="page">
-          {t("environments")}
-        </a>
-      </nav>
       <div className="environment-heading">
         <h2>{t(step === "list" ? "environments" : "newEnvironment")}</h2>
-        {step === "list" && (
+        {step === "list" && canAdd && (
           <button className="primary-action" onClick={open}>
             {t("newEnvironment")}
           </button>
@@ -241,6 +244,7 @@ export function Environments() {
                 <code>{env.resourceGroupPattern}</code>
               </p>
               <Report check={env.check} />
+              <EnvironmentForm env={env} />
             </details>
           ))}
         </>

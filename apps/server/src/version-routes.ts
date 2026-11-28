@@ -5,6 +5,7 @@ import {
   type HistoryAction,
   type HistorySelection,
   approvalLevel,
+  approvalChosen,
   setApprovalLevel,
   versionList,
   exportVersion,
@@ -84,7 +85,15 @@ export function versionRoutes(
         req.query.from,
         req.query.to,
       );
-      return result ? result : reply.code(404).send();
+      if (!result) return reply.code(404).send();
+      if (!hasRole(actor(req).grants, "viewer", ["instance"])) {
+        result.changes = result.changes.filter(
+          (change) =>
+            change.kind !== "environmentSetting" &&
+            (change.kind !== "setting" || change.id === "internalAddressSpace"),
+        );
+      }
+      return result;
     },
   );
   const historyParams = {
@@ -143,6 +152,7 @@ export function versionRoutes(
   );
   app.get("/api/instance/approval", async () => ({
     level: await approvalLevel(db),
+    chosen: await approvalChosen(db, tenantId),
   }));
   app.put<{ Body: { level: ApprovalLevel } }>(
     "/api/instance/approval",

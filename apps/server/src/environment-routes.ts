@@ -1,4 +1,4 @@
-import { environmentCatalog, type AccessActor } from "@nsgfw/db";
+import { type AccessActor } from "@nsgfw/db";
 import { environmentInput } from "@nsgfw/model/environments";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { onboard, type EnvironmentContext } from "./environment-service.js";
@@ -20,12 +20,6 @@ export function environmentRoutes(
       if (typeof actor === "number") return res.code(actor).send();
       actors.set(req, actor);
       if (!context) return res.code(503).send();
-    });
-    router.get("/api/environments", async () => {
-      if (!context) throw new Error("Environment access unavailable");
-      return (await environmentCatalog(context.db, context.tenantId)).map(
-        (row) => row.environment,
-      );
     });
     for (const [path, preview] of [
       ["/api/environments", false],

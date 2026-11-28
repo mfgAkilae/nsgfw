@@ -1,3 +1,4 @@
+import { recordedEnvironment } from "@nsgfw/model/environments";
 import { sql, type Kysely } from "kysely";
 import { versionSettingsSchema } from "@nsgfw/model";
 import type { Database } from "./index.js";
@@ -38,6 +39,15 @@ export function exportVersion(
         }),
         ...Object.fromEntries(rows.map(({ id, value }) => [id, value])),
       });
+      const { rows: environmentFacts } = await sql<{
+        kind: string;
+        id: string;
+        value: unknown;
+      }>`
+        select kind,id,value from version_fact where kind in ('environmentSetting','environmentSettingsRecorded')
+        and first_version <= ${number} and (end_version is null or end_version > ${number}) order by id`.execute(
+        trx,
+      );
       const { number: version, engineVersion: engine } = header;
       return {
         format: 1,
@@ -82,6 +92,11 @@ export function exportVersion(
           .filter((row) => row.kind === "zone")
           .map((row) => row.value),
         instanceSettings,
+        ...(environmentFacts.length && {
+          environmentSettings: environmentFacts
+            .filter((f) => f.kind === "environmentSetting")
+            .map((f) => recordedEnvironment.parse(f.value)),
+        }),
         generatedNsgs: translation?.nsgs ?? null,
       };
     });

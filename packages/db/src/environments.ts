@@ -24,6 +24,10 @@ export interface EnvironmentTables {
     inventory: PermissionCheck["inventory"];
     checked_at: Date;
     next_check_at: Date;
+    flush_connection: Generated<boolean>;
+    automatic_overwrite: Generated<boolean>;
+    drift_poll_minutes: Generated<number>;
+    hits_window_days: Generated<number>;
     revision: Generated<number>;
   };
   environment_member: { resource: string; environment_id: string };
@@ -67,6 +71,10 @@ export async function environmentCatalog(
       deploymentMode: row.deployment_mode,
       nsgPattern: row.nsg_pattern,
       resourceGroupPattern: row.resource_group_pattern,
+      driftPollMinutes: row.drift_poll_minutes,
+      hitsWindowDays: row.hits_window_days,
+      automaticOverwrite: row.automatic_overwrite,
+      flushConnection: row.flush_connection,
       subscriptionIds: members
         .filter((m) => m.startsWith("/subscriptions/"))
         .map((m) => m.slice("/subscriptions/".length)),
@@ -194,6 +202,7 @@ export async function saveObservations(
           scope: JSON.stringify(env.scope),
           deployment_mode: env.deploymentMode,
           nsg_pattern: env.nsgPattern,
+          flush_connection: env.flushConnection ?? false,
           resource_group_pattern: env.resourceGroupPattern,
           ...result,
         })

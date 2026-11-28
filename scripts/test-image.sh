@@ -81,7 +81,10 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
-grant select on environment to nsgfw_api;
+grant select on environment, environment_member, permission_check to nsgfw_api;
+grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to nsgfw_api;
+grant select,insert,update on instance_settings to nsgfw_runtime,nsgfw_api;
+grant select on instance_approval_event to nsgfw_runtime,nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert on deployed_state to nsgfw_runtime, nsgfw_api;
 grant select on access_scope to nsgfw_runtime, nsgfw_api;

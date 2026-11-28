@@ -130,6 +130,11 @@ export async function replaceSession(
           groups === undefined ? null : sql<Date>`clock_timestamp()`,
       })
       .execute();
+    if (session.instance_admin)
+      await sql`insert into instance_settings(tenant_id,bootstrap_seen) values(${session.tenant_id},true)
+        on conflict (tenant_id) do update set bootstrap_seen=true where not instance_settings.bootstrap_seen`.execute(
+        trx,
+      );
     const grants = await sessionGrants(trx, session.tenant_id, {
       id: session.object_id,
       sessionHash: session.session_hash,

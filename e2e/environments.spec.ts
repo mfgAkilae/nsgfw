@@ -20,6 +20,7 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Environment administrator" }).click();
   await page.getByRole("link", { name: "Admin", exact: true }).click();
+  await page.getByRole("link", { name: "Environments", exact: true }).click();
   await expect(page).toHaveURL(/#\/admin\/environments$/);
   await page.getByRole("button", { name: "Add Environment" }).click();
   await page.getByLabel("Environment name").fill(name);

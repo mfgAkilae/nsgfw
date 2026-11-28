@@ -1,3 +1,4 @@
+import { adminMessages } from "./admin-messages.js";
 import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
@@ -6,6 +7,7 @@ import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
+  ...adminMessages.en,
   ...environmentMessages.en,
   ...accessMessages.en,
   newObject: "New Object",
@@ -131,6 +133,7 @@ const en = {
 };
 
 const de: Record<keyof typeof en, string> = {
+  ...adminMessages.de,
   ...environmentMessages.de,
   ...accessMessages.de,
   newObject: "Neues Object",
