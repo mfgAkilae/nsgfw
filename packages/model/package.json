@@ -6,5 +6,12 @@
   "exports": "./dist/index.js",
   "files": [
     "dist"
-  ]
+  ],
+  "dependencies": {
+    "ipaddr.js": "2.5.0",
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "test:browser": "tsc -b && node test/browser.mjs"
+  }
 }

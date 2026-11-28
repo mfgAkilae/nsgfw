@@ -1,1 +1,96 @@
-export {};
+import { z } from "zod";
+import { ruleBaseFields, type RuleBase } from "./schemas.js";
+import { checkReferences } from "./references.js";
+import type { RelationCode } from "./references.js";
+
+export {
+  anyAddress,
+  anyService,
+  addressObjectSchema,
+  addressGroupSchema,
+  serviceObjectSchema,
+  serviceGroupSchema,
+  portRangeSchema,
+  zoneSchema,
+  zoneSettingsSchema,
+  ruleSchema,
+  defaultInternalAddressSpace,
+} from "./schemas.js";
+export type {
+  Rule,
+  Zone,
+  ZoneSettings,
+  RuleBase,
+  AddressObject,
+  AddressGroup,
+  ServiceObject,
+  ServiceGroup,
+} from "./schemas.js";
+
+export const ruleBaseSchema = ruleBaseFields.superRefine((base, ctx) => {
+  checkReferences(base, (code, path, value) => {
+    ctx.addIssue({ code: "custom", path, params: { modelCode: code, value } });
+  });
+});
+
+export type ModelErrorCode =
+  | RelationCode
+  | "invalidField"
+  | "unknownField"
+  | "emptySelection"
+  | "invalidAddress"
+  | "invalidPrefix"
+  | "invalidDate"
+  | "invalidPort"
+  | "reversedPortRange"
+  | "extraPrefixInSubnet";
+
+export interface ModelError {
+  code: ModelErrorCode;
+  params: { path: (string | number)[]; value?: string };
+}
+export type ValidationResult<T> =
+  { ok: true; data: T } | { ok: false; errors: ModelError[] };
+
+function modelErrors(issue: z.core.$ZodIssue): ModelError[] {
+  const path = issue.path.map((key) =>
+    typeof key === "symbol" ? String(key) : key,
+  );
+  const field = path.at(-1);
+  if (issue.code === "unrecognized_keys") {
+    return issue.keys.map((key) => ({
+      code: "unknownField",
+      params: { path: [...path, key] },
+    }));
+  }
+  if (issue.code === "custom" && issue.params?.modelCode) {
+    // Only refinements in these package-owned schemas set modelCode.
+    const code = issue.params.modelCode as ModelErrorCode;
+    const value: unknown = issue.params.value;
+    return [
+      { code, params: typeof value === "string" ? { path, value } : { path } },
+    ];
+  }
+  let code: ModelErrorCode = "invalidField";
+  if (field === "address") code = "invalidAddress";
+  else if (
+    field === "prefix" ||
+    (typeof field === "number" &&
+      ["prefixes", "extraPrefixes", "internalAddressSpace"].includes(
+        String(path.at(-2)),
+      ))
+  )
+    code = "invalidPrefix";
+  else if (field === "expiryDate") code = "invalidDate";
+  else if (field === "from" || field === "to") code = "invalidPort";
+  else if (issue.code === "too_small" && issue.origin === "array")
+    code = "emptySelection";
+  return [{ code, params: { path } }];
+}
+
+export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
+  const result = ruleBaseSchema.safeParse(input);
+  return result.success
+    ? { ok: true, data: result.data }
+    : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
+}
