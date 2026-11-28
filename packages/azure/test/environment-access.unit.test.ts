@@ -8,7 +8,11 @@ import {
   subscriptionScope,
 } from "../src/environment-access.js";
 import { azureRead } from "../src/read.js";
-import { requiredActions } from "../src/actions.js";
+import {
+  flowReaderCondition,
+  requiredActions,
+  requiredDataActions,
+} from "../src/actions.js";
 
 // Every request is consumed by the injected transport; no credential provider or network connection is used.
 const tenant = randomUUID(),
@@ -39,6 +43,45 @@ function fixture(...bodies: unknown[]) {
   return { api, transport };
 }
 describe("ARM Environment access", () => {
+  it("checks the Flow Reader data action and its workspace table condition separately from control-plane access", async () => {
+    const role = "Flow Reader";
+    const scope =
+      subscriptionScope(sub) +
+      "/resourceGroups/flow/providers/Microsoft.OperationalInsights/workspaces/log";
+    const data = requiredDataActions(role);
+    expect(data).toEqual([
+      "Microsoft.OperationalInsights/workspaces/tables/data/read",
+    ]);
+    const control = { actions: ["*"], notActions: [] };
+    const conditional = {
+      actions: [],
+      notActions: [],
+      dataActions: data,
+      conditionVersion: "2.0",
+      condition: flowReaderCondition,
+    };
+    for (const [grant, missing, unverified] of [
+      [conditional, [], []],
+      [{ ...conditional, notDataActions: data }, data, []],
+      [
+        {
+          ...conditional,
+          condition: flowReaderCondition.replace(
+            "NTANetAnalytics",
+            "OtherTable",
+          ),
+        },
+        [],
+        data,
+      ],
+      [{ actions: data, notActions: [] }, data, []],
+    ] as const) {
+      const { api } = fixture({ value: [control, grant] });
+      expect(await checkScope(api, scope, [role])).toEqual([
+        { role, scope, missing, unverified },
+      ]);
+    }
+  });
   it("retries a throttled GET and refuses to follow redirects with the Tool identity", async () => {
     const { api, transport } = fixture({ value: [] });
     transport.mockImplementationOnce((request) =>

@@ -151,7 +151,16 @@ const app = await buildAppServer(undefined, {
     verifySubscription: () => Promise.resolve(),
     groupInventory: () => Promise.reject(new Error("No group fixture")),
     permissions: () =>
-      Promise.resolve([{ actions: ["*"], notActions: [], conditional: false }]),
+      Promise.resolve([
+        {
+          actions: ["*"],
+          notActions: [],
+          dataActions: [],
+          notDataActions: [],
+          conditional: false,
+          flowTableCondition: false,
+        },
+      ]),
   },
   accessContact: "access@example.test",
   identityProvider: {

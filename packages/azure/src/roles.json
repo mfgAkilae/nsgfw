@@ -1,0 +1,67 @@
+{
+  "Reader": {
+    "actions": {
+      "Microsoft.Management/managementGroups/read": "Traverse Environment management groups and detect subscription moves.",
+      "Microsoft.Resources/subscriptions/read": "Verify the subscriptions in the Environment.",
+      "Microsoft.Resources/subscriptions/resourceGroups/read": "Verify the target resource group before a Managed NSG write.",
+      "Microsoft.ResourceGraph/resources/read": "Query Resource Graph for resource discovery.",
+      "Microsoft.ResourceGraph/resourceChanges/read": "Read changes for Drift polling and lost-update detection.",
+      "Microsoft.Authorization/permissions/read": "Check the Tool identity's effective permissions.",
+      "Microsoft.Network/virtualNetworks/read": "Discover VNets, address spaces, peerings and DNS settings for Coverage.",
+      "Microsoft.Network/virtualNetworks/subnets/read": "Read subnet prefixes, NSG associations and special subnets.",
+      "Microsoft.Network/networkSecurityGroups/read": "Inspect Managed, Unmanaged and NIC-level NSGs.",
+      "Microsoft.Network/networkSecurityGroups/securityRules/read": "Read rules for Import, Drift and comparison with Deployed state.",
+      "Microsoft.Network/networkSecurityGroups/defaultSecurityRules/read": "Display Azure's default rules.",
+      "Microsoft.Network/applicationSecurityGroups/read": "Discover Managed ASGs and referenced External ASGs.",
+      "Microsoft.Network/networkInterfaces/read": "Inspect ASG membership, member IPs, NIC-level NSGs and IP forwarding.",
+      "Microsoft.Network/privateEndpoints/read": "Resolve private endpoint members of ASGs to IPs.",
+      "Microsoft.Compute/virtualMachineScaleSets/read": "Identify scale sets in Unmanaged ASGs.",
+      "Microsoft.Compute/virtualMachineScaleSets/virtualMachines/networkInterfaces/read": "Inspect scale-set VM and AKS node interfaces.",
+      "Microsoft.Network/locations/usages/read": "Check regional network limits in each subscription.",
+      "Microsoft.Network/locations/serviceTags/read": "List service tags for selection.",
+      "Microsoft.Network/locations/serviceTagDetails/read": "Compare service-tag prefixes for Security layer overlap warnings.",
+      "Microsoft.Network/locations/operations/read": "Poll the status of asynchronous network writes.",
+      "Microsoft.Network/locations/operationResults/read": "Read the final result of asynchronous network writes.",
+      "Microsoft.Network/virtualNetworks/listNetworkManagerEffectiveSecurityAdminRules/read": "Read effective Virtual Network Manager security admin rules per VNet.",
+      "Microsoft.PolicyInsights/checkPolicyRestrictions/read": "Check policy restrictions before a write.",
+      "Microsoft.Authorization/policyAssignments/read": "Explain applicable policy assignments, messages, exclusions and enforcement mode.",
+      "Microsoft.Authorization/policyDefinitions/read": "Name the policy definition behind a finding.",
+      "Microsoft.Authorization/policySetDefinitions/read": "Name the policy initiative behind a finding.",
+      "Microsoft.Authorization/policyExemptions/read": "Find exemptions that cover a policy finding.",
+      "Microsoft.Network/networkWatchers/read": "Locate Network Watchers for flow-log discovery.",
+      "Microsoft.Network/networkWatchers/flowLogs/read": "Read flow-log targets, filters, processing interval and workspace references.",
+      "Microsoft.Network/networkGroupMemberships/read": "Read VNet group membership for the Security layer.",
+      "Microsoft.Insights/eventtypes/values/read": "Identify the Activity Log caller for Handover evidence."
+    },
+    "dataActions": {}
+  },
+  "Writer": {
+    "actions": {
+      "Microsoft.Network/networkSecurityGroups/write": "Create or update a whole Managed NSG, including rules and marker tags.",
+      "Microsoft.Network/networkSecurityGroups/delete": "Remove a Managed or Retired NSG when its subnet is gone.",
+      "Microsoft.Network/networkSecurityGroups/join/action": "Authorize the NSG side of associating a Managed NSG with a subnet.",
+      "Microsoft.Network/virtualNetworks/subnets/write": "Write the subnet side of setting or swapping its NSG association.",
+      "Microsoft.Network/applicationSecurityGroups/joinNetworkSecurityRule/action": "Reference Managed or External ASGs in NSG rules."
+    },
+    "dataActions": {}
+  },
+  "ASG Writer": {
+    "actions": {
+      "Microsoft.Network/applicationSecurityGroups/write": "Create and tag Managed ASGs.",
+      "Microsoft.Network/applicationSecurityGroups/delete": "Remove unreferenced Managed ASGs.",
+      "Microsoft.Network/applicationSecurityGroups/joinIpConfiguration/action": "Authorize a NIC IP configuration to join a Managed ASG.",
+      "Microsoft.Network/networkInterfaces/write": "Update ASG membership on all IP configurations of a member NIC."
+    },
+    "dataActions": {}
+  },
+  "Flow Reader": {
+    "actions": {
+      "Microsoft.OperationalInsights/workspaces/read": "Read the Environment's referenced flow-data workspace.",
+      "Microsoft.OperationalInsights/workspaces/query/read": "Submit queries to that workspace."
+    },
+    "dataActions": {
+      "Microsoft.OperationalInsights/workspaces/tables/data/read": "Read Traffic Analytics records from NTANetAnalytics."
+    },
+    "condition": "(!(ActionMatches{'Microsoft.OperationalInsights/workspaces/tables/data/read'}) OR (@Resource[Microsoft.OperationalInsights/workspaces/tables:name] StringEquals 'NTANetAnalytics'))"
+  }
+}

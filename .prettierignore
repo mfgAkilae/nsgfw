@@ -2,6 +2,7 @@
 .trail
 .claude
 node_modules
+**/.terraform
 **/dist
 **/*.tsbuildinfo
 playwright-report
