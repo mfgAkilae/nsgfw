@@ -10,6 +10,8 @@ import {
   managementScope,
   subscriptionScope,
   requiredActions,
+  azureRead,
+  readNetworkInventory,
   type EnvironmentAccess,
 } from "@nsgfw/azure";
 import {
@@ -22,6 +24,13 @@ import {
 } from "@nsgfw/db";
 import { buildAppServer } from "../src/http.js";
 import { refreshDuePermissions } from "../src/environment-service.js";
+import { inventoryJobs } from "../src/network-inventory.js";
+import type { ZoneOverview } from "@nsgfw/model/inventory";
+import {
+  estate,
+  fakeCredential,
+  inventoryTransport,
+} from "../../../packages/azure/test/inventory-fixture.js";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is required.");
@@ -111,6 +120,126 @@ beforeEach(async () => {
   azure.permissions.mockReset().mockResolvedValue([grant(["*"])]);
   azure.groupInventory.mockReset().mockRejectedValue(new Error("unavailable"));
 });
+
+it("dispatches a new Environment through pg-boss, persists its inventory and retains the last complete read after visibility is lost", async () => {
+  const sub = randomUUID();
+  const saved = await create(input(sub));
+  expect(saved.statusCode).toBe(201);
+  const env = environmentView.parse(saved.json());
+  const fixture = estate(sub);
+  const reader = azureRead(
+    fakeCredential,
+    { run: async (_scope, send) => (await send()).value },
+    inventoryTransport(tenantId),
+  );
+  const read = vi.fn((subs: string[]) =>
+    readNetworkInventory(reader, subs, [fixture.own]),
+  );
+  const jobs = inventoryJobs(db, { tenantId, azure, read });
+  expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
+  const url = "/api/environments/" + env.id + "/inventory";
+  expect((await app.inject({ url })).statusCode).toBe(401);
+  const get = async () =>
+    (await app.inject({ url, cookies: admin })).json<{
+      status: string;
+      observedAt: string;
+      snapshot: unknown;
+    }>();
+  expect(await get()).toMatchObject({ status: "pending", snapshot: null });
+  const queueSchema = schema + "_inventory";
+  await migrateJobQueue(scoped.href, queueSchema);
+  const stop = await startInstanceWorker(
+    scoped.href,
+    { permissions: () => Promise.resolve(), inventory: jobs },
+    queueSchema,
+  );
+  try {
+    await vi.waitFor(
+      async () => {
+        expect(await get()).toMatchObject({ status: "complete" });
+      },
+      { timeout: 20000, interval: 200 },
+    );
+    const complete = await get();
+    expect(read).toHaveBeenCalledExactlyOnceWith([sub]);
+    expect(complete.snapshot).toMatchObject({
+      privateEndpointSubnetIds: [fixture.workload.toLowerCase()],
+    });
+    const timing = await db
+      .selectFrom("network_observation")
+      .select(["next_read_at", "attempted_at"])
+      .where("environment_id", "=", env.id)
+      .executeTakeFirstOrThrow();
+    expect(
+      Math.abs(
+        timing.next_read_at.getTime() -
+          timing.attempted_at.getTime() -
+          86400000,
+      ),
+    ).toBeLessThan(3000);
+    expect(await jobs.due()).toEqual([]);
+    await db
+      .updateTable("network_observation")
+      .set({ next_read_at: new Date(0) })
+      .where("environment_id", "=", env.id)
+      .execute();
+    expect(await jobs.due()).toContainEqual({
+      id: env.id,
+      tenant_id: tenantId,
+    });
+    azure.permissions.mockRejectedValue(new Error("Scope visibility lost"));
+    await jobs.observe(tenantId, env.id);
+    expect(await get()).toMatchObject({
+      status: "incomplete",
+      observedAt: complete.observedAt,
+      snapshot: complete.snapshot,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    const zoneId = randomUUID();
+    await db
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: zoneId,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify({
+          id: zoneId,
+          name: "Application Zone",
+          subnetId: fixture.vnet + "/subnets/apps",
+          environmentId: env.id,
+          vnetId: fixture.vnet,
+          managedNsgId: randomUUID(),
+          prefixes: ["10.42.11.0/24"],
+          settings: {
+            egressPosture: "strict",
+            extraPrefixes: [],
+            inheritedDefaults: {
+              inboundFromVirtualNetwork: false,
+              outboundToVirtualNetwork: false,
+              outboundToInternet: false,
+            },
+          },
+        }),
+      })
+      .execute();
+    const overview = await app.inject({ url: "/api/zones", cookies: admin });
+    const subnets = overview.json<ZoneOverview[]>()[0]?.subnets;
+    expect(
+      subnets?.find((s) => s.name === "GatewaySubnet")?.classification,
+    ).toBe("notOnboardable");
+    expect(subnets?.find((s) => s.name === "workload")?.classification).toBe(
+      "notZone",
+    );
+    expect(subnets?.find((s) => s.name === "apps")).toMatchObject({
+      classification: "zone",
+      zoneName: "Application Zone",
+    });
+  } finally {
+    await stop();
+    await owner.schema.dropSchema(queueSchema).ifExists().cascade().execute();
+  }
+}, 30000);
 
 it("requires the InstanceAdmin session and same Origin before any Azure read", async () => {
   const payload = input(randomUUID()),
