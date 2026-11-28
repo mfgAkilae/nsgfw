@@ -18,7 +18,13 @@ import {
 import type { MessageId } from "./messages.js";
 import "./rules.css";
 
-export function RuleWorkspace({ changes }: { changes: boolean }) {
+export function RuleWorkspace({
+  changes,
+  readOnly,
+}: {
+  changes: boolean;
+  readOnly: boolean;
+}) {
   const t = useText();
   const [data, setData] = useState<Workspace>(),
     [failure, setFailure] = useState<"workspaceFailure" | "stale" | null>(null),
@@ -133,6 +139,7 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
             )}
             <RuleGrid
               data={data}
+              readOnly={readOnly}
               update={setData}
               busy={busy}
               create={create}
@@ -164,7 +171,7 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
           changes && <p className="rules-toolbar">{t("noSet")}</p>
         )}
       </div>
-      {draft && (
+      {!readOnly && draft && (
         <RuleEditor
           key={draft.rule.id}
           initial={draft.rule}

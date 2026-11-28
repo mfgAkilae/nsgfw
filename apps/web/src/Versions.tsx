@@ -98,7 +98,8 @@ export function CommitDialog({
     [description, setDescription] = useState(""),
     [ticket, setTicket] = useState(""),
     [busy, setBusy] = useState(false),
-    [reason, setReason] = useState("");
+    [reason, setReason] = useState(""),
+    [scopes, setScopes] = useState<string[]>([]);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -120,7 +121,11 @@ export function CommitDialog({
         }),
       });
       if (!response.ok) {
-        const result = (await response.json()) as { reason?: string };
+        const result = (await response.json()) as {
+          reason?: string;
+          scopes?: string[];
+        };
+        setScopes(result.scopes ?? []);
         setReason(result.reason ?? "unknown");
         return;
       }
@@ -171,19 +176,21 @@ export function CommitDialog({
         </label>
         {reason && (
           <p role="alert">
-            {t(
-              reason === "approvalRequired"
-                ? "commitApproval"
-                : reason === "candidateUnavailable"
-                  ? "candidateUnavailable"
-                  : reason === "rebaseRequired"
-                    ? "commitRebase"
-                    : reason === "busy"
-                      ? "commitBusy"
-                      : reason === "unknown"
-                        ? "versionFailure"
-                        : "commitStale",
-            )}
+            {reason === "editorRequired"
+              ? t("accessEditorMissing", { scopes: scopes.join(", ") })
+              : t(
+                  reason === "approvalRequired"
+                    ? "commitApproval"
+                    : reason === "candidateUnavailable"
+                      ? "candidateUnavailable"
+                      : reason === "rebaseRequired"
+                        ? "commitRebase"
+                        : reason === "busy"
+                          ? "commitBusy"
+                          : reason === "unknown"
+                            ? "versionFailure"
+                            : "commitStale",
+                )}
           </p>
         )}
         <footer>
@@ -241,7 +248,7 @@ function differenceName(row: Difference) {
   }
   return row.id;
 }
-export function Versions() {
+export function Versions({ canExport }: { canExport: boolean }) {
   const t = useText(),
     intl = useIntl(),
     [versions, setVersions] = useState<Header[]>([]),
@@ -303,7 +310,7 @@ export function Versions() {
               <th>{t("versionActor")}</th>
               <th>{t("versionTime")}</th>
               <th>{t("versionEngine")}</th>
-              <th>{t("versionExport")}</th>
+              {canExport && <th>{t("versionExport")}</th>}
             </tr>
           </thead>
           <tbody>
@@ -327,15 +334,17 @@ export function Versions() {
                   )}
                 </td>
                 <td>{v.engineVersion ?? "—"}</td>
-                <td>
-                  <a
-                    href={`/api/versions/${String(v.number)}/export`}
-                    download
-                    aria-label={t("downloadVersion", { version: v.number })}
-                  >
-                    JSON
-                  </a>
-                </td>
+                {canExport && (
+                  <td>
+                    <a
+                      href={`/api/versions/${String(v.number)}/export`}
+                      download
+                      aria-label={t("downloadVersion", { version: v.number })}
+                    >
+                      JSON
+                    </a>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

@@ -5,7 +5,7 @@ import { objectDetail, matchesObject } from "./object-api.js";
 import { readWorkspace, type RuleWorkspace } from "./rule-api.js";
 import "./rules.css";
 
-export function ObjectLibrary() {
+export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
   const t = useText(),
     [data, setData] = useState<RuleWorkspace>(),
     [error, setError] = useState(false),
@@ -117,14 +117,16 @@ export function ObjectLibrary() {
   return (
     <section className="sheet">
       <div className="rules-toolbar">
-        <button
-          className="primary-button"
-          onClick={() => {
-            setDraft({ creating: true, object: blankObject("ip") });
-          }}
-        >
-          {t("newObject")}
-        </button>
+        {!readOnly && (
+          <button
+            className="primary-button"
+            onClick={() => {
+              setDraft({ creating: true, object: blankObject("ip") });
+            }}
+          >
+            {t("newObject")}
+          </button>
+        )}
         <input
           type="search"
           placeholder={t("objectSearch")}
@@ -149,7 +151,7 @@ export function ObjectLibrary() {
           {rows.map((r) => (
             <tr key={r.id || "catalog:" + r.name}>
               <td>
-                {r.open ? (
+                {r.open && !readOnly ? (
                   <button className="basic-button" onClick={r.open}>
                     {r.name}
                   </button>
@@ -165,7 +167,7 @@ export function ObjectLibrary() {
         </tbody>
       </table>
       {!rows.length && <p className="rules-toolbar">{t("noObjects")}</p>}
-      {draft && (
+      {!readOnly && draft && (
         <ObjectEditor
           data={data}
           draft={draft}

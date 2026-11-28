@@ -34,6 +34,14 @@ Configure the following environment settings on the API process. Register the ex
 
 Choose one credential method. With sign-in unconfigured, the console shows its signed-out screen. After sign-in, the browser holds an HTTP-only Session cookie. Theme and language preferences are stored per user in PostgreSQL. See the [identity decision](docs/adr/0013-backend-sign-in-and-separate-directory-and-azure-principals.md) for the identity setup.
 
+### Scoped access
+
+Open **Admin → Access** to assign a viewer, editor, approver or admin Role to an Entra user or group. Select the Instance, an Environment, subscription, VNet or committed Zone. Each Role includes the lower Roles and applies to descendant Scopes. Search Entra by name or enter the object ID. The Entra `InstanceAdmin` app role grants admin at the Instance and provides the bootstrap path.
+
+Each Role change and its Audit Entry commit together. In **Admin → Audit log**, search for the principal's object ID to see who changed the assignment, the previous and new Roles, and the affected Scope. Repeating an assignment leaves its history unchanged.
+
+The app registration uses application permissions `GroupMember.Read.All` for transitive group membership and `User.ReadBasic.All` for user lookup. The API resolves all membership pages at sign-in and again on the first request after 15 minutes. When Graph fails, group assignments grant no access until a successful refresh. Direct assignments continue to apply. The API checks current assignments on each request and again before publication. After migration `013-scope-assignments`, grant API and combined runtime roles SELECT on `access_scope` and SELECT, INSERT, UPDATE and DELETE on `scope_assignment` alongside their existing Session privileges.
+
 ### Environment onboarding
 
 Open **Admin → Environments** as an `InstanceAdmin`. Choose a management group ID or enter subscription IDs. Check Azure access, set the Managed NSG and resource group patterns, then save. Saving repeats the check against current membership. A verified Reader is required. Missing Writer actions appear beside the subscription where they are needed. The Environment keeps its ARM Deployment mode.
@@ -82,7 +90,7 @@ Migration 008 adds the Preview cache, Version translation snapshots and resource
 
 #### Commits and Versions
 
-An InstanceAdmin can change the Instance Approval level under Admin. It starts at **Four-eyes**. Select **None** to enable direct Commit for the bootstrap InstanceAdmin, who holds the editor Role across the Instance. The Approver and Four-eyes levels require the Approval workflow.
+An admin in the Instance Scope can change the Instance Approval level under Admin. It starts at **Four-eyes**. Select **None** to allow a person with the editor Role in every Affected Zone to commit directly. A Change set with no Affected Zones needs the editor Role at the Instance. The Approver and Four-eyes levels require the Approval workflow.
 
 Once a draft has a ready Preview, choose **Commit**, enter a description and optionally a ticket. **Versions** records the author, time, reason and engine version. Select two Versions to compare their Rule base, generated NSG rules, pinned inventory and non-secret Instance settings. A stale Change set stays private and requires a Rebase. Repeating the same successful request returns the published Version. The Version records the target policy. Deployed state advances after resource writes.
 

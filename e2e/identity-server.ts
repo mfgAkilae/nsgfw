@@ -14,14 +14,21 @@ const appPort = onboarding
   ? Number(process.env.ONBOARDING_PORT ?? 18086)
   : versionFixture
     ? 18084
-    : Number(process.env.IDENTITY_FIXTURE_PORT ?? 18082);
+    : Number(
+        process.env.NSGFW_ACCESS_TEST_PORT ??
+          process.env.IDENTITY_FIXTURE_PORT ??
+          18082,
+      );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
 const tenantId = randomUUID();
 const identities = new Map(
-  ["/admin", "/guest", "/setup"].map((path) => [path, randomUUID()] as const),
+  ["/admin", "/guest", "/setup", "/access-admin", "/access-viewer"].map(
+    (path) => [path, randomUUID()] as const,
+  ),
 );
+const viewerGroup = randomUUID();
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
@@ -53,6 +60,8 @@ const provider = createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<a href="/admin?${query}">Test administrator</a>
              <a href="/editor?${query}">Test Rule editor</a>
+             <a href="/access-admin?${query}">Access administrator</a>
+             <a href="/access-viewer?${query}">Scoped viewer</a>
              <a href="/guest?${query}">Test guest</a>
              <a href="/setup?${query}">Environment administrator</a>`);
     return;
@@ -67,7 +76,7 @@ const provider = createServer((req, res) => {
   const code = randomUUID();
   grants.set(code, {
     ...request,
-    isAdmin: url.pathname !== "/guest",
+    isAdmin: !["/guest", "/access-viewer"].includes(url.pathname),
     objectId,
   });
   const callback = new URL(request.redirectUri);
@@ -196,6 +205,18 @@ const app = await buildAppServer(undefined, {
   },
   accessContact: "access@example.test",
   identityProvider: {
+    directory: {
+      groups: (id) =>
+        Promise.resolve(
+          id === identities.get("/access-viewer") ? [viewerGroup] : [],
+        ),
+      search: (kind, query) =>
+        Promise.resolve(
+          kind === "group" && "network readers".startsWith(query.toLowerCase())
+            ? [{ id: viewerGroup, name: "Network readers", kind }]
+            : [],
+        ),
+    },
     authorizationUrl(request) {
       requests.set(request.state, request);
       const url = new URL("/choose", issuer);

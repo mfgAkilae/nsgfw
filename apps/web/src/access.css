@@ -1,0 +1,55 @@
+.access-view {
+  padding: 1rem;
+}
+.access-columns {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) 2fr;
+  gap: 2rem;
+  align-items: start;
+}
+.access-columns nav {
+  overflow: auto;
+}
+.access-columns ul {
+  list-style: none;
+  padding-left: 1rem;
+}
+.access-columns nav > ul,
+.access-columns section > ul {
+  padding-left: 0;
+}
+.access-columns li {
+  margin: 0.3rem 0;
+  overflow-wrap: anywhere;
+}
+.access-columns nav button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 0.35rem;
+  cursor: pointer;
+}
+.access-columns nav button[aria-current] {
+  text-decoration: underline;
+  font-weight: 700;
+}
+.access-columns form,
+.access-columns label {
+  display: grid;
+  gap: 0.4rem;
+}
+.access-columns form {
+  max-width: 28rem;
+  gap: 0.8rem;
+}
+.access-columns small {
+  display: block;
+}
+.access-columns nav small {
+  display: inline;
+}
+@media (max-width: 760px) {
+  .access-columns {
+    grid-template-columns: 1fr;
+  }
+}
