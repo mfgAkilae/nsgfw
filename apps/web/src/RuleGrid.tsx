@@ -251,7 +251,7 @@ export function RuleGrid(
     if (affected?.length)
       grid?.refreshCells({ rowNodes: affected, force: true });
     setCounts(model.counts);
-  }, [props.data, intl]);
+  }, [props.data, intl, props.readOnly]);
   useEffect(() => {
     if (props.busy || !editedCell.current) return;
     const { ruleId, column } = editedCell.current;

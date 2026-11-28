@@ -6,7 +6,7 @@ import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import "./zones.css";
 
-export function Zones() {
+export function Zones({ canEdit }: { canEdit: boolean }) {
   const [viewKey] = useState(() => crypto.randomUUID());
   const t = useText(),
     intl = useIntl();
@@ -49,20 +49,22 @@ export function Zones() {
   if (!inventory.data) return <p role="status">{t("inventoryLoading")}</p>;
   return (
     <section className="zone-overview">
-      <div className="zone-controls">
-        {([false, true] as const).map((value) => (
-          <button
-            key={String(value)}
-            className="basic-button"
-            aria-pressed={candidates === value}
-            onClick={() => {
-              setCandidates(value);
-            }}
-          >
-            {t(value ? "zoneCandidates" : "managedZones")}
-          </button>
-        ))}
-      </div>
+      {canEdit && (
+        <div className="zone-controls">
+          {([false, true] as const).map((value) => (
+            <button
+              key={String(value)}
+              className="basic-button"
+              aria-pressed={candidates === value}
+              onClick={() => {
+                setCandidates(value);
+              }}
+            >
+              {t(value ? "zoneCandidates" : "managedZones")}
+            </button>
+          ))}
+        </div>
+      )}
       {!inventory.data.length && <p>{t("noEnvironments")}</p>}
       {inventory.data.map((env) => {
         const rows = env.subnets.filter(

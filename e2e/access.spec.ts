@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Assignment } from "../packages/model/dist/access.js";
 
 const origin =
   "http://127.0.0.1:" + (process.env.NSGFW_ACCESS_TEST_PORT ?? "18082");
@@ -36,6 +37,55 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
       0,
     );
     await expect(console.getByRole("checkbox")).toHaveCount(0);
+    await console.getByRole("link", { name: "Zones", exact: true }).click();
+    await expect(
+      console.getByRole("heading", { name: "App networks" }),
+    ).toBeVisible();
+    await expect(
+      console.getByRole("button", { name: "Candidates" }),
+    ).toHaveCount(0);
+    const access = (await (await page.request.get("/api/access")).json()) as {
+      assignments: Assignment[];
+    };
+    const group = access.assignments.find(
+      (a) => a.role === "viewer" && a.kind === "group",
+    );
+    if (!group) throw new Error("Missing test group assignment");
+    const setRole = (role: "editor" | "viewer") =>
+      page.request.put("/api/access/assignments", {
+        headers: { origin },
+        data: {
+          kind: group.kind,
+          principalId: group.principalId,
+          scope: group.scope,
+          role,
+        },
+      });
+    expect((await setRole("editor")).status()).toBe(204);
+    await console.getByRole("button", { name: "Use dark mode" }).click();
+    await expect(
+      console.getByRole("button", { name: "Candidates" }),
+    ).toBeVisible();
+    await console.goto("/#/rules");
+    await console.getByRole("button", { name: "New Rule" }).click();
+    const editor = console.getByRole("dialog");
+    const rowName = "Access role transition";
+    await editor.getByLabel("Name", { exact: true }).fill(rowName);
+    await editor
+      .getByLabel("Source", { exact: true })
+      .selectOption("fixture-zone");
+    await editor
+      .getByLabel("Destination", { exact: true })
+      .selectOption("builtin:any-address");
+    await editor.getByRole("button", { name: "Add Rule" }).click();
+    await expect(console.getByText(rowName, { exact: true })).toBeVisible();
+    expect((await setRole("viewer")).status()).toBe(204);
+    await console.getByRole("button", { name: "Use light mode" }).click();
+    await expect(console.getByText(/Viewer · Read only/)).toBeVisible();
+    await expect(console.getByRole("button", { name: "New Rule" })).toHaveCount(
+      0,
+    );
+    await expect(console.getByText(rowName, { exact: true })).toBeVisible();
     await console.getByRole("button", { name: "Deutsch" }).click();
     await expect(console.getByText(/Leser · Nur lesen/)).toBeVisible();
     await console.goto("/#/versions");
