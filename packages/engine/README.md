@@ -29,4 +29,14 @@ In generated names, uppercase ASCII letters in the Rule ID use an underscore fol
 
 When a subnet has recorded private endpoint IPs, its product limit applies regardless of its filtering policy. Compact inventories can supply the complete set of subnet IDs in `privateEndpointSubnetIds`. An empty set or a subnet's empty `privateEndpointIps` records confirmed absence. If a rule exceeds the product limit and endpoint presence is unknown, translation reports `missingPrivateEndpointInventory` for that rule. Resource and membership planners can supply `projectedUsage` including unmanaged usage.
 
+### Incremental translation and Preview
+
+`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A stored Version without this optional index can still reuse its NSGs and usage.
+
+`translateIncremental(previousSnapshot, base, inventory, movedRuleIds?)` returns the next `snapshot`, the `translatedNsgIds` in target Zone order, and the `preview`. Keep Version inputs immutable. For successive draft edits against one deployed Version, pass that same Version as `previousSnapshot` each time. For a sequence of committed Versions, pass each returned snapshot to the next call.
+
+The Preview groups added, removed, changed and priority-only renumbered NSG rules by Managed NSG. It includes both sides of changes, each subnet association change, target limit counts per NSG and the Affected Zone IDs. `previewResources(before, after)` also accepts two existing `{ base, nsgs }` results for the resource diff alone.
+
+Approval uses the Rule base and pinned inventory on both sides of the edit. Supply the Rule IDs of moves from the retained Change set operations for exact attribution. Two Versions alone cannot distinguish moving A down from moving B up in an adjacent swap. Without operation IDs the engine includes each possible moved Rule in a minimum sequence of moves. [Approval by Affected Zones](../../docs/adr/0008-approval-by-affected-zones.md)
+
 Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, and the limits in Step 9. [Translation engine design](../../docs/design/translation-engine.md)
