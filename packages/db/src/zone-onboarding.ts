@@ -9,6 +9,7 @@ import {
 } from "@nsgfw/model";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 import type {
+  ManagedNsg,
   InventorySubnet,
   InventoryVnet,
   PlacementInventory,
@@ -131,6 +132,7 @@ export async function onboardingCandidate(
   environmentId: string,
   subnetId: string,
   inventory: PlacementInventory,
+  retired: readonly Pick<Zone, "subnetId" | "managedNsgId">[],
 ) {
   const state = await db
     .selectFrom("environment")
@@ -152,6 +154,7 @@ export async function onboardingCandidate(
     !vnet ||
     !vnet.dnsServers ||
     subnet.nsgId ||
+    retired.some((resource) => same(resource.subnetId, subnet.id)) ||
     subnet.reasons.length
   )
     return;
@@ -232,7 +235,10 @@ export async function onboardingCandidate(
     nsgName: expand(state.nsg_pattern),
     resourceGroup,
     targetGroup,
-    nsgIds: naming.nsgIds,
+    nsgIds: [
+      ...naming.nsgIds,
+      ...retired.map((resource) => resource.managedNsgId),
+    ],
   };
 }
 
@@ -284,7 +290,10 @@ export async function refreshOnboardingPins(
   source: {
     zones: Awaited<ReturnType<typeof zoneOperations>>;
     base: { zones: Zone[] };
-    stored: { inventory: PlacementInventory } | null;
+    stored: {
+      inventory: PlacementInventory;
+      nsgs: readonly ManagedNsg[];
+    } | null;
   },
 ) {
   const pins: Pins[] = [];
@@ -294,6 +303,14 @@ export async function refreshOnboardingPins(
     revision: number;
     set_id: string;
   }[] = [];
+  const retired = [
+    ...source.zones.filter((op) => op.verb === "remove").map((op) => op.value),
+    ...(source.stored?.nsgs ?? []).flatMap((n) =>
+      n.retiredSubnet
+        ? [{ subnetId: n.retiredSubnet.id, managedNsgId: n.managedNsgId }]
+        : [],
+    ),
+  ];
   for (const op of source.zones) {
     if (op.verb !== "onboard") continue;
     const candidate = await onboardingCandidate(
@@ -302,6 +319,7 @@ export async function refreshOnboardingPins(
       op.value.environmentId,
       op.value.subnetId,
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
+      retired,
     );
     if (
       !candidate ||

@@ -1,5 +1,6 @@
 import {
   planRuleOperations,
+  pastExpiry,
   replayRules,
   type RuleEdit,
   type Operation,
@@ -21,7 +22,10 @@ import {
 } from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
-import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+import type {
+  ZoneOnboardingInput,
+  ZoneRemovalProposal,
+} from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
   availableNsgId,
@@ -33,19 +37,28 @@ import {
   proposalKey,
 } from "./zone-onboarding.js";
 
-import { hasRole } from "@nsgfw/model/access";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import { retiredZones } from "./retired-zones.js";
+import { planZoneRemoval } from "./zone-removal.js";
+import { hasRole, scopePath, type AccessGrant } from "@nsgfw/model/access";
+import {
+  scopeNodes,
+  lockAccess,
+  sessionGrants,
+  type AccessActor,
+} from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
       | { verb: "discard" }
+      | { verb: "removeZone"; id: string; removeReferences: boolean }
       | ObjectEdit
       | RuleEdit
       | TableAction
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
+  | { verb: "inspectRemoval"; id: string }
   | { verb: "proposeZone"; environmentId: string; subnetId: string };
 
 export async function baseline(
@@ -157,10 +170,11 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
+    let grants: AccessGrant[] = [];
     if (edit) {
       await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
-        return { status: 403 } as const;
+      grants = await sessionGrants(trx, author.tenant, author);
+      if (!hasRole(grants, "editor")) return { status: 403 } as const;
     }
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
@@ -203,6 +217,8 @@ export function ruleWorkspace(
       edit &&
       set &&
       edit.verb !== "discard" &&
+      edit.verb !== "removeZone" &&
+      edit.verb !== "inspectRemoval" &&
       edit.verb !== "proposeZone" &&
       edit.verb !== "onboard"
     ) {
@@ -341,6 +357,108 @@ export function ruleWorkspace(
         zoneOps.map((o) => o.pins),
       );
     }
+    if (edit.verb === "inspectRemoval" || edit.verb === "removeZone") {
+      const zone = committedZones.find((z) => z.id === edit.id);
+      if (!zone) return { status: 404 } as const;
+      const nodes = await scopeNodes(trx, author.tenant);
+      const environment = "environment:" + zone.environmentId;
+      if (!nodes.has(environment)) return { status: 404 } as const;
+      const path = scopePath(nodes, "zone:" + zone.id);
+      if (
+        !hasRole(
+          grants,
+          "editor",
+          path.includes(environment) ? path : [environment, "instance"],
+        )
+      )
+        return { status: 403 } as const;
+      if (
+        (set && set.base_version !== head) ||
+        zoneOps.some((op) => op.value.id === zone.id)
+      )
+        return { status: 409 } as const;
+      const plan = planZoneRemoval(base, rules, zone.id);
+      const inventory = await draftInventory();
+      const body: ZoneRemovalProposal = {
+        gateway: inventory.applicationGatewayV2SubnetIds.some(
+          (id) => id.toLowerCase() === zone.subnetId.toLowerCase(),
+        ),
+        token,
+        rules: plan.references,
+        groups: plan.groups.map(({ id, name }) => ({ id, name })),
+      };
+      if (edit.verb === "inspectRemoval") return { status: 200, body } as const;
+      if (!edit.removeReferences && (body.rules.length || body.groups.length))
+        return { status: 422, body } as const;
+      const expired = plan.operations.find(
+        (op) => op.verb === "edit" && pastExpiry(op.value),
+      );
+      if (expired)
+        return {
+          status: 422,
+          body: { reason: "pastExpiry", id: expired.value.id },
+        } as const;
+      if (set) {
+        const rules = plan.operations.map((op) => op.value.id);
+        const groups = plan.groups.map((group) => group.id);
+        const conflict =
+          await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null and (
+            (kind='zone' and entity_id=${zone.id}) or
+            (kind='object' and entity_id=any(${groups}::text[])) or
+            (kind in ('rule','position') and entity_id=any(${rules}::text[])) or
+            (kind='position' and peer=any(${rules}::text[]))
+          ) limit 1`.execute(trx);
+        if (conflict.rows.length)
+          return {
+            status: 409,
+            body: { reason: "unresolvedConflicts" },
+          } as const;
+      }
+      const active = await ensureChangeSet();
+      const stamp = {
+        set_id: active.id,
+        author_tenant: author.tenant,
+        author_id: author.id,
+      };
+      const scopes = [
+        ...zoneScopes([zone]),
+        ...editScopes(base, plan.usedBy, inventory),
+      ];
+      await appendRuleOperations(trx, active, author, plan.operations);
+      for (const group of plan.groups)
+        await trx
+          .insertInto("object_operation")
+          .values({
+            ...stamp,
+            revision: ++active.revision,
+            object_id: group.id,
+            kind: "addresses",
+            verb: "edit",
+            value: JSON.stringify(group),
+          })
+          .execute();
+      await trx
+        .insertInto("zone_operation")
+        .values({
+          ...stamp,
+          revision: ++active.revision,
+          zone_id: zone.id,
+          verb: "remove",
+          value: JSON.stringify(zone),
+          pins: "{}",
+        })
+        .execute();
+      await updatePointer(active);
+      record({
+        ...identity,
+        action: "removeZone",
+        setId: active.id,
+        subject: zone.name + " [" + zone.id + "]",
+        reason: "Removed Zone from the current Change set",
+        scopes,
+      });
+      return { status: 204 } as const;
+    }
     if (edit.verb === "proposeZone" || edit.verb === "onboard") {
       if (
         base.zones.some(
@@ -354,6 +472,14 @@ export function ruleWorkspace(
         edit.environmentId,
         edit.subnetId,
         await draftInventory(),
+        [
+          ...(await retiredZones(
+            trx,
+            author.tenant,
+            set?.base_version ?? head,
+          )),
+          ...zoneOps.filter((op) => op.verb === "remove").map((op) => op.value),
+        ],
       );
       if (!candidate)
         return {

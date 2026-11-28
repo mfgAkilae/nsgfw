@@ -1,6 +1,7 @@
 import type { Zone } from "@nsgfw/model";
 import { hasRole, scopePath } from "@nsgfw/model/access";
 import { scopeNodes, sessionGrants, type AccessActor } from "./access.js";
+import { retiredZones } from "./retired-zones.js";
 import { versionEntities } from "./version-values.js";
 import { auditTransaction } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
@@ -157,27 +158,43 @@ export async function observedNetwork(
 // too, so they cannot reappear as onboarding candidates.
 function overviewSubnets(
   observed: NetworkObservation["subnets"],
-  zones: { value: Zone; readable: boolean }[],
+  zones: {
+    value: Zone;
+    readable: boolean;
+    retired: boolean;
+    canRemove: boolean;
+  }[],
   canSeeCandidate: (vnetId: string) => boolean,
 ): ZoneOverview["subnets"] {
   const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
   const result: ZoneOverview["subnets"] = [];
-  for (const { value, readable } of zones) {
+  for (const { value, readable, retired, canRemove } of zones) {
     const key = value.subnetId.toLowerCase();
     const subnet = remaining.get(key);
     remaining.delete(key);
-    if (readable)
+    if (!readable) continue;
+    const pinned = {
+      id: value.subnetId,
+      name: subnet?.name ?? value.subnetId.split("/").at(-1) ?? value.subnetId,
+      vnetId: value.vnetId,
+      prefixes: value.prefixes,
+      reasons: [],
+    };
+    if (retired)
       result.push({
-        ...(subnet ?? {
-          id: value.subnetId,
-          name: value.subnetId.split("/").at(-1) ?? value.subnetId,
-          vnetId: value.vnetId,
-          prefixes: value.prefixes,
-          reasons: [],
-        }),
+        ...pinned,
+        classification: "retired",
+        managedNsgId: value.managedNsgId,
+        zoneId: null,
+        zoneName: null,
+      });
+    else
+      result.push({
+        ...(subnet ?? pinned),
         classification: "zone",
         zoneId: value.id,
         zoneName: value.name,
+        ...(canRemove && { canRemove }),
       });
   }
   for (const s of remaining.values()) {
@@ -212,19 +229,32 @@ export function zoneOverview(
       const committed = await versionEntities(trx, head.number)
         .where("kind", "=", "zone")
         .execute();
+      const managed = [
+        ...committed.flatMap((z) =>
+          z.kind === "zone" ? [{ value: z.value, retired: false }] : [],
+        ),
+        ...(await retiredZones(trx, tenantId, head.number)).map((value) => ({
+          value,
+          retired: true,
+        })),
+      ];
       return rows.flatMap((row) => {
         const environment = ["instance", "environment:" + row.id];
-        const zones = committed.flatMap((z) => {
-          if (z.kind !== "zone" || z.value.environmentId !== row.id) return [];
-          const path = scopePath(nodes, "zone:" + z.id);
+        const zones = managed.flatMap(({ value, retired }) => {
+          if (value.environmentId !== row.id) return [];
+          const path = scopePath(
+            nodes,
+            retired ? "vnet:" + value.vnetId.toLowerCase() : "zone:" + value.id,
+          );
+          const parents = path.includes("environment:" + row.id)
+            ? path
+            : environment;
           return [
             {
-              value: z.value,
-              readable: hasRole(
-                grants,
-                "viewer",
-                path.length ? path : environment,
-              ),
+              value,
+              retired,
+              readable: hasRole(grants, "viewer", parents),
+              canRemove: !retired && hasRole(grants, "editor", parents),
             },
           ];
         });

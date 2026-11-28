@@ -28,6 +28,7 @@ export {
   objectOperations,
   lockDraftPublication,
 } from "./effective-operations.js";
+import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -118,6 +119,7 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
+  "016-retired-vnet-scopes": retiredScopes,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
