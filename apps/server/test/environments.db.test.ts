@@ -21,6 +21,7 @@ import {
   migrateJobQueue,
   startPermissionWorker,
   startInstanceWorker,
+  sharedReadBudget,
 } from "@nsgfw/db";
 import { buildAppServer } from "../src/http.js";
 import { refreshDuePermissions } from "../src/environment-service.js";
@@ -240,6 +241,24 @@ it("dispatches a new Environment through pg-boss, persists its inventory and ret
     await owner.schema.dropSchema(queueSchema).ifExists().cascade().execute();
   }
 }, 30000);
+
+it("shares the ARG read quota and Retry-After cooldown across independent database connections", async () => {
+  const other = openDatabase(scoped.href);
+  try {
+    const starts: number[] = [];
+    const report = () => {
+      starts.push(performance.now());
+      return Promise.resolve({ value: 1, cooldownMs: 650 });
+    };
+    await Promise.all([
+      sharedReadBudget(db).run("graph", report),
+      sharedReadBudget(other).run("graph", report),
+    ]);
+    expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(640);
+  } finally {
+    await other.destroy();
+  }
+});
 
 it("requires the InstanceAdmin session and same Origin before any Azure read", async () => {
   const payload = input(randomUUID()),
