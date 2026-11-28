@@ -58,6 +58,7 @@ export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
 export * from "./job-queue.js";
+export * from "./job-health.js";
 import * as objects from "./migrations/005-objects.js";
 import type { ObjectTables } from "./object-edits.js";
 import * as ruleTable from "./migrations/006-rule-table.js";

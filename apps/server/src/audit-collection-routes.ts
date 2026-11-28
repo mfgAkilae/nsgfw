@@ -79,6 +79,7 @@ export function auditCollectionRoutes(
     );
     scope.get("/api/health/audit-chain", async (req, reply) => {
       if (!options) return reply.code(401).send();
+      reply.header("Cache-Control", "no-store");
       return {
         ...(await auditChainHealth(options.db)),
         canVerify: admins.has(req),
