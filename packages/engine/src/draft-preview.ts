@@ -11,18 +11,28 @@ import {
   WriteOrderError,
   type WriteState,
 } from "./write-plan.js";
-import type { InventoryVnet } from "./types.js";
+import type {
+  InventoryVnet,
+  InventorySubnet,
+  PlacementInventory,
+} from "./types.js";
 
 export interface PreviewEdit {
   revision: number;
-  kind: "rule" | "addresses" | "services" | "serviceGroups";
+  kind: "rule" | "addresses" | "services" | "serviceGroups" | "zone";
   verb: "create" | "edit" | "move" | "delete";
   id: string;
   name: string;
+  pins?: {
+    subnet?: InventorySubnet;
+    vnet?: InventoryVnet;
+    applicationGatewayV2?: boolean;
+  };
 }
 export interface DraftInput {
   baseline: RuleBase;
   candidate: RuleBase;
+  candidateInventory?: PlacementInventory;
   stored: Pick<
     TranslationSnapshot,
     "inventory" | "nsgs" | "usage" | "placements"
@@ -45,7 +55,12 @@ export function translateDraft(input: DraftInput) {
         outsideZonePrefixes: [],
       });
   const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
-  return translateIncremental(previous, candidate, previous.inventory, moved);
+  return translateIncremental(
+    previous,
+    candidate,
+    input.candidateInventory ?? previous.inventory,
+    moved,
+  );
 }
 
 export function computeDraftPreview(

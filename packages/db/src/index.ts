@@ -8,6 +8,8 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as versions from "./migrations/009-versions.js";
+import * as onboarding from "./migrations/010-zone-onboarding.js";
+import type { OnboardingTables } from "./zone-onboarding.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
@@ -45,6 +47,7 @@ export interface Database
     EnvironmentTables,
     ObjectTables,
     InventoryTables,
+    OnboardingTables,
     PreviewTables {
   legacy_version_translation: PreviewTables["version_translation"];
   instance_commit_policy: {
@@ -65,6 +68,7 @@ const migrations = {
   "007-network-inventory": inventory,
   "008-draft-preview": preview,
   "009-versions": versions,
+  "010-zone-onboarding": onboarding,
   "013-scope-assignments": access,
   "015-rule-expiry": expiry,
 } satisfies Record<string, Migration>;

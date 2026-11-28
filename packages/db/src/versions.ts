@@ -26,6 +26,7 @@ import {
   type AccessActor,
 } from "./access.js";
 import { hasRole } from "@nsgfw/model/access";
+import { refreshOnboardingPins } from "./zone-onboarding.js";
 
 type Db = Kysely<Database>;
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
@@ -288,7 +289,17 @@ export async function commitVersion(
       .executeTakeFirstOrThrow();
     if (head.number !== set.base)
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
+    const pins = await refreshOnboardingPins(
+      trx,
+      tenantId,
+      request.setId,
+      request.revision + 1,
+      source,
+    );
+    if (pins === "candidateUnavailable")
+      return { status: 409, body: { reason: pins } } as const;
     if (
+      pins === "changed" ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
         set.result,
@@ -311,6 +322,25 @@ export async function commitVersion(
     }
     const number = head.number + 1;
     await publishVersion(trx, number, actor.name, request, baseValues, facts);
+    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
+    for (const { value: zone } of source.zones) {
+      const value = draft.deployed.subnets.find(
+        (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
+      );
+      if (value)
+        await trx
+          .insertInto("deployed_state")
+          .values({
+            environment_id: zone.environmentId,
+            kind: "subnet",
+            resource_id: zone.subnetId,
+            value: JSON.stringify(value),
+          })
+          .onConflict((c) =>
+            c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+          )
+          .execute();
+    }
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })

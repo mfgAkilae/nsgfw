@@ -106,6 +106,15 @@ Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of ini
 An absent path configuration, unavailable pinned translation, uncertain verdict or newly denied flow holds the allow Rule and records a high-severity notice for its owner and Instance admins. The next sweep evaluates it again. `GET /api/instance/rule-expiry` shows Instance admins the durable notices and outstanding deny proposals, including their Change set IDs and proposed Rules. A same-origin POST to `/api/instance/rule-expiry/{setId}/claim` takes a current deny proposal into an admin’s empty private workspace for ordinary Review and Commit. `GET /api/me/rule-expiry` returns only the authenticated recipient's notices. The access provider supplies verified directory group IDs and effective editor Zone IDs, including inherited Roles. Legacy owner IDs remain visible in the admin report for correction. Inbox presentation and external delivery consume these notices.
 
 Migration 015 adds `rule_expiry_notice` and `rule_expiry_action`. Grant the worker SELECT and INSERT on both tables, INSERT on `user_preferences`, `change_set` and `rule_operation`, and the Version publication privileges. The API needs SELECT on the two expiry tables. Claiming a proposal also requires UPDATE on `change_set.owner_id`, `base_version` and `revision`, alongside the usual private workspace pointer privileges.
+#### Zone onboarding
+
+Under **Zones → Candidates**, select an eligible subnet without an associated NSG. Review the Zone name, Managed NSG name, target resource group and Egress posture. For a VNet with custom DNS, the form proposes an allow Rule to those servers on UDP and TCP port 53. **Add Zone to Change set** makes the Zone, Rule and supporting Objects available in the current draft. Review shows the pinned inventory facts, generated NSG rules and subnet association. Commit publishes the Zone for every editor.
+
+On upgrade, apply the updated Instance Terraform module (or add `Microsoft.Network/applicationGateways/read` to the existing custom Reader role). The Tool identity uses it to verify the SKU for subnets with an Application Gateway. An unknown SKU blocks onboarding that subnet.
+
+Migration 010 schedules a fresh network observation for existing Environments. API and combined database roles need SELECT and INSERT on `zone_operation` and `zone_pin_revision`, INSERT on `deployed_state`, and their existing network observation permissions.
+
+The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
 
 ## Checks
 

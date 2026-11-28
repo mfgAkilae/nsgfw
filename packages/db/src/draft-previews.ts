@@ -12,6 +12,11 @@ import type { Database } from "./index.js";
 import { baseline } from "./rule-edits.js";
 import { replayRules } from "./rule-operations.js";
 import { applyObject } from "./object-edits.js";
+import {
+  zoneOperations,
+  pinnedInventory,
+  replayZones,
+} from "./zone-onboarding.js";
 
 type Db = Kysely<Database>;
 export interface PreviewTables {
@@ -79,7 +84,7 @@ export async function finishPreview(
   const result = await sql`with owned as (
     delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
     returning set_id,revision
-  ) insert into change_set_preview(set_id,revision,result,summary) select set_id,revision,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,result,summary) select set_id,revision,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     from owned on conflict do nothing returning set_id`.execute(db);
   return result.rows.length === 1;
 }
@@ -96,6 +101,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
   }>`
     select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       coalesce((p.summary->>'edits')::integer,(
+        (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
         (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
     join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
@@ -152,6 +158,7 @@ export function loadPreview(
         .executeTakeFirst();
       if (!set) return;
       const base = await baseline(trx, set.base_version);
+      const zones = await zoneOperations(trx, claim.set_id);
       const rules = await trx
         .selectFrom("rule_operation")
         .select(["revision", "verb", "value", "previous_id", "next_id"])
@@ -184,6 +191,7 @@ export function loadPreview(
       );
       return {
         base,
+        zones,
         rules,
         objects,
         stored: stored
@@ -214,6 +222,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
   });
   const candidate = {
     ...baseline,
+    zones: replayZones(baseline.zones, source.zones),
     addresses: [...baseline.addresses],
     services: [...baseline.services],
     serviceGroups: [...baseline.serviceGroups],
@@ -244,9 +253,38 @@ export function materializePreview(source: PreviewSource): DraftInput {
     nsgs: resources.flatMap((r) => (r.kind === "nsg" ? [r.value] : [])),
     subnets: resources.flatMap((r) => (r.kind === "subnet" ? [r.value] : [])),
   };
+  for (const op of source.zones) {
+    edits.push({
+      revision: op.revision,
+      kind: "zone",
+      verb: "create",
+      id: op.value.id,
+      name: op.value.name,
+      pins: op.pins,
+    });
+    if (
+      !deployed.subnets.some(
+        (s) => s.subnetId.toLowerCase() === op.value.subnetId.toLowerCase(),
+      )
+    )
+      deployed.subnets.push({
+        zoneId: op.value.id,
+        subnetId: op.value.subnetId,
+        vnetId: op.value.vnetId,
+        prefixes: op.value.prefixes,
+        nsgId: null,
+      });
+  }
   return {
     baseline,
     candidate,
+    ...(source.zones.length && {
+      candidateInventory: pinnedInventory(
+        stored?.inventory,
+        baseline.zones,
+        source.zones.map((z) => z.pins),
+      ),
+    }),
     stored,
     deployed,
     observedVnets,

@@ -62,7 +62,16 @@ export function estate(sub: string) {
     properties: { subnet: { id: subnetId }, privateIPAddress: address },
   });
   const rows: Record<string, unknown>[] = [
-    { id: scope, type: "microsoft.resources/subscriptions" },
+    {
+      id: scope,
+      name: "Development",
+      type: "microsoft.resources/subscriptions",
+    },
+    { id: group, type: "microsoft.resources/subscriptions/resourcegroups" },
+    {
+      id: provider + "/networkSecurityGroups/occupied",
+      type: "microsoft.network/networksecuritygroups",
+    },
     {
       id: aksGroup,
       type: "microsoft.resources/subscriptions/resourcegroups",
@@ -76,6 +85,7 @@ export function estate(sub: string) {
       location: "eastus",
       properties: {
         addressSpace: { addressPrefixes: ["10.42.0.0/16"] },
+        dhcpOptions: { dnsServers: ["10.42.0.4"] },
         virtualNetworkPeerings: [
           {
             properties: {

@@ -15,13 +15,29 @@ import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
+import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+import {
+  onboardingCandidate,
+  availableNsgId,
+  pinnedInventory,
+  planOnboarding,
+  zoneOperations,
+  replayZones,
+  proposalKey,
+} from "./zone-onboarding.js";
 
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 type Author = AccessActor & { tenant: string };
-type Edit = { token: string } & (
-  { verb: "discard" } | ObjectEdit | RuleEdit | TableAction
-);
+type Edit =
+  | ({ token: string } & (
+      | { verb: "discard" }
+      | ObjectEdit
+      | RuleEdit
+      | TableAction
+      | ({ verb: "onboard" } & ZoneOnboardingInput)
+    ))
+  | { verb: "proposeZone"; environmentId: string; subnetId: string };
 
 export async function baseline(db: Kysely<Database>, version: number) {
   const rows = await versionEntities(db, version)
@@ -108,7 +124,8 @@ export function ruleWorkspace(
       current?.token ?? [author.tenant, author.id],
       set?.base_version ?? head,
     ]);
-    if (edit && edit.token !== token) return { status: 409 } as const;
+    if (edit && "token" in edit && edit.token !== token)
+      return { status: 409 } as const;
     if (edit?.verb === "discard") {
       if (!set) return { status: 404 } as const;
       await trx
@@ -124,6 +141,9 @@ export function ruleWorkspace(
       return { status: 204 } as const;
     }
     const base = await baseline(trx, set?.base_version ?? head);
+    const zoneOps = set ? await zoneOperations(trx, set.id) : [];
+    const committedZones = base.zones;
+    base.zones = replayZones(committedZones, zoneOps);
     const operations = set
       ? await trx
           .selectFrom("rule_operation")
@@ -209,6 +229,122 @@ export function ruleWorkspace(
         .returning("token")
         .executeTakeFirstOrThrow();
       token = JSON.stringify([pointer.token, active.base_version]);
+    }
+    if (edit.verb === "proposeZone" || edit.verb === "onboard") {
+      if (
+        base.zones.some(
+          (z) => z.subnetId.toLowerCase() === edit.subnetId.toLowerCase(),
+        )
+      )
+        return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
+      const stored = await trx
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", set?.base_version ?? head)
+        .executeTakeFirst();
+      const candidate = await onboardingCandidate(
+        trx,
+        author.tenant,
+        edit.environmentId,
+        edit.subnetId,
+        pinnedInventory(
+          stored?.inventory,
+          committedZones,
+          zoneOps.map((o) => o.pins),
+        ),
+      );
+      if (!candidate)
+        return {
+          status: 409,
+          body: { reason: "candidateUnavailable" },
+        } as const;
+      const needsNsgName =
+        Boolean(candidate.targetGroup) &&
+        !availableNsgId(candidate, base.zones, candidate.nsgName);
+      const key = proposalKey(candidate, needsNsgName);
+      if (edit.verb === "proposeZone") {
+        const name = base.zones.some(
+          (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
+        )
+          ? candidate.vnetName + "-" + candidate.subnet.name
+          : candidate.subnet.name;
+        return {
+          status: 200,
+          body: {
+            name,
+            nsgName: candidate.nsgName,
+            needsNsgName,
+            resourceGroup: candidate.resourceGroup,
+            dnsServers: candidate.dnsServers,
+            gateway: candidate.gateway,
+            unfilteredEndpoints: candidate.unfilteredEndpoints,
+            token,
+            proposalKey: key,
+          },
+        } as const;
+      }
+      if (edit.proposalKey !== key)
+        return { status: 409, body: { reason: "staleZoneProposal" } } as const;
+      const plan = planOnboarding(
+        candidate,
+        { ...base, rules },
+        edit,
+        author.id,
+      );
+      if (plan.status !== 200) return plan;
+      const active = await ensureChangeSet();
+      const stamp = {
+        set_id: active.id,
+        author_tenant: author.tenant,
+        author_id: author.id,
+      };
+      await trx
+        .insertInto("zone_operation")
+        .values({
+          ...stamp,
+          revision: ++active.revision,
+          zone_id: plan.zone.id,
+          verb: "onboard",
+          value: JSON.stringify(plan.zone),
+          pins: JSON.stringify(plan.pins),
+        })
+        .execute();
+      base.zones.push(plan.zone);
+      for (const kind of ["addresses", "services"] as const) {
+        for (const value of plan[kind]) {
+          await trx
+            .insertInto("object_operation")
+            .values({
+              ...stamp,
+              revision: ++active.revision,
+              kind,
+              verb: "create",
+              object_id: value.id,
+              value: JSON.stringify(value),
+            })
+            .execute();
+          applyObject(base, kind, value.id, value);
+          changedObjects.add(value.id);
+        }
+      }
+      if (plan.rule) {
+        await trx
+          .insertInto("rule_operation")
+          .values({
+            ...stamp,
+            revision: ++active.revision,
+            verb: "create",
+            rule_id: plan.rule.id,
+            previous_id: rules.at(-1)?.id ?? null,
+            next_id: null,
+            value: JSON.stringify(plan.rule),
+          })
+          .execute();
+        rules.push(plan.rule);
+        changed.add(plan.rule.id);
+      }
+      await updatePointer(active);
+      return workspace();
     }
     if (edit.verb === "object") {
       const result = prepareObject({ ...base, rules }, edit, serviceTags);

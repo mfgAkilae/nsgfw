@@ -47,7 +47,7 @@ const internalPrefix = z.union([z.cidrv4(), z.cidrv6()]).pipe(network);
 const ip = z.strictObject({
   ...named,
   kind: z.literal("ip"),
-  address: z.ipv4(),
+  address: z.union([z.ipv4(), z.ipv6()]),
   vnetBinding,
 });
 const cidr = z.strictObject({
@@ -141,13 +141,13 @@ export const zoneSchema = z
     vnetId: label,
     subnetId: label,
     managedNsgId: label,
-    prefixes: z.array(ipv4Prefix).min(1),
+    prefixes: z.array(internalPrefix).min(1),
     settings: zoneSettingsSchema,
   })
   .transform((zone, context) => {
-    const subnetPrefixes = zone.prefixes.map((prefix) =>
-      ipaddr.IPv4.parseCIDR(prefix),
-    );
+    const subnetPrefixes = zone.prefixes
+      .filter((prefix) => !prefix.includes(":"))
+      .map((prefix) => ipaddr.IPv4.parseCIDR(prefix));
     zone.settings.extraPrefixes.forEach((prefix, index) => {
       const [address, bits] = ipaddr.IPv4.parseCIDR(prefix);
       if (

@@ -181,7 +181,7 @@ export function CommitDialog({
               : t(
                   reason === "approvalRequired"
                     ? "commitApproval"
-                    : reason === "rebaseRequired"
+                    : reason === "candidateUnavailable" ? "candidateUnavailable" : reason === "rebaseRequired"
                       ? "commitRebase"
                       : reason === "busy"
                         ? "commitBusy"

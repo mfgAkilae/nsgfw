@@ -1,12 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
-import { migrate, openDatabase } from "../packages/db/dist/index.js";
+import {
+  migrate,
+  openDatabase,
+  saveNetworkRead,
+} from "../packages/db/dist/index.js";
+import { onboardingFixture } from "./onboarding-fixture.ts";
 
 const versionFixture = process.argv.includes("--versions");
-const appPort = versionFixture
-  ? 18084
-  : Number(process.env.NSGFW_ACCESS_TEST_PORT ?? 18082);
+const onboarding = process.argv.includes("--onboarding");
+const appPort = onboarding
+  ? Number(process.env.ONBOARDING_PORT ?? 18086)
+  : versionFixture
+    ? 18084
+    : Number(process.env.NSGFW_ACCESS_TEST_PORT ?? 18082);
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -74,9 +82,10 @@ const provider = createServer((req, res) => {
 
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
-const isolated = versionFixture
-  ? openDatabase(databaseUrl, "migrate")
-  : undefined;
+const isolated =
+  versionFixture || onboarding
+    ? openDatabase(databaseUrl, "migrate")
+    : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
@@ -164,6 +173,13 @@ await db
   })
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
+if (onboarding) {
+  await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+}
 const app = await buildAppServer(undefined, {
   db,
   origin,
