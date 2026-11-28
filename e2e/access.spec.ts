@@ -13,7 +13,9 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
   await page.goto("/#/admin/access");
   await page.getByRole("button", { name: "Deutsch" }).click();
   await page.getByRole("link", { name: "Zustand" }).click();
-  await expect(page.getByRole("status").filter({hasText:"auth_time"})).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "auth_time" }),
+  ).toBeVisible();
   await page.getByRole("link", { name: "Zugriff", exact: true }).click();
   await page
     .getByRole("button", { name: "App networks (0)", exact: true })
@@ -133,7 +135,9 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
     await page.getByRole("button", { name: "Entfernen" }).click();
     await expect(page.getByText("Keine Zuweisungen")).toBeVisible();
     await page.getByRole("link", { name: "Zustand" }).click();
-    await expect(page.getByRole("status").filter({hasText:"gültigen Anmeldezeitpunkt"})).toBeVisible();
+    await expect(
+      page.getByRole("status").filter({ hasText: "gültigen Anmeldezeitpunkt" }),
+    ).toBeVisible();
     await console.reload();
     await expect(
       console.getByText("access@example.test", { exact: true }),

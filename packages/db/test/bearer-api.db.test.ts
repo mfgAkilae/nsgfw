@@ -139,19 +139,73 @@ it("publishes the registered script operations and cookie-only operations", asyn
   const response = await fetch(new URL("/api/openapi.json", origins[0]));
   expect(response.status).toBe(200);
   const doc: unknown = await response.json();
+  expect(doc).toHaveProperty(
+    [
+      "paths",
+      "/api/rule-base",
+      "get",
+      "responses",
+      "200",
+      "content",
+      "application/json",
+      "schema",
+      "required",
+    ],
+    expect.arrayContaining(["token", "rules", "changeSet"]),
+  );
   expect(doc).toMatchObject({
     openapi: "3.1.0",
     security: [{ bearer: [] }, { session: [] }],
     paths: {
-      "/api/access/assignments": { put: { security: [{ session: [] }] } },
+      "/api/access/assignments": {
+        put: { security: [{ session: [] }], responses: { "428": {} } },
+        delete: { security: [{ session: [] }], responses: { "428": {} } },
+      },
+      "/api/instance/approval": {
+        put: { security: [{ session: [] }], responses: { "428": {} } },
+      },
       "/api/rules/{id}": { put: { requestBody: { required: true } } },
+      "/api/objects/{collection}/{id}": {
+        put: {
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: { required: ["token", "verb", "object"] },
+              },
+            },
+          },
+        },
+        delete: {
+          requestBody: {
+            content: {
+              "application/json": { schema: { required: ["token"] } },
+            },
+          },
+        },
+      },
       "/api/audit-log/export": {
         get: {
           responses: { "200": { content: { "application/x-ndjson": {} } } },
         },
       },
       "/api/rule-base": {
-        get: { responses: { "429": { headers: { "Retry-After": {} } } } },
+        get: {
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: {
+                      token: { type: "string" },
+                      rules: { type: "array" },
+                    },
+                  },
+                },
+              },
+            },
+            "429": { headers: { "Retry-After": {} } },
+          },
+        },
       },
       "/api/environments/{id}/flush-connection": {
         put: {
@@ -217,6 +271,20 @@ it("resolves current direct and transitive grants for users and workload identit
   await grant(group, "group", "editor", "environment:" + env);
   const delegated = signed(id, { scp: "access_as_user" }),
     app = signed(workload, { idtyp: "app" });
+  expect(
+    (await call(delegated, "/api/change-sets/current/conflicts")).status,
+  ).toBe(200);
+  expect(
+    (
+      await call(
+        delegated,
+        "/api/change-sets/current/conflicts/" + randomUUID(),
+        0,
+        "POST",
+        { token: "no-current-draft", revision: 1, choice: "theirs" },
+      )
+    ).status,
+  ).toBe(404);
   const view = await call(delegated);
   expect(view.status).toBe(200);
   const { token } = (await view.json()) as { token: string };

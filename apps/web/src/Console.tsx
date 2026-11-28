@@ -280,7 +280,7 @@ export function ConsoleShell({
                   {t("stepUpHealth")}
                 </a>
               </nav>
-              {health || !canAdmin ? (
+              {health ? (
                 <section className="sheet">
                   <h2>{t("stepUpHealth")}</h2>
                   {instanceViewer && <AuditChain />}
@@ -294,7 +294,7 @@ export function ConsoleShell({
                     )}
                   </p>
                 </section>
-              ) : audit && instanceAdmin ? (
+              ) : audit ? (
                 <AuditLog />
               ) : accessTab ? (
                 <Access fresh={fresh} />

@@ -213,6 +213,9 @@ beforeAll(async () => {
     owner,
   );
   await migrateThrough("013-scope-assignments");
+  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
+    owner,
+  );
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("013b-audit-verification");
   expect(await hasRequiredSchema(owner)).toBe(false);
@@ -256,6 +259,23 @@ beforeAll(async () => {
     .orderBy("name")
     .execute();
   expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);
+  const principal = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','user',${principal}::uuid,'viewer','upgrade-fixture')`.execute(
+    writer,
+  );
+  await sql`delete from scope_assignment where tenant_id=${tenantId} and principal_id=${principal}::uuid`.execute(
+    writer,
+  );
+  expect(
+    (
+      await sql<{
+        generation: string;
+      }>`select generation::text from scope_assignment_generation where tenant_id=${tenantId} and principal_id=${principal}::uuid`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ generation: "2" }]);
+
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );
@@ -272,13 +292,7 @@ beforeAll(async () => {
   await sql`revoke update(anchor_hash) on audit_verification from ${identifiers.role}`.execute(
     owner,
   );
-  await sql`grant select,insert,update(generation) on scope_assignment_generation to ${identifiers.role}`.execute(
-    owner,
-  );
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
-  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
-    owner,
-  );
   expect(
     await writer
       .selectFrom("audit_entry")

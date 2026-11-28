@@ -17,7 +17,7 @@ export async function replyToCriticalChange(
   if (result.status === 428 && request.headers.prefer === "interactive") {
     try {
       const challenge = await prepare(reply, sessionHash, result.intent);
-      return reply.code(428).send(challenge);
+      return await reply.code(428).send(challenge);
     } catch {
       return reply.code(503).send();
     }
