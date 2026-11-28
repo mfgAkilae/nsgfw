@@ -250,6 +250,7 @@ export {
   address,
   root,
   schema,
+  options,
   base,
   subscriptionId,
   vnetId,

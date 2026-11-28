@@ -119,6 +119,11 @@ grant insert on version_commit, rule_base_version, version_fact, rule_base_value
   instance_approval_event to nsgfw_api, nsgfw_runtime;
 grant update (end_version) on version_fact, rule_base_value to nsgfw_api, nsgfw_runtime;
 grant update (approval_level) on instance_commit_policy to nsgfw_api, nsgfw_runtime;
+grant select, insert on rule_expiry_action, rule_expiry_notice to nsgfw_runtime;
+grant select on rule_expiry_action, rule_expiry_notice to nsgfw_api;
+grant insert on user_preferences, change_set, rule_operation to nsgfw_runtime;
+grant update(owner_id, base_version, revision) on change_set to nsgfw_runtime, nsgfw_api;
+grant insert(tenant_id, owner_id, set_id), update(set_id, token) on current_change_set to nsgfw_runtime, nsgfw_api;
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
 grant insert on pgboss.bam to nsgfw_runtime;
