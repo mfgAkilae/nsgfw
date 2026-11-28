@@ -30,7 +30,7 @@ export interface InventorySubnet {
 export interface PlacementInventory {
   readonly vnets?: readonly InventoryVnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
-  /** IPv4 CIDRs of unmanaged subnets and /32s of private endpoints without NSG filtering. */
+  /** Prefixes of unmanaged subnets and host addresses of private endpoints without NSG filtering. */
   readonly outsideZonePrefixes: readonly string[];
   readonly subnets?: readonly InventorySubnet[];
   /** Presence regardless of NSG filtering. Endpoint IPs, when available, are in subnets. */

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Rule, ServiceObject } from "@nsgfw/model";
-import ipaddr from "ipaddr.js";
+import {
+  parseAddress,
+  parseCidr,
+  type Rule,
+  type ServiceObject,
+} from "@nsgfw/model";
 import limits from "./limits.v1.json" with { type: "json" };
 import type {
   Direction,
@@ -37,8 +41,8 @@ function prefixPartitions(
   const entries = [...new Set(values)]
     .map((value) => {
       const [address, mask] = value.includes("/")
-        ? ipaddr.parseCIDR(value)
-        : ([ipaddr.parse(value), undefined] as const);
+        ? parseCidr(value)
+        : ([parseAddress(value), undefined] as const);
       const family = address.kind() === "ipv4" ? 4 : 6;
       const width = family === 4 ? 32 : 128;
       const length = mask ?? width;

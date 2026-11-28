@@ -1,23 +1,38 @@
 import { z } from "zod";
+import { sameIpFamily } from "./ip-literal.js";
+import { networkPrefix } from "./schemas.js";
 
-const endpoint = z
+const host = z.ipv4().or(z.ipv6());
+const endpoint = (address: z.ZodType<string>) =>
+  z
+    .strictObject({
+      address,
+      managedNsgId: z.string().trim().min(1).optional(),
+      asgIds: z.array(z.string().trim().min(1)).optional(),
+    })
+    .transform(({ address, managedNsgId, asgIds }) => ({
+      address,
+      ...(managedNsgId && { managedNsgId }),
+      ...(asgIds && { asgIds }),
+    }));
+export const toolPathSchema = z
   .strictObject({
-    address: z.ipv4().or(z.ipv6()),
-    managedNsgId: z.string().min(1).optional(),
-    asgIds: z.array(z.string().min(1)).optional(),
+    source: endpoint(host.or(networkPrefix)),
+    destination: endpoint(host),
+    protocol: z.enum(["tcp", "udp", "icmp", "esp", "ah"]),
+    port: z.int().min(0).max(65535),
   })
-  .transform(({ address, managedNsgId, asgIds }) => ({
-    address,
-    ...(managedNsgId && { managedNsgId }),
-    ...(asgIds && { asgIds }),
-  }));
-export const toolPathsSchema = z
-  .array(
-    z.strictObject({
-      source: endpoint,
-      destination: endpoint,
-      protocol: z.enum(["tcp", "udp", "icmp", "esp", "ah"]),
-      port: z.int().min(0).max(65535),
-    }),
-  )
-  .min(1);
+  .refine(
+    ({ source, destination }) =>
+      sameIpFamily(source.address, destination.address),
+    {
+      path: ["destination", "address"],
+      error: "Tool path endpoints must use the same IP family",
+    },
+  );
+export type ToolPath = z.output<typeof toolPathSchema>;
+export const toolPathsSchema = z.array(toolPathSchema).min(1);
+export const adminToolPathsSchema = z.strictObject({
+  revision: z.int().nonnegative(),
+  additions: z.array(toolPathSchema),
+});
