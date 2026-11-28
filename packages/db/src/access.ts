@@ -59,21 +59,37 @@ export async function sessionGrants(
   return rows;
 }
 
+type CandidateZone = { id: string; vnetId: string; environmentId: string };
+
 export async function missingEditorScopes(
   db: Db,
   tenant: string,
   grants: AccessGrant[],
   zoneIds: readonly string[],
-  candidates: readonly {
-    id: string;
-    vnetId: string;
-    environmentId: string;
-  }[] = [],
+  candidates:
+    readonly CandidateZone[] | { setId: string; revision: number } = [],
 ) {
   if (hasRole(grants, "editor", ["instance"])) return [];
   if (!zoneIds.length) return ["instance"];
   const nodes = await scopeNodes(db, tenant);
-  const staged = new Map(candidates.map((z) => [z.id, z]));
+  let stagedZones: readonly CandidateZone[];
+  if ("setId" in candidates) {
+    // New Zones have no committed Scope yet. Resolve only their parents from
+    // the author's reviewed revision, then check the current Scope tree below.
+    const pending = zoneIds.filter((id) => !nodes.has("zone:" + id));
+    stagedZones = pending.length
+      ? (
+          await sql<CandidateZone>`select distinct on (zone_id) zone_id as id,
+          value->>'vnetId' as "vnetId", value->>'environmentId' as "environmentId"
+          from zone_operation where set_id=${candidates.setId} and revision<=${candidates.revision}
+            and author_tenant=${tenant} and zone_id=any(${pending}::text[])
+          order by zone_id, revision desc`.execute(db)
+        ).rows
+      : [];
+  } else {
+    stagedZones = candidates;
+  }
+  const staged = new Map(stagedZones.map((z) => [z.id, z]));
   return zoneIds
     .filter((id) => {
       const path = scopePath(nodes, "zone:" + id);

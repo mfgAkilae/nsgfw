@@ -78,6 +78,7 @@ export function ruleRoutes(
         tenant,
         actor(req).grants,
         result.affectedZoneIds,
+        result,
       );
       return reply
         .header("Cache-Control", "no-store")

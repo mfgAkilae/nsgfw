@@ -1404,6 +1404,108 @@ it("inherits Roles across the Scope tree and gates publication on every Affected
   ).toBe(403);
 }, 30000);
 
+it("applies the same inherited VNet grant in Preview and Commit for a new Zone", async () => {
+  const admin = await session("bootstrap");
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  const observed = onboardingFixture();
+  await db
+    .updateTable("environment")
+    .set({ resource_group_pattern: "{vnetResourceGroup}" })
+    .where("id", "=", envId)
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
+    })
+    .execute();
+  await saveNetworkRead(db, envId, 1, observed);
+  const put = (url: string, payload: Record<string, unknown>) =>
+    app.inject({
+      method: "PUT",
+      url,
+      headers: { origin },
+      cookies: admin,
+      payload,
+    });
+  const setGrant = (scope: string, role: string) =>
+    put("/api/access/assignments", {
+      scope,
+      role,
+      principalId: editorId,
+      kind: "user",
+    });
+  expect(
+    (await put("/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  const vnetScope = "vnet:" + onboardingVnetId;
+  expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
+  const target = {
+    environmentId: envId,
+    subnetId: onboardingVnetId + "/subnets/blue",
+  };
+  const proposal = await app.inject({
+    url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+    cookies: editor,
+  });
+  expect(proposal.statusCode).toBe(200);
+  const { token, proposalKey } = proposal.json<ZoneProposal>();
+  const onboard = await app.inject({
+    method: "POST",
+    url: "/api/zones/onboarding",
+    headers: { origin },
+    cookies: editor,
+    payload: {
+      ...target,
+      token,
+      proposalKey,
+      name: "Scoped Zone",
+      includeDns: false,
+      egressPosture: "strict",
+    },
+  });
+  expect(onboard.statusCode).toBe(200);
+  const current = async () =>
+    (
+      await replica.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: editor,
+      })
+    ).json<
+      CommitRequest & {
+        summary: { status: string } | null;
+        missingEditorScopes?: string[];
+      }
+    >();
+  await expect
+    .poll(async () => (await current()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const preview = await current();
+  expect(preview.missingEditorScopes).toEqual([]);
+  const request = {
+    setId: preview.setId,
+    token: preview.token,
+    revision: preview.revision,
+    description: "Scoped onboarding",
+  };
+  const pendingZone = onboard
+    .json<RuleWorkspace>()
+    .zones.find((z) => z.subnetId === target.subnetId);
+  if (!pendingZone) throw new Error("Expected the staged Zone");
+  expect((await setGrant("zone:" + zone.id, "editor")).statusCode).toBe(204);
+  expect((await setGrant(vnetScope, "viewer")).statusCode).toBe(204);
+  const missing = ["zone:" + pendingZone.id];
+  expect((await current()).missingEditorScopes).toEqual(missing);
+  expect((await post(app, editor, request)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: missing,
+  });
+  expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
+  expect((await post(app, editor, request)).statusCode).toBe(201);
+}, 20000);
+
 it("gives one winner to two authors publishing on the same head", async () => {
   const left = await session("left"),
     right = await session("right");
