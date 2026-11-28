@@ -226,6 +226,8 @@ beforeAll(async () => {
   await migrateThrough("016-retired-vnet-scopes");
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("016b-retired-scope-read");
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   // A pre-existing grant to the view survives the upgrade without granting
@@ -267,6 +269,7 @@ beforeAll(async () => {
     "015c-bearer-refresh",
     "016-retired-vnet-scopes",
     "016b-retired-scope-read",
+    "017-tool-paths",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -322,6 +325,14 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
+    paths: [
+      {
+        source: { address: "192.0.2.4" },
+        destination: { address: "198.51.100.53" },
+        protocol: "udp",
+        port: 53,
+      },
+    ],
     db: writer,
     origin,
     tenantId,

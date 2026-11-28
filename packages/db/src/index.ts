@@ -26,6 +26,8 @@ import * as access from "./migrations/013-scope-assignments.js";
 import * as stepUp from "./migrations/015a-session-auth-time.js";
 export * from "./access.js";
 export { scopedRead } from "./coverage-access.js";
+import * as toolPaths from "./migrations/017-tool-paths.js";
+export { readToolPaths, setToolPaths } from "./tool-paths.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -132,6 +134,7 @@ const migrations = {
   "015c-bearer-refresh": bearerRefresh,
   "016-retired-vnet-scopes": retiredScopes,
   "016b-retired-scope-read": retiredScopeRead,
+  "017-tool-paths": toolPaths,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -4,6 +4,8 @@ import {
   accessSession,
   resolveBearer,
   auditTransaction,
+  readToolPaths,
+  setToolPaths,
   expiryReport,
   claimExpiryProposal,
   expiryNoticesFor,
@@ -23,6 +25,7 @@ import type {
   FastifyRequest,
 } from "fastify";
 import type { IdentityProvider } from "./identity.js";
+import { adminToolPathsSchema, type ToolPath } from "@nsgfw/model";
 import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
 import { accessRoutes } from "./access-routes.js";
@@ -44,6 +47,7 @@ import type { PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
+  paths?: readonly ToolPath[];
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;
@@ -264,6 +268,37 @@ export async function sessionRoutes(
   ruleRoutes(app, options, principal, stepUp);
   auditCollectionRoutes(app, options, principal);
   inventoryRoutes(app, options, principal);
+
+  app.get("/api/instance/tool-paths", async (request, reply) => {
+    const active = await principal(request);
+    if (!options || !active) return reply.code(401).send();
+    if (!hasRole(active.grants, "admin", ["instance"]))
+      return reply.code(403).send();
+    return {
+      deployment: options.paths ?? [],
+      ownSubnetIds: options.toolSubnetIds ?? [],
+      ...(await readToolPaths(options.db, options.tenantId)),
+    };
+  });
+  app.put("/api/instance/tool-paths", async (request, reply) => {
+    if (!options || !acceptsOrigin(request, options.origin))
+      return reply.code(403).send();
+    const active = await principal(request);
+    if (!active) return reply.code(401).send();
+    if (!hasRole(active.grants, "admin", ["instance"]))
+      return reply.code(403).send();
+    const parsed = adminToolPathsSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ reason: "invalidToolPaths" });
+    const result = await setToolPaths(
+      options.db,
+      options.tenantId,
+      active.actor,
+      parsed.data.revision,
+      parsed.data.additions,
+    );
+    return reply.code(result.status).send(result.body);
+  });
 
   app.get("/api/instance/rule-expiry", async (request, reply) => {
     const active = await principal(request);

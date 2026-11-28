@@ -11,7 +11,12 @@ import {
 export function inventoryRoutes(
   app: FastifyInstance,
   options:
-    { db: ReturnType<typeof openDatabase>; tenantId: string } | undefined,
+    | {
+        db: ReturnType<typeof openDatabase>;
+        tenantId: string;
+        toolSubnetIds?: readonly string[];
+      }
+    | undefined,
   session: ResolvePrincipal,
 ) {
   app.register((router, _opts, done) => {
@@ -30,7 +35,8 @@ export function inventoryRoutes(
         options.tenantId,
         actor,
         "viewer",
-        (trx, access) => zoneOverview(trx, options.tenantId, access),
+        (trx, access) =>
+          zoneOverview(trx, options.tenantId, access, options.toolSubnetIds),
       );
       return res
         .header("Cache-Control", "no-store")

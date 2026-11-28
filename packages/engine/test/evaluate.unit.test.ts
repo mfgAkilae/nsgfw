@@ -1,7 +1,10 @@
 import { anyAddress } from "@nsgfw/model";
 import {
   evaluateFlow,
+  createTranslationSnapshot,
+  evaluateToolPaths,
   translate,
+  translateDraft,
   type EvaluationRow,
   type Flow,
   type InventoryVnet,
@@ -393,6 +396,29 @@ it("example 16: tests IPv4 ASG membership per endpoint and the distinct IPv6 fal
   );
   expect(check({ address: "fd00:3::4" })).toBe(fallback.name);
   expect(check({ address: "fd00:3::5", asgIds: ["/asg/web"] })).toBe("deny");
+
+  const after = createTranslationSnapshot(
+    estate([], [zone("db", "10.1.3.0/24")]),
+    {
+      ...inventory,
+      privateEndpointSubnetIds: [],
+    },
+  );
+  const before = {
+    ...after,
+    nsgs: after.nsgs.map((n) => ({ ...n, inbound: [...packed, ...n.inbound] })),
+  };
+  const dependency = (address: string) => ({
+    ...packet,
+    port: 22,
+    source: { address, asgIds: ["/asg/app"] },
+  });
+  expect(
+    evaluateToolPaths(before, after, [dependency("10.1.1.4/32")]).hold,
+  ).toBe("closingToolPath");
+  expect(
+    evaluateToolPaths(before, after, [dependency("10.1.1.4/31")]).hold,
+  ).toBe("unknownToolPath");
 });
 
 it("example 11: a tag Rule lands only on its own side in each Version", () => {
@@ -424,4 +450,170 @@ it("example 11: a tag Rule lands only on its own side in each Version", () => {
   ]);
   expect(before.verdict).toBe("deny");
   expect(after.verdict).toBe("deny");
+});
+
+it("a private endpoint without NSG filtering cannot mask an outbound Tool path closure", () => {
+  const web = zone("web", "10.1.1.0/24"),
+    db = zone("db", "10.1.3.0/24");
+  web.settings.egressPosture = "strict";
+  const pinned = {
+    ...inventory,
+    subnets: [
+      { id: web.subnetId, vnetId: web.vnetId, prefixes: web.prefixes },
+      {
+        id: db.subnetId,
+        vnetId: db.vnetId,
+        prefixes: db.prefixes,
+        region: "eastus",
+        privateEndpointNetworkPolicies: "Disabled" as const,
+        privateEndpointIps: [packet.destination.address],
+      },
+    ],
+    privateEndpointSubnetIds: [db.subnetId],
+  };
+  const after = createTranslationSnapshot(estate([], [web, db]), pinned);
+  const before = createTranslationSnapshot(
+    estate([rule("SQL")], [web, db]),
+    pinned,
+  );
+  const deployed = {
+    ...before,
+    nsgs: before.nsgs.map((n) =>
+      n.zoneId === db.id
+        ? (after.nsgs.find((a) => a.zoneId === db.id) ?? n)
+        : n,
+    ),
+  };
+  expect(
+    evaluateFlow(deployed.nsgs, packet, { scopes: [web, db] }).verdict,
+  ).toBe("deny");
+  expect(evaluateToolPaths(deployed, after, [packet])).toMatchObject({
+    hold: "closingToolPath",
+    results: [{ before: "allow", after: "deny" }],
+  });
+  for (const missing of [
+    {
+      ...inventory,
+      subnets: [
+        {
+          id: web.subnetId,
+          vnetId: web.vnetId,
+          prefixes: web.prefixes,
+          privateEndpointIps: [],
+        },
+      ],
+    },
+    {
+      ...inventory,
+      privateEndpointSubnetIds: [],
+      outsideZonePrefixes: [packet.destination.address + "/32"],
+    },
+  ]) {
+    const result = evaluateToolPaths(
+      { ...deployed, inventory: missing },
+      { ...after, inventory: missing },
+      [packet],
+    );
+    expect(result).toMatchObject({
+      hold: "unknownToolPath",
+      results: [{ before: "unknown", after: "deny", status: "unverifiable" }],
+    });
+  }
+  expect(
+    evaluateToolPaths(
+      { ...deployed, inventory: { ...pinned, subnets: [] } },
+      after,
+      [packet],
+    ).hold,
+  ).toBe("unknownToolPath");
+});
+
+it("finds a single closing IPv6 host even when a different host opens in the same large prefix", () => {
+  const db = zone("db", "fd00:3::/64");
+  const oldHost = "2001:db8:1234:5678::beef",
+    newHost = "2001:db8::1";
+  const snapshot = (address: string) => {
+    const base = estate([], [db]);
+    base.rules.push(rule("access", { source: ["client"] }));
+    base.addresses.push({ kind: "ip", id: "client", name: "Client", address });
+    return createTranslationSnapshot(base, {
+      ...inventory,
+      privateEndpointSubnetIds: [],
+    });
+  };
+  const before = snapshot(oldHost),
+    after = snapshot(newHost);
+  const path = {
+    ...packet,
+    source: { address: "2001:db8::/32" },
+    destination: { address: "fd00:3::12", managedNsgId: "nsg-db" },
+  };
+  expect(evaluateToolPaths(before, after, [path])).toMatchObject({
+    hold: "closingToolPath",
+    results: [
+      {
+        path,
+        before: "mixed",
+        after: "mixed",
+        status: "closing",
+        closingSource: oldHost,
+      },
+    ],
+  });
+  expect(evaluateToolPaths(before, before, [path])).toMatchObject({
+    hold: null,
+    results: [{ path, before: "mixed", after: "mixed", status: "safe" }],
+  });
+  const single = { ...path, source: { address: oldHost + "/128" } };
+  expect(evaluateToolPaths(before, after, [single])).toMatchObject({
+    hold: "closingToolPath",
+    results: [{ path: single, before: "allow", after: "deny" }],
+  });
+  const fragmented = {
+    ...before,
+    nsgs: before.nsgs.map((n) => ({
+      ...n,
+      inbound: n.inbound.map((row) =>
+        row.origin.kind === "rule"
+          ? {
+              ...row,
+              source: Array.from(
+                { length: 256 },
+                (_, i) => "2001:db8::" + (2 * i + 1).toString(16),
+              ),
+            }
+          : row,
+      ),
+    })),
+  };
+  expect(evaluateToolPaths(fragmented, after, [path])).toMatchObject({
+    hold: "unknownToolPath",
+    results: [{ status: "unverifiable", before: "unknown", after: "unknown" }],
+  });
+});
+
+it("recognizes closure by a Retired NSG that remains associated after removing its Zone", () => {
+  const baseline = estate(
+    [rule("dependency", { source: [anyAddress.id] })],
+    [zone("db", "10.1.3.0/24")],
+  );
+  const before = createTranslationSnapshot(baseline, {
+    ...inventory,
+    privateEndpointSubnetIds: [],
+  });
+  const { snapshot: retired } = translateDraft({
+    baseline,
+    candidate: { ...baseline, zones: [], rules: [] },
+    stored: before,
+    edits: [],
+  });
+  const path = { ...packet, source: { address: "192.0.2.16/28" } };
+  expect(evaluateToolPaths(before, retired, [path])).toMatchObject({
+    hold: "closingToolPath",
+    results: [{ before: "allow", after: "deny" }],
+  });
+  expect(evaluateToolPaths(retired, retired, [path])).toMatchObject({
+    hold: null,
+    results: [{ before: "deny", after: "deny" }],
+  });
 });

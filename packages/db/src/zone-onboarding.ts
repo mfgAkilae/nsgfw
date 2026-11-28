@@ -133,7 +133,9 @@ export async function onboardingCandidate(
   subnetId: string,
   inventory: PlacementInventory,
   retired: readonly Zone[],
+  ownSubnets: readonly string[] = [],
 ) {
+  if (ownSubnets.some((id) => same(id, subnetId))) return;
   const state = await db
     .selectFrom("environment")
     .innerJoin("network_observation", "environment_id", "environment.id")
@@ -300,6 +302,37 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
     .digest("base64url");
 }
 
+/** A historical Zone can retain its NSG. Only the Tool subnet exclusion applies
+ * to reinstatement independently of the ordinary candidate association checks. */
+export async function excludedToolSubnets(
+  db: Kysely<Database>,
+  tenant: string,
+  zones: readonly Zone[],
+  deployment: readonly string[],
+) {
+  const excluded = new Set(deployment.map((id) => id.toLowerCase()));
+  if (!zones.length) return excluded;
+  const observations = await db
+    .selectFrom("network_observation")
+    .innerJoin(
+      "environment",
+      "environment.id",
+      "network_observation.environment_id",
+    )
+    .select("snapshot")
+    .where("environment.tenant_id", "=", tenant)
+    .where("environment.id", "in", [
+      ...new Set(zones.map((z) => z.environmentId)),
+    ])
+    .orderBy("environment.id")
+    .forShare("network_observation")
+    .execute();
+  for (const row of observations)
+    for (const subnet of row.snapshot?.subnets ?? [])
+      if (subnet.reasons.some((reason) => reason.code === "toolSubnet"))
+        excluded.add(subnet.id.toLowerCase());
+  return excluded;
+}
 /** The reviewed revision keeps its pins. A changed observation requires a new Preview before Commit. */
 export async function refreshOnboardingPins(
   db: Kysely<Database>,
@@ -314,6 +347,7 @@ export async function refreshOnboardingPins(
       inventory: PlacementInventory;
     } | null;
   },
+  ownSubnets: readonly string[] = [],
 ) {
   const pins: Pins[] = [];
   const updates: {
@@ -322,6 +356,17 @@ export async function refreshOnboardingPins(
     revision: number;
     set_id: string;
   }[] = [];
+  const reinstated = source.zones
+    .filter((op) => op.verb === "reinstate")
+    .map((op) => op.value);
+  const excluded = await excludedToolSubnets(
+    db,
+    tenant,
+    reinstated,
+    ownSubnets,
+  );
+  if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase())))
+    return "candidateUnavailable";
   if (!source.zones.some((op) => op.verb === "onboard")) return [];
   const retired = await retiredZones(db, tenant, version);
   for (const op of source.zones) {
@@ -338,6 +383,7 @@ export async function refreshOnboardingPins(
       op.value.subnetId,
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
       retired,
+      ownSubnets,
     );
     if (
       !candidate ||

@@ -1,3 +1,4 @@
+import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
 import { pastExpiry } from "./rule-operations.js";
@@ -283,6 +284,7 @@ export async function historyDraft(
   version: number,
   action: HistoryAction,
   selection?: HistorySelection,
+  ownSubnets: readonly string[] = [],
 ) {
   const report = { instance: false };
   try {
@@ -344,6 +346,29 @@ export async function historyDraft(
             ...(instance && { id: expired.value.id }),
           },
         } as const;
+      const reinstated = zoneChanges.flatMap((c) =>
+        c.value && !c.before ? [c.value] : [],
+      );
+      const excluded = await excludedToolSubnets(
+        trx,
+        tenant,
+        reinstated,
+        ownSubnets,
+      );
+      const blocked = zones.filter(
+        (z) => z.verb === "create" && excluded.has(z.subnet.toLowerCase()),
+      );
+      const unavailable = blocked.find((z) =>
+        selection?.zoneIds.includes(z.id),
+      );
+      if (unavailable)
+        return {
+          status: 409,
+          body: {
+            reason: "candidateUnavailable",
+            ...(instance && { id: unavailable.subnet }),
+          },
+        } as const;
       if (!selection) {
         const visibility = instance
           ? undefined
@@ -367,16 +392,18 @@ export async function historyDraft(
           status: 200,
           body: {
             head,
-            zones: zones.map((z) =>
-              readableZones.has(z.id)
-                ? z
-                : {
-                    id: z.id,
-                    name: z.name,
-                    verb: z.verb,
-                    conflict: z.conflict,
-                  },
-            ),
+            zones: zones
+              .filter((z) => !blocked.includes(z))
+              .map((z) =>
+                readableZones.has(z.id)
+                  ? z
+                  : {
+                      id: z.id,
+                      name: z.name,
+                      verb: z.verb,
+                      conflict: z.conflict,
+                    },
+              ),
             hasEdits: !!(
               rules.length ||
               objects.length ||

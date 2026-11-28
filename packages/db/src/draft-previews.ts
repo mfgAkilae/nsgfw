@@ -1,7 +1,9 @@
 import { sql, type Kysely, type JSONColumnType } from "kysely";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { ruleBaseSchema } from "@nsgfw/model";
 import type {
   DraftInput,
+  Flow,
   DraftPreview,
   PreviewEdit,
   WriteState,
@@ -188,6 +190,7 @@ export async function pinnedTranslation(db: Db, version: number) {
 export function loadPreview(
   db: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
+  deployment: readonly Flow[] = [],
 ) {
   return db
     .transaction()
@@ -213,7 +216,14 @@ export function loadPreview(
       const rules = await ruleOperations(trx, claim.set_id);
       const objects = await objectOperations(trx, claim.set_id);
       const pinned = await pinnedTranslation(trx, set.base_version);
+      const policy = await readToolPaths(trx, set.tenant_id);
       return {
+        toolPaths: reviewToolPaths(
+          claim.set_id,
+          claim.revision,
+          policy,
+          deployment,
+        ),
         base,
         zones,
         rules,
@@ -325,6 +335,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
       });
   }
   return {
+    toolPaths: source.toolPaths,
     baseline,
     ...(source.zones.some((op) => op.verb === "onboard") && {
       candidateInventory: pinnedInventory(

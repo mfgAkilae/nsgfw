@@ -97,8 +97,9 @@ const provider = createServer((req, res) => {
 
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
+const runtimeUrl = process.env.NSGFW_FIXTURE_API_URL;
 const isolated =
-  versionFixture || onboarding || coverage
+  !runtimeUrl && (versionFixture || onboarding || coverage)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -191,6 +192,29 @@ await db
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
 if (coverage) await seedCoverage(db, zone);
+else if (versionFixture || onboarding) {
+  const base = ruleBaseSchema.parse({
+    zones: [zone],
+    addresses: [],
+    services: [],
+    serviceGroups: [],
+    rules: [],
+  });
+  const snapshot = createTranslationSnapshot(base, {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+    privateEndpointSubnetIds: [],
+  });
+  await db
+    .insertInto("legacy_version_translation")
+    .values({
+      version: 0,
+      inventory: JSON.stringify(snapshot.inventory),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .execute();
+}
 if (onboarding) {
   const rule = {
     id: "app-local",
@@ -266,8 +290,17 @@ if (onboarding) {
     .set({ approval_level: "none" })
     .execute();
 }
+const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
-  db,
+  paths: [
+    {
+      source: { address: "192.0.2.4" },
+      destination: { address: "198.51.100.53" },
+      protocol: "udp" as const,
+      port: 53,
+    },
+  ],
+  db: runtime,
   origin,
   tenantId,
   azure: {
@@ -363,6 +396,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 async function stop() {
   provider.close();
   await app.close();
+  if (runtime !== db) await runtime.destroy();
   await db.destroy();
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();

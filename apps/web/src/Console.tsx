@@ -1,3 +1,4 @@
+import { ToolPaths } from "./ToolPaths.js";
 import {
   ArrowExit20Regular,
   Branch24Regular,
@@ -88,9 +89,12 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   if (
-    ["#/admin/access", "#/admin/audit-log", "#/admin/health"].includes(
-      window.location.hash,
-    )
+    [
+      "#/admin/access",
+      "#/admin/audit-log",
+      "#/admin/health",
+      "#/admin/tool-paths",
+    ].includes(window.location.hash)
   )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
@@ -270,17 +274,43 @@ export function ConsoleShell({
             <>
               <nav className="admin-links" aria-label={t("adminArea")}>
                 {instanceAdmin && (
-                  <a href="#/admin/environments">{t("environments")}</a>
+                  <a
+                    href="#/admin/environments"
+                    aria-current={
+                      page === "#/admin/environments" ? "page" : undefined
+                    }
+                  >
+                    {t("environments")}
+                  </a>
                 )}
                 {instanceAdmin && (
                   <a
                     href="#/admin/audit-log"
-                    aria-current={audit ? "page" : undefined}
+                    aria-current={
+                      page === "#/admin/audit-log" ? "page" : undefined
+                    }
                   >
                     {t("auditLog")}
                   </a>
                 )}
-                {canAdmin && <a href="#/admin/access">{t("accessView")}</a>}
+                {instanceAdmin && (
+                  <a
+                    href="#/admin/tool-paths"
+                    aria-current={
+                      page === "#/admin/tool-paths" ? "page" : undefined
+                    }
+                  >
+                    {t("toolPathsTitle")}
+                  </a>
+                )}
+                {canAdmin && (
+                  <a
+                    href="#/admin/access"
+                    aria-current={accessTab && !health ? "page" : undefined}
+                  >
+                    {t("accessView")}
+                  </a>
+                )}
                 <a
                   href="#/admin/health"
                   aria-current={health ? "page" : undefined}
@@ -288,7 +318,9 @@ export function ConsoleShell({
                   {t("stepUpHealth")}
                 </a>
               </nav>
-              {health ? (
+              {instanceAdmin && page === "#/admin/tool-paths" ? (
+                <ToolPaths />
+              ) : health ? (
                 <section className="sheet">
                   <h2>{t("stepUpHealth")}</h2>
                   {instanceViewer && <AuditChain />}
