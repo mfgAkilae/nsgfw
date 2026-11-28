@@ -1950,6 +1950,51 @@ it("discovers and claims an expired deny using every currently affected Zone", a
   }
 }, 30000);
 
+it("allows only one editor to claim a prepared deny across replicas", async () => {
+  const owner = await session("proposal-publisher");
+  await policy(owner, "none");
+  const request = await edit(
+    owner,
+    "expiring-deny",
+    "Temporary deny",
+    "create",
+    { expiryDate: "2099-03-15" },
+  );
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await sweep("2099-03-16");
+  const [proposal] = (await report(owner)).prepared;
+  if (!proposal) throw new Error("Missing prepared deny");
+  const editors = await Promise.all([
+    session("claimant-a"),
+    session("claimant-b"),
+  ]);
+  const claim = (replica: typeof app, cookies: Cookies) =>
+    replica.inject({
+      method: "POST",
+      url: "/api/instance/rule-expiry/" + proposal.setId + "/claim",
+      headers: { origin },
+      cookies,
+    });
+  const responses = await Promise.all([
+    claim(app, editors[0]),
+    claim(replica, editors[1]),
+  ]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+  const [winner, other] =
+    responses[0].statusCode === 200 ? editors : [editors[1], editors[0]];
+  expect((await workspace(winner)).changeSet?.id).toBe(proposal.setId);
+  expect((await workspace(other)).changeSet).toBeNull();
+  expect((await claim(app, winner)).statusCode).toBe(200);
+  const entries = await db
+    .selectFrom("audit_entry")
+    .select("id")
+    .where("action", "=", "claimExpiredDeny")
+    .where("setId", "=", proposal.setId)
+    .where("result", "=", "success")
+    .execute();
+  expect(entries).toHaveLength(1);
+}, 20000);
+
 it("invalidates a prepared deny proposal and a held allow when a later human Commit extends their expiry", async () => {
   const admin = await session("admin");
   await policy(admin, "none");
@@ -2054,11 +2099,11 @@ it("rebases private drafts and reports whole-Rule conflicts when the tool publis
       errors: [{ code: "55P03" }],
     });
     expect(
-      await older
-        .selectFrom("version_commit")
-        .select("number")
-        .orderBy("number")
-        .execute(),
+      (
+        await sql<{
+          number: number;
+        }>`select number from version_commit order by number`.execute(older)
+      ).rows,
     ).toEqual([{ number: 1 }]);
   });
   await sweep("2099-03-15");

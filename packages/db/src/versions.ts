@@ -200,7 +200,7 @@ export function commitSettingValues(
 
 /** Caller holds the instance publication lock and has verified the base Version. */
 export async function publishVersion(
-  trx: Db,
+  trx: Transaction<Database>,
   number: number,
   actor: { id: string; name: string },
   request: CommitRequest,

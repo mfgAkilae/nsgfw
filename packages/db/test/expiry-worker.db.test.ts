@@ -154,6 +154,35 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         record,
       ),
     );
+    // An editor opened this private edit before the fixture's expiry date.
+    const draft = await owner
+      .insertInto("change_set")
+      .values({
+        tenant_id: tenant,
+        owner_id: actor,
+        base_version: 1,
+        revision: 1,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await owner
+      .insertInto("current_change_set")
+      .values({ tenant_id: tenant, owner_id: actor, set_id: draft.id })
+      .execute();
+    await owner
+      .insertInto("rule_operation")
+      .values({
+        set_id: draft.id,
+        revision: 1,
+        rule_id: "allow",
+        author_tenant: tenant,
+        author_id: actor,
+        verb: "edit",
+        value: JSON.stringify({ ...base.rules[0], name: "Private name" }),
+        previous_id: null,
+        next_id: null,
+      })
+      .execute();
     const paths = [
       {
         source: { address: "192.0.2.2" },
@@ -182,6 +211,20 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     expect(
       (await sql`select set_id from rule_expiry_action`.execute(owner)).rows,
     ).toEqual([]);
+    expect(
+      await owner
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "=", draft.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ base_version: 1 });
+    expect(
+      (
+        await sql`select id from rebase_conflict where set_id=${draft.id}`.execute(
+          owner,
+        )
+      ).rows,
+    ).toHaveLength(0);
     await sql`grant insert on audit_entry to ${sql.id(role)}`.execute(owner);
     app = await buildAppServer(undefined, {
       db: writer,
@@ -283,8 +326,28 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     expect(entries.map((e) => e.action).sort()).toEqual([
       "commit",
       "prepareExpiredDeny",
+      "rebaseChangeSet",
     ]);
     expect(entries[0]?.previousHash).toBe(entries[1]?.hash);
+    expect(entries[1]?.previousHash).toBe(entries[2]?.hash);
+    expect(entries.find((e) => e.action === "rebaseChangeSet")).toMatchObject({
+      actorId: "tool:rule-expiry",
+      setId: draft.id,
+    });
+    expect(
+      await owner
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "=", draft.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ base_version: 2 });
+    expect(
+      (
+        await sql`select entity_id, theirs->>'enabled' as enabled,ours->>'name' as name from rebase_conflict where set_id=${draft.id} and resolved_revision is null`.execute(
+          writer,
+        )
+      ).rows,
+    ).toEqual([{ entity_id: "allow", enabled: "false", name: "Private name" }]);
   } finally {
     if (worker && worker.exitCode === null && worker.signalCode === null) {
       const stopped = once(worker, "exit");

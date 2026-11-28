@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
 import {
   expiryPathHold,
@@ -132,7 +132,7 @@ async function affectedScopes(
 }
 
 async function processRule(
-  db: Db,
+  db: Transaction<Database>,
   settings: ExpirySettings,
   id: string,
   today: string,
@@ -467,7 +467,6 @@ export async function claimExpiryProposal(
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenant, actor);
     if (!hasRole(grants, "editor")) return 403;
-    await lockDraftPublication(trx);
     await trx
       .selectFrom("user_preferences")
       .select("object_id")
@@ -475,6 +474,7 @@ export async function claimExpiryProposal(
       .where("object_id", "=", user)
       .forUpdate()
       .executeTakeFirstOrThrow();
+    await lockDraftPublication(trx);
     const current = await trx
       .selectFrom("current_change_set")
       .select("set_id")
@@ -489,7 +489,7 @@ export async function claimExpiryProposal(
         proposed: Rule;
       }>`select s.owner_id as owner,s.base_version as base,r.value || '{"enabled":false}'::jsonb as proposed, r.end_version is null as live
       from rule_expiry_action a join change_set s on s.id=a.set_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version
-      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and r.value->>'action'='deny'`.execute(
+      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and r.value->>'action'='deny' for update of s`.execute(
         trx,
       )
     ).rows[0];
