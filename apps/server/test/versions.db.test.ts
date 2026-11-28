@@ -2566,9 +2566,9 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   await db.deleteFrom("deployed_state").execute();
   await db.deleteFrom("legacy_version_translation").execute();
   const observed = onboardingFixture(),
-    subnet = vnetId + "/subnets/blue";
+    subnet = onboardingVnetId + "/subnets/blue";
   const gatewayConfig =
-    vnetId.slice(0, vnetId.indexOf("/virtualnetworks/")) +
+    onboardingVnetId.slice(0, onboardingVnetId.indexOf("/virtualnetworks/")) +
     "/applicationgateways/edge/gatewayipconfigurations/frontend";
   const observedSubnet = observed.subnets.find((s) => s.id === subnet);
   if (!observedSubnet) throw new Error("Missing observed gateway subnet.");
@@ -2902,7 +2902,7 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
         result: "confirmed",
         scopes: [
           "environment:" + envId,
-          "vnet:" + vnetId,
+          "vnet:" + onboardingVnetId,
           "zone:" + added.id,
         ].sort(),
       },
@@ -2949,8 +2949,10 @@ async function onboard(owner: Cookies, name: string) {
     ),
   ) as ReturnType<typeof onboardingFixture>;
   const subnet =
-    vnetId.replace("aaa00000-0000-4000-8000-000000000002", subscription) +
-    "/subnets/blue";
+    onboardingVnetId.replace(
+      "aaa00000-0000-4000-8000-000000000002",
+      subscription,
+    ) + "/subnets/blue";
   await db
     .insertInto("environment")
     .values({
