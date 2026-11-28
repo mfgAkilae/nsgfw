@@ -6,6 +6,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./inventory": "./dist/inventory.js",
+    "./deployments": "./dist/deployments.js",
     "./access": "./dist/access.js",
     "./environments": "./dist/environments.js"
   },

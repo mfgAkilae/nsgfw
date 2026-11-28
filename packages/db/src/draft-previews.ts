@@ -1,3 +1,4 @@
+import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { ruleBaseSchema } from "@nsgfw/model";
@@ -88,13 +89,16 @@ export async function finishPreview(
   claim: PreviewClaim,
   artifact: DraftPreview,
 ) {
-  // Revision changes and completion contend on the same request row. Stale
-  // computations cannot publish or remove a newer request on another API.
-  const result = await sql`with owned as (
-    delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
-    returning set_id,revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,result,summary) select owned.set_id,owned.revision,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb || jsonb_build_object('readBaseVersion',s.base_version)
-    from owned join change_set s on s.id=owned.set_id on conflict do nothing returning set_id`.execute(
+  // Match the revision trigger's lock order so publication can race edits or
+  // Rebase. A stale worker cannot delete the current revision's request.
+  const result = await sql`with current_set as materialized (
+    select id,base_version from change_set where id=${claim.set_id} and revision=${claim.revision} and not discarded for share
+  ), owned as (
+    delete from preview_request q using current_set s
+    where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
+    returning q.set_id,q.revision
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary) select set_id,revision,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+    || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
   return result.rows.length === 1;
@@ -195,54 +199,98 @@ export function loadPreview(
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
-    .execute(async (trx) => {
-      const set = await trx
-        .selectFrom("change_set")
-        .select(["base_version", "tenant_id"])
-        .where("id", "=", claim.set_id)
-        .where("revision", "=", claim.revision)
-        .where("discarded", "=", false)
-        .executeTakeFirst();
-      if (!set) return;
-      const base = await baseline(trx, set.base_version);
-      const zones = await zoneOperations(trx, claim.set_id);
-      const spaceEdits = await trx
-        .selectFrom("internal_space_operation")
-        .select(["revision", "prefixes"])
-        .where("set_id", "=", claim.set_id)
-        .where("revision", "<=", claim.revision)
-        .orderBy("revision")
-        .execute();
-      const rules = await ruleOperations(trx, claim.set_id);
-      const objects = await objectOperations(trx, claim.set_id);
-      const pinned = await pinnedTranslation(trx, set.base_version);
-      const policy = await readToolPaths(trx, set.tenant_id);
-      return {
-        baseVersion: set.base_version,
-        toolPaths: reviewToolPaths(
-          claim.set_id,
-          claim.revision,
-          policy,
-          deployment,
-        ),
-        base,
-        zones,
-        rules,
-        objects,
-        stored: pinned?.stored ?? null,
-        spaceEdits,
-        internalAddressSpace: pinned?.internalAddressSpace,
-        ...(await observedPreviewState(trx, set.tenant_id)),
-      };
-    });
+    .execute((trx) => loadPreviewSource(trx, claim, deployment));
+}
+export async function loadPreviewSource(
+  trx: Db,
+  claim: Pick<PreviewClaim, "set_id" | "revision">,
+  deployment: readonly Flow[] = [],
+) {
+  const set = await trx
+    .selectFrom("change_set")
+    .select(["base_version", "tenant_id"])
+    .where("id", "=", claim.set_id)
+    .where("revision", "=", claim.revision)
+    .where("discarded", "=", false)
+    .executeTakeFirst();
+  if (!set) return;
+  const base = await baseline(trx, set.base_version);
+  const zones = await zoneOperations(trx, claim.set_id);
+  const imports: ReviewedImport[] = [];
+  if (zones.some((z) => z.pins.import)) {
+    const snapshots = await sql<{
+      nsg_id: string;
+      snapshot: ReviewedImport["snapshot"];
+    }>`select nsg_id,snapshot from zone_import_snapshot where set_id=${claim.set_id}`.execute(
+      trx,
+    );
+    for (const op of zones) {
+      const decision = op.pins.import;
+      if (op.verb !== "onboard" || !decision) continue;
+      const snapshot = snapshots.rows.find(
+        (n) => n.nsg_id === decision.nsgId.toLowerCase(),
+      )?.snapshot;
+      if (!snapshot) throw new Error("Missing Import snapshot");
+      imports.push({
+        ...decision,
+        zoneId: op.value.id,
+        snapshot: decision.sourceReview?.current ?? snapshot,
+      });
+    }
+  }
+  const spaceEdits = await trx
+    .selectFrom("internal_space_operation")
+    .select(["revision", "prefixes"])
+    .where("set_id", "=", claim.set_id)
+    .where("revision", "<=", claim.revision)
+    .orderBy("revision")
+    .execute();
+  const rules = await ruleOperations(trx, claim.set_id);
+  for (const entry of imports) {
+    if (entry.sourceReview?.action !== "pending") continue;
+    const importedIds = new Set(entry.provenance.map((p) => p.ruleId));
+    entry.sourceReview = {
+      ...entry.sourceReview,
+      edits: rules
+        .filter((r) => importedIds.has(r.rule_id) && r.verb !== "create")
+        .map((r) => ({ verb: r.verb, rule: r.value, author: r.author_id })),
+    };
+  }
+  const objects = await objectOperations(trx, claim.set_id);
+  const pinned = await pinnedTranslation(trx, set.base_version);
+  const policy = await readToolPaths(trx, set.tenant_id);
+  return {
+    toolPaths: reviewToolPaths(
+      claim.set_id,
+      claim.revision,
+      policy,
+      deployment,
+    ),
+    baseVersion: set.base_version,
+    imports,
+    base,
+    zones,
+    rules,
+    objects,
+    stored: pinned?.stored ?? null,
+    spaceEdits,
+    internalAddressSpace: pinned?.internalAddressSpace,
+    ...(await observedPreviewState(trx, set.tenant_id)),
+  };
 }
 
 export async function observedPreviewState(trx: Db, tenantId: string) {
   const resources = await sql<
-    | { kind: "nsg"; value: WriteState["nsgs"][number] }
-    | { kind: "subnet"; value: WriteState["subnets"][number] }
+    {
+      environment_id: string;
+      resource_id: string;
+      arm_state: ArmTarget | null;
+    } & (
+      | { kind: "nsg"; value: WriteState["nsgs"][number] }
+      | { kind: "subnet"; value: WriteState["subnets"][number] }
+    )
   >`
-      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
+      select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
       where e.tenant_id=${tenantId} order by d.kind,d.resource_id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
@@ -319,7 +367,11 @@ export function materializePreview(source: PreviewSource): DraftInput {
             : "create",
       id: op.value.id,
       name: op.value.name,
-      pins: op.pins,
+      pins: {
+        ...(op.pins.subnet && { subnet: op.pins.subnet }),
+        ...(op.pins.vnet && { vnet: op.pins.vnet }),
+        ...(op.pins.applicationGatewayV2 && { applicationGatewayV2: true }),
+      },
     });
     if (
       op.verb === "onboard" &&
@@ -332,10 +384,20 @@ export function materializePreview(source: PreviewSource): DraftInput {
         subnetId: op.value.subnetId,
         vnetId: op.value.vnetId,
         prefixes: op.value.prefixes,
-        nsgId: null,
+        nsgId: op.pins.import?.nsgId ?? null,
       });
   }
+  for (const entry of source.imports) {
+    if (
+      deployed.nsgs.some(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      )
+    )
+      continue;
+    deployed.nsgs.push(snapshotPolicy(entry.snapshot));
+  }
   return {
+    ...(source.imports.length && { imports: source.imports }),
     toolPaths: source.toolPaths,
     baseline,
     ...(source.zones.some((op) => op.verb === "onboard") && {

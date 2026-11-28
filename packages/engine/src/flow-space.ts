@@ -10,6 +10,7 @@ export interface PolicyRow extends ServiceMatch {
   access: "allow" | "deny";
   source: readonly string[];
   destination: readonly string[];
+  origin?: import("./evaluate.js").EvaluationRow["origin"];
   sourcePorts?: ServiceMatch["destinationPorts"];
   sourcePartition?: PartitionKey;
   destinationPartition?: PartitionKey;

@@ -157,12 +157,17 @@ export async function observedNetwork(
   if (!row.snapshot || access.instance)
     return { ...state(row), snapshot: row.snapshot };
   const zones = await inventoryZones(db, tenantId, access);
-  return { ...state(row), snapshot: readableObservation(row.snapshot, zones) };
+  return {
+    ...state(row),
+    snapshot: readableObservation(row.snapshot, zones, environmentId, access),
+  };
 }
 
 function readableObservation(
   snapshot: NetworkObservation,
   zones: Awaited<ReturnType<typeof inventoryZones>>,
+  environmentId: string,
+  access: CoverageAccess,
 ): NetworkObservation {
   const restricted = zones.filter((z) => !z.readable);
   const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
@@ -183,6 +188,31 @@ function readableObservation(
     return true;
   });
   return {
+    ...(snapshot.nsgs && {
+      nsgs: snapshot.nsgs.filter(
+        (n) =>
+          n.subnetIds.length > 0 &&
+          !hiddenNsgs.has(n.id.toLowerCase()) &&
+          n.subnetIds.every((id) => {
+            const subnet = subnets.find(
+              (s) => s.id.toLowerCase() === id.toLowerCase(),
+            );
+            const zone = zones.find(
+              (z) => z.value.subnetId.toLowerCase() === id.toLowerCase(),
+            );
+            return (
+              subnet &&
+              access.canReadZone(
+                zone?.value ?? {
+                  id: "",
+                  environmentId,
+                  vnetId: subnet.vnetId,
+                },
+              )
+            );
+          }),
+      ),
+    }),
     subnets,
     vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
     networkInterfaces: snapshot.networkInterfaces.filter(
@@ -247,11 +277,13 @@ function overviewSubnets(
   snapshot: NetworkObservation | null,
   environmentId: string,
   zones: Awaited<ReturnType<typeof inventoryZones>>,
+  access: CoverageAccess,
   canSeeCandidates: boolean,
   ownSubnets: ReadonlySet<string>,
 ): ZoneOverview["subnets"] {
-  const observed = snapshot?.subnets ?? [];
-  const visible = snapshot ? readableObservation(snapshot, zones).subnets : [];
+  const visible = snapshot
+    ? readableObservation(snapshot, zones, environmentId, access).subnets
+    : [];
   const annotated = visible.map((subnet) =>
     ownSubnets.has(subnet.id.toLowerCase()) &&
     !subnet.reasons.some((reason) => reason.code === "toolSubnet")
@@ -290,7 +322,8 @@ function overviewSubnets(
           editable &&
           !!subnet &&
           !subnet.reasons.length &&
-          canReuseRetiredNsg(value, subnet, observed),
+          !!snapshot &&
+          canReuseRetiredNsg(value, subnet, snapshot),
       });
     else
       result.push({
@@ -328,6 +361,7 @@ export async function zoneOverview(
       row.snapshot,
       row.id,
       zones,
+      access,
       candidates,
       excluded,
     );

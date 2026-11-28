@@ -7,13 +7,18 @@ import {
   type HistoryAction,
   type HistorySelection,
   approvalLevel,
+  approvalChosen,
   setApprovalLevel,
   versionList,
   exportVisibleVersion,
   compareVisibleVersions,
+  deploymentBadges,
+  scopedDeploymentRead,
   databaseUrlForWorker,
   type ApprovalLevel,
   type CommitRequest,
+  type PrecheckResource,
+  type PrecheckContext,
   type commitVersion,
   type CommitSettings,
   type AccessActor,
@@ -73,7 +78,25 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
-  app.get("/api/versions", async () => versionList(db, tenantId));
+  app.get("/api/versions", async (req, reply) => {
+    const result = await scopedDeploymentRead(
+      db,
+      tenantId,
+      actor(req),
+      async (trx, grants) => {
+        const versions = await versionList(trx, tenantId);
+        const badges = await deploymentBadges(trx, tenantId, grants);
+        return versions.map((v) => ({
+          ...v,
+          deployments: badges.get(v.number) ?? [],
+        }));
+      },
+    );
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
   app.get<{ Params: { number: number } }>(
     "/api/versions/:number/export",
     {
@@ -186,6 +209,7 @@ export function versionRoutes(
   );
   app.get("/api/instance/approval", async () => ({
     level: await approvalLevel(db),
+    chosen: await approvalChosen(db, tenantId),
   }));
   app.put<{ Body: { level: ApprovalLevel } }>(
     "/api/instance/approval",
@@ -272,7 +296,32 @@ export function versionRoutes(
       running.add(worker);
       worker.once("exit", () => running.delete(worker));
       const result = await new Promise<CommitResult>((resolve, reject) => {
-        worker.once("message", resolve);
+        worker.on(
+          "message",
+          (
+            message:
+              | CommitResult
+              | { resources: PrecheckResource[]; context: PrecheckContext },
+          ) => {
+            if (!("resources" in message)) {
+              resolve(message);
+              return;
+            }
+            const check = options.commitPrecheck;
+            if (!check) {
+              worker.postMessage("Deployment read transport unavailable.");
+              return;
+            }
+            void check(message.resources, message.context).then(
+              (failure) => {
+                worker.postMessage(failure);
+              },
+              () => {
+                worker.postMessage("Deployment pre-check unavailable.");
+              },
+            );
+          },
+        );
         worker.once("error", reject);
         worker.once("exit", () => {
           reject(

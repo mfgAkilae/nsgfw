@@ -1,7 +1,12 @@
 import { sql, type Kysely, type Selectable } from "kysely";
 import { changeSetScopes } from "./audit-log.js";
 import { rebaseScopes } from "./edit-audit-scopes.js";
-import type { AuditEvent, Rule, RuleBase } from "@nsgfw/model";
+import {
+  defaultInternalAddressSpace,
+  type AuditEvent,
+  type Rule,
+  type RuleBase,
+} from "@nsgfw/model";
 import {
   placementOverlap,
   resolveCoverage,
@@ -36,10 +41,11 @@ import {
 
 export type Db = Kysely<Database>;
 export type OpenSet = Selectable<Database["change_set"]>;
-export type ConflictKind = "rule" | "object" | "zone" | "position";
+export type ConflictKind = "rule" | "object" | "zone" | "position" | "setting";
 export type ConflictValue =
   | Rule
   | RuleBase["addresses" | "services" | "serviceGroups" | "zones"][number]
+  | { prefixes: readonly string[] }
   | boolean
   | null;
 export interface Conflict {
@@ -202,9 +208,7 @@ async function publishedTouches(db: Db, after: number, through: number) {
     }>`select case when kind in ('addresses','services','serviceGroups') then 'object'
         when kind='rule' and verb='move' then 'position' else kind end as kind,id,max(number) as version
       from version_commit c cross join lateral (${effectiveKeys(sql.ref("c.set_id"), sql.ref("c.revision"))}) ops
-      where c.number>${after} and c.number<=${through} and kind<>'setting' group by 1,2`.execute(
-      db,
-    )
+      where c.number>${after} and c.number<=${through} group by 1,2`.execute(db)
   ).rows;
 }
 
@@ -482,6 +486,37 @@ export async function rebaseOpenSets(
       changes.filter((c) => c.kind === "position").map((c) => c.id),
     );
     for (const touch of changes) {
+      if (touch.kind === "setting") {
+        const local = await db
+          .selectFrom("internal_space_operation")
+          .select("prefixes")
+          .where("set_id", "=", set.id)
+          .orderBy("revision", "desc")
+          .executeTakeFirst();
+        if (local) {
+          const prior = await db
+            .selectFrom("version_translation")
+            .select("internal_address_space")
+            .where("version", "=", set.base_version)
+            .executeTakeFirst();
+          await record(
+            db,
+            set,
+            touch.version,
+            "setting",
+            touch.id,
+            "",
+            {
+              prefixes: prior?.internal_address_space ?? [
+                ...defaultInternalAddressSpace,
+              ],
+            },
+            { prefixes: head.internalAddressSpace },
+            local,
+          );
+        }
+        continue;
+      }
       if (touch.kind === "position" || !touched[touch.kind].has(touch.id))
         continue;
       await record(

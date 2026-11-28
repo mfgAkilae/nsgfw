@@ -1,7 +1,10 @@
 import type { PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
+import { Worker } from "node:worker_threads";
 import {
   ruleWorkspace,
+  refreshImport,
+  type ImportChoice,
   personalPreviewSummary,
   personalPreview,
   readConflicts,
@@ -9,16 +12,20 @@ import {
   editingElsewhere,
   scopedRead,
   type Resolution,
+  databaseUrlForWorker,
   zoneRules,
 } from "@nsgfw/db";
+import type { WarningJob } from "./rule-warning-worker.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import type { AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
@@ -29,11 +36,15 @@ export function ruleRoutes(
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
+    const warningWorkers = new Set<Worker>();
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
     });
     scope.addHook("onClose", async () => {
+      await Promise.all(
+        [...warningWorkers].map((worker) => worker.terminate()),
+      );
       await stopPreview?.();
     });
     scope.addHook("onRequest", async (req, reply) => {
@@ -65,11 +76,18 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
+    if (options) adminRoutes(scope, options, actor);
+    else
+      scope.get("/api/environments", (_req, reply) => reply.code(401).send());
     if (options)
-      auditRoutes(scope, options.db, options.tenantId, (req) =>
-        hasRole(actor(req).grants, "admin", ["instance"]),
+      auditRoutes(
+        scope,
+        options.db,
+        options.tenantId,
+        (req) => actor(req).grants,
       );
     versionRoutes(scope, options, actor, prepareStepUp);
+    deploymentRoutes(scope, options, actor);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {
@@ -187,6 +205,13 @@ export function ruleRoutes(
       },
     );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(
+          ...author(req),
+          undefined,
+          options?.toolSubnetIds,
+          options?.paths,
+        );
       const result = await personalPreviewSummary(...author(req));
       return reply
         .header("Cache-Control", "no-store")
@@ -236,6 +261,48 @@ export function ruleRoutes(
         options.toolSubnetIds,
       );
     }
+    for (const path of [
+      "/api/zones/:id/settings",
+      "/api/instance/internal-address-space",
+    ]) {
+      const value = path.includes(":id")
+        ? {
+            type: "object",
+            required: ["egressPosture", "extraPrefixes", "inheritedDefaults"],
+          }
+        : { type: "array", items: { type: "string" } };
+      const settingsBody = {
+        type: "object",
+        additionalProperties: false,
+        required: ["token", "value"],
+        properties: { token: { type: "string" }, value },
+      };
+      const target = (params: { id?: string }) =>
+        params.id !== undefined
+          ? { verb: "zoneSettings" as const, id: params.id }
+          : { verb: "internalSpace" as const };
+      scope.get<{ Params: { id?: string } }>(path, async (req, reply) => {
+        const result = await workspace(req, target(req.params));
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      });
+      scope.put<{
+        Params: { id?: string };
+        Body: { token: string; value: unknown };
+      }>(path, { schema: { body: settingsBody } }, async (req, reply) => {
+        const result = await workspace(req, {
+          ...target(req.params),
+          token: req.body.token,
+          value: req.body.value,
+        });
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      });
+    }
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/removal",
       async (req, reply) => {
@@ -283,7 +350,16 @@ export function ruleRoutes(
       subnetId: { type: "string", minLength: 1, maxLength: 2048 },
     };
     scope.get<{
-      Querystring: Pick<ZoneOnboardingInput, "environmentId" | "subnetId">;
+      Querystring: Pick<
+        ZoneOnboardingInput,
+        "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+      > &
+        Partial<
+          Pick<
+            ZoneOnboardingInput,
+            "includeDns" | "egressPosture" | "nsgName" | "name"
+          >
+        >;
     }>(
       "/api/zones/onboarding",
       {
@@ -291,7 +367,15 @@ export function ruleRoutes(
           querystring: {
             type: "object",
             required: Object.keys(target),
-            properties: target,
+            properties: {
+              ...target,
+              name: { type: "string", maxLength: 128 },
+              importMode: { enum: ["import", "empty"] },
+              preserveBehaviour: { type: "boolean" },
+              includeDns: { type: "boolean" },
+              egressPosture: { enum: ["strict", "destination-enforced"] },
+              nsgName: { type: "string", maxLength: 80 },
+            },
           },
         },
       },
@@ -330,6 +414,8 @@ export function ruleRoutes(
               token: { type: "string" },
               name: { type: "string", pattern: "\\S", maxLength: 128 },
               nsgName: { type: "string", minLength: 1, maxLength: 80 },
+              importMode: { enum: ["import", "empty"] },
+              preserveBehaviour: { type: "boolean" },
               includeDns: { type: "boolean" },
               egressPosture: { enum: ["strict", "destination-enforced"] },
             },
@@ -343,13 +429,118 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.post<{ Body: ImportChoice }>(
+      "/api/zones/onboarding/source-decision",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "zoneId", "choice"],
+            properties: {
+              token: { type: "string" },
+              zoneId: { type: "string" },
+              choice: { enum: ["reimport", "keep"] },
+            },
+          },
+        },
+      },
+      async (req, reply) =>
+        reply
+          .code(
+            await refreshImport(
+              ...author(req),
+              req.body,
+              options?.toolSubnetIds,
+              options?.paths,
+            ),
+          )
+          .send(),
+    );
+    scope.post<{ Body: { token: string; zoneId: string; index: number } }>(
+      "/api/zones/onboarding/acknowledgments",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "zoneId", "index"],
+            properties: {
+              token: { type: "string" },
+              zoneId: { type: "string" },
+              index: { type: "integer", minimum: 0 },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, { ...req.body, verb: "ackImport" });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.get("/api/rule-base", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(
+          ...author(req),
+          undefined,
+          options?.toolSubnetIds,
+          options?.paths,
+        );
       const result = await workspace(req);
       return reply
         .header("Cache-Control", "no-store")
         .code(result.status)
         .send("body" in result ? result.body : undefined);
     });
+    scope.get<{ Params: { id: string }; Querystring: { token: string } }>(
+      "/api/rules/:id/warnings",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        if (warningWorkers.size >= 2)
+          return reply.header("Retry-After", "1").code(503).send();
+        const job: WarningJob = {
+          url: databaseUrlForWorker(options.db),
+          author: { ...actor(req), tenant: options.tenantId },
+          read: {
+            verb: "warnings",
+            id: req.params.id,
+            token: req.query.token,
+            accessContact: options.accessContact,
+          },
+        };
+        const worker = new Worker(
+          new URL("../dist/rule-warning-worker.js", import.meta.url),
+          { execArgv: [], workerData: job },
+        );
+        warningWorkers.add(worker);
+        const result = await new Promise<
+          Awaited<ReturnType<typeof ruleWorkspace>>
+        >((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", () => {
+            reject(new Error("Rule warnings unavailable"));
+          });
+          worker.once("exit", () => {
+            warningWorkers.delete(worker);
+            reject(new Error("Rule warning worker stopped"));
+          });
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.put<{
       Params: { id: string };
       Body: {

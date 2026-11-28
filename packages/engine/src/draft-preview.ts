@@ -1,3 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  compareImport,
+  snapshotPolicy,
+  type ReviewedImport,
+} from "./import/snapshot.js";
 import { evaluateToolPaths } from "./expiry-paths.js";
 import type { Flow } from "./evaluate.js";
 import type { RuleBase } from "@nsgfw/model";
@@ -6,7 +12,7 @@ import {
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
-import { previewResources } from "./preview.js";
+import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
 import { frame } from "./frame.js";
 import { measureNsg, TranslationValidationError } from "./limits.js";
@@ -42,6 +48,7 @@ export interface PreviewEdit {
   };
 }
 export interface DraftInput {
+  imports?: ReviewedImport[];
   toolPaths: { reviewKey: string; paths: readonly Flow[] };
   baseline: RuleBase;
   candidate: RuleBase;
@@ -152,9 +159,96 @@ export function computeDraftPreview(
   translated?: ReturnType<typeof translateDraft>,
 ) {
   const { edits, deployed, observedVnets } = input;
+  const details = input.imports?.map((entry) => ({
+    ...entry,
+    changes: null as ReturnType<typeof compareImport> | null,
+  }));
+  const imported = details ? { imports: details } : {};
   try {
-    const { snapshot, preview, previous } = translated ?? translateDraft(input);
+    const translation = translated ?? translateDraft(input);
+    const { snapshot, previous } = translation;
+    const preview = { ...translation.preview };
     const target = versionWriteState(snapshot);
+    for (const entry of details ?? []) {
+      const nsg = snapshot.nsgs.find((n) => n.zoneId === entry.zoneId);
+      const original = deployed.nsgs.find(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      );
+      const subnet = target.subnets.find((s) => s.zoneId === entry.zoneId);
+      const observed =
+        subnet &&
+        deployed.subnets.find(
+          (s) => s.subnetId.toLowerCase() === subnet.subnetId.toLowerCase(),
+        );
+      const expected = snapshotPolicy(entry.snapshot);
+      if (
+        !nsg ||
+        !subnet ||
+        observed?.nsgId?.toLowerCase() !== entry.nsgId.toLowerCase() ||
+        !original ||
+        !isDeepStrictEqual(original.inbound, expected.inbound) ||
+        !isDeepStrictEqual(original.outbound, expected.outbound)
+      ) {
+        return {
+          ...imported,
+          status: "blocked",
+          reason: "importBaselineChanged",
+          edits,
+          preview,
+        } as const;
+      }
+      entry.changes = compareImport(
+        entry,
+        nsg,
+        snapshot.base,
+        snapshot.inventory,
+      );
+      preview.associations = preview.associations.filter(
+        (change) =>
+          ("after" in change
+            ? change.after
+            : change.before
+          ).subnetId.toLowerCase() !== subnet.subnetId.toLowerCase(),
+      );
+      if (entry.disposition === "swap") {
+        preview.associations.push({
+          kind: "changed",
+          before: { subnetId: subnet.subnetId, managedNsgId: entry.nsgId },
+          after: { subnetId: subnet.subnetId, managedNsgId: nsg.managedNsgId },
+        });
+      } else {
+        preview.nsgs = preview.nsgs.map((change) =>
+          change.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase()
+            ? { ...change, kind: "changed", rules: ruleDiff(original, nsg) }
+            : change,
+        );
+      }
+    }
+    if (details?.some((entry) => entry.sourceReview?.action === "pending"))
+      return {
+        ...imported,
+        status: "blocked",
+        reason: "importSourceChanged",
+        edits,
+        preview,
+      } as const;
+    if (
+      details?.some((entry) =>
+        entry.notes.some(
+          (note, index) =>
+            note.severity === "blocking" &&
+            !entry.acknowledgments.some((a) => a.index === index),
+        ),
+      )
+    ) {
+      return {
+        status: "blocked",
+        reason: "importNotes",
+        ...imported,
+        edits,
+        preview,
+      } as const;
+    }
     const subnets = new Map(
       deployed.subnets.map((s) => [s.subnetId.toLowerCase(), s]),
     );
@@ -165,12 +259,19 @@ export function computeDraftPreview(
         const associated = subnets.get(z.subnetId.toLowerCase())?.nsgId;
         return (
           associated &&
+          !details?.some(
+            (i) =>
+              i.zoneId === z.id &&
+              i.disposition === "swap" &&
+              i.nsgId.toLowerCase() === associated.toLowerCase(),
+          ) &&
           associated.toLowerCase() !== z.managedNsgId.toLowerCase()
         );
       })
       .map((z) => z.subnetId);
     if (handovers.length)
       return {
+        ...imported,
         status: "blocked",
         reason: "handoverRequired",
         resources: handovers.sort(),
@@ -189,6 +290,7 @@ export function computeDraftPreview(
     }
     if (missing.size)
       return {
+        ...imported,
         status: "blocked",
         reason: "missingDeployedState",
         resources: [...missing].sort(),
@@ -208,10 +310,18 @@ export function computeDraftPreview(
           input.toolPaths.paths,
         ),
       };
-      return { status: "ready", edits, preview, plan, toolPaths } as const;
+      return {
+        ...imported,
+        status: "ready",
+        edits,
+        preview,
+        plan,
+        toolPaths,
+      } as const;
     } catch (e) {
       if (e instanceof WriteOrderError)
         return {
+          ...imported,
           status: "blocked",
           reason: e.code,
           cycle: e.cycle,
@@ -223,6 +333,7 @@ export function computeDraftPreview(
   } catch (e) {
     if (e instanceof TranslationValidationError)
       return {
+        ...imported,
         status: "blocked",
         reason: "validation",
         findings: e.findings,

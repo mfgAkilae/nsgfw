@@ -1,15 +1,24 @@
+import {
+  importedBaseline,
+  deployedBaseline,
+  type DeploymentPrecheck,
+} from "./precheck.js";
+import { refreshImport } from "./import-refresh.js";
+import { personalPreview } from "./scoped-preview.js";
+import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Transaction, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { recordedEnvironment } from "@nsgfw/model/environments";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { versionSettingsSchema } from "@nsgfw/model";
 import {
   engineVersion,
-  defaultWarningSettings,
   translateDraft,
   computeDraftPreview,
+  versionWriteState,
   type DraftPreview,
   type Flow,
   type TranslationSnapshot,
@@ -23,6 +32,7 @@ import {
 import {
   ruleBaseValues,
   translationValues,
+  translationFactKinds,
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
@@ -37,7 +47,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
-import { publicationLock } from "./deployment-plan.js";
+import { plannedArmTarget, publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
 import { scopedRead } from "./coverage-access.js";
@@ -92,13 +102,74 @@ export interface CommitRequest {
   ticket?: string;
   toolPathConfirmation?: { reviewKey: string; reason: string };
 }
-export interface CommitSettings {
+interface PublicationSettings {
   tenantId: string;
+  approvalLevel: ApprovalLevel;
+  accessContact?: string;
+  publicOrigin?: string;
+  paths?: readonly Flow[];
+  toolClientId?: string | null;
+  toolSubnetIds?: readonly string[];
+}
+export interface CommitSettings extends Omit<
+  PublicationSettings,
+  "approvalLevel"
+> {
   accessContact: string;
   publicOrigin: string;
-  toolClientId?: string;
-  toolSubnetIds?: readonly string[];
-  paths?: readonly Flow[];
+}
+// Publication holds the shared Access lock. Settings and catalog mutations take its exclusive counterpart.
+export async function publicationFacts(
+  trx: Db,
+  settings: PublicationSettings,
+  snapshot: TranslationSnapshot,
+  additionalToolPaths: readonly Flow[],
+): Promise<VersionValue[]> {
+  const { tenantId } = settings;
+  const facts = translationValues(snapshot);
+  const historicalSettings = versionSettingsSchema.partial().parse({
+    approvalLevel: settings.approvalLevel,
+    ...(await instanceSettings(trx, tenantId, settings.accessContact)),
+    tenantId: settings.tenantId,
+    publicOrigin: settings.publicOrigin,
+    toolClientId: settings.toolClientId,
+    toolSubnetIds: settings.toolSubnetIds,
+    deploymentToolPaths: settings.paths ?? [],
+    additionalToolPaths,
+    internalAddressSpace: snapshot.base.internalAddressSpace,
+  });
+  for (const [id, value] of Object.entries(historicalSettings))
+    if (value !== undefined) facts.push({ kind: "setting", id, value });
+
+  const environments = await trx
+    .selectFrom("environment")
+    .select([
+      "id",
+      "name",
+      "scope",
+      "deployment_mode as deploymentMode",
+      "nsg_pattern as nsgPattern",
+      "resource_group_pattern as resourceGroupPattern",
+      "drift_poll_minutes as driftPollMinutes",
+      "flush_connection as flushConnection",
+      "automatic_overwrite as automaticOverwrite",
+      "hits_window_days as hitsWindowDays",
+    ])
+    .where("tenant_id", "=", tenantId)
+    .orderBy("id")
+    .execute();
+  for (const env of environments)
+    facts.push({
+      kind: "environmentSetting",
+      id: env.id,
+      value: recordedEnvironment.parse(env),
+    });
+  facts.push({
+    kind: "environmentSettingsRecorded",
+    id: "recorded",
+    value: true,
+  });
+  return facts;
 }
 export interface VersionHeader {
   number: number;
@@ -157,6 +228,7 @@ export async function applyApprovalLevel(
     .forUpdate()
     .executeTakeFirstOrThrow();
   const before = policy.approval_level;
+  const firstChoice = !(await approvalChosen(trx, tenant));
   const matches =
     !expected ||
     (before === expected.previousLevel &&
@@ -169,7 +241,7 @@ export async function applyApprovalLevel(
     changed: boolean;
   }>`with ${freshAdmin(tenant, actor, ["instance"])},
     changed as (update instance_commit_policy set approval_level=${level} from fresh
-      where singleton and approval_level<>${level} and ${matches} returning 1)
+      where singleton and (approval_level<>${level} or ${firstChoice}) and ${matches} returning 1)
     select exists(select from authorized) as authorized, exists(select from fresh) as fresh, exists(select from changed) as changed`.execute(
     trx,
   );
@@ -251,40 +323,27 @@ async function replaceValues(
   values: VersionValue[],
 ) {
   const name = sql.table(table);
-  const incoming = sql`(select item->>'kind' as kind,item->>'id' as id,item->'value' as value
-    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item)) wanted`;
+  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value
+    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item))`;
+  const sameKey = sql`wanted.kind=prev.kind and wanted.id=prev.id`;
+  // Replace complete engine/catalog collections, including any removed members.
+  // For other fact kinds, only a supplied key can supersede an open interval.
+  const replaced =
+    table === "rule_base_value"
+      ? sql``
+      : sql`and (
+    prev.kind = any(${[...translationFactKinds, "environmentSetting", "environmentSettingsRecorded"]}::text[])
+    or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
-  await sql`update ${name} prev set end_version=${next} where prev.end_version is null
-    and not exists (select 1 from ${incoming} where wanted.kind=prev.kind and wanted.id=prev.id and wanted.value=prev.value)`.execute(
+  await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
+    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value)`.execute(
     db,
   );
-  await sql`insert into ${name} (kind,id,first_version,value)
-    select wanted.kind,wanted.id,${next},wanted.value from ${incoming}
-    where not exists(select 1 from ${name} prev where prev.kind=wanted.kind and prev.id=wanted.id and prev.end_version is null)`.execute(
+  await sql`${wanted} insert into ${name} (kind,id,first_version,value)
+    select wanted.kind,wanted.id,${next},wanted.value from wanted
+    where not exists(select from ${name} prev where ${sameKey} and prev.end_version is null)`.execute(
     db,
   );
-}
-
-export function commitSettingValues(
-  settings: CommitSettings,
-  level: ApprovalLevel,
-  internalAddressSpace: readonly string[],
-): VersionValue[] {
-  return Object.entries(
-    versionSettingsSchema.parse({
-      approvalLevel: level,
-      accessContact: settings.accessContact,
-      tenantId: settings.tenantId,
-      publicOrigin: settings.publicOrigin,
-      toolClientId: settings.toolClientId ?? null,
-      toolSubnetIds: settings.toolSubnetIds ?? [],
-      internalAddressSpace: internalAddressSpace,
-      ...defaultWarningSettings,
-      settleSeconds: 10,
-      privateEndpointSettleSeconds: 30,
-      alertChannel: null,
-    }),
-  ).map(([id, value]) => ({ kind: "setting", id, value }));
 }
 
 /** Caller holds the instance publication lock and has verified the base Version. */
@@ -394,6 +453,7 @@ export async function commitVersion(
   actor: AccessActor & { name: string },
   settings: CommitSettings,
   request: CommitRequest,
+  check: DeploymentPrecheck,
 ) {
   const { tenantId } = settings;
   const prior = await receipt(db, tenantId, actor.id, request);
@@ -408,6 +468,34 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
+  if (
+    (await refreshImport(
+      db,
+      tenantId,
+      actor,
+      undefined,
+      settings.toolSubnetIds,
+      settings.paths,
+    )) === 200
+  )
+    return { status: 409, body: { reason: "previewChanged" } } as const;
+  if (current.summary?.reason === "notOrderable") {
+    const review = await personalPreview(
+      db,
+      tenantId,
+      actor,
+      request.setId,
+      request.revision,
+    );
+    if (review.status === 403)
+      return { status: 403, body: { reason: "forbidden" } } as const;
+    const artifact = review.body?.artifact;
+    if (artifact?.status === "blocked" && artifact.reason === "notOrderable")
+      return {
+        status: 409,
+        body: { reason: artifact.reason, cycle: artifact.cycle },
+      } as const;
+  }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -424,6 +512,131 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
+  const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
+  const checkedIds = new Set<string>();
+  const checkedFlush = new Map<string, boolean>();
+  let precheckFailure: string | null = null;
+  if (reviewed.status === "ready" && reviewed.plan.writes.length) {
+    const grants = await sessionGrants(db, tenantId, actor);
+    const missing = await missingEditorScopes(
+      db,
+      tenantId,
+      grants,
+      [
+        ...new Set([
+          ...reviewedTranslation.preview.affectedZoneIds,
+          ...source.imports.map((entry) => entry.zoneId),
+        ]),
+      ],
+      reviewedDraft.candidate.zones,
+    );
+    if (missing.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missing },
+      } as const;
+    const zones = new Map(
+      [
+        ...reviewedDraft.baseline.zones,
+        ...reviewedDraft.candidate.zones,
+      ].flatMap((z) =>
+        [z.subnetId, z.managedNsgId].map(
+          (id) => [id.toLowerCase(), z] as const,
+        ),
+      ),
+    );
+    const pins = new Map(
+      reviewedTranslation.snapshot.inventory.subnets?.map((p) => [
+        p.id.toLowerCase(),
+        p.region,
+      ]),
+    );
+    const previous = new Map(
+      source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
+    );
+    const imports = new Map(
+      source.imports.map((entry) => [entry.zoneId, entry]),
+    );
+    const snapshot = reviewedTranslation.snapshot;
+    const policies = new Map(
+      snapshot.nsgs.map((n) => [n.managedNsgId.toLowerCase(), n]),
+    );
+    const associations = new Map(
+      versionWriteState(snapshot).subnets.map((s) => [
+        s.subnetId.toLowerCase(),
+        s,
+      ]),
+    );
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const catalog = await db
+      .selectFrom("environment")
+      .select(["id", "flush_connection"])
+      .where("tenant_id", "=", tenantId)
+      .execute();
+    const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
+    const resources = reviewed.plan.writes.map((w) => {
+      const id = w.resourceId.toLowerCase(),
+        zone = zones.get(id),
+        prior = previous.get(id);
+      checkedIds.add(id);
+      const entry = zone && imports.get(zone.id);
+      const adoption = entry && entry.nsgId.toLowerCase() === id;
+      const swap = entry && w.kind === "associateSubnet";
+      if (adoption) checkedIds.add(zone.subnetId.toLowerCase());
+      if (swap) checkedIds.add(entry.nsgId.toLowerCase());
+      const baseline = adoption
+        ? importedBaseline(entry.snapshot)
+        : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
+      const environmentId = zone?.environmentId ?? prior?.environment_id ?? "";
+      const region =
+        pins.get(zone?.subnetId.toLowerCase() ?? id) ??
+        (baseline?.kind === "nsg" ? baseline.location : null);
+      const value =
+        w.kind === "associateSubnet" ? associations.get(id) : policies.get(id);
+      const flushConnection = flush.get(environmentId) ?? false;
+      if (value && "managedNsgId" in value && environmentId)
+        checkedFlush.set(environmentId, flushConnection);
+      return {
+        resourceId: w.resourceId,
+        kind: w.kind,
+        environmentId,
+        region,
+        target: plannedArmTarget(
+          value,
+          region,
+          instance.id,
+          source.baseVersion + 1,
+          flushConnection,
+        ),
+        ...(adoption && {
+          related: {
+            resourceId: zone.subnetId,
+            previous: { kind: "subnet" as const, nsgId: entry.nsgId },
+          },
+        }),
+        ...(swap && {
+          related: {
+            resourceId: entry.nsgId,
+            previous: importedBaseline(entry.snapshot),
+          },
+        }),
+        previous:
+          baseline ??
+          (w.kind === "associateSubnet"
+            ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
+            : null),
+      };
+    });
+    precheckFailure = await check(resources, {
+      stage: "commit",
+      setId: request.setId,
+      revision: request.revision,
+      baseVersion: source.baseVersion,
+    });
+  }
   const publish = async (
     trx: Transaction<Database>,
     level: ApprovalLevel,
@@ -451,6 +664,7 @@ export async function commitVersion(
       JSON.stringify([set.token, set.base]) !== request.token
     )
       return { status: 409, body: { reason: "staleRevision" } } as const;
+    await publicationLock.execute(trx);
     const head = await trx
       .selectFrom("rule_base_version")
       .select("number")
@@ -461,8 +675,17 @@ export async function commitVersion(
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
     // Operations and the base are fixed by the locked revision. Deployment
     // and peering observations can change while the worker waits to publish.
-    await publicationLock.execute(trx);
     const observed = await observedPreviewState(trx, tenantId);
+    const currentFlush = checkedFlush.size
+      ? await trx
+          .selectFrom("environment")
+          .select(["id", "flush_connection"])
+          .where("tenant_id", "=", tenantId)
+          .where("id", "in", [...checkedFlush.keys()])
+          .orderBy("id")
+          .forShare()
+          .execute()
+      : [];
     const changed =
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
@@ -475,13 +698,23 @@ export async function commitVersion(
       trx,
       tenantId,
       grants,
-      translated.preview.affectedZoneIds,
+      [
+        ...new Set([
+          ...translated.preview.affectedZoneIds,
+          ...source.imports.map((i) => i.zoneId),
+        ]),
+      ],
       draft.candidate.zones,
     );
     if (missing.length)
       return {
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
+      } as const;
+    if (precheckFailure)
+      return {
+        status: 409,
+        body: { reason: "precheckFailed", detail: precheckFailure },
       } as const;
     const pins = await refreshOnboardingPins(
       trx,
@@ -494,13 +727,29 @@ export async function commitVersion(
     );
     if (pins === "candidateUnavailable")
       return { status: 409, body: { reason: pins } } as const;
+    const configuredPaths = await readToolPaths(trx, tenantId);
     const currentPaths = reviewToolPaths(
       request.setId,
       request.revision,
-      await readToolPaths(trx, tenantId),
+      configuredPaths,
       settings.paths ?? [],
     );
     if (
+      (changed &&
+        (reviewed.status !== "ready" ||
+          actual.status !== "ready" ||
+          !isDeepStrictEqual(reviewed.plan.writes, actual.plan.writes))) ||
+      (changed &&
+        !isDeepStrictEqual(
+          observed.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+          source.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+        )) ||
+      currentFlush.length !== checkedFlush.size ||
+      currentFlush.some((e) => checkedFlush.get(e.id) !== e.flush_connection) ||
       currentPaths.reviewKey !== source.toolPaths.reviewKey ||
       pins.length > 0 ||
       actual.status !== "ready" ||
@@ -579,14 +828,6 @@ export async function commitVersion(
       } as const;
     }
     const baseValues = ruleBaseValues(translated.snapshot.base);
-    const facts = translationValues(translated.snapshot);
-    facts.push(
-      ...commitSettingValues(
-        settings,
-        level,
-        draft.candidate.internalAddressSpace,
-      ),
-    );
     const number = head.number + 1;
     await publishVersion(
       trx,
@@ -594,13 +835,46 @@ export async function commitVersion(
       actor,
       request,
       baseValues,
-      facts,
+      await publicationFacts(
+        trx,
+        {
+          ...settings,
+          approvalLevel: level,
+          toolClientId: settings.toolClientId ?? null,
+          toolSubnetIds: settings.toolSubnetIds ?? [],
+        },
+        translated.snapshot,
+        configuredPaths.additions,
+      ),
       impact.reviewKey,
       translated.snapshot,
       record,
     );
-    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { verb, value: zone } of source.zones) {
+    // Seed the first Deployment with the association and the exact pre-Import policy.
+    // The API may insert original observations, while only the worker writes arm_state.
+    for (const entry of source.imports) {
+      const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
+      const policy = draft.deployed.nsgs.find(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      );
+      if (!zone || !policy) throw new Error("Missing reviewed Import baseline");
+      await trx
+        .insertInto("deployed_state")
+        .values({
+          environment_id: zone.environmentId,
+          kind: "nsg",
+          resource_id: entry.nsgId,
+          value: JSON.stringify({
+            ...policy,
+            importBaseline: importedBaseline(entry.snapshot),
+          }),
+        })
+        .onConflict((c) =>
+          c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+        )
+        .execute();
+    }
+    for (const { verb, value: zone, pins } of source.zones) {
       if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
@@ -612,7 +886,12 @@ export async function commitVersion(
             environment_id: zone.environmentId,
             kind: "subnet",
             resource_id: zone.subnetId,
-            value: JSON.stringify(value),
+            value: JSON.stringify({
+              ...value,
+              ...(pins.import?.disposition === "swap" && {
+                importSource: pins.import.nsgId,
+              }),
+            }),
           })
           .onConflict((c) =>
             c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
@@ -681,7 +960,9 @@ async function historicalValues(db: Db, version: number) {
     await sql<VersionValue>`
     select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
     union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
-      and kind not in ('usage','coverage')`.execute(db)
+      and kind not in ('usage','coverage','environmentSettingsRecorded')`.execute(
+      db,
+    )
   ).rows;
   const legacy = await db
     .selectFrom("legacy_version_translation")
@@ -735,7 +1016,7 @@ async function storedVersionDifferences(
     }>`
       with vals as not materialized (
         select kind,id,first_version,end_version,value from rule_base_value
-        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage')
+        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage','environmentSettingsRecorded')
       ), touched as (
         select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})
           or (end_version>${lo} and end_version<=${hi})
@@ -793,10 +1074,16 @@ export async function compareVersions(
   return {
     ...result,
     changes: result.changes.flatMap((row) => {
-      if (row.kind !== "setting") return [row];
+      if (row.kind !== "setting" && row.kind !== "environmentSetting")
+        return [row];
       const shape = versionSettingsSchema.shape;
-      if (!Object.hasOwn(shape, row.id)) return [];
-      const field = shape[row.id as keyof typeof shape];
+      const field =
+        row.kind === "environmentSetting"
+          ? recordedEnvironment
+          : Object.hasOwn(shape, row.id)
+            ? shape[row.id as keyof typeof shape]
+            : undefined;
+      if (!field) return [];
       const before =
         row.change !== "added" ? field.safeParse(row.before).data : undefined;
       const after =

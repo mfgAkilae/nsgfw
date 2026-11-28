@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PRE_017_IMAGE]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup]}
 previous=${2:-}
+case "${3:-versions}" in
+  versions)
+    fixture=--versions
+    port=18084
+    spec=versions.spec.ts
+    title='publishes a described Change set'
+    ;;
+  setup)
+    fixture=--admin-setup
+    port=18088
+    spec=admin-setup.spec.ts
+    title='completes Setup steps'
+    ;;
+  *) echo "Expected versions or setup" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
 export MSYS_NO_PATHCONV=1
@@ -34,23 +49,32 @@ for _ in {1..30}; do
   sleep 1
 done
 migrate_image() {
-  docker run --rm "${network[@]}" -e DATABASE_URL=postgresql://postgres@127.0.0.1/postgres "$1" --role migrate
+  docker run --rm "${network[@]}" -e "DATABASE_URL=postgresql://postgres@127.0.0.1/${2:-postgres}" "$1" --role migrate
 }
 ledger() {
-  docker exec "$db" psql -XAt -U postgres -c 'select name from kysely_migration order by name'
+  docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "select $2 from kysely_migration order by timestamp, name"
 }
 if [[ -n "$previous" ]]; then
+  docker exec "$db" createdb -U postgres nsgfw_target
+  migrate_image "$image" nsgfw_target
+  expected=$(ledger nsgfw_target name)
+
   migrate_image "$previous"
-  before=$(ledger)
-  case "${before##*$'\n'}" in
-    015c-bearer-refresh) expected="$before"$'\n016-retired-vnet-scopes\n016b-retired-scope-read' ;;
-    016b-retired-scope-read) expected="$before" ;;
-    *) echo "Unexpected pre-017 migration ledger" >&2; exit 1 ;;
-  esac
+  before=$(ledger postgres name)
+  original=$(ledger postgres "json_build_array(name, timestamp)")
+  if [[ -z "$before" || "$expected"$'\n' != "$before"$'\n'* ]]; then
+    echo "The prior migration ledger is not a prefix of the target ledger" >&2
+    exit 1
+  fi
 fi
 migrate_image "$image"
 if [[ -n "$previous" ]]; then
-  [[ $(ledger) == "$expected"$'\n017-tool-paths' ]]
+  actual=$(ledger postgres name)
+  upgraded=$(ledger postgres "json_build_array(name, timestamp)")
+  if [[ "$actual" != "$expected" || "$upgraded"$'\n' != "$original"$'\n'* ]]; then
+    echo "The upgrade changed prior ledger entries or differs from a fresh migration" >&2
+    exit 1
+  fi
 fi
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image-roles.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
@@ -62,10 +86,10 @@ app=$(docker run -d "${network[@]}" --mount "$fixture_mount" \
   --entrypoint sh -w /tmp "$image" -ec '
     ln -s /app/apps apps
     ln -s /app/apps/server/node_modules/@nsgfw packages
-    exec node e2e/identity-server.ts --versions')
+    exec node e2e/identity-server.ts "$1"' sh "$fixture")
 await_fixture() {
   for _ in {1..60}; do
-    if docker exec "$app" node -e 'fetch("http://127.0.0.1:18084/api/session").then(r=>process.exitCode=Number(!r.ok))' 2>/dev/null; then return 0; fi
+    if docker exec "$app" node -e 'fetch(process.argv[1]).then(r=>process.exitCode=Number(!r.ok))' "http://127.0.0.1:$port/api/session" 2>/dev/null; then return 0; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$app") == true ]] || break
     sleep 1
   done
@@ -74,5 +98,5 @@ await_fixture() {
 }
 await_fixture
 docker run --rm "${network[@]}" --mount "$fixture_mount" "${mounts[@]}" -w /tmp "$runner" \
-  node node_modules/playwright/cli.js test --config=e2e versions.spec.ts \
-  --grep 'publishes a described Change set' --workers=1 --reporter=line --output=/tmp/results
+  node node_modules/playwright/cli.js test --config=e2e "$spec" \
+  --grep "$title" --workers=1 --reporter=line --output=/tmp/results

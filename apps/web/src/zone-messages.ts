@@ -1,5 +1,52 @@
 export const zoneMessages = {
   en: {
+    severity_blocking: "Blocking",
+    severity_warning: "Warning",
+    severity_info: "Info",
+    importBaselineChanged:
+      "The Deployed state and the Import snapshot disagree. Refresh the inventory and review the source NSG.",
+    note_unsupportedMatch:
+      "Omitted legacy rule. Its selector cannot be represented.",
+    note_existingRuleOpens: "An existing Rule opens traffic.",
+    note_existingRuleCloses: "An existing Rule closes traffic.",
+    note_disjointOwnSide: "The rule does not match this subnet.",
+    note_platformAllow: "The platform exception already allows this traffic.",
+    note_redundantDenyAll: "An earlier rule already denies this traffic.",
+    note_vnetBinding: "The imported address is bound to its VNet.",
+    note_oneSidedVirtualNetwork:
+      "The VirtualNetwork tag applies on the Zone side.",
+    note_platformDeny: "A platform exception takes precedence over this deny.",
+    note_anyProtocolWithPorts: "This port selection maps to TCP and UDP.",
+    note_cycleClosure: "The merged order closes a previously allowed flow.",
+    note_insideFolder: "The imported Rule falls inside an existing Folder.",
+    reviewedBy: "Reviewed by {author}",
+    importSourceChanged: "Import snapshot out of date",
+    keepSnapshot: "Keep snapshot",
+    reimportSnapshot: "Re-import",
+    currentSnapshot: "Current source NSG",
+    previousSnapshot: "Previous source policy",
+    affectedImportEdits: "Rule edits that Re-import replaces",
+    importSnapshot: "Import snapshot",
+    importOptions: "Import choices",
+    adoptNsg: "Adopt in place and keep the association",
+    swapNsg: "Create a Managed NSG and switch this subnet in one write",
+    legacyRules: "Legacy NSG rules",
+    importRules: "Import Rules",
+    startEmpty: "Start empty",
+    preserveBehaviour: "Preserve behaviour",
+    importDefaults: "Inherited defaults",
+    importResult: "Import result",
+    importNotes: "Import notes",
+    noImportNotes: "No Import notes",
+    resolveImport: "Accept omission of this legacy rule",
+    ackImport: "Acknowledge note",
+    openImport: "Resolve blocking Import notes in Review.",
+    trafficUnchanged:
+      "The translated NSG allows the same traffic as the Import snapshot.",
+    trafficChanges: "Traffic changes",
+    insideServiceTag: "when {address} belongs to {tag}",
+    outsideServiceTag: "when {address} is outside {tag}",
+    trafficUnknown: "Traffic comparison unavailable.",
     formerZoneAssignments:
       "The new Zone starts without its former Role assignments and Approval level.",
     retired: "Retired NSG",
@@ -12,6 +59,39 @@ export const zoneMessages = {
       "At Commit the subnet keeps its NSG with only Platform exceptions and Deny-all rules.",
     removalUnavailable:
       "Removal is unavailable for this Change set. Review the current draft.",
+    zoneSettingsTab: "Settings",
+    spaceTitle: "Internal address space",
+    extraTitle: "Extra prefixes",
+    settingsStaged: "In your Change set",
+    settingsCommitted: "committed",
+    settingsFlowCountsUnavailable:
+      "Flow counts for the last 30 days are unavailable.",
+    settingsSave: "Save to Change set",
+    settingsReload: "Reload settings",
+    settingsLoadError: "Could not load these settings.",
+    settingsStale:
+      "The Change set has changed. Reload the current values before saving.",
+    settingsConflict:
+      "Resolve the Rebase conflict in the Change set before saving.",
+    settingsOwnSubnet: "An Extra prefix is already inside this Zone’s subnet.",
+    settingsInvalidValue:
+      "Enter valid network prefixes with a CIDR length and no host bits.",
+    spaceEffect:
+      "This instance-wide list applies to the egress allow of every destination-enforced Zone.",
+    strictEffect: "The source Zone must explicitly allow outbound traffic.",
+    destinationEffect:
+      "Outbound traffic to the Internal address space is allowed unless a Rule denies it. The destination enforces inbound traffic.",
+    opensEgress:
+      "Opening this Zone’s egress is subject to its Approval policy.",
+    inboundFromVirtualNetwork: "Inbound from VirtualNetwork",
+    outboundToVirtualNetwork: "Outbound to VirtualNetwork",
+    outboundToInternet: "Outbound to Internet",
+    prefixFormat:
+      "One CIDR prefix per line. Remove a line to remove its prefix.",
+    subnetOverlap:
+      "{prefix} overlaps subnet prefix {other} in Zone {zone}. Matching Address objects cover both Zones, and the Intra-zone default treats the Extra prefix as local.",
+    sharedExtra:
+      "{prefix} is also an Extra prefix in Zone {zone}. A Rule between these Zones can allow each Zone’s own copy of the range.",
 
     zoneGatewayException:
       "Azure requires open outbound access for Application Gateway v2. The managed NSG omits outbound deny rules.",
@@ -87,6 +167,59 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    severity_blocking: "Blockierend",
+    severity_warning: "Warnung",
+    severity_info: "Info",
+    importBaselineChanged:
+      "Deployed State und Import-Snapshot weichen voneinander ab. Inventory aktualisieren und Source-NSG prüfen.",
+    note_unsupportedMatch:
+      "Legacy Rule ausgelassen. Ihr Selector lässt sich nicht abbilden.",
+    note_existingRuleOpens: "Eine bestehende Rule öffnet Traffic.",
+    note_existingRuleCloses: "Eine bestehende Rule blockiert Traffic.",
+    note_disjointOwnSide: "Die Rule trifft dieses Subnet nicht.",
+    note_platformAllow:
+      "Die Platform Exception erlaubt diesen Traffic bereits.",
+    note_redundantDenyAll:
+      "Eine frühere Rule blockiert diesen Traffic bereits.",
+    note_vnetBinding: "Die importierte Adresse verwendet ein VNet Binding.",
+    note_oneSidedVirtualNetwork:
+      "Der VirtualNetwork-Tag gilt auf der Zone-Seite.",
+    note_platformDeny: "Eine Platform Exception hat Vorrang vor diesem Deny.",
+    note_anyProtocolWithPorts:
+      "Diese Port-Auswahl wird auf TCP und UDP abgebildet.",
+    note_cycleClosure:
+      "Die Rule-Reihenfolge blockiert einen bisher erlaubten Flow.",
+    note_insideFolder:
+      "Die importierte Rule landet in einem bestehenden Folder.",
+    reviewedBy: "Geprüft von {author}",
+    importSourceChanged: "Import-Snapshot veraltet",
+    keepSnapshot: "Snapshot behalten",
+    reimportSnapshot: "Neu importieren",
+    currentSnapshot: "Aktuelle Quell-NSG",
+    previousSnapshot: "Vorherige Quellrichtlinie",
+    affectedImportEdits: "Rule-Änderungen, die der neue Import ersetzt",
+    importSnapshot: "Import-Snapshot",
+    importOptions: "Import-Optionen",
+    adoptNsg: "NSG in-place übernehmen und Association behalten",
+    swapNsg:
+      "Managed NSG erstellen und dieses Subnet mit einem Write umstellen",
+    legacyRules: "Legacy NSG Rules",
+    importRules: "Rules importieren",
+    startEmpty: "Leer beginnen",
+    preserveBehaviour: "Verhalten erhalten",
+    importDefaults: "Inherited defaults",
+    importResult: "Import-Ergebnis",
+    importNotes: "Import-Hinweise",
+    noImportNotes: "Keine Import-Hinweise",
+    resolveImport: "Auslassen dieser Legacy Rule bestätigen",
+    ackImport: "Hinweis bestätigen",
+    openImport: "Blockierende Import-Hinweise im Review auflösen.",
+    trafficUnchanged:
+      "Die übersetzte NSG erlaubt denselben Traffic wie der Import-Snapshot.",
+    trafficChanges: "Traffic-Änderungen",
+    insideServiceTag: "wenn {address} zu {tag} gehört",
+    outsideServiceTag: "wenn {address} außerhalb von {tag} liegt",
+    trafficUnknown: "Traffic-Vergleich nicht verfügbar.",
     formerZoneAssignments:
       "Die neue Zone beginnt ohne ihre früheren Rollenzuweisungen und ihre frühere Freigabestufe.",
     retired: "Retired NSG",
@@ -100,6 +233,37 @@ export const zoneMessages = {
       "Beim Commit behält das Subnet seine NSG mit den Platform Exceptions und Deny-all Rules.",
     removalUnavailable:
       "Entfernung für dieses Change set nicht verfügbar. Aktuellen Entwurf prüfen.",
+    zoneSettingsTab: "Einstellungen",
+    spaceTitle: "Interner Adressraum",
+    extraTitle: "Zusätzliche Präfixe",
+    settingsStaged: "In deinem Change set",
+    settingsCommitted: "committed",
+    settingsFlowCountsUnavailable:
+      "Flow Counts für die letzten 30 Tage sind nicht verfügbar.",
+    settingsSave: "Im Change set speichern",
+    settingsReload: "Settings neu laden",
+    settingsLoadError: "Diese Settings konnten nicht geladen werden.",
+    settingsStale:
+      "Das Change set hat sich geändert. Lade die aktuellen Werte vor dem Speichern neu.",
+    settingsConflict: "Löse zuerst den Rebase-Konflikt im Change set.",
+    settingsOwnSubnet: "Ein Extra prefix liegt bereits im Subnet dieser Zone.",
+    settingsInvalidValue:
+      "Gib gültige Network Prefixes mit CIDR-Länge und ohne gesetzte Host-Bits ein.",
+    spaceEffect:
+      "Diese Liste gilt für die gesamte Instance. Jede destination-enforced Zone verwendet sie für ihren Egress Allow.",
+    strictEffect: "Die Source Zone muss Outbound Traffic explizit erlauben.",
+    destinationEffect:
+      "Outbound Traffic zum Internal address space ist erlaubt, sofern keine Rule ihn blockiert. Die Destination entscheidet über Inbound Traffic.",
+    opensEgress: "Für das Öffnen des Egress gilt die Approval Policy der Zone.",
+    inboundFromVirtualNetwork: "Inbound von VirtualNetwork",
+    outboundToVirtualNetwork: "Outbound zu VirtualNetwork",
+    outboundToInternet: "Outbound zum Internet",
+    prefixFormat:
+      "Ein CIDR-Prefix pro Zeile. Entferne die Zeile, um den Prefix zu löschen.",
+    subnetOverlap:
+      "{prefix} überlappt den Subnet-Prefix {other} in Zone {zone}. Passende Address Objects decken beide Zones ab. Der Intra-zone default behandelt den Extra prefix als lokal.",
+    sharedExtra:
+      "{prefix} ist auch in Zone {zone} ein Extra prefix. Eine Rule zwischen diesen Zones kann jeweils die eigene Kopie des Bereichs erlauben.",
 
     zoneGatewayException:
       "Azure verlangt offenen ausgehenden Zugriff für Application Gateway v2. Die Managed NSG lässt ausgehende Deny-Regeln weg.",

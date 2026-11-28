@@ -1,13 +1,18 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   createDefaultHttpClient,
   createPipelineRequest,
 } from "@azure/core-rest-pipeline";
 import type { TokenCredential } from "@azure/identity";
 import type { AzureReadBudget } from "@nsgfw/model/inventory";
-import { arm, armPipeline, record, retryDelay } from "./read.js";
+import { arm, armPipeline, azureRead, record, retryDelay } from "./read.js";
 import { isDeepStrictEqual } from "node:util";
 
-import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
+import {
+  armWriteTimeoutMs,
+  type ArmTarget,
+  type ArmBaseline,
+} from "@nsgfw/model/environments";
 
 type Document = Record<string, unknown>;
 const markers = ["nsgfw-managed-by", "nsgfw-zone", "nsgfw-version"];
@@ -37,6 +42,20 @@ function normalizeRules(value: unknown) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+function associationsMatch(
+  actual: unknown,
+  expected: readonly string[] | undefined,
+) {
+  if (!expected) return true; // Pre-Import checkpoints have no association snapshot.
+  const refs = actual ?? [];
+  return (
+    Array.isArray(refs) &&
+    isDeepStrictEqual(
+      refs.map((r: unknown) => key(record(r).id)).sort(),
+      expected.map((id) => id.toLowerCase()).sort(),
+    )
+  );
+}
 export function armMatches(
   resource: Document | null,
   target: ArmBaseline | null,
@@ -62,7 +81,12 @@ export function armMatches(
     normalizeRules(target.rules),
   );
   if (target.kind === "adoptedNsg")
-    return rulesMatch && markers.every((name) => !Object.hasOwn(tags, name));
+    return (
+      rulesMatch &&
+      markers.every((name) => !Object.hasOwn(tags, name)) &&
+      associationsMatch(props.subnets, target.subnetIds) &&
+      associationsMatch(props.networkInterfaces, target.nicIds)
+    );
   return (
     rulesMatch &&
     markers.every((name) => tags[name] === target.tags[name]) &&
@@ -119,11 +143,57 @@ export function armWritePayload(live: Document | null, target: ArmTarget) {
   };
 }
 
+// ARM messages can echo credentials, request payloads and unrelated resource IDs.
+// Keep diagnostic sentences composed of known network terms; redact free-form values.
+const diagnosticWords = new Set(
+  "a access action address addresses already an and another application applied approved as association at authorization available azure because been by can canceled cannot change check client configuration configured conflict conflicting connection could create credentials current delete denied deployment destination different disallowed does during endpoint error exists failed failure for found from gateway group has have in insufficient invalid is it limit linked locked match maximum missing must network no not of on only operation or outbound overlapping permission permissions please policy port prefix priority private properties provisioning public read rejected request requested required resource retry role rule rules security service source state subnet subnets subscription succeeded supported target temporarily that the this timeout to traffic unavailable update use valid validation value virtual was while with within write your".split(
+    " ",
+  ),
+);
+
+function providerError(body: string | null | undefined) {
+  try {
+    const root = record(JSON.parse(body ?? ""));
+    const error = record(root.error ?? record(root.properties).error);
+    const code =
+      typeof error.code === "string" &&
+      /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(error.code)
+        ? error.code
+        : "";
+    if (typeof error.message !== "string") return code;
+    const message = error.message.slice(0, 1024);
+    const action =
+      /\b(Microsoft\.Network\/[a-zA-Z]+(?:\/[a-zA-Z]+){0,2}\/(?:action|read|write|delete))\b/i.exec(
+        message,
+      )?.[1];
+    const safe = message
+      .split(/[.!?](?:\s|$)|[\r\n]/)
+      .map((part) => part.trim())
+      .filter(
+        (part) =>
+          part.length > 0 &&
+          part.length <= 200 &&
+          /^[a-z ,;-]+$/i.test(part) &&
+          part
+            .toLowerCase()
+            .split(/[ ,;-]+/)
+            .filter(Boolean)
+            .every((word) => diagnosticWords.has(word)),
+      )
+      .slice(0, 2);
+    if (action) safe.push("Required action: " + action);
+    return [code, safe.join(". ")].filter(Boolean).join(" · ");
+  } catch {
+    return "";
+  }
+}
+
 export class ArmFailure extends Error {
   constructor(
     message: string,
     readonly retryMs?: number,
     readonly writeRejected = false,
+    readonly writeCooldownMs?: number,
   ) {
     super(message);
   }
@@ -139,6 +209,7 @@ export function deploymentArm(
   transport = createDefaultHttpClient(),
 ) {
   const pipeline = armPipeline(credential);
+  const read = azureRead(credential, budget, transport);
   function resourceUrl(id: string) {
     if (
       !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:networkSecurityGroups\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
@@ -155,34 +226,77 @@ export function deploymentArm(
     body?: object,
     etag?: string,
     create = false,
+    dispatchDeadline?: number | (() => Promise<number>),
   ) {
     if (url.origin !== arm || url.username || url.password || url.hash)
       throw new Error("Invalid ARM operation URL.");
     const req = createPipelineRequest({
       url: url.href,
       method,
-      abortSignal: AbortSignal.timeout(15000),
       ...(body && { body: JSON.stringify(body) }),
     });
     if (body) req.headers.set("Content-Type", "application/json");
     if (etag) req.headers.set("If-Match", etag);
     else if (create) req.headers.set("If-None-Match", "*");
     async function send() {
-      const response = await pipeline.sendRequest(transport, req);
+      req.abortSignal = AbortSignal.timeout(15000);
+      let dispatched = false;
+      const permit = dispatchDeadline ?? performance.now() + armWriteTimeoutMs;
+      const response = await pipeline.sendRequest(
+        method === "GET"
+          ? transport
+          : {
+              async sendRequest(request) {
+                // A credential challenge can ask the SDK to send again.
+                if (dispatched)
+                  throw new ArmFailure(
+                    "ARM write requires a fresh permit.",
+                    250,
+                  );
+                // Authentication may block after the lease check. A paused holder
+                // cannot dispatch an old permit after takeover's timeout allowance.
+                const deadline =
+                  typeof permit === "function" ? await permit() : permit;
+                const remaining = Math.ceil(deadline - performance.now());
+                if (remaining <= 0)
+                  throw new ArmFailure(
+                    "ARM dispatch permit expired.",
+                    250,
+                    true,
+                  );
+                request.abortSignal = AbortSignal.timeout(remaining);
+                dispatched = true;
+                return transport.sendRequest(request);
+              },
+            },
+        req,
+      );
       const delay = retryDelay(response.headers.get("retry-after"), 0);
       return {
         value: { response, delay },
         cooldownMs: response.status === 429 ? delay : 0,
       };
     }
-    const { response, delay } =
-      method === "GET"
-        ? await budget.run(
-            "arm:" +
-              (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
-            send,
-          )
-        : (await send()).value;
+    const sendWithBudget = () =>
+      budget.run(
+        "arm:" + (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
+        send,
+      );
+    let { response, delay } =
+      method === "GET" ? await sendWithBudget() : (await send()).value;
+    // Writes return to the durable worker for a fresh GET and another permit.
+    // A read may retry in place once the provider's cooldown has elapsed.
+    for (
+      let attempt = 0;
+      method === "GET" &&
+      response.status === 429 &&
+      delay <= 15000 &&
+      attempt < 2;
+      attempt++
+    ) {
+      await sleep(delay);
+      ({ response, delay } = await sendWithBudget());
+    }
     if (
       response.status !== 404 &&
       (response.status < 200 || response.status >= 300)
@@ -192,18 +306,66 @@ export function deploymentArm(
         response.status >= 500 ||
         (response.status === 409 &&
           response.bodyAsText?.includes("AnotherOperationInProgress"));
+      const code = providerError(response.bodyAsText);
       throw new ArmFailure(
-        "ARM HTTP " + String(response.status),
+        "ARM HTTP " + String(response.status) + (code ? " " + code : ""),
         transient ? delay : undefined,
         method !== "GET" &&
           response.status >= 400 &&
           response.status < 500 &&
           response.status !== 408,
+        method !== "GET" && response.status === 429 ? delay : undefined,
       );
     }
     return { response, delay };
   }
   return {
+    async nsgUsage(subscription: string, region: string) {
+      if (
+        !/^[a-f0-9-]{36}$/i.test(subscription) ||
+        !/^[a-z0-9]+$/i.test(region)
+      )
+        throw new Error("Invalid ARM quota scope.");
+      const path =
+        "/subscriptions/" +
+        subscription +
+        "/providers/Microsoft.Network/locations/" +
+        region +
+        "/usages";
+      let next = new URL(path + "?api-version=2026-01-01", arm);
+      const seen = new Set<string>();
+      for (;;) {
+        if (
+          next.origin !== arm ||
+          next.pathname.toLowerCase() !== path.toLowerCase() ||
+          seen.has(next.href) ||
+          seen.size >= 100
+        )
+          throw new Error("Invalid ARM usage continuation.");
+        seen.add(next.href);
+        const page = await read(next);
+        if (!Array.isArray(page.value))
+          throw new Error("Invalid ARM usage list.");
+        for (const item of page.value) {
+          const row = record(item);
+          if (key(record(row.name).value) !== "networksecuritygroups") continue;
+          const { currentValue, limit } = row;
+          if (
+            typeof currentValue !== "number" ||
+            !Number.isSafeInteger(currentValue) ||
+            currentValue < 0 ||
+            typeof limit !== "number" ||
+            !Number.isSafeInteger(limit) ||
+            limit < 0
+          )
+            throw new Error("Invalid NSG usage.");
+          return { currentValue, limit };
+        }
+        if (typeof page.nextLink !== "string" || !page.nextLink)
+          throw new Error("Missing NSG usage.");
+        next = new URL(page.nextLink, arm);
+      }
+    },
     async get(id: string) {
       const { response } = await request(resourceUrl(id), "GET");
       if (response.status === 404) return null;
@@ -216,7 +378,12 @@ export function deploymentArm(
         etag: response.headers.get("etag") ?? doc.etag,
       } as Document;
     },
-    async write(id: string, live: Document | null, target: ArmTarget | null) {
+    async write(
+      id: string,
+      live: Document | null,
+      target: ArmTarget | null,
+      dispatchDeadline?: number | (() => Promise<number>),
+    ) {
       if (live && !usableEtag(live.etag))
         throw new ArmFailure("Missing or invalid ARM resource ETag.");
       if (!live && target?.kind !== "nsg")
@@ -227,13 +394,38 @@ export function deploymentArm(
         target ? armWritePayload(live, target) : undefined,
         typeof live?.etag === "string" ? live.etag : undefined,
         !live && !!target,
+        dispatchDeadline,
       );
       if (response.status === 404 && target)
-        throw new ArmFailure("ARM resource missing.", undefined, true);
+        throw new ArmFailure(
+          ["ARM HTTP 404", providerError(response.bodyAsText)]
+            .filter(Boolean)
+            .join(" "),
+          undefined,
+          true,
+        );
       const operation =
         response.headers.get("azure-asyncoperation") ??
         response.headers.get("location");
+      let succeeded = false;
+      if (
+        target &&
+        (response.status === 200 || response.status === 201) &&
+        response.bodyAsText
+      ) {
+        // An accepted write can have an empty or incomplete response. Only an
+        // explicit terminal state starts Settle before the confirming GET.
+        try {
+          const resource = record(JSON.parse(response.bodyAsText));
+          succeeded =
+            (resource.id === undefined || key(resource.id) === key(id)) &&
+            key(record(resource.properties).provisioningState) === "succeeded";
+        } catch {
+          // Reconcile the accepted write through its monitor or resource.
+        }
+      }
       return {
+        succeeded,
         operation: operation ?? null,
         delay: response.headers.get("retry-after") ? delay : 0,
       };
@@ -249,7 +441,13 @@ export function deploymentArm(
           (doc.properties && record(doc.properties).provisioningState),
       );
       if (status === "failed" || status === "canceled")
-        return { done: true, terminal: true, failed: true, delay: 0 };
+        return {
+          done: true,
+          terminal: true,
+          failed: true,
+          delay: 0,
+          reason: providerError(response.bodyAsText),
+        };
       return {
         done: status === "succeeded" || (!status && response.status !== 202),
         terminal: status === "succeeded",

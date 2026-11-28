@@ -1,0 +1,96 @@
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
+import {
+  verifiedPrecheckScopes,
+  type DeploymentPrecheck,
+  type openDatabase,
+} from "@nsgfw/db";
+
+type Reader = Pick<ReturnType<typeof deploymentArm>, "get" | "nsgUsage">;
+
+// #90 supplies the policy evaluation (including waivers) for this stage and
+// these writes. Drift and quota checks share the same pinned resource list.
+export function deploymentPrecheck(
+  arm: Reader,
+  policy?: DeploymentPrecheck,
+): DeploymentPrecheck {
+  return async (resources, context) => {
+    let failure: string | null = null;
+    const scopes = new Map<
+      string,
+      { subscription: string; region: string; creates: number }
+    >();
+    try {
+      for (const item of resources) {
+        if (item.related) {
+          const related = item.related;
+          const subscription = item.resourceId.split("/")[2]?.toLowerCase();
+          if (
+            !subscription ||
+            related.resourceId.split("/")[2]?.toLowerCase() !== subscription
+          )
+            return "Import source outside verified subscription.";
+          if (
+            !related.previous ||
+            !armMatches(await arm.get(related.resourceId), related.previous)
+          )
+            failure ??= "Drift: " + related.resourceId;
+        }
+        const live = await arm.get(item.resourceId);
+        if (
+          !armMatches(live, item.previous) ||
+          (item.region &&
+            typeof live?.location === "string" &&
+            item.region.toLowerCase() !== live.location.toLowerCase())
+        )
+          failure ??= "Drift: " + item.resourceId;
+        const region = (
+          item.region ??
+          (typeof live?.location === "string" ? live.location : "")
+        ).toLowerCase();
+        const subscription = item.resourceId.split("/")[2]?.toLowerCase();
+        if (!subscription || !region) return "Missing regional quota scope.";
+        const key = subscription + "/" + region;
+        const scope = scopes.get(key) ?? { subscription, region, creates: 0 };
+        if (item.kind === "createNsg") scope.creates++;
+        scopes.set(key, scope);
+      }
+      for (const { subscription, region, creates } of scopes.values()) {
+        const { currentValue, limit } = await arm.nsgUsage(
+          subscription,
+          region,
+        );
+        if (currentValue + creates > limit)
+          failure ??= "NSG limit exceeded in " + subscription + "/" + region;
+      }
+      const restriction = policy ? await policy(resources, context) : null;
+      return failure ?? restriction;
+    } catch (error) {
+      if (
+        context.stage === "deployment" &&
+        (error instanceof ArmFailure || error instanceof AzureReadDeferred) &&
+        error.retryMs !== undefined
+      )
+        throw error;
+      return "Live deployment pre-check unavailable.";
+    }
+  };
+}
+
+export function commitPrecheck(
+  db: ReturnType<typeof openDatabase>,
+  tenant: string,
+  arm: Reader,
+  policy?: DeploymentPrecheck,
+): DeploymentPrecheck {
+  const check = deploymentPrecheck(arm, policy);
+  return async (resources, context) => {
+    const scopes = await verifiedPrecheckScopes(db, tenant);
+    for (const item of resources) {
+      const subscription = item.resourceId.split("/")[2]?.toLowerCase();
+      if (!subscription || scopes.get(subscription) !== item.environmentId)
+        return "Resource outside verified Environment.";
+    }
+    return check(resources, context);
+  };
+}

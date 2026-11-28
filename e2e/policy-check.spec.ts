@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 test.use({
-  baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
+  baseURL: "http://127.0.0.1:" + (process.env.POLICY_FIXTURE_PORT ?? "18106"),
 });
 test("shows the Azure assignment, effective Deny and reason in Review", async ({
   page,
@@ -37,6 +37,21 @@ test("shows the Azure assignment, effective Deny and reason in Review", async ({
       },
     ],
   });
+  const origin = new URL(checked.url()).origin;
+  const current = (await (
+    await page.request.get("/api/change-sets/current/preview")
+  ).json()) as { setId: string; revision: number; token: string };
+  const commit = await page.request.post("/api/versions", {
+    headers: { origin },
+    data: {
+      setId: current.setId,
+      revision: current.revision,
+      token: current.token,
+      description: "Check policy gate",
+    },
+  });
+  expect(commit.status()).toBe(409);
+  expect(await commit.json()).toMatchObject({ reason: "precheckFailed" });
   const stale = new URL(checked.url());
   stale.pathname = stale.pathname.replace(
     /\/\d+\/policy-check$/,

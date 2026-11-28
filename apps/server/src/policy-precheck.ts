@@ -32,3 +32,12 @@ export function policyPrecheck(
     };
   };
 }
+
+export function policyGate(
+  check: ReturnType<typeof policyPrecheck>,
+): import("@nsgfw/db").DeploymentPrecheck {
+  return async (writes) =>
+    (await check(writes)).blocked
+      ? "Azure Policy denies a planned write."
+      : null;
+}

@@ -1,6 +1,7 @@
 import { PathImpact } from "./ToolPaths.js";
 import { useEffect, useRef, useState } from "react";
-import type { DraftPreview, PreviewSummary, NsgRule } from "@nsgfw/engine";
+import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
+import { ImportNote } from "./ImportNote.js";
 import { draftChanged } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
 import { request } from "./session.js";
@@ -56,18 +57,24 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
             </span>
           ))
         : t(
-            summary.reason === "notOrderable"
-              ? "previewCycle"
-              : summary.reason === "missingDeployedState"
-                ? "previewMissing"
-                : summary.reason === "handoverRequired"
-                  ? "historyHandover"
-                  : "previewInvalid",
+            summary.reason === "importSourceChanged"
+              ? "importSourceChanged"
+              : summary.reason === "importBaselineChanged"
+                ? "importBaselineChanged"
+                : summary.reason === "importNotes"
+                  ? "openImport"
+                  : summary.reason === "notOrderable"
+                    ? "previewCycle"
+                    : summary.reason === "missingDeployedState"
+                      ? "previewMissing"
+                      : summary.reason === "handoverRequired"
+                        ? "historyHandover"
+                        : "previewInvalid",
           )}
     </div>
   );
 }
-function ruleLine(rule: NsgRule) {
+function ruleLine(rule: PolicyRow) {
   return [
     rule.priority,
     rule.access,
@@ -162,6 +169,19 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
     dialog = useRef<HTMLDialogElement>(null);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
+  async function importAction(endpoint: string, payload: object) {
+    try {
+      const response = await request("/api/zones/onboarding/" + endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, token: set.token }),
+      });
+      if (!response.ok) setError(true);
+      window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setError(true);
+    }
+  }
   const writes = new Map(
     artifact?.status === "ready"
       ? artifact.plan.writes.map((w) => [w.id, w])
@@ -222,6 +242,159 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
         <p role="status">{t("computingPreview")}</p>
       ) : (
         <>
+          {"imports" in artifact &&
+            artifact.imports.map((entry) => (
+              <section key={entry.zoneId}>
+                <h3>
+                  {t("importSnapshot")} · {entry.snapshot.name}
+                </h3>
+                <p>
+                  {t(entry.disposition === "adopt" ? "adoptNsg" : "swapNsg")}
+                </p>
+                {entry.sourceReview && (
+                  <div>
+                    <p>
+                      {t(
+                        entry.sourceReview.action === "pending"
+                          ? "importSourceChanged"
+                          : entry.sourceReview.action === "keep"
+                            ? "keepSnapshot"
+                            : "reimportSnapshot",
+                      )}{" "}
+                      · {t("reviewedBy", { author: entry.sourceReview.author })}{" "}
+                      ·{" "}
+                      <time dateTime={entry.sourceReview.at}>
+                        {entry.sourceReview.at}
+                      </time>
+                    </p>
+                    <details>
+                      <summary>{t("previousSnapshot")}</summary>
+                      <pre>
+                        {JSON.stringify(entry.sourceReview.previous, null, 2)}
+                      </pre>
+                    </details>
+                    <details>
+                      <summary>{t("currentSnapshot")}</summary>
+                      <pre>
+                        {JSON.stringify(entry.sourceReview.current, null, 2)}
+                      </pre>
+                    </details>
+                    {entry.sourceReview.edits.length > 0 && (
+                      <details>
+                        <summary>{t("affectedImportEdits")}</summary>
+                        <pre>
+                          {JSON.stringify(entry.sourceReview.edits, null, 2)}
+                        </pre>
+                      </details>
+                    )}
+                    {entry.canResolve !== false &&
+                      entry.sourceReview.action === "pending" &&
+                      (["reimport", "keep"] as const).map((choice) => (
+                        <button
+                          key={choice}
+                          className="basic-button"
+                          onClick={() =>
+                            void importAction("source-decision", {
+                              choice,
+                              zoneId: entry.zoneId,
+                            })
+                          }
+                        >
+                          {t(
+                            choice === "keep"
+                              ? "keepSnapshot"
+                              : "reimportSnapshot",
+                          )}
+                        </button>
+                      ))}
+                  </div>
+                )}
+                {entry.changes === null ? (
+                  <p>{t("trafficUnknown")}</p>
+                ) : !entry.changes.length ? (
+                  <p>{t("trafficUnchanged")}</p>
+                ) : (
+                  <details open>
+                    <summary>{t("trafficChanges")}</summary>
+                    <ul>
+                      {entry.changes.map((c, i) => (
+                        <li key={i}>
+                          {c.direction} · {c.access} · {c.witness.protocol} ·{" "}
+                          {c.witness.source} ({c.witness.sourcePort}) →{" "}
+                          {c.witness.destination} ({c.witness.destinationPort})
+                          · {c.before} → {c.after}
+                          {c.witness.insideTags.map(({ address, tag }) => (
+                            <small key={address + tag}>
+                              {" "}
+                              · {t("insideServiceTag", { address, tag })}
+                            </small>
+                          ))}
+                          {c.witness.outsideTags.map(({ address, tag }) => (
+                            <small key={address + tag}>
+                              {" "}
+                              · {t("outsideServiceTag", { address, tag })}
+                            </small>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <details>
+                  <summary>{t("legacyRules")}</summary>
+                  <pre>{JSON.stringify(entry.snapshot.rules, null, 2)}</pre>
+                </details>
+                {entry.provenance.length > 0 && (
+                  <details>
+                    <summary>{t("importRules")}</summary>
+                    <ul>
+                      {entry.provenance.map((p) => (
+                        <li key={p.ruleId}>
+                          {p.origin.name} · {p.origin.direction} ·{" "}
+                          {p.origin.priority} → <code>{p.ruleId}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <h4>{t("importNotes")}</h4>
+                {entry.notes.map((note, position) => {
+                  const index = entry.noteIndices?.[position] ?? position;
+                  const ack = entry.acknowledgments.find(
+                    (a) => a.index === index,
+                  );
+                  return (
+                    <div key={index}>
+                      <ImportNote note={note} />
+                      {ack ? (
+                        <span>
+                          {ack.author} · <time dateTime={ack.at}>{ack.at}</time>
+                        </span>
+                      ) : (
+                        entry.canResolve !== false &&
+                        entry.sourceReview?.action !== "pending" && (
+                          <button
+                            className="basic-button"
+                            onClick={() =>
+                              void importAction("acknowledgments", {
+                                zoneId: entry.zoneId,
+                                index,
+                              })
+                            }
+                          >
+                            {t(
+                              note.severity === "blocking"
+                                ? "resolveImport"
+                                : "ackImport",
+                            )}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            ))}
           {artifact.status === "ready" && (
             <>
               <PathImpact review={artifact.toolPaths} />

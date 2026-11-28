@@ -5,6 +5,7 @@ import {
   type Flow,
 } from "@nsgfw/engine";
 import type { ArmTarget, PolicyFinding } from "@nsgfw/model/environments";
+import { hasRole } from "@nsgfw/model/access";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import {
@@ -54,6 +55,9 @@ export async function draftPolicyCheck(
         ),
     ),
   );
+  const previous = new Map(
+    source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
+  );
   const scopes = async () =>
     scopedRead(db, tenant, actor, "editor", async (trx, access) => {
       const latest = await currentPreview(trx, tenant, actor.id);
@@ -69,7 +73,12 @@ export async function draftPolicyCheck(
             trx,
             tenant,
             access.grants,
-            preview.preview.affectedZoneIds,
+            [
+              ...new Set([
+                ...preview.preview.affectedZoneIds,
+                ...source.imports.map((entry) => entry.zoneId),
+              ]),
+            ],
             draft.candidate.zones,
           )
         ).length
@@ -91,10 +100,17 @@ export async function draftPolicyCheck(
           w.resourceId.split("/")[2]?.toLowerCase() ?? "",
         );
         if (
-          !zone ||
           !sub ||
-          zone.environmentId !== sub.env ||
-          !access.canReadZone(zone)
+          (zone?.environmentId ??
+            previous.get(w.resourceId.toLowerCase())?.environment_id) !==
+            sub.env ||
+          !(zone
+            ? access.canReadZone(zone)
+            : hasRole(access.grants, "viewer", [
+                "instance",
+                "environment:" + sub.env,
+                "subscription:" + sub.subscription.toLowerCase(),
+              ]))
         )
           return;
       }
@@ -124,7 +140,8 @@ export async function draftPolicyCheck(
     const value =
       w.kind === "associateSubnet"
         ? target.subnets.find((s) => s.subnetId.toLowerCase() === id)
-        : target.nsgs.find((n) => n.managedNsgId.toLowerCase() === id);
+        : snapshot.nsgs.find((n) => n.managedNsgId.toLowerCase() === id);
+    const prior = previous.get(id)?.arm_state;
     const region = snapshot.inventory.subnets?.find(
       (s) => s.id.toLowerCase() === zone?.subnetId.toLowerCase(),
     )?.region;
@@ -132,9 +149,9 @@ export async function draftPolicyCheck(
       resourceId: w.resourceId,
       target: plannedArmTarget(
         value,
+        region ?? (prior?.kind === "nsg" ? prior.location : null),
         config.instanceId,
         config.version,
-        region ?? null,
         config.verified.get(id.split("/")[2] ?? "")?.flush ?? false,
       ),
     };

@@ -312,6 +312,55 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
   ).toBe(403);
 }, 20_000);
 
+it("admits Rule warnings through a private overlap and masks costs outside the reader's Zones", async () => {
+  const remote = await seedCoverage(db, zone);
+  const admin = await session("warning-coverage-admin");
+  const authorId = randomUUID(),
+    viewerId = randomUUID();
+  await grant(admin, "zone:" + zone.id, authorId, "editor");
+  await grant(admin, "zone:" + zone.id, viewerId, "viewer");
+  const author = await session(authorId, false),
+    viewer = await session(viewerId, false);
+  const warnings = (cookies: Cookies, id: string, token: string) =>
+    app.inject({
+      url: "/api/rules/" + id + "/warnings",
+      cookies,
+      query: { token },
+    });
+  const start = await read(author),
+    readOnly = await read(viewer);
+  const local = await warnings(viewer, "local-b", readOnly.token);
+  expect(local.statusCode, local.body).toBe(200);
+  expect(local.json()).toMatchObject({ cost: { managedNsgCount: 1 } });
+  expect((await warnings(author, "prod-https", start.token)).statusCode).toBe(
+    404,
+  );
+  const saved = await write(
+    author,
+    start.token,
+    draftRule("private-crossing", zone.id, remote.id),
+  );
+  expect(saved.statusCode, saved.body).toBe(200);
+  const opened = saved.json<RuleWorkspace>();
+  expect(opened.throughChangeSet).toEqual(["prod-https"]);
+  const overlap = await warnings(author, "prod-https", opened.token);
+  expect(overlap.statusCode, overlap.body).toBe(200);
+  expect(overlap.json()).toMatchObject({ cost: null });
+  expect(overlap.body).not.toMatch(
+    /manyManagedNsgs|writesNothing|managedNsgCount|nsgRuleCount/,
+  );
+  expect((await warnings(author, "prod-dns", opened.token)).statusCode).toBe(
+    404,
+  );
+  expect((await warnings(author, "prod-https", start.token)).statusCode).toBe(
+    409,
+  );
+  expect(
+    (await warnings(viewer, "prod-https", readOnly.token)).statusCode,
+  ).toBe(404);
+  expect((await read(author)).token).toBe(opened.token);
+}, 20_000);
+
 it("applies current Roles to each recorded Zone parent, including after a grant is revoked", async () => {
   const other = await seedCoverage(db, zone);
   const nextEnvironment = randomUUID();

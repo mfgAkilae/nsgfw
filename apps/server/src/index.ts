@@ -71,6 +71,14 @@ async function main(): Promise<void> {
     const credential = identity && armCredential(identity);
     const budget = sharedReadBudget(db);
     const read = credential && azureRead(credential, budget);
+    const policies =
+      read &&
+      (await import("./policy-precheck.js")).policyPrecheck(
+        read,
+        deploymentArm(credential, budget),
+      );
+    const policyGate =
+      policies && (await import("./policy-precheck.js")).policyGate(policies);
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
@@ -101,10 +109,16 @@ async function main(): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
-        ...(read && {
-          checkPlannedPolicies: (
-            await import("./policy-precheck.js")
-          ).policyPrecheck(read, deploymentArm(credential, budget)),
+        ...(policies && {
+          checkPlannedPolicies: policies,
+          commitPrecheck: (
+            await import("./deployment-precheck.js")
+          ).commitPrecheck(
+            db,
+            entra.tenantId,
+            deploymentArm(credential, budget),
+            policyGate,
+          ),
         }),
         verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
           entra.tenantId,
@@ -130,9 +144,15 @@ async function main(): Promise<void> {
               tenantId: identity.tenantId,
               toolClientId: identity.clientId,
             }),
-            toolSubnetIds: ownSubnets,
-            publicOrigin: process.env.PUBLIC_ORIGIN ?? "",
-            accessContact: process.env.ACCESS_CONTACT ?? "",
+            ...(process.env.NSGFW_TOOL_SUBNET_IDS !== undefined && {
+              toolSubnetIds: ownSubnets,
+            }),
+            ...(process.env.PUBLIC_ORIGIN && {
+              publicOrigin: process.env.PUBLIC_ORIGIN,
+            }),
+            ...(process.env.ACCESS_CONTACT && {
+              accessContact: process.env.ACCESS_CONTACT,
+            }),
             ...(paths && { paths }),
           }),
         ...(identity &&
@@ -143,6 +163,7 @@ async function main(): Promise<void> {
               identity.tenantId,
               azure,
               deploymentArm(credential, budget),
+              policyGate,
             ),
           }),
         inventory: inventoryJobs(
