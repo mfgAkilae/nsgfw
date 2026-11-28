@@ -89,15 +89,20 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
   expect(postureChanges.map((n) => n.managedNsgId)).toEqual([
     zone.managedNsgId,
   ]);
-  expect(
-    postureChanges[0]?.rules.some(
-      (change) =>
-        change.kind === "added" &&
-        change.after.direction === "outbound" &&
-        change.after.rule.origin?.kind === "system" &&
-        change.after.rule.origin.element === "egressAllow",
-    ),
-  ).toBe(true);
+  expect(postureChanges[0]?.rules).toContainEqual(
+    expect.objectContaining({
+      kind: "added",
+      after: expect.objectContaining({
+        direction: "outbound",
+        rule: expect.objectContaining({
+          origin: expect.objectContaining({
+            kind: "system",
+            element: "egressAllow",
+          }),
+        }),
+      }),
+    }),
+  );
   expect((await getSetting(settingsPath, peer)).value).toEqual(zone.settings);
   expect(
     (await putSetting(settingsPath, owner, original.token, settings))
