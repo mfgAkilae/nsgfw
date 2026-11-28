@@ -101,6 +101,15 @@ async function main(): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
+        ...(credential && {
+          commitPrecheck: (
+            await import("./deployment-precheck.js")
+          ).commitPrecheck(
+            db,
+            entra.tenantId,
+            deploymentArm(credential, budget),
+          ),
+        }),
         verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
           entra.tenantId,
           entra.clientId,

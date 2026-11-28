@@ -1,3 +1,8 @@
+import {
+  importedBaseline,
+  deployedBaseline,
+  type DeploymentPrecheck,
+} from "./precheck.js";
 import { refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
@@ -13,6 +18,7 @@ import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
+  versionWriteState,
   type DraftPreview,
   type Flow,
   type TranslationSnapshot,
@@ -41,7 +47,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
-import { publicationLock } from "./deployment-plan.js";
+import { plannedArmTarget, publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
 import { scopedRead } from "./coverage-access.js";
@@ -447,6 +453,7 @@ export async function commitVersion(
   actor: AccessActor & { name: string },
   settings: CommitSettings,
   request: CommitRequest,
+  check: DeploymentPrecheck,
 ) {
   const { tenantId } = settings;
   const prior = await receipt(db, tenantId, actor.id, request);
@@ -505,6 +512,131 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
+  const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
+  const checkedIds = new Set<string>();
+  const checkedFlush = new Map<string, boolean>();
+  let precheckFailure: string | null = null;
+  if (reviewed.status === "ready" && reviewed.plan.writes.length) {
+    const grants = await sessionGrants(db, tenantId, actor);
+    const missing = await missingEditorScopes(
+      db,
+      tenantId,
+      grants,
+      [
+        ...new Set([
+          ...reviewedTranslation.preview.affectedZoneIds,
+          ...source.imports.map((entry) => entry.zoneId),
+        ]),
+      ],
+      reviewedDraft.candidate.zones,
+    );
+    if (missing.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missing },
+      } as const;
+    const zones = new Map(
+      [
+        ...reviewedDraft.baseline.zones,
+        ...reviewedDraft.candidate.zones,
+      ].flatMap((z) =>
+        [z.subnetId, z.managedNsgId].map(
+          (id) => [id.toLowerCase(), z] as const,
+        ),
+      ),
+    );
+    const pins = new Map(
+      reviewedTranslation.snapshot.inventory.subnets?.map((p) => [
+        p.id.toLowerCase(),
+        p.region,
+      ]),
+    );
+    const previous = new Map(
+      source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
+    );
+    const imports = new Map(
+      source.imports.map((entry) => [entry.zoneId, entry]),
+    );
+    const snapshot = reviewedTranslation.snapshot;
+    const policies = new Map(
+      snapshot.nsgs.map((n) => [n.managedNsgId.toLowerCase(), n]),
+    );
+    const associations = new Map(
+      versionWriteState(snapshot).subnets.map((s) => [
+        s.subnetId.toLowerCase(),
+        s,
+      ]),
+    );
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const catalog = await db
+      .selectFrom("environment")
+      .select(["id", "flush_connection"])
+      .where("tenant_id", "=", tenantId)
+      .execute();
+    const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
+    const resources = reviewed.plan.writes.map((w) => {
+      const id = w.resourceId.toLowerCase(),
+        zone = zones.get(id),
+        prior = previous.get(id);
+      checkedIds.add(id);
+      const entry = zone && imports.get(zone.id);
+      const adoption = entry && entry.nsgId.toLowerCase() === id;
+      const swap = entry && w.kind === "associateSubnet";
+      if (adoption) checkedIds.add(zone.subnetId.toLowerCase());
+      if (swap) checkedIds.add(entry.nsgId.toLowerCase());
+      const baseline = adoption
+        ? importedBaseline(entry.snapshot)
+        : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
+      const environmentId = zone?.environmentId ?? prior?.environment_id ?? "";
+      const region =
+        pins.get(zone?.subnetId.toLowerCase() ?? id) ??
+        (baseline?.kind === "nsg" ? baseline.location : null);
+      const value =
+        w.kind === "associateSubnet" ? associations.get(id) : policies.get(id);
+      const flushConnection = flush.get(environmentId) ?? false;
+      if (value && "managedNsgId" in value && environmentId)
+        checkedFlush.set(environmentId, flushConnection);
+      return {
+        resourceId: w.resourceId,
+        kind: w.kind,
+        environmentId,
+        region,
+        target: plannedArmTarget(
+          value,
+          region,
+          instance.id,
+          source.baseVersion + 1,
+          flushConnection,
+        ),
+        ...(adoption && {
+          related: {
+            resourceId: zone.subnetId,
+            previous: { kind: "subnet" as const, nsgId: entry.nsgId },
+          },
+        }),
+        ...(swap && {
+          related: {
+            resourceId: entry.nsgId,
+            previous: importedBaseline(entry.snapshot),
+          },
+        }),
+        previous:
+          baseline ??
+          (w.kind === "associateSubnet"
+            ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
+            : null),
+      };
+    });
+    precheckFailure = await check(resources, {
+      stage: "commit",
+      setId: request.setId,
+      revision: request.revision,
+      baseVersion: source.baseVersion,
+    });
+  }
   const publish = async (
     trx: Transaction<Database>,
     level: ApprovalLevel,
@@ -532,6 +664,7 @@ export async function commitVersion(
       JSON.stringify([set.token, set.base]) !== request.token
     )
       return { status: 409, body: { reason: "staleRevision" } } as const;
+    await publicationLock.execute(trx);
     const head = await trx
       .selectFrom("rule_base_version")
       .select("number")
@@ -542,8 +675,17 @@ export async function commitVersion(
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
     // Operations and the base are fixed by the locked revision. Deployment
     // and peering observations can change while the worker waits to publish.
-    await publicationLock.execute(trx);
     const observed = await observedPreviewState(trx, tenantId);
+    const currentFlush = checkedFlush.size
+      ? await trx
+          .selectFrom("environment")
+          .select(["id", "flush_connection"])
+          .where("tenant_id", "=", tenantId)
+          .where("id", "in", [...checkedFlush.keys()])
+          .orderBy("id")
+          .forShare()
+          .execute()
+      : [];
     const changed =
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
@@ -569,6 +711,11 @@ export async function commitVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
       } as const;
+    if (precheckFailure)
+      return {
+        status: 409,
+        body: { reason: "precheckFailed", detail: precheckFailure },
+      } as const;
     const pins = await refreshOnboardingPins(
       trx,
       tenantId,
@@ -588,6 +735,21 @@ export async function commitVersion(
       settings.paths ?? [],
     );
     if (
+      (changed &&
+        (reviewed.status !== "ready" ||
+          actual.status !== "ready" ||
+          !isDeepStrictEqual(reviewed.plan.writes, actual.plan.writes))) ||
+      (changed &&
+        !isDeepStrictEqual(
+          observed.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+          source.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+        )) ||
+      currentFlush.length !== checkedFlush.size ||
+      currentFlush.some((e) => checkedFlush.get(e.id) !== e.flush_connection) ||
       currentPaths.reviewKey !== source.toolPaths.reviewKey ||
       pins.length > 0 ||
       actual.status !== "ready" ||
@@ -704,12 +866,7 @@ export async function commitVersion(
           resource_id: entry.nsgId,
           value: JSON.stringify({
             ...policy,
-            importBaseline: {
-              kind: "adoptedNsg",
-              rules: entry.snapshot.rules,
-              subnetIds: entry.snapshot.subnetIds,
-              nicIds: entry.snapshot.nicIds,
-            },
+            importBaseline: importedBaseline(entry.snapshot),
           }),
         })
         .onConflict((c) =>

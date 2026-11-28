@@ -1,3 +1,4 @@
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import { arm, record, type AzureRead } from "./read.js";
 import {
   groupId,
@@ -169,8 +170,12 @@ export async function checkScope<R extends AzureRole>(
   azure: EnvironmentAccess | undefined,
   scope: string,
   roles: R[],
+  propagateDeferral = false,
 ): Promise<(Omit<RoleCheck, "role"> & { role: R })[]> {
-  const grants = await azure?.permissions(scope).catch(() => undefined);
+  const grants = await azure?.permissions(scope).catch((error: unknown) => {
+    if (propagateDeferral && error instanceof AzureReadDeferred) throw error;
+    return undefined;
+  });
   return roles.map((role) => {
     const missing: string[] = [],
       unverified: string[] = [];

@@ -8,6 +8,7 @@ import {
   WriteOrderError,
   versionWriteState,
   type WriteState,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
@@ -21,6 +22,31 @@ import { versionEntities } from "./version-values.js";
 import type { LeaseGuard } from "./deployment-lease.js";
 
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
+export function plannedArmTarget(
+  value:
+    | TranslationSnapshot["nsgs"][number]
+    | WriteState["subnets"][number]
+    | undefined,
+  region: string | null,
+  instanceId: string,
+  version: number,
+  flushConnection: boolean,
+): ArmTarget | null {
+  if (!value) return null;
+  if ("subnetId" in value) return { kind: "subnet", nsgId: value.nsgId };
+  return {
+    kind: "nsg",
+    rules: armSecurityRules(value),
+    location: region,
+    tags: {
+      "nsgfw-managed-by": instanceId,
+      "nsgfw-zone": value.zoneId,
+      "nsgfw-version": String(version),
+    },
+    flushConnection,
+  };
+}
+
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,
@@ -82,7 +108,8 @@ export async function prepareDeployment(
         await sql`update arm_resource_write set rechecked_for=null where environment_id=${env} and version<${job.version} and status='uncertain'`.execute(
           trx,
         );
-      await sql`update arm_deployment set status=${job.status},verify_started_at=null,verify_due_at=null,error=null where environment_id=${env} and version=${job.version}`.execute(
+      await sql`update arm_deployment set status=${job.status},precheck_due_at=null,
+        prechecked=prechecked and not exists(select from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and precheck_denied),verify_started_at=null,verify_due_at=null,error=null where environment_id=${env} and version=${job.version}`.execute(
         trx,
       );
       await auditDeployment(trx, record, tenant, [
@@ -349,26 +376,24 @@ export async function prepareDeployment(
       const id = write.resourceId.toLowerCase(),
         subnet = write.kind === "associateSubnet";
       const zone = (subnet ? bySubnet : byNsg).get(id);
-      const owner = zone?.environmentId ?? owners.get(id)?.environment_id;
+      const previous = owners.get(id);
+      const owner = zone?.environmentId ?? previous?.environment_id;
+      const baseline = previous?.arm_state;
+      const region =
+        regions.get(zone?.subnetId.toLowerCase() ?? id) ??
+        (baseline?.kind === "nsg" ? baseline.location : null);
       if (!owner) throw new Error("Deployment resource without Environment.");
       const value = subnet ? associations.get(id) : policies.get(id);
-      let arm: ArmTarget | null = null;
-      if (value && "managedNsgId" in value) {
-        const region = zone && regions.get(zone.subnetId.toLowerCase());
-        arm = {
-          kind: "nsg",
-          rules: armSecurityRules(value),
-          location: region ?? null,
-          tags: {
-            "nsgfw-managed-by": instance.id,
-            "nsgfw-zone": value.zoneId,
-            "nsgfw-version": String(version),
-          },
-          flushConnection: envs.get(owner) ?? false,
-        };
-      } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
+      const arm = plannedArmTarget(
+        value,
+        region,
+        instance.id,
+        version,
+        envs.get(owner) ?? false,
+      );
       return {
-        previous_value: owners.get(id)?.value ?? null,
+        region,
+        previous_value: previous?.value ?? null,
         due_at: due.has(write.id)
           ? new Date(due.get(write.id) ?? 0).toISOString()
           : null,
@@ -463,10 +488,10 @@ export async function prepareDeployment(
       );
     const local = writes.filter((w) => w.environment_id === env);
     for (let offset = 0; offset < local.length; offset += 100) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb)`.execute(
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text)`.execute(
         trx,
       );
     }

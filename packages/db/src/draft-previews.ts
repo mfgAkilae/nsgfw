@@ -281,10 +281,16 @@ export async function loadPreviewSource(
 
 export async function observedPreviewState(trx: Db, tenantId: string) {
   const resources = await sql<
-    | { kind: "nsg"; value: WriteState["nsgs"][number] }
-    | { kind: "subnet"; value: WriteState["subnets"][number] }
+    {
+      environment_id: string;
+      resource_id: string;
+      arm_state: ArmTarget | null;
+    } & (
+      | { kind: "nsg"; value: WriteState["nsgs"][number] }
+      | { kind: "subnet"; value: WriteState["subnets"][number] }
+    )
   >`
-      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
+      select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
       where e.tenant_id=${tenantId} order by d.kind,d.resource_id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
