@@ -80,7 +80,17 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
     />
   ) : null;
 }
-function Health({ grants, chain }: { grants: AccessGrant[]; chain: boolean }) {
+function Health({
+  grants,
+  chain,
+  fresh,
+  freshUntil,
+}: {
+  grants: AccessGrant[];
+  chain: boolean;
+  fresh: boolean;
+  freshUntil: number | null;
+}) {
   const t = useText(),
     readiness = useReadiness(grants);
   return (
@@ -90,6 +100,15 @@ function Health({ grants, chain }: { grants: AccessGrant[]; chain: boolean }) {
       {readiness.data?.alertConfigured === false && (
         <p>{t("alertUnconfigured")}</p>
       )}
+      <p role="status">
+        {t(
+          freshUntil === null
+            ? "stepUpUnavailable"
+            : fresh
+              ? "stepUpHealthy"
+              : "stepUpExpired",
+        )}
+      </p>
       <h3>{t("permissionHealth")}</h3>
       {readiness.isError ? (
         <p role="alert">{t("failure")}</p>
@@ -115,7 +134,11 @@ function Health({ grants, chain }: { grants: AccessGrant[]; chain: boolean }) {
 export function Admin({
   page,
   grants,
+  fresh,
+  freshUntil,
 }: {
+  fresh: boolean;
+  freshUntil: number | null;
   page: string;
   grants: AccessGrant[];
 }) {
@@ -239,11 +262,16 @@ export function Admin({
           )}
         </section>
       ) : current === "access" ? (
-        <Access />
+        <Access fresh={fresh} />
       ) : current === "audit-log" ? (
         <AuditLog showChain={instanceViewer} />
       ) : current === "health" ? (
-        <Health chain={instanceViewer} grants={grants} />
+        <Health
+          chain={instanceViewer}
+          grants={grants}
+          fresh={fresh}
+          freshUntil={freshUntil}
+        />
       ) : current === "environments" ? (
         <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
       ) : current === "tool-paths" ? (
@@ -251,9 +279,9 @@ export function Admin({
           <ToolPaths />
         </Suspense>
       ) : current === "alert-channel" ? (
-        <InstancePanel key="alert" alert />
+        <InstancePanel key="alert" fresh={fresh} alert />
       ) : (
-        <InstancePanel key="instance">
+        <InstancePanel key="instance" fresh={fresh}>
           <h3>{t("paths")}</h3>
           <a href={url("tool-paths")}>{t("managePaths")}</a>
           {!showSetup && (

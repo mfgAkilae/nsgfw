@@ -190,6 +190,7 @@ async function session(id: string, admin = true) {
     object_id: id,
     display_name: "Editor " + id,
     instance_admin: admin,
+    auth_time: new Date(),
   });
   return { "__Host-nsgfw-session": token };
 }

@@ -6,10 +6,12 @@ import { buildAppServer } from "../src/http.js";
 import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
 import {
   address,
+  app,
   db,
   envId,
   options,
   origin,
+  restartServer,
   schema,
   session,
   tenantId,
@@ -90,5 +92,117 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await serving.destroy();
     await sql`drop owned by ${principal}`.execute(db);
     await sql`drop role ${principal}`.execute(db);
+  }
+});
+
+it("reads Deployment Details as a scoped Service Principal and requires Editor for Retry", async () => {
+  const { second } = await seedDeploymentView(
+    db,
+    tenantId,
+    envId,
+    zone.id,
+    zone.vnetId,
+  );
+  const id = randomUUID();
+  const token = "deployment-service-principal-fixture";
+  const scope = "environment:" + envId;
+  const grant = (role: "viewer" | "editor") =>
+    sql`insert into scope_assignment (tenant_id,scope,kind,principal_id,role,assigned_by)
+      values (${tenantId},${scope},'servicePrincipal',${id}::uuid,${role},'fixture')
+      on conflict (tenant_id,scope,kind,principal_id) do update set role = excluded.role`.execute(
+      db,
+    );
+  const queued = async () =>
+    (
+      await sql`select environment_id,version,write_ids from arm_deployment_retry`.execute(
+        db,
+      )
+    ).rows;
+  await grant("viewer");
+  await restartServer("app", {
+    verifyBearer: (value) => {
+      if (value !== token) return Promise.reject(new Error("Unexpected token"));
+      return Promise.resolve({
+        id,
+        tenantId,
+        kind: "servicePrincipal",
+        name: "Deployment fixture",
+        instanceAdmin: false,
+        expiresAt: Math.floor(Date.now() / 1000) + 60,
+      });
+    },
+  });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+  const headers = { authorization: "Bearer " + token };
+  const detail = "/api/deployments/" + envId + "/1";
+  const retry = () =>
+    fetch(url + detail + "/retry?writeId=subnet%3Aapp", {
+      method: "POST",
+      headers,
+    });
+  const own = await fetch(url + detail, { headers });
+  expect(own.status).toBe(200);
+  expect(await own.json()).toMatchObject({
+    environmentId: envId,
+    version: 1,
+    canRetry: false,
+    retryQueued: false,
+  });
+  expect(
+    (await fetch(url + "/api/deployments/" + second + "/1", { headers }))
+      .status,
+  ).toBe(404);
+  expect((await retry()).status).toBe(403);
+  expect(await queued()).toEqual([]);
+
+  await grant("editor");
+  expect((await retry()).status).toBe(202);
+  expect(await queued()).toEqual([
+    { environment_id: envId, version: 1, write_ids: ["subnet:app"] },
+  ]);
+});
+
+it("applies a committed Viewer revocation before returning Deployment data or Version badges", async () => {
+  await seedDeploymentView(db, tenantId, envId, zone.id, zone.vnetId);
+  const id = randomUUID();
+  const cookies = await session(id, false);
+  const scope = "environment:" + envId;
+  for (const url of [
+    "/api/deployments/overview",
+    "/api/deployments",
+    "/api/deployments/" + envId + "/1",
+    "/api/versions",
+  ]) {
+    await sql`insert into scope_assignment(tenant_id, scope, kind, principal_id, role, assigned_by)
+      values (${tenantId}, ${scope}, 'user', ${id}, 'viewer', 'fixture')`.execute(
+      db,
+    );
+    expect((await app.inject({ method: "GET", url, cookies })).statusCode).toBe(
+      200,
+    );
+
+    const { response } = await db.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(trx);
+      await sql`delete from scope_assignment where tenant_id=${tenantId} and principal_id=${id} and scope=${scope}`.execute(
+        trx,
+      );
+      const response = app
+        .inject({ method: "GET", url, cookies })
+        .then((reply) => reply.statusCode);
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await sql<{ waiting: boolean }>`select exists(
+          select from pg_locks where locktype='advisory' and not granted
+            and database=(select oid from pg_database where datname=current_database())
+            and classid=1314080582 and objid=66) as waiting`.execute(trx);
+            return rows[0]?.waiting;
+          },
+          { interval: 10, timeout: 2000 },
+        )
+        .toBe(true);
+      return { response };
+    });
+    expect(await response).toBe(403);
   }
 });

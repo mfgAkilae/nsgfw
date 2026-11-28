@@ -7,6 +7,7 @@ import {
 } from "./limits.js";
 import type { frame } from "./frame.js";
 import { rankRules } from "./priorities.js";
+import type { RuleCost } from "./rule-warnings.js";
 import type {
   ManagedNsg,
   PackedRule,
@@ -18,6 +19,7 @@ import type {
 interface Target {
   fixed: ReturnType<typeof frame>;
   subnetId: string;
+  dualStack: boolean;
   inbound: PackedRule[];
   outbound: PackedRule[];
 }
@@ -64,7 +66,7 @@ export function translationResult(
   const stored = new Map(
     previous.map((nsg) => [nsg.managedNsgId.toLowerCase(), nsg]),
   );
-  const ruleCosts = new Map(
+  const ruleCosts = new Map<string, RuleCost>(
     rules.map((r) => [
       r.id,
       { ruleId: r.id, managedNsgCount: 0, nsgRuleCount: 0 },
@@ -73,7 +75,7 @@ export function translationResult(
   const usage: ReturnType<typeof measureNsg>["usage"][] = [];
   const findings: Finding[] = [];
   const nsgs: ManagedNsg[] = [];
-  for (const { fixed, subnetId, inbound, outbound } of targets) {
+  for (const { fixed, subnetId, dualStack, inbound, outbound } of targets) {
     const id = fixed.managedNsgId.toLowerCase();
     const facts = localFacts({ managedNsgId: fixed.managedNsgId, subnetId });
     const measured = measureNsg(
@@ -89,6 +91,7 @@ export function translationResult(
       if (cost) {
         cost.managedNsgCount++;
         cost.nsgRuleCount += count;
+        if (dualStack) cost.hasDualStackPlacement = true;
       }
     }
     if (measured.findings.some((f) => f.severity === "error")) continue;

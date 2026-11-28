@@ -36,12 +36,13 @@ test("opens the signed-in administrator's Audit log, verifies the chain and insp
   page,
 }) => {
   test.setTimeout(150000);
+  const subject = "Audit browser fixture " + randomUUID();
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Test Rule editor" }).click();
   await page.getByRole("button", { name: "New Rule" }).click();
   const panel = page.getByRole("dialog");
-  await panel.getByLabel("Name", { exact: true }).fill("Audit browser fixture");
+  await panel.getByLabel("Name", { exact: true }).fill(subject);
   await panel
     .getByLabel("Source", { exact: true })
     .selectOption("fixture-zone");
@@ -67,13 +68,11 @@ test("opens the signed-in administrator's Audit log, verifies the chain and insp
     timeout: 100000,
   });
   await page.getByRole("link", { name: "Audit log" }).click();
-  await page
-    .getByLabel("Search person, subject, ticket or text")
-    .fill("Audit browser fixture");
+  await page.getByLabel("Search person, subject, ticket or text").fill(subject);
   await page.getByRole("button", { name: "Apply filters" }).click();
   const action = page
     .getByRole("row")
-    .filter({ hasText: "Audit browser fixture" })
+    .filter({ hasText: subject })
     .getByRole("button", { name: "Create Rule" });
   await action.click();
   const detail = page.getByRole("dialog", { name: "Entry details" });
@@ -89,11 +88,22 @@ test("opens the signed-in administrator's Audit log, verifies the chain and insp
   await expect(page.getByText("No matching audit entries.")).toBeVisible();
   await page.getByRole("button", { name: "Deutsch" }).click();
   await expect(page.getByRole("heading", { name: "Audit Log" })).toBeVisible();
+  const reset = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/audit-log" && !url.search;
+  });
   await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  expect((await reset).status()).toBe(200);
+  const search = page.getByLabel("Person, Subject, Ticket oder Text suchen");
+  await expect(search).toHaveValue("");
+  await expect(page.getByLabel("Scope", { exact: true })).toHaveValue("");
+  // A busy Instance can fill the first Audit page while verification runs.
+  await search.fill(subject);
+  await page.getByRole("button", { name: "Filter anwenden" }).click();
   await expect(
     page
       .getByRole("row")
-      .filter({ hasText: "Audit browser fixture" })
+      .filter({ hasText: subject })
       .getByRole("button", { name: "Rule erstellen" }),
   ).toBeVisible();
   await page.context().clearCookies();
@@ -101,5 +111,5 @@ test("opens the signed-in administrator's Audit log, verifies the chain and insp
   await expect(
     page.getByRole("link", { name: "Sign in with Microsoft" }),
   ).toBeVisible();
-  await expect(page.getByText("Audit browser fixture")).toHaveCount(0);
+  await expect(page.getByText(subject)).toHaveCount(0);
 });

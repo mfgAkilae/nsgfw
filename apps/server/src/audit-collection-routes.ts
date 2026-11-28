@@ -1,9 +1,9 @@
+import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import {
   auditChainHealth,
   collectAudit,
   requestAuditVerification,
   type AccessActor,
-  type accessSession,
   type AuditCursor,
   type openDatabase,
 } from "@nsgfw/db";
@@ -18,7 +18,7 @@ export function auditCollectionRoutes(
   options:
     | { db: ReturnType<typeof openDatabase>; origin: string; tenantId: string }
     | undefined,
-  session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
+  session: ResolvePrincipal,
 ) {
   app.register((scope) => {
     const admins = new WeakMap<FastifyRequest, AccessActor>();
@@ -26,14 +26,13 @@ export function auditCollectionRoutes(
       if (
         req.method === "POST" &&
         options &&
-        req.headers.origin !== options.origin
+        !acceptsOrigin(req, options.origin)
       )
         return reply.code(403).send();
       const actor = await session(req);
       if (!actor || !options) return reply.code(401).send();
       const admin = hasRole(actor.grants, "admin", ["instance"]);
-      if (admin && actor.objectId && actor.sessionHash)
-        admins.set(req, { id: actor.objectId, sessionHash: actor.sessionHash });
+      if (admin) admins.set(req, actor.actor);
       if (
         !hasRole(actor.grants, "viewer", ["instance"]) ||
         (req.method === "POST" && !admin)

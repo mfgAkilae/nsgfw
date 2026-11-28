@@ -25,6 +25,8 @@ const en = {
     "Allows management traffic from the Internet on {ports}.",
   manyManagedNsgs:
     "Lands on {managedNsgCount} Managed NSGs, above the threshold of {threshold}.",
+  icmpOnDualStack:
+    "Azure ICMPv6 matching is unconfirmed for this dual-stack Zone.",
   writesNothing: "This enabled Rule writes no NSG rules.",
   allowsEverything: "This Rule allows everything.",
   ...environmentMessages.en,
@@ -35,6 +37,8 @@ const en = {
   objectKind: "Object type",
   ip: "IP address",
   cidr: "CIDR prefix",
+  ipExample: "192.0.2.1 or 2001:db8::1",
+  cidrExample: "192.0.2.0/24 or 2001:db8::/64",
   subnet: "Subnet",
   vnet: "VNet",
   serviceTag: "Azure service tag",
@@ -208,6 +212,8 @@ const de: Record<keyof typeof en, string> = {
     "Erlaubt Managementzugriffe aus dem Internet über {ports}.",
   manyManagedNsgs:
     "Betrifft {managedNsgCount} Managed NSGs und überschreitet die Schwelle von {threshold}.",
+  icmpOnDualStack:
+    "Für diese Dual-Stack-Zone ist die ICMPv6-Auswertung durch Azure nicht bestätigt.",
   writesNothing: "Diese aktivierte Rule schreibt keine NSG-Regeln.",
   allowsEverything: "Diese Rule erlaubt alles.",
   ...environmentMessages.de,
@@ -218,6 +224,8 @@ const de: Record<keyof typeof en, string> = {
   objectKind: "Object-Typ",
   ip: "IP-Adresse",
   cidr: "CIDR-Präfix",
+  ipExample: "192.0.2.1 oder 2001:db8::1",
+  cidrExample: "192.0.2.0/24 oder 2001:db8::/64",
   subnet: "Subnet",
   vnet: "VNet",
   serviceTag: "Azure Service Tag",

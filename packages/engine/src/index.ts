@@ -1,5 +1,6 @@
 export { resolveCoverage } from "./coverage.js";
 export { readableRules } from "./read-coverage.js";
+export { addressRange, addressUnion, firstOverlap } from "./prefixes.js";
 export { armSecurityRules } from "./arm-rules.js";
 export { placementOverlap } from "./import/intersection.js";
 export { filtersPrivateEndpoints } from "./private-endpoints.js";
@@ -19,6 +20,7 @@ export { TranslationValidationError, type Finding } from "./limits.js";
 
 export { translate, translateWithDiagnostics } from "./pipeline.js";
 export {
+  engineVersion,
   createTranslationSnapshot,
   translateIncremental,
   type TranslationSnapshot,

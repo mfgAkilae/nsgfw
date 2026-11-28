@@ -29,7 +29,7 @@ export interface PlanSubnet {
 }
 export interface WriteState {
   /** Unmanaged policies supply existing content for swaps and are never deleted. */
-  nsgs: readonly (PlanPolicy & { managed?: boolean })[];
+  nsgs: readonly (PlanPolicy & { managed?: boolean; zoneId?: string })[];
   subnets: readonly PlanSubnet[];
 }
 /** Resource targets from a translated Version. For deployment, supply the
@@ -299,9 +299,11 @@ export function planWrites(
     const b = desired.get(id);
     if (a === b || b?.managed === false || (!b && a?.managed === false))
       continue;
+    // Re-onboarding transfers the ownership tag even when the NSG rules match.
     if (
       a &&
       b &&
+      a.zoneId === b.zoneId &&
       isDeepStrictEqual(a.inbound, b.inbound) &&
       isDeepStrictEqual(a.outbound, b.outbound)
     )

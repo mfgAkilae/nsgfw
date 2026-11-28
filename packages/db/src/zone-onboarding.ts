@@ -14,6 +14,7 @@ import type {
   PlacementInventory,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
+import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 import { filtersPrivateEndpoints } from "@nsgfw/engine";
 
 export type Pins = {
@@ -131,6 +132,7 @@ export async function onboardingCandidate(
   environmentId: string,
   subnetId: string,
   inventory: PlacementInventory,
+  retired: readonly Zone[],
   ownSubnets: readonly string[] = [],
 ) {
   if (ownSubnets.some((id) => same(id, subnetId))) return;
@@ -151,12 +153,19 @@ export async function onboardingCandidate(
     !state ||
     !naming ||
     !subnet ||
-    !vnet ||
-    !vnet.dnsServers ||
-    subnet.nsgId ||
+    !vnet?.dnsServers ||
     subnet.reasons.length
   )
     return;
+  // Resolve managed ownership before considering any observed NSG for import.
+  const previous = retired.find((z) => same(z.subnetId, subnetId));
+  if (previous) {
+    if (
+      previous.environmentId !== environmentId ||
+      !canReuseRetiredNsg(previous, subnet, network.subnets)
+    )
+      return;
+  } else if (subnet.nsgId) return;
   const existingSubnet = inventory.subnets?.find((s) => same(s.id, subnet.id));
   const existingVnet = inventory.vnets?.find((v) => same(v.id, vnet.id));
   const recordedGateway = inventory.applicationGatewayV2SubnetIds.some((id) =>
@@ -202,6 +211,7 @@ export async function onboardingCandidate(
   if (!group) return;
   const subscriptionName = naming.subscriptions[scope.toLowerCase()];
   if (
+    !previous &&
     state.resource_group_pattern.includes("{subscriptionName}") &&
     !subscriptionName
   )
@@ -215,7 +225,10 @@ export async function onboardingCandidate(
   };
   const expand = (pattern: string) =>
     pattern.replace(/\{(\w+)\}/g, (_, key: string) => substitutions[key] ?? "");
-  const resourceGroup = expand(state.resource_group_pattern);
+  const resourceGroup = previous
+    ? previous.managedNsgId.split("/")[4]
+    : expand(state.resource_group_pattern);
+  if (!resourceGroup) return;
   const targetGroup = naming.resourceGroups.find((g) =>
     same(g, scope + "/resourceGroups/" + resourceGroup),
   );
@@ -231,10 +244,15 @@ export async function onboardingCandidate(
     prefixes: existingSubnet?.prefixes ?? subnet.prefixes,
     vnetName: vnet.name,
     dnsServers: existingVnet?.dnsServers ?? vnet.dnsServers,
-    nsgName: expand(state.nsg_pattern),
+    retainedNsgId: previous?.managedNsgId,
+    nsgName:
+      previous?.managedNsgId.split("/").at(-1) ?? expand(state.nsg_pattern),
     resourceGroup,
     targetGroup,
-    nsgIds: naming.nsgIds,
+    nsgIds: [
+      ...naming.nsgIds,
+      ...retired.map((resource) => resource.managedNsgId),
+    ],
   };
 }
 
@@ -249,6 +267,12 @@ export function availableNsgId(
     candidate.targetGroup +
     "/providers/Microsoft.Network/networkSecurityGroups/" +
     name;
+  if (candidate.retainedNsgId) {
+    return same(candidate.retainedNsgId, id) &&
+      !zones.some((z) => same(z.managedNsgId, id))
+      ? candidate.retainedNsgId
+      : undefined;
+  }
   if (
     name.length > 80 ||
     /\s/.test(name) ||
@@ -267,6 +291,7 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
         candidate.pins,
         candidate.prefixes,
         candidate.dnsServers,
+        candidate.retainedNsgId,
         candidate.nsgName,
         needsNsgName,
         candidate.targetGroup,
@@ -314,10 +339,13 @@ export async function refreshOnboardingPins(
   tenant: string,
   setId: string,
   revision: number,
+  version: number,
   source: {
     zones: Awaited<ReturnType<typeof zoneOperations>>;
     base: { zones: Zone[] };
-    stored: { inventory: PlacementInventory } | null;
+    stored: {
+      inventory: PlacementInventory;
+    } | null;
   },
   ownSubnets: readonly string[] = [],
 ) {
@@ -339,26 +367,31 @@ export async function refreshOnboardingPins(
   );
   if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase())))
     return "candidateUnavailable";
+  if (!source.zones.some((op) => op.verb === "onboard")) return [];
+  const retired = await retiredZones(db, tenant, version);
   for (const op of source.zones) {
     if (op.verb !== "onboard") continue;
+    if (
+      retired.some((z) => z.id === op.value.id) ||
+      source.base.zones.some((z) => same(z.subnetId, op.value.subnetId))
+    )
+      return "candidateUnavailable";
     const candidate = await onboardingCandidate(
       db,
       tenant,
       op.value.environmentId,
       op.value.subnetId,
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
+      retired,
       ownSubnets,
     );
     if (
       !candidate ||
-      !candidate.targetGroup ||
-      !op.value.managedNsgId
-        .toLowerCase()
-        .startsWith(
-          candidate.targetGroup.toLowerCase() +
-            "/providers/microsoft.network/networksecuritygroups/",
-        ) ||
-      candidate.nsgIds.some((id) => same(id, op.value.managedNsgId))
+      availableNsgId(
+        candidate,
+        source.base.zones,
+        op.value.managedNsgId.split("/").at(-1) ?? "",
+      )?.toLowerCase() !== op.value.managedNsgId.toLowerCase()
     )
       return "candidateUnavailable";
     pins.push(candidate.pins);
@@ -390,6 +423,7 @@ export async function onboardingZoneId(
     }>`select o.zone_id from zone_operation o join change_set s on s.id=o.set_id
     where s.tenant_id=${tenant} and not s.discarded and lower(o.value->>\'subnetId\')=lower(${subnet}) and o.verb=\'onboard\'
       and not exists(select 1 from version_commit c where c.set_id=s.id)
+      and not exists(select 1 from rule_base_value z where z.kind='zone' and z.id=o.zone_id)
     order by o.zone_id limit 1`.execute(db)
   ).rows[0];
   return row?.zone_id ?? randomUUID();

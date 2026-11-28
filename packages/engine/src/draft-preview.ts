@@ -48,15 +48,12 @@ export interface DraftInput {
   candidateInventory?: PlacementInventory;
   stored: Pick<
     TranslationSnapshot,
-    "inventory" | "nsgs" | "usage" | "placements"
+    "engineVersion" | "inventory" | "nsgs" | "usage" | "placements"
   > | null;
   deployed: WriteState;
   observedVnets: readonly InventoryVnet[];
   edits: PreviewEdit[];
 }
-
-/** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.1.1";
 
 export function translateDraft(
   input: Pick<
@@ -234,20 +231,29 @@ export function computeDraftPreview(
     throw e;
   }
 }
+type ReadyPreview = Extract<
+  ReturnType<typeof computeDraftPreview>,
+  { status: "ready" }
+>;
 export type DraftPreview =
   | ReturnType<typeof computeDraftPreview>
+  // Retained artifacts written before migration 017 have no Tool path evidence.
+  | (Omit<ReadyPreview, "toolPaths"> & { toolPaths?: undefined })
   | { status: "blocked"; reason: "invalidInputs"; edits: PreviewEdit[] };
 export function previewSummary(artifact: DraftPreview) {
   return {
     status: artifact.status,
     edits: artifact.edits.length,
     nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
-    ...(artifact.status === "ready" && {
-      toolPaths: {
-        ...artifact.toolPaths,
-        results: artifact.toolPaths.results.filter((r) => r.status !== "safe"),
-      },
-    }),
+    ...(artifact.status === "ready" &&
+      artifact.toolPaths && {
+        toolPaths: {
+          ...artifact.toolPaths,
+          results: artifact.toolPaths.results.filter(
+            (r) => r.status !== "safe",
+          ),
+        },
+      }),
     steps: artifact.status === "ready" ? artifact.plan.steps.length : null,
     reason: artifact.status === "blocked" ? artifact.reason : null,
     limits:

@@ -79,7 +79,7 @@ async function main(): Promise<void> {
     // An unconfigured API serves only sign-in setup and health; it cannot write.
     if (entra || config.role !== "api") {
       try {
-        await requireAuditRuntime(db, config.role !== "api");
+        await requireAuditRuntime(db, config.role !== "api", Boolean(entra));
       } catch {
         throw new StartupError(
           "Audit writers require a non-owner runtime role. Apply the audit grants after migration.",
@@ -101,6 +101,10 @@ async function main(): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
+        verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
+          entra.tenantId,
+          entra.clientId,
+        ),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
         ),

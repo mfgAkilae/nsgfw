@@ -6,13 +6,14 @@ import {
   openDatabase,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
-import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
-import { ruleBaseSchema } from "../packages/model/dist/index.js";
-import { onboardingFixture } from "./onboarding-fixture.ts";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
-import type { Zone } from "../packages/model/dist/index.js";
-
-import { seedDeploymentView } from "../packages/db/test/deployment-view-fixture.ts";
+import {
+  ruleBaseSchema,
+  anyService,
+  type Zone,
+} from "../packages/model/dist/index.js";
+import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
+import { onboardingFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
@@ -49,6 +50,7 @@ if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
 
 interface Authorization {
+  stepUp?: boolean;
   state: string;
   nonce: string;
   codeChallenge: string;
@@ -101,8 +103,10 @@ const provider = createServer((req, res) => {
 
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
+const runtimeUrl = process.env.NSGFW_FIXTURE_API_URL;
 const isolated =
-  versionFixture || onboarding || adminSetup || coverage || deploymentFixture
+  !runtimeUrl &&
+  (versionFixture || onboarding || adminSetup || coverage || deploymentFixture)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -127,13 +131,19 @@ const zone: Zone = {
     ? network + "virtualNetworks/fixture"
     : coverage
       ? homeVnet
-      : "vnet-a",
+      : onboarding
+        ? vnetId
+        : "vnet-a",
   subnetId: deploymentFixture
     ? network + "virtualNetworks/fixture/subnets/app-subnet"
-    : "subnet-a",
+    : onboarding
+      ? vnetId + "/subnets/subnet-a"
+      : "subnet-a",
   managedNsgId: deploymentFixture
     ? network + "networkSecurityGroups/app-nsg"
-    : "nsg-a",
+    : onboarding
+      ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+      : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -189,7 +199,7 @@ if (!adminSetup) {
         zoneId: zone.id,
         vnetId: zone.vnetId,
         prefixes: zone.prefixes,
-        nsgId: null,
+        nsgId: onboarding ? zone.managedNsgId : null,
       }),
     })
     .onConflict((oc) =>
@@ -233,6 +243,55 @@ if (!adminSetup) {
 
   if (coverage) await seedCoverage(db, zone);
   if (onboarding) {
+    const rule = {
+      id: "app-local",
+      name: "App subnet health check",
+      source: [zone.id],
+      destination: [zone.id],
+      service: [anyService.id],
+      action: "allow",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "group", id: "network" },
+    };
+    const snapshotBase = ruleBaseSchema.parse({
+      zones: [zone],
+      rules: [rule],
+      addresses: [],
+      services: [],
+      serviceGroups: [],
+    });
+    const initial = createTranslationSnapshot(snapshotBase, {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes: [],
+    });
+    await db
+      .insertInto("rule_base_value")
+      .values({
+        kind: "rule",
+        id: rule.id,
+        value: JSON.stringify(rule),
+        first_version: 0,
+        end_version: null,
+      })
+      .execute();
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: zone.environmentId,
+        kind: "nsg",
+        resource_id: zone.managedNsgId,
+        value: JSON.stringify(initial.nsgs[0]),
+      })
+      .execute();
+    await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: zone.environmentId,
+        resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
+      })
+      .execute();
     await db
       .insertInto("environment_member")
       .values({
@@ -249,6 +308,16 @@ if (!adminSetup) {
         snapshot.privateEndpointSubnetIds.push(subnet.id);
       }
     }
+    // A stale observation still reports the protected subnet as unassociated.
+    const template = snapshot.subnets[0];
+    if (!template) throw new Error("Missing subnet fixture");
+    snapshot.subnets.push({
+      ...template,
+      id: zone.subnetId,
+      name: "subnet-a",
+      prefixes: zone.prefixes,
+      applicationGatewayV2: false,
+    });
     await saveNetworkRead(db, zone.environmentId, 1, snapshot);
     await db
       .updateTable("instance_commit_policy")
@@ -273,6 +342,8 @@ const offlineAccess = {
 };
 let stopRecovery: (() => Promise<void>) | undefined;
 if (deploymentFixture) {
+  const { seedDeploymentView } =
+    await import("../packages/db/test/deployment-view-fixture.ts");
   const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
   await seedDeploymentView(
     db,
@@ -292,6 +363,7 @@ if (deploymentFixture) {
     offlineAccess,
   );
 }
+const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
   paths: [
     {
@@ -301,7 +373,7 @@ const app = await buildAppServer(undefined, {
       port: 53,
     },
   ],
-  db,
+  db: runtime,
   origin,
   tenantId,
   azure: offlineAccess,
@@ -344,6 +416,9 @@ const app = await buildAppServer(undefined, {
         tenantId,
         objectId: grant.objectId,
         displayName: grant.isAdmin ? "Test administrator" : "Test guest",
+        ...(grant.stepUp || grant.objectId !== identities.get("/access-admin")
+          ? { authTime: Math.floor(Date.now() / 1000) }
+          : {}),
         roles: grant.isAdmin ? ["InstanceAdmin"] : [],
       });
     },
@@ -381,6 +456,7 @@ async function stop() {
   provider.close();
   await stopRecovery?.();
   await app.close();
+  if (runtime !== db) await runtime.destroy();
   await db.destroy();
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();

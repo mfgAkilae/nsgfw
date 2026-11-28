@@ -3,6 +3,8 @@ import fastifyCookie from "@fastify/cookie";
 import {
   instanceSettings,
   accessSession,
+  resolveBearer,
+  auditTransaction,
   readToolPaths,
   setToolPaths,
   expiryReport,
@@ -13,10 +15,16 @@ import {
   replaceSession,
   startLogin,
   takeLogin,
+  type StepUpIntent,
   type openDatabase,
   type Preferences,
 } from "@nsgfw/db";
-import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
+import type {
+  FastifyError,
+  FastifyInstance,
+  FastifyReply,
+  FastifyRequest,
+} from "fastify";
 import type { IdentityProvider } from "./identity.js";
 import { adminToolPathsSchema, type ToolPath } from "@nsgfw/model";
 import type { EnvironmentAccess } from "@nsgfw/azure";
@@ -28,7 +36,18 @@ import { auditCollectionRoutes } from "./audit-collection-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
+import type { entraBearerVerifier } from "./bearer.js";
+import {
+  acceptsOrigin,
+  browserOnly,
+  bearerPrincipals,
+  type ResolvePrincipal,
+} from "./api-principal.js";
+
+import type { PrepareStepUp } from "./step-up.js";
+
 export interface SessionOptions {
+  verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
@@ -56,6 +75,13 @@ const digest = (value: string) =>
 function cookieHash(request: FastifyRequest, name: string) {
   const value = request.cookies[name];
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? digest(value) : undefined;
+}
+
+const stepUpCookie = (state: string) => loginCookie + "-" + state;
+function stepUpBrowser(request: FastifyRequest, state: string) {
+  const session = cookieHash(request, sessionCookie);
+  const browser = cookieHash(request, stepUpCookie(state));
+  return session && browser && digest(session + browser);
 }
 
 function validPreferences(body: unknown): body is Preferences {
@@ -96,12 +122,36 @@ export async function sessionRoutes(
   app.addHook("onSend", async (request, reply, payload) => {
     const who = auditActors.get(request);
     const path = request.routeOptions.url;
+    const readOnly = ["GET", "HEAD", "OPTIONS"].includes(request.method);
+    if (
+      options &&
+      who &&
+      path &&
+      bearerPrincipals.has(request) &&
+      reply.statusCode === 403 &&
+      (readOnly || path === "/api/environments/check")
+    ) {
+      auditActors.delete(request);
+      await auditTransaction(options.db, (_trx, record) => {
+        record({
+          tenantId: options.tenantId,
+          actorId: who.id,
+          actor: who.name,
+          kind: "denied",
+          action: "apiAccessDenied",
+          subject: request.method + " " + path,
+          reason: "Access denied",
+          result: "HTTP 403",
+          scopes: ["instance"],
+        });
+      });
+    }
     if (
       options &&
       who &&
       path?.startsWith("/api/") &&
       path !== "/api/environments/check" &&
-      !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      !readOnly &&
       reply.statusCode >= 400
     ) {
       auditActors.delete(request);
@@ -136,11 +186,94 @@ export async function sessionRoutes(
     return active;
   }
 
-  accessRoutes(app, options, session);
-  app.get("/api/instance/tool-paths", async (request, reply) => {
+  app.addHook("onRequest", async (req, reply) => {
+    const header = req.headers.authorization;
+    if (header === undefined) return;
+    const match = /^Bearer ([^ ]+)$/i.exec(header);
+    const actor =
+      match?.[1] &&
+      (await options?.verifyBearer?.(match[1]).catch(() => undefined));
+    if (!options || !actor || actor.tenantId !== options.tenantId)
+      return reply.header("WWW-Authenticate", "Bearer").code(401).send();
+    const { grants, retryAfter } = await resolveBearer(
+      options.db,
+      actor,
+      options.identityProvider.directory?.groups,
+    );
+    if (!grants.length) {
+      if (retryAfter)
+        return reply.header("Retry-After", String(retryAfter)).code(429).send();
+      return reply.code(403).send();
+    }
+    auditActors.set(req, {
+      id: actor.id,
+      name: actor.name,
+      admin: hasRole(grants, "admin", ["instance"]),
+    });
+    bearerPrincipals.set(req, { actor, grants });
+    if (browserOnly(req.routeOptions.url ?? "", req.method))
+      return reply.code(403).send();
+  });
+  const principal: ResolvePrincipal = async (request) => {
+    const bearer = bearerPrincipals.get(request);
+    if (bearer) return bearer;
     const active = await session(request);
+    if (!active) return undefined;
+    return {
+      actor: {
+        id: active.objectId,
+        name: active.displayName,
+        sessionHash: active.sessionHash,
+      },
+      grants: active.grants,
+    };
+  };
+  async function prepareLogin(
+    reply: FastifyReply,
+    stepUp?: {
+      sessionHash: string;
+      intent: StepUpIntent;
+    },
+  ) {
+    if (!options || !redirectUri) throw new Error("Sign-in unavailable");
+    const browser = random();
+    const state = (stepUp ? "s." : "") + random();
+    const nonce = random();
+    const verifier = random();
+    const location = await options.identityProvider.authorizationUrl({
+      redirectUri,
+      state,
+      nonce,
+      codeChallenge: digest(verifier),
+      ...(stepUp && { stepUp: true }),
+    });
+    await startLogin(options.db, {
+      browser_hash: stepUp
+        ? digest(stepUp.sessionHash + digest(browser))
+        : digest(browser),
+      state_hash: digest(state),
+      nonce,
+      code_verifier: verifier,
+      ...(stepUp && { step_up_intent: JSON.stringify(stepUp.intent) }),
+    });
+    reply.setCookie(stepUp ? stepUpCookie(state) : loginCookie, browser, {
+      ...cookieOptions,
+      maxAge: 600,
+    });
+    return { location, state };
+  }
+
+  const stepUp: PrepareStepUp = (reply, sessionHash, intent) =>
+    prepareLogin(reply, { sessionHash, intent });
+  accessRoutes(app, options, principal, stepUp);
+  ruleRoutes(app, options, principal, stepUp);
+  auditCollectionRoutes(app, options, principal);
+  inventoryRoutes(app, options, principal);
+
+  app.get("/api/instance/tool-paths", async (request, reply) => {
+    const active = await principal(request);
     if (!options || !active) return reply.code(401).send();
-    if (!active.sessionHash || !hasRole(active.grants, "admin", ["instance"]))
+    if (!hasRole(active.grants, "admin", ["instance"]))
       return reply.code(403).send();
     return {
       deployment: options.paths ?? [],
@@ -149,10 +282,11 @@ export async function sessionRoutes(
     };
   });
   app.put("/api/instance/tool-paths", async (request, reply) => {
-    if (!sameOrigin(request)) return reply.code(403).send();
-    const active = await session(request);
-    if (!options || !active) return reply.code(401).send();
-    if (!active.sessionHash || !hasRole(active.grants, "admin", ["instance"]))
+    if (!options || !acceptsOrigin(request, options.origin))
+      return reply.code(403).send();
+    const active = await principal(request);
+    if (!active) return reply.code(401).send();
+    if (!hasRole(active.grants, "admin", ["instance"]))
       return reply.code(403).send();
     const parsed = adminToolPathsSchema.safeParse(request.body);
     if (!parsed.success)
@@ -160,11 +294,7 @@ export async function sessionRoutes(
     const result = await setToolPaths(
       options.db,
       options.tenantId,
-      {
-        id: active.objectId,
-        name: active.displayName,
-        sessionHash: active.sessionHash,
-      },
+      active.actor,
       parsed.data.revision,
       parsed.data.additions,
     );
@@ -172,21 +302,17 @@ export async function sessionRoutes(
   });
 
   app.get("/api/instance/rule-expiry", async (request, reply) => {
-    const active = await session(request);
+    const active = await principal(request);
     if (!active || !options) return reply.code(401).send();
     if (!hasRole(active.grants, "admin", ["instance"]))
       return reply.code(403).send();
     return expiryReport(options.db, options.tenantId);
   });
   app.get("/api/me/rule-expiry/proposals", async (request, reply) => {
-    const active = await session(request);
+    const active = await principal(request);
     if (!active || !options) return reply.code(401).send();
     reply.header("Cache-Control", "no-store");
-    if (!active.objectId || !active.sessionHash) return [];
-    return expiryProposalsFor(options.db, options.tenantId, {
-      id: active.objectId,
-      sessionHash: active.sessionHash,
-    });
+    return expiryProposalsFor(options.db, options.tenantId, active.actor);
   });
   app.post<{ Params: { id: string } }>(
     "/api/instance/rule-expiry/:id/claim",
@@ -200,23 +326,15 @@ export async function sessionRoutes(
       },
     },
     async (request, reply) => {
-      if (!sameOrigin(request)) return reply.code(403).send();
-      const active = await session(request);
-      if (!active || !options) return reply.code(401).send();
-      if (
-        !active.objectId ||
-        !active.sessionHash ||
-        !hasRole(active.grants, "editor")
-      )
+      if (!options || !acceptsOrigin(request, options.origin))
         return reply.code(403).send();
+      const active = await principal(request);
+      if (!active) return reply.code(401).send();
+      if (!hasRole(active.grants, "editor")) return reply.code(403).send();
       const status = await claimExpiryProposal(
         options.db,
         options.tenantId,
-        {
-          id: active.objectId,
-          name: active.displayName,
-          sessionHash: active.sessionHash,
-        },
+        active.actor,
         request.params.id,
       );
       return reply
@@ -225,16 +343,10 @@ export async function sessionRoutes(
     },
   );
   app.get("/api/me/rule-expiry", async (request, reply) => {
-    const active = await session(request);
+    const active = await principal(request);
     if (!active || !options) return reply.code(401).send();
-    const hash = cookieHash(request, sessionCookie);
-    if (!hash) return reply.code(401).send();
-    return expiryNoticesFor(options.db, options.tenantId, hash);
+    return expiryNoticesFor(options.db, options.tenantId, active.actor);
   });
-
-  ruleRoutes(app, options, session);
-  auditCollectionRoutes(app, options, session);
-  inventoryRoutes(app, options, session);
 
   environmentRoutes(
     app,
@@ -243,22 +355,13 @@ export async function sessionRoutes(
       if (
         request.method !== "GET" &&
         request.method !== "HEAD" &&
-        !sameOrigin(request)
+        (!options || !acceptsOrigin(request, options.origin))
       )
         return 403;
-      const active = await session(request);
+      const active = await principal(request);
       if (!active) return 401;
-      if (
-        !active.objectId ||
-        !active.sessionHash ||
-        !hasRole(active.grants, "admin", ["instance"])
-      )
-        return 403;
-      return {
-        id: active.objectId,
-        sessionHash: active.sessionHash,
-        name: active.displayName,
-      };
+      if (!hasRole(active.grants, "admin", ["instance"])) return 403;
+      return active.actor;
     },
   );
 
@@ -285,6 +388,7 @@ export async function sessionRoutes(
       role: active.instanceAdmin
         ? "InstanceAdmin"
         : accessRoles.findLast((role) => hasRole(active.grants, role)),
+      freshUntil: active.freshUntil,
       ...(!active.instanceAdmin && { grants: active.grants }),
       preferences,
     };
@@ -295,30 +399,13 @@ export async function sessionRoutes(
     { exposeHeadRoute: false },
     async (_request, reply) => {
       if (!options || !redirectUri) return reply.code(503).send();
-      const browser = random();
-      const state = random();
-      const nonce = random();
-      const verifier = random();
       let location: string;
       try {
-        location = await options.identityProvider.authorizationUrl({
-          redirectUri,
-          state,
-          nonce,
-          codeChallenge: digest(verifier),
-        });
+        ({ location } = await prepareLogin(reply));
       } catch {
         return reply.code(503).send();
       }
-      await startLogin(options.db, {
-        browser_hash: digest(browser),
-        state_hash: digest(state),
-        nonce,
-        code_verifier: verifier,
-      });
-      return reply
-        .setCookie(loginCookie, browser, { ...cookieOptions, maxAge: 600 })
-        .redirect(location);
+      return reply.redirect(location);
     },
   );
 
@@ -326,19 +413,28 @@ export async function sessionRoutes(
     Querystring: { code?: unknown; state?: unknown; error?: unknown };
   }>("/auth/callback", { exposeHeadRoute: false }, async (request, reply) => {
     if (!options || !redirectUri) return reply.code(503).send();
-    const browser = cookieHash(request, loginCookie);
     const { state, code, error } = request.query;
-    if (
-      !browser ||
-      typeof state !== "string" ||
-      !/^[A-Za-z0-9_-]{43}$/.test(state)
-    )
+    if (typeof state !== "string" || !/^(?:s\.)?[A-Za-z0-9_-]{43}$/.test(state))
       return reply.code(400).send();
+    const stepUp = state.startsWith("s.");
+    const previousHash = cookieHash(request, sessionCookie);
+    const browser = stepUp
+      ? stepUpBrowser(request, state)
+      : cookieHash(request, loginCookie);
+    const finish = (result: "done" | "failed" | "claim") =>
+      reply.redirect("/#/step-up/" + state + "/" + result);
+    const fail = (status: number) =>
+      stepUp ? finish("failed") : reply.code(status).send();
+    if (!browser) return fail(400);
     const attempt = await takeLogin(options.db, browser, digest(state));
-    if (!attempt) return reply.code(400).send();
-    reply.clearCookie(loginCookie, cookieOptions);
+    if (!attempt || stepUp !== Boolean(attempt.step_up_intent))
+      return fail(400);
+    reply.clearCookie(
+      stepUp ? stepUpCookie(state) : loginCookie,
+      cookieOptions,
+    );
     if (error !== undefined || typeof code !== "string" || !code)
-      return reply.code(400).send();
+      return fail(400);
 
     let principal: Awaited<ReturnType<IdentityProvider["redeem"]>>;
     try {
@@ -350,31 +446,61 @@ export async function sessionRoutes(
         nonce: attempt.nonce,
       });
     } catch {
-      return reply.code(401).send();
+      return fail(401);
     }
-    if (principal.tenantId !== options.tenantId) return reply.code(401).send();
+    if (principal.tenantId !== options.tenantId) return fail(401);
     const token = random();
-    await replaceSession(
+    const result = await replaceSession(
       options.db,
-      cookieHash(request, sessionCookie),
+      previousHash,
       {
         session_hash: digest(token),
         tenant_id: principal.tenantId,
         object_id: principal.objectId,
         display_name: principal.displayName,
         instance_admin: principal.roles.includes("InstanceAdmin"),
+        auth_time:
+          principal.authTime === undefined
+            ? null
+            : new Date(principal.authTime * 1000),
       },
       await options.identityProvider.directory
         ?.groups(principal.objectId)
         .catch(() => null),
+      attempt.step_up_intent ?? undefined,
     );
-    return reply
-      .setCookie(sessionCookie, token, {
-        ...cookieOptions,
-        maxAge: 8 * 60 * 60,
-      })
-      .redirect("/");
+    if (!result.rotated) return fail(403);
+    reply.setCookie(sessionCookie, token, {
+      ...cookieOptions,
+      maxAge: 8 * 60 * 60,
+    });
+    if (stepUp)
+      return finish(
+        result.status === 204
+          ? "done"
+          : result.status === 428
+            ? "claim"
+            : "failed",
+      );
+    return reply.redirect("/");
   });
+
+  app.post<{ Body: { state?: unknown } | null }>(
+    "/auth/step-up/cancel",
+    async (request, reply) => {
+      if (!options || !sameOrigin(request)) return reply.code(403).send();
+      const state = request.body?.state;
+      if (typeof state !== "string" || !/^s\.[A-Za-z0-9_-]{43}$/.test(state))
+        return reply.code(400).send();
+      const browser = stepUpBrowser(request, state);
+      if (!browser) return reply.code(409).send();
+      const attempt = await takeLogin(options.db, browser, digest(state));
+      return reply
+        .clearCookie(stepUpCookie(state), cookieOptions)
+        .code(attempt ? 204 : 409)
+        .send();
+    },
+  );
 
   app.post("/auth/logout", async (request, reply) => {
     if (!options || !sameOrigin(request)) return reply.code(403).send();

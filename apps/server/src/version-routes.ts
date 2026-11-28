@@ -1,3 +1,4 @@
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
@@ -11,6 +12,7 @@ import {
   exportVisibleVersion,
   compareVisibleVersions,
   deploymentBadges,
+  scopedDeploymentRead,
   databaseUrlForWorker,
   type ApprovalLevel,
   type CommitRequest,
@@ -35,6 +37,7 @@ export function versionRoutes(
   actor: (
     req: FastifyRequest,
   ) => CommitJob["actor"] & { grants: AccessGrant[] },
+  prepareStepUp: PrepareStepUp,
 ) {
   if (!options) return;
   const { db, tenantId } = options;
@@ -43,15 +46,24 @@ export function versionRoutes(
     await Promise.all([...running].map((worker) => worker.terminate()));
   });
   const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
-  app.get("/api/versions", async (req) => {
-    const [versions, badges] = await Promise.all([
-      versionList(db, tenantId),
-      deploymentBadges(db, tenantId, actor(req).grants),
-    ]);
-    return versions.map((v) => ({
-      ...v,
-      deployments: badges.get(v.number) ?? [],
-    }));
+  app.get("/api/versions", async (req, reply) => {
+    const result = await scopedDeploymentRead(
+      db,
+      tenantId,
+      actor(req),
+      async (trx, grants) => {
+        const versions = await versionList(trx, tenantId);
+        const badges = await deploymentBadges(trx, tenantId, grants);
+        return versions.map((v) => ({
+          ...v,
+          deployments: badges.get(v.number) ?? [],
+        }));
+      },
+    );
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
   });
   app.get<{ Params: { number: number } }>(
     "/api/versions/:number/export",
@@ -180,13 +192,16 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      const status = await setApprovalLevel(
-        db,
-        req.body.level,
-        tenantId,
-        actor(req),
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await setApprovalLevel(db, req.body.level, tenantId, who);
+      return replyToCriticalChange(
+        req,
+        reply,
+        who.sessionHash,
+        prepareStepUp,
+        result,
       );
-      return reply.code(status).send();
     },
   );
   app.post<{ Body: CommitRequest }>(
@@ -227,10 +242,9 @@ export function versionRoutes(
           .header("Retry-After", "1")
           .code(503)
           .send({ reason: "busy" });
-      const { id, name, sessionHash } = actor(req);
       const job: CommitJob = {
         url: databaseUrlForWorker(db),
-        actor: { id, name, sessionHash },
+        actor: actor(req),
         request: req.body,
         settings: {
           tenantId,

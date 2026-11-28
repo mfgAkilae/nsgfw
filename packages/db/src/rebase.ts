@@ -426,8 +426,10 @@ export async function rebaseOpenSets(
   audit: (event: AuditEvent) => void,
 ) {
   const open = sql`not s.discarded and s.base_version<${version} and not exists(select 1 from version_commit c where c.set_id=s.id)`;
+  // Rebase changes the revision, never the primary key. Preview completion
+  // needs a foreign-key reference to this set while it owns its request row.
   const sets = (
-    await sql<OpenSet>`select s.* from change_set s where ${open} order by s.id for update`.execute(
+    await sql<OpenSet>`select s.* from change_set s where ${open} order by s.id for no key update`.execute(
       db,
     )
   ).rows;

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { migrate, openDatabase } from "@nsgfw/db";
+import { lockAccess, migrate, openDatabase } from "@nsgfw/db";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { buildAppServer } from "../src/http.js";
 import type { IdentityProvider } from "../src/identity.js";
@@ -23,6 +23,7 @@ const admin = {
   objectId: "synthetic-admin",
   displayName: "Test Admin",
   roles: ["InstanceAdmin"],
+  authTime: Math.floor(Date.now() / 1000),
 };
 const denied = {
   ...admin,
@@ -150,6 +151,7 @@ it("persists preferences by identity, rotates a previous session and revokes it 
     status: "signed-in",
     displayName: admin.displayName,
     role: "InstanceAdmin",
+    freshUntil: (admin.authTime + 900) * 1000,
     preferences: defaults,
   });
   const preferences = await patch(first, saved);
@@ -390,5 +392,371 @@ it("enforces the absolute and idle deadlines in PostgreSQL and extends only idle
       status: "signed-out",
       signInAvailable: true,
     });
+  }
+});
+
+const assignment = () => ({
+  scope: "instance",
+  principalId: randomUUID(),
+  kind: "user",
+  role: "editor",
+});
+function assign(
+  cookies: Cookies,
+  payload: object,
+  method: "PUT" | "DELETE" = "PUT",
+  headers: Record<string, string> = { origin },
+) {
+  return app.inject({
+    method,
+    url: "/api/access/assignments",
+    cookies,
+    headers,
+    payload,
+  });
+}
+function setAuthTime(
+  cookies: Awaited<ReturnType<typeof signIn>>,
+  time: Date | null,
+) {
+  return db
+    .updateTable("auth_session")
+    .set({ auth_time: time })
+    .where("session_hash", "=", challenge(cookies[cookie]))
+    .execute();
+}
+async function pending(
+  cookies: Cookies,
+  target = assignment(),
+  method: "PUT" | "DELETE" = "PUT",
+) {
+  const response = await assign(cookies, target, method, {
+    origin,
+    prefer: "interactive",
+  });
+  return resumeChallenge(cookies, response);
+}
+function resumeChallenge(
+  cookies: Cookies,
+  response: Awaited<ReturnType<typeof assign>>,
+) {
+  expect(response.statusCode).toBe(428);
+  const { state } = response.json<{ state: string }>();
+  expect(authorizationUrl.mock.lastCall?.[0]).toMatchObject({
+    state,
+    stepUp: true,
+  });
+  const binding = response.cookies[0];
+  if (!binding) throw new Error("Missing step-up binding");
+  return (browser = { ...cookies, [binding.name]: binding.value }) =>
+    app.inject({
+      url: "/auth/callback?code=test-code&state=" + state,
+      cookies: browser,
+    });
+}
+async function assignmentEvents(target: ReturnType<typeof assignment>) {
+  return db
+    .selectFrom("audit_entry")
+    .select(["action", "reason"])
+    .where("subject", "=", "user " + target.principalId)
+    .where("result", "=", "success")
+    .orderBy("id")
+    .execute();
+}
+
+it("requires an interactive Session with verified auth_time for both Role mutations, including legacy Sessions", async () => {
+  const cookies = await signIn(),
+    target = assignment();
+  for (const time of [
+    null,
+    new Date(Date.now() - 901000),
+    new Date(Date.now() + 60000),
+  ]) {
+    await setAuthTime(cookies, time);
+    for (const method of ["PUT", "DELETE"] as const)
+      expect(
+        (await assign(cookies, { ...target, auth_time: Date.now() }, method))
+          .statusCode,
+      ).toBe(428);
+    expect((await session(cookies)).json()).toMatchObject({
+      status: "signed-in",
+    });
+  }
+  expect(await assignmentEvents(target)).toHaveLength(0);
+  await setAuthTime(cookies, new Date(Date.now() - 899000));
+  expect(
+    (
+      await assign(cookies, target, "PUT", {
+        origin,
+        authorization: "Bearer fixture",
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await assign({}, target, "PUT", {
+        origin,
+        authorization: "Bearer fixture",
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await assign(cookies, target, "PUT", {
+        origin: "https://other.example.test",
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect((await assign(cookies, target)).statusCode).toBe(204);
+  expect((await assign(cookies, target, "DELETE")).statusCode).toBe(204);
+  expect(await assignmentEvents(target)).toHaveLength(2);
+});
+
+it("checks freshness again after the assignment transaction acquires the Access lock", async () => {
+  const cookies = await signIn(),
+    target = assignment(),
+    hash = challenge(cookies[cookie]);
+  await db
+    .updateTable("auth_session")
+    .set({ idle_until: new Date(Date.now() + 10000) })
+    .where("session_hash", "=", hash)
+    .execute();
+  let write: ReturnType<typeof assign> | undefined;
+  await db.transaction().execute(async (trx) => {
+    await lockAccess(trx, true);
+    write = assign(cookies, target);
+    // Light-my-request starts the HTTP lifecycle when consumed.
+    void write.then(() => undefined);
+    await vi.waitFor(async () => {
+      const row = await db
+        .selectFrom("auth_session")
+        .select("idle_until")
+        .where("session_hash", "=", hash)
+        .executeTakeFirstOrThrow();
+      expect(row.idle_until.getTime()).toBeGreaterThan(Date.now() + 3000000);
+    });
+    await trx
+      .updateTable("auth_session")
+      .set({ auth_time: new Date(0) })
+      .where("session_hash", "=", hash)
+      .execute();
+  });
+  expect((await write)?.statusCode).toBe(428);
+  expect(await assignmentEvents(target)).toEqual([]);
+});
+
+it("rotates only the initiating Session, resumes its exact assignment once and makes retries harmless", async () => {
+  const cookies = await signIn(),
+    other = await signIn(),
+    target = assignment(),
+    losingTarget = assignment();
+  await setAuthTime(cookies, null);
+  const resume = await pending(cookies, target),
+    sibling = await pending(cookies, losingTarget);
+  expect((await resume(cookies)).headers.location).toMatch(/failed$/);
+  expect((await resume(other)).headers.location).toMatch(/failed$/);
+  const results = await Promise.all([resume(), resume()]);
+  expect(
+    results.map((r) => String(r.headers.location).split("/").at(-1)).sort(),
+  ).toEqual(["done", "failed"]);
+  expect((await sibling()).headers.location).toMatch(/failed$/);
+  const rotated = results
+    .flatMap((r) => r.cookies)
+    .find((c) => c.name === cookie);
+  if (!rotated) throw new Error("Missing rotated Session");
+  const fresh = { [cookie]: rotated.value };
+  expect((await session(cookies)).json()).toMatchObject({
+    status: "signed-out",
+  });
+  expect((await assign(fresh, target)).statusCode).toBe(204);
+  expect(await assignmentEvents(target)).toHaveLength(1);
+  expect(await assignmentEvents(losingTarget)).toHaveLength(0);
+  await setAuthTime(fresh, null);
+  const remove = await pending(fresh, target, "DELETE");
+  expect((await remove()).headers.location).toMatch(/done$/);
+  expect(await assignmentEvents(target)).toMatchObject([
+    { action: "assignRole" },
+    { action: "removeRole" },
+  ]);
+});
+
+it("rejects changed accounts, revoked or expired Sessions, invalid proof and intervening Role changes", async () => {
+  for (const scenario of [
+    "account",
+    "logout",
+    "expired",
+    "missing",
+    "stale",
+    "revoked",
+    "conflict",
+    "grantThenRevoke",
+  ]) {
+    const cookies = await signIn(),
+      target = assignment();
+    await setAuthTime(cookies, null);
+    const resume = await pending(cookies, target);
+    if (scenario === "account")
+      redeem.mockResolvedValueOnce({ ...admin, objectId: randomUUID() });
+    if (scenario === "logout") await logout(cookies);
+    if (scenario === "expired")
+      await db
+        .updateTable("auth_session")
+        .set({ expires_at: new Date(0) })
+        .where("session_hash", "=", challenge(cookies[cookie]))
+        .execute();
+    if (scenario === "missing")
+      redeem.mockResolvedValueOnce({
+        tenantId,
+        objectId: admin.objectId,
+        displayName: admin.displayName,
+        roles: admin.roles,
+      });
+    if (scenario === "stale")
+      redeem.mockResolvedValueOnce({
+        ...admin,
+        authTime: Math.floor(Date.now() / 1000) - 901,
+      });
+    if (scenario === "revoked")
+      redeem.mockResolvedValueOnce({ ...admin, roles: [] });
+    if (scenario === "grantThenRevoke") {
+      const other = await signIn();
+      expect((await assign(other, target)).statusCode).toBe(204);
+      expect((await assign(other, target, "DELETE")).statusCode).toBe(204);
+    }
+    if (scenario === "conflict")
+      expect(
+        (await assign(await signIn(), { ...target, role: "viewer" }))
+          .statusCode,
+      ).toBe(204);
+    const response = await resume();
+    expect(response.headers.location).toMatch(
+      ["missing", "stale"].includes(scenario) ? /claim$/ : /failed$/,
+    );
+    if (scenario === "missing") {
+      const token = response.cookies.find((c) => c.name === cookie);
+      if (!token) throw new Error("Missing rotated Session");
+      expect((await session({ [cookie]: token.value })).json()).toMatchObject({
+        freshUntil: null,
+      });
+    }
+    expect(await assignmentEvents(target)).toHaveLength(
+      scenario === "grantThenRevoke" ? 2 : scenario === "conflict" ? 1 : 0,
+    );
+  }
+});
+
+it("rechecks scoped grants from verified directory membership at step-up and honors concurrent revocation", async () => {
+  const owner = await signIn(),
+    group = randomUUID(),
+    objectId = randomUUID();
+  const grant = {
+    kind: "group",
+    principalId: group,
+    scope: "instance",
+    role: "admin",
+  };
+  const member = {
+    tenantId,
+    objectId,
+    displayName: "Directory admin",
+    roles: [],
+  };
+  for (const reason of ["directory", "revocation"]) {
+    expect((await assign(owner, grant)).statusCode).toBe(204);
+    redeem.mockResolvedValueOnce(member);
+    groups.mockResolvedValueOnce([group]);
+    const cookies = await signIn(),
+      target = assignment();
+    const resume = await pending(cookies, target);
+    redeem.mockResolvedValueOnce({
+      ...member,
+      authTime: Math.floor(Date.now() / 1000),
+    });
+    if (reason === "directory")
+      groups.mockRejectedValueOnce(new Error("Directory unavailable"));
+    else
+      groups.mockImplementationOnce(async () => {
+        expect((await assign(owner, grant, "DELETE")).statusCode).toBe(204);
+        return [group];
+      });
+    expect((await resume()).headers.location).toMatch(/failed$/);
+    expect(await assignmentEvents(target)).toHaveLength(0);
+  }
+});
+
+it("binds an Approval level change to the initiating admin and rechecks both the grant and current policy at write time", async () => {
+  const update = (
+    cookies: Cookies,
+    level: "approver" | "none" | "four-eyes",
+    interactive = false,
+  ) =>
+    app.inject({
+      url: "/api/instance/approval",
+      method: "PUT",
+      cookies,
+      headers: { origin, ...(interactive && { prefer: "interactive" }) },
+      payload: { level },
+    });
+  const current = async () =>
+    (
+      await db
+        .selectFrom("instance_commit_policy")
+        .select("approval_level")
+        .executeTakeFirstOrThrow()
+    ).approval_level;
+  const other = await signIn();
+  expect((await update(other, "four-eyes")).statusCode).toBe(204);
+  for (const scenario of [
+    "revoked",
+    "changed",
+    "changedBack",
+    "wrongBrowser",
+    "noClaim",
+    "success",
+  ] as const) {
+    const cookies = await signIn();
+    await setAuthTime(cookies, null);
+    expect((await update(cookies, "none")).statusCode).toBe(428);
+    const resume = resumeChallenge(
+      cookies,
+      await update(cookies, "none", true),
+    );
+    if (scenario === "revoked")
+      redeem.mockResolvedValueOnce({ ...admin, roles: [] });
+    if (scenario === "changed")
+      expect((await update(other, "approver")).statusCode).toBe(204);
+    if (scenario === "changedBack") {
+      expect((await update(other, "approver")).statusCode).toBe(204);
+      expect((await update(other, "four-eyes")).statusCode).toBe(204);
+    }
+    if (scenario === "noClaim")
+      redeem.mockResolvedValueOnce({ ...admin, authTime: 0 });
+    if (scenario === "wrongBrowser")
+      expect((await resume(other)).headers.location).toMatch(/failed$/);
+    if (scenario === "wrongBrowser") await logout(cookies);
+    const response = await resume();
+    expect(response.headers.location).toMatch(
+      scenario === "success"
+        ? /done$/
+        : scenario === "noClaim"
+          ? /claim$/
+          : /failed$/,
+    );
+    expect(await current()).toBe(
+      scenario === "changed"
+        ? "approver"
+        : scenario === "success"
+          ? "none"
+          : "four-eyes",
+    );
+    if (scenario === "success") {
+      expect((await resume()).headers.location).toMatch(/failed$/);
+      const token = response.cookies.find((c) => c.name === cookie);
+      if (!token) throw new Error("Missing fresh Session");
+      expect(
+        (await update({ [cookie]: token.value }, "approver")).statusCode,
+      ).toBe(204);
+    }
+    expect((await update(other, "four-eyes")).statusCode).toBe(204);
   }
 });

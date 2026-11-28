@@ -1,4 +1,5 @@
 import ipaddr from "ipaddr.js";
+import { parseAddress, parseCidr } from "@nsgfw/model";
 
 export interface AddressRange {
   family: "ipv4" | "ipv6";
@@ -16,8 +17,8 @@ export function ipText(family: AddressRange["family"], value: bigint) {
 
 export function addressRange(prefix: string): AddressRange {
   const [address, length] = prefix.includes("/")
-    ? ipaddr.parseCIDR(prefix)
-    : [ipaddr.parse(prefix), undefined];
+    ? parseCidr(prefix)
+    : [parseAddress(prefix), undefined];
   const family = address.kind();
   const bits = family === "ipv4" ? 32 : 128;
   const hostBits = BigInt(bits - (length ?? bits));

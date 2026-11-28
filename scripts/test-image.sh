@@ -68,75 +68,8 @@ options=(--network "container:$db" --env DATABASE_URL=postgresql://nsgfw_migrate
 docker run --rm "${options[@]}" "$image" --role migrate
 
 # The serving processes run as a non-owner with no schema creation privileges.
+docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < "$script_dir/test-image-roles.sql"
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
-create role nsgfw_runtime login;
-create role nsgfw_api login;
-grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
-grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
-grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
-grant select, insert, update on network_observation to nsgfw_runtime;
-grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
-grant select, insert, update, delete on preview_request to nsgfw_runtime, nsgfw_api;
-grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
-grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
-grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
-  change_set, current_change_set to nsgfw_runtime, nsgfw_api;
-grant select, insert, update(language, theme, setup_hidden) on user_preferences to nsgfw_runtime, nsgfw_api;
-grant select, insert, delete on auth_session, login_attempt to nsgfw_runtime, nsgfw_api;
-grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_runtime, nsgfw_api;
-grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
-grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
-grant update(discarded) on change_set to nsgfw_runtime, nsgfw_api;
-grant select on environment, environment_member, permission_check to nsgfw_api;
-grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to nsgfw_api;
-grant select,insert,update on instance_settings to nsgfw_runtime,nsgfw_api;
-grant select on instance_approval_event to nsgfw_runtime,nsgfw_api;
-grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
-grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
-grant insert on deployed_state to nsgfw_runtime;
-grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsgfw_runtime;
-grant select, insert, update on arm_write_budget to nsgfw_runtime;
-grant update on arm_deployment to nsgfw_runtime;
-grant select, insert, update on arm_resource_write to nsgfw_runtime;
-grant select(environment_id,version,id,position,resource_id,kind,status,error,last_error,attempts,confirmed_at,dependencies,scopes,succeeded_at,due_at,retry_started_at,legacy_settle) on arm_resource_write to nsgfw_api;
-grant select, insert, update on arm_environment_lease to nsgfw_runtime;
-grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
-grant select, insert on arm_deployment_retry to nsgfw_api;
-grant select on nsgfw_instance to nsgfw_runtime;
-grant update, delete on deployed_state to nsgfw_runtime;
-do $$ begin
-  if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
-    or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
-    or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
-    or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')
-    or has_column_privilege('nsgfw_api','arm_resource_write','target','SELECT')
-    or has_table_privilege('nsgfw_api','arm_deployment_retry','DELETE')
-    or has_table_privilege('nsgfw_api','arm_resource_write','UPDATE')
-    or not has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
-    then raise exception 'ARM Deployment role boundary failed'; end if;
-end $$;
-grant select on access_scope to nsgfw_runtime, nsgfw_api;
-grant select on auth_session, user_preferences to nsgfw_api;
-grant update(idle_until) on auth_session to nsgfw_api;
-grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
-grant select, insert, update on rebase_conflict to nsgfw_runtime, nsgfw_api;
-grant select, insert on superseded_operation to nsgfw_runtime, nsgfw_api;
-grant insert, delete on rule_operation, object_operation to nsgfw_runtime, nsgfw_api;
-grant delete on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
-grant update(base_version,revision,rebase_positions) on change_set to nsgfw_runtime, nsgfw_api;
-grant update(set_id,token) on current_change_set to nsgfw_runtime, nsgfw_api;
-grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
-  instance_commit_policy to nsgfw_runtime, nsgfw_api;
-grant insert on version_commit, rule_base_version, version_fact, rule_base_value,
-  instance_approval_event to nsgfw_api, nsgfw_runtime;
-grant update (end_version) on version_fact, rule_base_value to nsgfw_api, nsgfw_runtime;
-grant update (approval_level) on instance_commit_policy to nsgfw_api, nsgfw_runtime;
-grant select, insert on rule_expiry_action, rule_expiry_notice to nsgfw_runtime;
-grant select, insert, update on admin_tool_paths to nsgfw_runtime, nsgfw_api;
-grant select on rule_expiry_action, rule_expiry_notice to nsgfw_api;
-grant insert on user_preferences, change_set, rule_operation to nsgfw_runtime;
-grant update(owner_id, base_version, revision) on change_set to nsgfw_runtime, nsgfw_api;
-grant insert(tenant_id, owner_id, set_id), update(set_id, token) on current_change_set to nsgfw_runtime, nsgfw_api;
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
 grant insert on pgboss.bam to nsgfw_runtime;
@@ -149,6 +82,35 @@ for audit_role in nsgfw_api nsgfw_runtime; do
   if [[ "$audit_role" == nsgfw_runtime ]]; then audit_worker=true; fi
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" -v audit_worker="$audit_worker" < "$script_dir/grant-audit-runtime.sql"
 done
+# Simulate an upgrade where audit privileges are present but a bearer grant is missing.
+sql 'revoke update(refresh_until) on bearer_membership from nsgfw_api'
+app=$(docker run --detach --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
+  --env ENTRA_TENANT_ID=00000000-0000-0000-0000-000000000001 --env ENTRA_CLIENT_ID=00000000-0000-0000-0000-000000000002 \
+  --env ENTRA_MANAGED_IDENTITY_CLIENT_ID=00000000-0000-0000-0000-000000000003 \
+  --env PUBLIC_ORIGIN=https://console.example.test --env ACCESS_CONTACT=fixture "$image" --role api)
+[[ $(timeout 15 docker wait "$app") == 1 ]]
+docker logs "$app" 2>&1 | grep -F 'Apply the audit grants after migration.'
+docker rm "$app" >/dev/null
+app=
+docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_api < "$script_dir/grant-audit-runtime.sql"
+check_bearer() {
+  docker run --rm -i --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
+    --entrypoint node --workdir /app/apps/server "$image" --input-type=module - "$1" < "$script_dir/test-bearer-runtime.mjs"
+}
+# A script collector can project the workspace without any console preferences privileges.
+sql 'revoke all on user_preferences from nsgfw_api'
+check_bearer reader
+sql 'grant select, insert, update(language, theme) on user_preferences to nsgfw_api'
+[[ $(sql 'select count(*) from user_preferences') == 0 ]]
+docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+-- SELECT FOR UPDATE needs UPDATE on one column to lock the author during draft writes.
+grant select(tenant_id,object_id), insert(tenant_id,object_id), update(theme)
+  on user_preferences to nsgfw_api,nsgfw_runtime;
+grant insert, update(revision,discarded) on change_set to nsgfw_api,nsgfw_runtime;
+grant insert, update(set_id,token) on current_change_set to nsgfw_api,nsgfw_runtime;
+grant insert on rule_operation,object_operation to nsgfw_api,nsgfw_runtime;
+SQL
+check_bearer editor
 apply_queue_grants() {
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_runtime < "$script_dir/grant-pgboss-runtime.sql"
 }

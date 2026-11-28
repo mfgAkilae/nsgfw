@@ -163,6 +163,30 @@ export async function readDraftPreview(
   return rows[0];
 }
 
+/** Legacy translation rows predate version_commit and have no engine stamp. */
+export async function pinnedTranslation(db: Db, version: number) {
+  const engine = sql<
+    string | null
+  >`(select engine_version from version_commit where number=${version})`;
+  const row = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .select(engine.as("engineVersion"))
+    .where("version", "=", version)
+    .executeTakeFirst();
+  if (!row) return;
+  return {
+    internalAddressSpace: row.internal_address_space,
+    stored: {
+      engineVersion: row.engineVersion,
+      inventory: row.inventory,
+      nsgs: row.nsgs,
+      usage: row.usage,
+      ...(row.placements && { placements: row.placements }),
+    },
+  };
+}
+
 export function loadPreview(
   db: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
@@ -191,11 +215,7 @@ export function loadPreview(
         .execute();
       const rules = await ruleOperations(trx, claim.set_id);
       const objects = await objectOperations(trx, claim.set_id);
-      const stored = await trx
-        .selectFrom("version_translation")
-        .selectAll()
-        .where("version", "=", set.base_version)
-        .executeTakeFirst();
+      const pinned = await pinnedTranslation(trx, set.base_version);
       const policy = await readToolPaths(trx, set.tenant_id);
       return {
         toolPaths: reviewToolPaths(
@@ -208,16 +228,9 @@ export function loadPreview(
         zones,
         rules,
         objects,
-        stored: stored
-          ? {
-              inventory: stored.inventory,
-              nsgs: stored.nsgs,
-              usage: stored.usage,
-              ...(stored.placements && { placements: stored.placements }),
-            }
-          : null,
+        stored: pinned?.stored ?? null,
         spaceEdits,
-        internalAddressSpace: stored?.internal_address_space,
+        internalAddressSpace: pinned?.internalAddressSpace,
         ...(await observedPreviewState(trx, set.tenant_id)),
       };
     });
