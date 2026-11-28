@@ -1,4 +1,7 @@
+import { useIntl } from "react-intl";
+import { environmentMessages } from "./environment-messages.js";
 const en = {
+  ...environmentMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -66,6 +69,7 @@ const en = {
 };
 
 const de: Record<keyof typeof en, string> = {
+  ...environmentMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",
@@ -138,3 +142,9 @@ const de: Record<keyof typeof en, string> = {
 
 export const messages = { en, de };
 export type MessageId = keyof typeof en;
+
+export function useText() {
+  const intl = useIntl();
+  return (id: MessageId, values?: Record<string, string>) =>
+    intl.formatMessage({ id }, values);
+}

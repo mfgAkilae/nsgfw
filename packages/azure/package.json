@@ -8,6 +8,9 @@
     "dist"
   ],
   "dependencies": {
-    "@azure/msal-node": "7.2.3"
+    "@azure/core-rest-pipeline": "1.25.1",
+    "@azure/identity": "4.14.1",
+    "@azure/msal-node": "7.2.3",
+    "@nsgfw/model": "workspace:*"
   }
 }

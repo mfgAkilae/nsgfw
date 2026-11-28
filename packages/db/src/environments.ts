@@ -1,0 +1,171 @@
+import { sql, type Generated, type Kysely, type JSONColumnType } from "kysely";
+import { jsonArrayFrom } from "kysely/helpers/postgres";
+import type {
+  Environment,
+  EnvironmentScope,
+  PermissionCheck,
+  RoleCheck,
+} from "@nsgfw/model/environments";
+import type { Database } from "./index.js";
+
+export interface EnvironmentTables {
+  environment: {
+    id: string;
+    tenant_id: string;
+    name: string;
+    scope: JSONColumnType<EnvironmentScope>;
+    deployment_mode: "ARM";
+    nsg_pattern: string;
+    resource_group_pattern: string;
+    inventory: PermissionCheck["inventory"];
+    checked_at: Date;
+    next_check_at: Date;
+    revision: Generated<number>;
+  };
+  environment_member: { resource: string; environment_id: string };
+  permission_check: RoleCheck & { environment_id: string };
+}
+export async function environmentCatalog(
+  db: Kysely<Database>,
+  tenantId: string,
+) {
+  const rows = await db
+    .selectFrom("environment")
+    .where("tenant_id", "=", tenantId)
+    .selectAll()
+    .select((eb) => [
+      jsonArrayFrom(
+        eb
+          .selectFrom("environment_member")
+          .select("resource")
+          .whereRef("environment_id", "=", "environment.id")
+          .orderBy("resource"),
+      ).as("members"),
+      jsonArrayFrom(
+        eb
+          .selectFrom("permission_check")
+          .select(["permission_check.scope", "role", "missing", "unverified"])
+          .whereRef("environment_id", "=", "environment.id")
+          .orderBy("scope")
+          .orderBy("role"),
+      ).as("roles"),
+    ])
+    .orderBy("id")
+    .execute();
+  return rows.map((row) => {
+    const members = row.members.map((m) => m.resource);
+    const environment: Environment = {
+      id: row.id,
+      name: row.name,
+      scope: row.scope,
+      deploymentMode: row.deployment_mode,
+      nsgPattern: row.nsg_pattern,
+      resourceGroupPattern: row.resource_group_pattern,
+      subscriptionIds: members
+        .filter((m) => m.startsWith("/subscriptions/"))
+        .map((m) => m.slice("/subscriptions/".length)),
+      check: {
+        checkedAt: row.checked_at.toISOString(),
+        inventory: row.inventory,
+        roles: row.roles,
+      },
+    };
+    return { environment, members, revision: row.revision };
+  });
+}
+export function duePermissionTenants(db: Kysely<Database>) {
+  return db
+    .selectFrom("environment")
+    .select("tenant_id")
+    .distinct()
+    .where("next_check_at", "<=", sql<Date>`now()`)
+    .execute();
+}
+export interface EnvironmentObservation {
+  environment: Environment;
+  members: string[] | null;
+}
+// Azure I/O happens before this transaction. Serialize catalog writers and reject a stale observation.
+export async function saveObservations(
+  db: Kysely<Database>,
+  tenantId: string,
+  previous: Awaited<ReturnType<typeof environmentCatalog>>,
+  updates: EnvironmentObservation[],
+) {
+  return db.transaction().execute(async (trx) => {
+    await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(trx);
+    const current = await trx
+      .selectFrom("environment")
+      .select(["id", "revision"])
+      .where("tenant_id", "=", tenantId)
+      .orderBy("id")
+      .execute();
+    if (
+      current.length !== previous.length ||
+      current.some(
+        (row, i) =>
+          row.id !== previous[i]?.environment.id ||
+          row.revision !== previous[i].revision,
+      )
+    )
+      return false;
+    const replaced = updates
+      .filter((u) => u.members !== null)
+      .map((u) => u.environment.id);
+    if (replaced.length)
+      await trx
+        .deleteFrom("environment_member")
+        .where("environment_id", "in", replaced)
+        .execute();
+    for (const { environment: env, members } of updates) {
+      const result = {
+        inventory: env.check.inventory,
+        checked_at: new Date(env.check.checkedAt),
+        next_check_at: sql<Date>`now() + interval '24 hours'`,
+      };
+      await trx
+        .insertInto("environment")
+        .values({
+          id: env.id,
+          tenant_id: tenantId,
+          name: env.name,
+          scope: JSON.stringify(env.scope),
+          deployment_mode: env.deploymentMode,
+          nsg_pattern: env.nsgPattern,
+          resource_group_pattern: env.resourceGroupPattern,
+          ...result,
+        })
+        .onConflict((c) =>
+          c.column("id").doUpdateSet({
+            ...result,
+            revision: sql<number>`environment.revision + 1`,
+          }),
+        )
+        .execute();
+      for (let offset = 0; members && offset < members.length; offset += 1000)
+        await trx
+          .insertInto("environment_member")
+          .values(
+            members
+              .slice(offset, offset + 1000)
+              .map((resource) => ({ environment_id: env.id, resource })),
+          )
+          .execute();
+      await trx
+        .deleteFrom("permission_check")
+        .where("environment_id", "=", env.id)
+        .execute();
+      for (let offset = 0; offset < env.check.roles.length; offset += 1000)
+        await trx
+          .insertInto("permission_check")
+          .values(
+            env.check.roles.slice(offset, offset + 1000).map((role) => ({
+              environment_id: env.id,
+              ...role,
+            })),
+          )
+          .execute();
+    }
+    return true;
+  });
+}
