@@ -1,3 +1,5 @@
+import { refreshImport } from "./import-refresh.js";
+import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Transaction, type Kysely } from "kysely";
@@ -459,6 +461,34 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
+  if (
+    (await refreshImport(
+      db,
+      tenantId,
+      actor,
+      undefined,
+      settings.toolSubnetIds,
+      settings.paths,
+    )) === 200
+  )
+    return { status: 409, body: { reason: "previewChanged" } } as const;
+  if (current.summary?.reason === "notOrderable") {
+    const review = await personalPreview(
+      db,
+      tenantId,
+      actor,
+      request.setId,
+      request.revision,
+    );
+    if (review.status === 403)
+      return { status: 403, body: { reason: "forbidden" } } as const;
+    const artifact = review.body?.artifact;
+    if (artifact?.status === "blocked" && artifact.reason === "notOrderable")
+      return {
+        status: 409,
+        body: { reason: artifact.reason, cycle: artifact.cycle },
+      } as const;
+  }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -526,7 +556,12 @@ export async function commitVersion(
       trx,
       tenantId,
       grants,
-      translated.preview.affectedZoneIds,
+      [
+        ...new Set([
+          ...translated.preview.affectedZoneIds,
+          ...source.imports.map((i) => i.zoneId),
+        ]),
+      ],
       draft.candidate.zones,
     );
     if (missing.length)
@@ -653,8 +688,36 @@ export async function commitVersion(
       translated.snapshot,
       record,
     );
-    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { verb, value: zone } of source.zones) {
+    // Seed the first Deployment with the association and the exact pre-Import policy.
+    // The API may insert original observations, while only the worker writes arm_state.
+    for (const entry of source.imports) {
+      const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
+      const policy = draft.deployed.nsgs.find(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      );
+      if (!zone || !policy) throw new Error("Missing reviewed Import baseline");
+      await trx
+        .insertInto("deployed_state")
+        .values({
+          environment_id: zone.environmentId,
+          kind: "nsg",
+          resource_id: entry.nsgId,
+          value: JSON.stringify({
+            ...policy,
+            importBaseline: {
+              kind: "adoptedNsg",
+              rules: entry.snapshot.rules,
+              subnetIds: entry.snapshot.subnetIds,
+              nicIds: entry.snapshot.nicIds,
+            },
+          }),
+        })
+        .onConflict((c) =>
+          c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+        )
+        .execute();
+    }
+    for (const { verb, value: zone, pins } of source.zones) {
       if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
@@ -666,7 +729,12 @@ export async function commitVersion(
             environment_id: zone.environmentId,
             kind: "subnet",
             resource_id: zone.subnetId,
-            value: JSON.stringify(value),
+            value: JSON.stringify({
+              ...value,
+              ...(pins.import?.disposition === "swap" && {
+                importSource: pins.import.nsgId,
+              }),
+            }),
           })
           .onConflict((c) =>
             c.columns(["environment_id", "kind", "resource_id"]).doNothing(),

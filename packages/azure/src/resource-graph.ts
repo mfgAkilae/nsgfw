@@ -21,7 +21,7 @@ const resourceGroups = subscriptions + "/resourcegroups";
 const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}')
 | union (ComputeResources | where type =~ '${scaleSetInterfaces}')
 | union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
-| project id, name, type, location, properties, managedBy
+| project id, name, type, location, properties, managedBy, tags
 | order by id asc`;
 const graphUrl = new URL(
   "/providers/Microsoft.ResourceGraph/resources?api-version=2024-04-01",
@@ -168,6 +168,7 @@ export async function readNetworkInventory(
   };
   const result: NetworkObservation = {
     naming,
+    nsgs: [],
     vnets: [],
     subnets: [],
     networkInterfaces: [],
@@ -176,6 +177,9 @@ export async function readNetworkInventory(
   };
   const own = new Set(toolSubnetIds.map(id));
   const subnets = new Map<string, ObservedSubnet>();
+  const asgMembers = new Map<string, Set<string>>();
+  const nicAssociations = new Map<string, string>();
+  const subnetAssociations = new Map<string, string>();
   const declaredEndpoints = new Map<string, string>();
   for (const [key, row] of rows) {
     const type = id(row.type);
@@ -190,6 +194,37 @@ export async function readNetworkInventory(
     }
     if (type === nsgs) {
       naming.nsgIds.push(key);
+      const properties = record(row.properties ?? {});
+      const tags = record(row.tags ?? {});
+      const subnetIds = list(properties.subnets ?? []).map(ref);
+      for (const subnetId of subnetIds) {
+        const known = subnetAssociations.get(subnetId);
+        if (known && known !== key) incomplete();
+        subnetAssociations.set(subnetId, key);
+      }
+      if (
+        Array.isArray(properties.securityRules) &&
+        !Object.keys(tags).some((tag) =>
+          ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
+            tag.toLowerCase(),
+          ),
+        )
+      ) {
+        result.nsgs?.push({
+          id: str(row.id),
+          name: str(row.name),
+          subnetIds,
+          nicIds: list(properties.networkInterfaces ?? []).map(ref),
+          rules: properties.securityRules.map((value: unknown) => {
+            const rule = record(value);
+            return {
+              id: str(rule.id),
+              name: str(rule.name),
+              properties: record(rule.properties),
+            };
+          }),
+        });
+      }
       continue;
     }
     const props = record(row.properties);
@@ -288,18 +323,6 @@ export async function readNetworkInventory(
                 evidence: service,
               });
           }
-          if (subnet.nsgId) {
-            const group = subnet.nsgId.split("/providers/")[0] ?? incomplete();
-            const rg = rows.get(group);
-            if (!rg || id(rg.type) !== resourceGroups) incomplete();
-            if (
-              rg.managedBy &&
-              /\/providers\/microsoft\.containerservice\/managedclusters\/[^/]+$/i.test(
-                str(rg.managedBy),
-              )
-            )
-              subnet.reasons.push({ code: "aksManagedNsg", evidence: group });
-          }
           if (own.has(subnetId))
             subnet.reasons.push({ code: "toolSubnet", evidence: subnetId });
           for (const endpoint of list(p.privateEndpoints ?? [])) {
@@ -324,10 +347,18 @@ export async function readNetworkInventory(
       }
       case interfaces:
       case scaleSetInterfaces: {
+        if (props.networkSecurityGroup != null)
+          nicAssociations.set(key, ref(props.networkSecurityGroup));
         const ipConfigurations = list(props.ipConfigurations).map((item) => {
           const config = record(record(item).properties);
           const address = str(config.privateIPAddress);
           if (!isIP(address)) incomplete();
+          for (const asg of list(config.applicationSecurityGroups ?? [])) {
+            const asgId = ref(asg),
+              members = asgMembers.get(asgId) ?? new Set<string>();
+            members.add(address);
+            asgMembers.set(asgId, members);
+          }
           return { subnetId: ref(config.subnet), address };
         });
         if (!ipConfigurations.length) incomplete();
@@ -344,6 +375,48 @@ export async function readNetworkInventory(
       default:
         incomplete();
     }
+  }
+  // ARG can return only one side of an association. Include either witness.
+  const snapshots = new Map(result.nsgs?.map((n) => [id(n.id), n]));
+  for (const subnet of subnets.values()) {
+    const inverse = subnetAssociations.get(subnet.id);
+    if (inverse && subnet.nsgId && inverse !== subnet.nsgId) incomplete();
+    subnet.nsgId ??= inverse ?? null;
+    if (subnet.nsgId) {
+      const group = subnet.nsgId.split("/providers/")[0] ?? incomplete();
+      const rg = rows.get(group);
+      if (!rg || id(rg.type) !== resourceGroups) incomplete();
+      if (
+        rg.managedBy &&
+        /\/providers\/microsoft\.containerservice\/managedclusters\/[^/]+$/i.test(
+          str(rg.managedBy),
+        )
+      )
+        subnet.reasons.push({ code: "aksManagedNsg", evidence: group });
+    }
+    const nsg = subnet.nsgId && snapshots.get(subnet.nsgId);
+    if (nsg && !nsg.subnetIds.includes(subnet.id))
+      nsg.subnetIds.push(subnet.id);
+  }
+  for (const [nicId, nsgId] of nicAssociations) {
+    const nsg = snapshots.get(nsgId);
+    if (nsg && !nsg.nicIds.includes(nicId)) nsg.nicIds.push(nicId);
+  }
+  for (const nsg of snapshots.values()) {
+    for (const { properties } of nsg.rules) {
+      for (const side of ["source", "destination"])
+        for (const asg of list(
+          properties[side + "ApplicationSecurityGroups"] ?? [],
+        )) {
+          const key = ref(asg);
+          (nsg.asgMembers ??= {})[key] = [
+            ...(asgMembers.get(key) ?? []),
+          ].sort();
+        }
+    }
+    nsg.subnetIds.sort();
+    nsg.nicIds.sort();
+    nsg.rules.sort((a, b) => a.id.localeCompare(b.id));
   }
   const nics = new Map(result.networkInterfaces.map((n) => [n.id, n]));
   const claimedNics = new Set<string>();

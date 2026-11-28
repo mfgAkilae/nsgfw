@@ -243,8 +243,43 @@ beforeAll(async () => {
   );
   await migrateThrough("018-admin-settings");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("019-policy-settings");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  const leaseEnv = randomUUID(),
+    oldLease = randomUUID();
+  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+    values(${leaseEnv},'upgrade-fixture','Workload','{}','ARM','nsg','rg','verified',now(),now())`.execute(
+    owner,
+  );
+  await sql`insert into arm_environment_lease values(${leaseEnv},${oldLease},clock_timestamp()+interval '1 hour')`.execute(
+    owner,
+  );
+  await migrateThrough("020b-write-order-cycle");
+  expect(
+    (
+      await sql`select to_regclass('zone_import_snapshot') as relation`.execute(
+        owner,
+      )
+    ).rows,
+  ).toEqual([{ relation: null }]);
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
+  const former = await sql<{
+    owner: string;
+    expired: boolean;
+  }>`select owner,expires_at<=clock_timestamp() expired from arm_environment_lease where environment_id=${leaseEnv}`.execute(
+    owner,
+  );
+  expect(former.rows).toEqual([{ owner: oldLease, expired: true }]);
+  const oldClaim =
+    await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+    on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+    where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+      owner,
+    );
+  expect(oldClaim.rows).toEqual([]);
+  await sql`delete from environment where id=${leaseEnv}`.execute(owner);
   // A pre-existing grant to the view survives the upgrade without granting
   // the reader access to the Version facts behind it.
   expect(
@@ -254,6 +289,8 @@ beforeAll(async () => {
     can_dispatch: boolean;
     can_read_error: boolean;
     can_read_last_error: boolean;
+    can_read_success: boolean;
+    can_read_settle: boolean;
     can_enqueue: boolean;
     can_consume: boolean;
     can_lease: boolean;
@@ -266,6 +303,8 @@ beforeAll(async () => {
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
     has_column_privilege(current_user,'arm_resource_write','error','SELECT') as can_read_error,
     has_column_privilege(current_user,'arm_resource_write','last_error','SELECT') as can_read_last_error,
+    has_column_privilege(current_user,'arm_resource_write','succeeded_at','SELECT') as can_read_success,
+    has_column_privilege(current_user,'arm_resource_write','legacy_settle','SELECT') as can_read_settle,
     has_table_privilege(current_user,'arm_deployment_retry','INSERT') as can_enqueue,
     has_table_privilege(current_user,'arm_deployment_retry','DELETE') as can_consume,
     has_table_privilege(current_user,'arm_environment_lease','UPDATE') as can_lease,
@@ -281,6 +320,8 @@ beforeAll(async () => {
       can_dispatch: true,
       can_read_error: true,
       can_read_last_error: true,
+      can_read_success: true,
+      can_read_settle: true,
       can_enqueue: true,
       can_consume: false,
       can_lease: false,
@@ -310,6 +351,10 @@ beforeAll(async () => {
     "017b-deployment-recovery",
     "018-admin-settings",
     "019-policy-settings",
+    "020-write-order",
+    "020b-write-order-cycle",
+    "021-zone-import",
+    "021b-import-review",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -335,6 +380,16 @@ beforeAll(async () => {
     ).rows,
   ).toEqual([{ generation: "2" }]);
 
+  expect(
+    (
+      await sql`select
+    has_table_privilege(current_user,'zone_import_snapshot','SELECT') as can_read,
+    has_table_privilege(current_user,'zone_import_snapshot','INSERT') as can_stage,
+    has_table_privilege(current_user,'zone_import_snapshot','UPDATE') as can_change`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_stage: false, can_change: false }]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );

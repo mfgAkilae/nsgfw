@@ -65,7 +65,7 @@ export function legacyPolicy(
     match: ReturnType<typeof predicate>;
   };
   const rules = (direction: Direction): Row[] => {
-    const custom = (snapshot.nsg?.rules ?? [])
+    const custom = (snapshot.effectiveRules ?? snapshot.nsg?.rules ?? [])
       .filter((r) => r.direction === direction)
       .toSorted((a, b) => a.priority - b.priority)
       .map((row) => ({

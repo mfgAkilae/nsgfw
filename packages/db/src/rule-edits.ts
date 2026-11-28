@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   planRuleOperations,
   pastExpiry,
@@ -27,6 +28,7 @@ import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type {
   ZoneOnboardingInput,
   ZoneRemovalProposal,
+  ObservedNsg,
 } from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
@@ -40,7 +42,12 @@ import {
 } from "./zone-onboarding.js";
 
 import { hasRole } from "@nsgfw/model/access";
-import { scopeNodes, committedZonePath, type AccessActor } from "./access.js";
+import {
+  missingEditorScopes,
+  scopeNodes,
+  committedZonePath,
+  type AccessActor,
+} from "./access.js";
 import { retiredZones } from "./retired-zones.js";
 import { planZoneRemoval } from "./zone-removal.js";
 import { withCoverage, authoredRules } from "./coverage-access.js";
@@ -60,6 +67,7 @@ type Edit =
   | PolicySettingsRequest
   | ({ token: string } & (
       | { verb: "discard" }
+      | { verb: "ackImport"; zoneId: string; index: number }
       | { verb: "removeZone"; id: string; removeReferences: boolean }
       | ObjectEdit
       | RuleEdit
@@ -67,7 +75,16 @@ type Edit =
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
   | { verb: "inspectRemoval"; id: string }
-  | { verb: "proposeZone"; environmentId: string; subnetId: string }
+  | ({ verb: "proposeZone" } & Pick<
+      ZoneOnboardingInput,
+      "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+    > &
+      Partial<
+        Pick<
+          ZoneOnboardingInput,
+          "name" | "nsgName" | "includeDns" | "egressPosture"
+        >
+      >)
   | { verb: "warnings"; token: string; id: string; accessContact: string };
 
 export async function baseline(
@@ -501,6 +518,60 @@ export async function ruleWorkspace(
           zoneOps.map((o) => o.pins),
         );
       }
+      if (edit.verb === "ackImport") {
+        const op = zoneOps.find(
+          (o) => o.verb === "onboard" && o.value.id === edit.zoneId,
+        );
+        const decision = op?.pins.import;
+        const note = decision?.notes[edit.index];
+        if (!set || !op || !decision || !note) return { status: 404 } as const;
+        if (
+          (
+            await missingEditorScopes(
+              trx,
+              author.tenant,
+              access.grants,
+              [op.value.id],
+              [op.value],
+            )
+          ).length
+        )
+          return { status: 403 } as const;
+        if (decision.sourceReview?.action === "pending")
+          return { status: 409 } as const;
+        if (
+          "zoneId" in note &&
+          !base.zones.some((z) => z.id === note.zoneId && access.canReadZone(z))
+        )
+          return { status: 403 } as const;
+        if (decision.acknowledgments.some((a) => a.index === edit.index))
+          return workspace();
+        const at = new Date().toISOString();
+        decision.acknowledgments.push({
+          index: edit.index,
+          author: author.id,
+          at,
+        });
+        await trx
+          .insertInto("zone_pin_revision")
+          .values({
+            set_id: set.id,
+            zone_id: op.value.id,
+            revision: ++set.revision,
+            pins: JSON.stringify(op.pins),
+          })
+          .execute();
+        await updatePointer(set);
+        record({
+          ...identity,
+          action: "acknowledgeImport",
+          setId: set.id,
+          subject: op.value.name,
+          reason: JSON.stringify({ nsg: decision.nsgId, note, at }),
+          scopes: zoneScopes([op.value]),
+        });
+        return workspace();
+      }
       if (edit.verb === "inspectRemoval" || edit.verb === "removeZone") {
         const zone = committedZones.find((z) => z.id === edit.id);
         if (!zone) return { status: 404 } as const;
@@ -541,11 +612,11 @@ export async function ruleWorkspace(
           const groups = plan.groups.map((group) => group.id);
           const conflict =
             await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null and (
-            (kind='zone' and entity_id=${zone.id}) or
-            (kind='object' and entity_id=any(${groups}::text[])) or
-            (kind in ('rule','position') and entity_id=any(${rules}::text[])) or
-            (kind='position' and peer=any(${rules}::text[]))
-          ) limit 1`.execute(trx);
+(kind='zone' and entity_id=${zone.id}) or
+(kind='object' and entity_id=any(${groups}::text[])) or
+(kind in ('rule','position') and entity_id=any(${rules}::text[])) or
+(kind='position' and peer=any(${rules}::text[]))
+) limit 1`.execute(trx);
           if (conflict.rows.length)
             return {
               status: 409,
@@ -604,6 +675,7 @@ export async function ruleWorkspace(
           )
         )
           return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
+        const inventory = await draftInventory();
         const retired = await retiredZones(
           trx,
           author.tenant,
@@ -631,7 +703,7 @@ export async function ruleWorkspace(
           author.tenant,
           edit.environmentId,
           edit.subnetId,
-          await draftInventory(),
+          inventory,
           [
             ...retired,
             ...zoneOps
@@ -645,45 +717,157 @@ export async function ruleWorkspace(
             status: 409,
             body: { reason: "candidateUnavailable" },
           } as const;
+        const zoneId = await onboardingZoneId(
+          trx,
+          author.tenant,
+          edit.subnetId,
+        );
+        if (
+          candidate.snapshot &&
+          (
+            await missingEditorScopes(
+              trx,
+              author.tenant,
+              access.grants,
+              [zoneId],
+              [
+                {
+                  id: zoneId,
+                  environmentId: edit.environmentId,
+                  vnetId: candidate.subnet.vnetId,
+                },
+              ],
+            )
+          ).length
+        )
+          return { status: 403 } as const;
         const needsNsgName =
           Boolean(candidate.targetGroup) &&
           !availableNsgId(candidate, base.zones, candidate.nsgName);
         const key = proposalKey(candidate, needsNsgName);
-        if (edit.verb === "proposeZone") {
-          const name = base.zones.some(
-            (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
-          )
-            ? candidate.vnetName + "-" + candidate.subnet.name
-            : candidate.subnet.name;
-          return {
-            status: 200,
-            body: {
-              name,
-              nsgName: candidate.nsgName,
-              needsNsgName,
-              resourceGroup: candidate.resourceGroup,
-              dnsServers: candidate.dnsServers,
-              gateway: candidate.gateway,
-              unfilteredEndpoints: candidate.unfilteredEndpoints,
-              token,
-              proposalKey: key,
-            },
-          } as const;
-        }
-        if (edit.proposalKey !== key)
+        if (edit.verb === "onboard" && edit.proposalKey !== key)
           return {
             status: 409,
             body: { reason: "staleZoneProposal" },
           } as const;
+        const name = base.zones.some(
+          (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
+        )
+          ? candidate.vnetName + "-" + candidate.subnet.name
+          : candidate.subnet.name;
+        const proposal = {
+          name,
+          nsgName: candidate.nsgName,
+          needsNsgName,
+          resourceGroup: candidate.resourceGroup,
+          dnsServers: candidate.dnsServers,
+          gateway: candidate.gateway,
+          unfilteredEndpoints: candidate.unfilteredEndpoints,
+          token,
+          proposalKey: key,
+        };
+        if (edit.verb === "proposeZone" && !candidate.snapshot)
+          return { status: 200, body: proposal } as const;
+        const input = {
+          name,
+          includeDns: true,
+          egressPosture: "destination-enforced" as const,
+          proposalKey: key,
+          ...edit,
+        };
+        const storedSpace =
+          candidate.snapshot &&
+          (await trx
+            .selectFrom("version_translation")
+            .select("internal_address_space")
+            .where("version", "=", set?.base_version ?? head)
+            .executeTakeFirst());
+        const draftSpace =
+          candidate.snapshot &&
+          set &&
+          (await trx
+            .selectFrom("internal_space_operation")
+            .select("prefixes")
+            .where("set_id", "=", set.id)
+            .orderBy("revision", "desc")
+            .limit(1)
+            .executeTakeFirst());
         const plan = planOnboarding(
           candidate,
           { ...base, rules },
-          edit,
+          input,
           author.id,
-          await onboardingZoneId(trx, author.tenant, edit.subnetId),
+          zoneId,
+          pinnedInventory(inventory, base.zones, [candidate.pins]),
+          draftSpace?.prefixes ??
+            storedSpace?.internal_address_space ??
+            undefined,
         );
+        if (edit.verb === "proposeZone") {
+          const decision = plan.status === 200 && plan.pins.import;
+          return {
+            status: 200,
+            body: {
+              ...(candidate.snapshot && {
+                existing: {
+                  snapshot: candidate.snapshot,
+                  disposition: candidate.disposition,
+                  ...(plan.status !== 200 && { problem: plan.body.reason }),
+                  notes: decision
+                    ? decision.notes.filter(
+                        (n) =>
+                          !("zoneId" in n) ||
+                          n.zoneId === zoneId ||
+                          base.zones.some(
+                            (z) => z.id === n.zoneId && access.canReadZone(z),
+                          ),
+                      )
+                    : [],
+                  importedRules: decision
+                    ? decision.provenance.map((p) => p.origin.name)
+                    : [],
+                  defaults:
+                    plan.status === 200
+                      ? plan.zone.settings.inheritedDefaults
+                      : null,
+                },
+              }),
+              ...proposal,
+            },
+          } as const;
+        }
         if (plan.status !== 200) return plan;
         const active = await ensureChangeSet();
+        if (candidate.snapshot) {
+          const id = candidate.snapshot.id.toLowerCase();
+          const result =
+            await sql`insert into zone_import_snapshot(set_id,nsg_id,snapshot) values(${active.id},${id},${JSON.stringify(candidate.snapshot)}::jsonb) on conflict do nothing`.execute(
+              trx,
+            );
+          if (!result.numAffectedRows) {
+            const {
+              rows: [capture],
+            } = await sql<{
+              snapshot: ObservedNsg;
+            }>`select snapshot from zone_import_snapshot where set_id=${active.id} and nsg_id=${id}`.execute(
+              trx,
+            );
+            if (!capture || !plan.pins.import)
+              throw new Error("Missing shared Import capture");
+            if (!isDeepStrictEqual(capture.snapshot, candidate.snapshot)) {
+              // Another Zone already retained this NSG's first capture. Bind the
+              // new mapping to the source in this proposal without rewriting it.
+              plan.pins.import.sourceReview = {
+                action: "automatic",
+                author: author.id,
+                at: new Date().toISOString(),
+                previous: capture.snapshot,
+                current: candidate.snapshot,
+                edits: [],
+              };
+            }
+          }
+        }
         const stamp = {
           set_id: active.id,
           author_tenant: author.tenant,
@@ -725,30 +909,41 @@ export async function ruleWorkspace(
             changedObjects.add(value.id);
           }
         }
-        if (plan.rule) {
-          await trx
-            .insertInto("rule_operation")
-            .values({
-              ...stamp,
-              revision: ++active.revision,
-              verb: "create",
-              rule_id: plan.rule.id,
-              previous_id: rules.at(-1)?.id ?? null,
-              next_id: null,
-              value: JSON.stringify(plan.rule),
-            })
-            .execute();
-          rules.push(plan.rule);
-          changed.add(plan.rule.id);
-          ownEdits.add(plan.rule.id);
+        const old = new Set(rules.map((r) => r.id));
+        const added: Operation[] = [];
+        let nextExisting: string | null = null;
+        for (const [index, value] of [...plan.rules.entries()].reverse()) {
+          if (old.has(value.id)) {
+            nextExisting = value.id;
+            continue;
+          }
+          added.push({
+            value,
+            verb: "create",
+            previous_id: plan.rules[index - 1]?.id ?? null,
+            next_id: nextExisting,
+          });
+          changed.add(value.id);
+          ownEdits.add(value.id);
         }
+        await appendRuleOperations(trx, active, author, added.reverse());
+        rules = plan.rules;
         await updatePointer(active);
         record({
           ...identity,
           action: "onboardZone",
           setId: active.id,
           subject: plan.zone.name + " [" + plan.zone.id + "]",
-          reason: "Onboarded subnet " + plan.zone.subnetId,
+          reason: plan.pins.import
+            ? [
+                plan.pins.import.disposition,
+                plan.pins.import.nsgId,
+                plan.zone.subnetId,
+                plan.pins.import.mode,
+                "preserveBehaviour=" +
+                  String(plan.pins.import.preserveBehaviour),
+              ].join(" · ")
+            : "Onboarded subnet " + plan.zone.subnetId,
           scopes: zoneScopes([plan.zone]),
         });
         return workspace();
@@ -770,8 +965,8 @@ export async function ruleWorkspace(
         const kind = edit.verb === "object" ? "object" : "rule";
         const open =
           await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
-        and ((kind=${kind} and entity_id=any(${ids}::text[])) or
-        (${kind}::text=\'rule\' and kind=\'position\' and (entity_id=any(${ids}::text[]) or peer=any(${ids}::text[])))) limit 1`.execute(
+and ((kind=${kind} and entity_id=any(${ids}::text[])) or
+(${kind}::text=\'rule\' and kind=\'position\' and (entity_id=any(${ids}::text[]) or peer=any(${ids}::text[])))) limit 1`.execute(
             trx,
           );
         if (open.rows.length)

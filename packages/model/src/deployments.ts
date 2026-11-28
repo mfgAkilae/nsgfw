@@ -36,12 +36,31 @@ const environment = z.object({
   latest: summary.nullable(),
 });
 const dependency = z.object({
+  version: z.int().optional(),
   // A predecessor outside the viewer's Scope still carries its Settle time.
   id: z.string().nullable(),
   environmentId: z.string().nullable(),
   resourceId: z.string().nullable(),
   status: writeStatus.nullable(),
   seconds: z.int(),
+});
+const wait = z.object({
+  resourceId: z.string().nullable(),
+  version: z.int().nullable(),
+  kind: z.enum(["succeeded", "settle", "privateEndpointSettle"]),
+  seconds: z.int(),
+  readyAt: z.string().nullable(),
+  error: z.string().nullable(),
+  crossings: z.array(
+    z.object({
+      sourceZone: z.string(),
+      destinationZone: z.string(),
+      source: z.string(),
+      destination: z.string(),
+      protocol: z.string(),
+      destinationPort: z.int(),
+    }),
+  ),
 });
 const write = z.object({
   id: z.string(),
@@ -55,6 +74,8 @@ const write = z.object({
   lastError: z.string().nullable(),
   canRetry: z.boolean(),
   dependencies: z.array(dependency),
+  // API replicas before migration 020 omit waits.
+  waits: z.array(wait).optional(),
 });
 export const deploymentDetailSchema = summary.extend({
   canRetry: z.boolean(),
@@ -70,5 +91,6 @@ export type DeploymentBadge = z.infer<typeof badge>;
 export type DeploymentSummary = z.infer<typeof summary>;
 export type DeploymentEnvironment = z.infer<typeof environment>;
 export type DeploymentDependency = z.infer<typeof dependency>;
+export type DeploymentWait = z.infer<typeof wait>;
 export type DeploymentWrite = z.infer<typeof write>;
 export type DeploymentDetail = z.infer<typeof deploymentDetailSchema>;

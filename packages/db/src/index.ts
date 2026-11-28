@@ -20,6 +20,8 @@ import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
+import * as writeOrder from "./migrations/020-write-order.js";
+import * as writeOrderCycle from "./migrations/020b-write-order-cycle.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as deploymentReads from "./migrations/017a-deployment-reads.js";
 import * as recovery from "./migrations/017b-deployment-recovery.js";
@@ -58,12 +60,13 @@ import * as ruleTable from "./migrations/006-rule-table.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
+export { refreshImport, type ImportChoice } from "./import-refresh.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
-export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./deployment-views.js";
+export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,
@@ -116,6 +119,8 @@ export interface Database
   kysely_migration: { name: string; timestamp: string };
 }
 
+import * as importReview from "./migrations/021b-import-review.js";
+import * as zoneImport from "./migrations/021-zone-import.js";
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
@@ -145,6 +150,10 @@ const migrations = {
   "017b-deployment-recovery": recovery,
   "018-admin-settings": adminSettings,
   "019-policy-settings": policySettingsGuard,
+  "020-write-order": writeOrder,
+  "020b-write-order-cycle": writeOrderCycle,
+  "021-zone-import": zoneImport,
+  "021b-import-review": importReview,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -209,3 +218,4 @@ export async function hasRequiredSchema(
 }
 export * from "./arm-deployments.js";
 export * from "./deployment-recovery.js";
+export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
