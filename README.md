@@ -42,9 +42,21 @@ The API exposes `GET /api/environments`, `POST /api/environments/check` and `POS
 
 Configure the Tool identity on both the API and worker processes with the Entra identity settings above. The worker does not need the browser origin or access contact. In Azure the user-assigned managed identity requests its own ARM token. On-premises the service principal uses the mounted certificate. Each subscription must belong to the configured tenant.
 
-The migrate role provisions the `pgboss` schema and the permission-check schedule. Give the worker role USAGE on that schema, DML on its tables and USAGE on its sequences. The runtime role also needs DML on `environment`, `environment_member` and `permission_check`. The worker checks for overdue work on startup and every minute. Results are due for renewal after 24 hours. If current membership cannot be established or two scopes overlap, the worker records the failure and retains the previous reservations.
+The worker checks for overdue work on startup and every minute. Results are due for renewal after 24 hours. If current membership cannot be established or two scopes overlap, the worker records the failure and retains the previous reservations.
 
 The Azure adapter reads each management group with its direct children and traverses nested groups. This uses the Reader's existing management group action. Each permission page is consumed before the adapter reports missing grants. The Azure team's subscription example uses the scope-relative ARM Permissions operation. Microsoft's generated REST reference lists resource and resource-group overloads. The management-group permission check uses the published management-group scope syntax and still requires confirmation in the dedicated Azure integration gate. A failed or incomplete response leaves the scope unverified. Flow Reader and ASG Writer apply when a workspace or tool-written ASG membership is configured. [Management Groups – Get](https://learn.microsoft.com/en-us/rest/api/managementgroups/management-groups/get?view=rest-managementgroups-2020-05-01) · [Azure's scope-relative permissions check](https://github.com/Azure/osdu-spi-stack/blob/03121ac534b4f218fa7d8e9912e86c786e517e73/docs/decisions/035-deployer-permission-model.md) · [Permissions REST API](https://learn.microsoft.com/en-us/rest/api/authorization/permissions?view=rest-authorization-2022-04-01) · [Management group scopes](https://learn.microsoft.com/en-us/azure/governance/management-groups/manage#reference-management-groups-from-other-resource-providers)
+
+#### PostgreSQL worker grants
+
+Run `--role migrate` as the schema owner. It provisions the permission queue, its minute schedule and the pg-boss compatibility queue. After migration, use the owner's psql connection to apply the [worker grants](scripts/grant-pgboss-runtime.sql) to the non-owner database role used by `worker` and `all`. An independent API-only login needs no queue grants. Serving roles also read `kysely_migration`, and the worker needs DML on `environment`, `environment_member` and `permission_check`.
+
+```sh
+psql -v runtime_role=nsgfw_runtime -f scripts/grant-pgboss-runtime.sql
+```
+
+The script replaces earlier direct queue grants in one transaction. Check effective privileges with the [PostgreSQL 17 assertions](scripts/test-pgboss-runtime.sql) on the worker connection. Remove broader inherited or public grants at their source. The owner retains queue definitions, the schema version and the background migration commands in `bam`. Workers can advance cron, flow and monitor timestamps on the version row, update schedule cursors and queue counts, and process jobs. The pg-boss 12.40.0 startup patch reads the compatibility queue when migrations are disabled. Index rebuilds run under owner control.
+
+Recheck the grants and the image test with each pg-boss upgrade or partition change. Both current queues use `job_common`. pg-boss addresses it directly for fetch, retry and cleanup, and uses the partitioned parent `job` for scheduled inserts and dependency resolution. The script stops before replacing grants if it finds a dedicated job partition. Review the partition's runtime operations and add its explicit grants and assertions before rollout. Preserve the startup patch until the pinned scheduler supports a pre-provisioned queue. When upgrading from the previous grants, replace workers that still call `create_queue` at startup before withdrawing their access.
 
 ## Checks
 

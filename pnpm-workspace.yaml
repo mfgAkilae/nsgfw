@@ -4,3 +4,5 @@ packages:
 
 onlyBuiltDependencies:
   - esbuild
+patchedDependencies:
+  pg-boss@12.40.0: patches/pg-boss@12.40.0.patch
