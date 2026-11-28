@@ -1,0 +1,336 @@
+import { sql } from "kysely";
+import { ruleSchema, type Rule } from "@nsgfw/model";
+import { baseline } from "./rule-edits.js";
+import { applyObject, prepareObject, type Collection } from "./object-edits.js";
+import {
+  archiveOperations,
+  lockDraftPublication,
+  objectOperations,
+  ruleOperations,
+} from "./effective-operations.js";
+import {
+  conflictsFor,
+  advanceDraft,
+  replaceRuleOperations,
+  type Db,
+  type Conflict,
+  type OpenSet,
+} from "./rebase.js";
+import { normalizeRules, type AuthoredOperation } from "./rebase-rules.js";
+import { replayRules, planRuleOperations } from "./rule-operations.js";
+import { zoneOperations, replayZones } from "./zone-onboarding.js";
+
+export interface Resolution {
+  token: string;
+  revision: number;
+  choice: "ours" | "theirs" | "edit" | "above" | "below" | "confirm";
+  value?: unknown;
+}
+type Owner = { tenant: string; id: string };
+
+async function currentSet(db: Db, owner: Owner) {
+  return db
+    .selectFrom("current_change_set as c")
+    .innerJoin("change_set as s", "s.id", "c.set_id")
+    .selectAll("s")
+    .select("c.token")
+    .where("c.owner_id", "=", owner.id)
+    .where("c.tenant_id", "=", owner.tenant)
+    .where("s.discarded", "=", false)
+    .executeTakeFirst();
+}
+export function readConflicts(db: Db, owner: Owner) {
+  return db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const set = await currentSet(trx, owner);
+      if (!set) return null;
+      const conflicts = await conflictsFor(trx, set.id);
+      const base = await baseline(trx, set.base_version);
+      const rules = replayRules(base.rules, await ruleOperations(trx, set.id));
+      const byId = new Map(rules.map((r) => [r.id, r]));
+      function alternatives(c: Conflict) {
+        if (c.kind !== "position") return null;
+        const rule = byId.get(c.entity_id),
+          peer = byId.get(c.peer);
+        function neighbourhood(above: boolean) {
+          if (!rule || !peer) return [];
+          const order = positionChoice(rules, rule, peer, above);
+          const a = order.indexOf(rule),
+            b = order.indexOf(peer);
+          return order.flatMap((r, i) =>
+            Math.min(Math.abs(i - a), Math.abs(i - b)) <= 1
+              ? [{ number: i + 1, name: r.name, id: r.id }]
+              : [],
+          );
+        }
+        const label = (r: Rule | undefined) =>
+          r ? { id: r.id, name: r.name, action: r.action } : null;
+        return {
+          rule: label(rule),
+          peer: label(peer),
+          above: neighbourhood(true),
+          below: neighbourhood(false),
+        };
+      }
+      return {
+        setId: set.id,
+        revision: set.revision,
+        token: JSON.stringify([set.token, set.base_version]),
+        baseVersion: set.base_version,
+        conflicts: conflicts.map((f) => ({
+          ...f,
+          position: alternatives(f),
+        })),
+      };
+    });
+}
+
+function positionChoice(rules: Rule[], rule: Rule, peer: Rule, above: boolean) {
+  if (rules.indexOf(rule) < rules.indexOf(peer) === above) return rules;
+  const result = rules.filter((r) => r !== rule);
+  result.splice(result.indexOf(peer) + Number(!above), 0, rule);
+  return result;
+}
+
+function replaceRuleAt(
+  rules: Rule[],
+  head: Rule[],
+  id: string,
+  value: Rule | null,
+) {
+  const result = rules.filter((r) => r.id !== id);
+  if (!value) return result;
+  let index = rules.findIndex((r) => r.id === id);
+  if (index < 0) {
+    const here = new Set(result.map((r) => r.id));
+    const preceding = head
+      .slice(
+        0,
+        head.findIndex((r) => r.id === id),
+      )
+      .reverse()
+      .find((r) => here.has(r.id));
+    index = preceding ? result.findIndex((r) => r.id === preceding.id) + 1 : 0;
+  }
+  result.splice(index, 0, value);
+  return result;
+}
+
+async function resolveRule(
+  db: Db,
+  set: OpenSet,
+  owner: Owner,
+  conflict: Conflict,
+  request: Resolution,
+) {
+  const head = await baseline(db, set.base_version),
+    ops = await ruleOperations(db, set.id);
+  let rules = replayRules(head.rules, ops);
+  const content = new Map<string, AuthoredOperation>(),
+    placements = new Map<string, AuthoredOperation>();
+  for (const op of ops) {
+    if (op.verb !== "move") content.set(op.rule_id, op);
+    if (op.verb === "move" || op.verb === "create")
+      placements.set(op.rule_id, op);
+  }
+  const id = conflict.entity_id;
+  function authored(
+    verb: AuthoredOperation["verb"],
+    value: Rule,
+  ): AuthoredOperation {
+    return {
+      verb,
+      value,
+      previous_id: null,
+      next_id: null,
+      author_id: owner.id,
+      author_tenant: owner.tenant,
+    };
+  }
+  if (conflict.kind === "position") {
+    const rule = rules.find((r) => r.id === id),
+      peer = rules.find((r) => r.id === conflict.peer);
+    if (!rule || !peer) return request.choice === "confirm" ? 200 : 422;
+    if (request.choice !== "above" && request.choice !== "below") return 422;
+    rules = positionChoice(rules, rule, peer, request.choice === "above");
+    placements.set(id, authored("move", rule));
+  } else {
+    const committed = head.rules.find((r) => r.id === id) ?? null;
+    let chosen = rules.find((r) => r.id === id) ?? null;
+    if (request.choice === "theirs") {
+      chosen = committed;
+      content.delete(id);
+      if (!chosen || !conflict.base) placements.delete(id);
+    } else if (request.choice === "edit") {
+      const parsed = ruleSchema.safeParse(request.value);
+      if (!parsed.success || parsed.data.id !== id) return 422;
+      const catalog = structuredClone(head);
+      catalog.zones = replayZones(head.zones, await zoneOperations(db, set.id));
+      for (const o of await objectOperations(db, set.id))
+        applyObject(catalog, o.kind, o.object_id, o.value);
+      const valid = planRuleOperations(rules, catalog, new Set(), {
+        verb: chosen ? "edit" : "create",
+        id,
+        value: parsed.data,
+      });
+      if ("status" in valid) return valid.status;
+      chosen = parsed.data;
+      content.set(id, authored(committed ? "edit" : "create", chosen));
+    } else if (request.choice !== "ours") return 422;
+    rules = replaceRuleAt(rules, head.rules, id, chosen);
+    // Taking a concurrent insertion also accepts its position unless a
+    // separate explicit local placement still needs to be applied.
+    if (request.choice === "theirs" && chosen && !placements.has(id)) {
+      const opsWithout = normalizeRules(head.rules, rules, content, placements);
+      rules = replayRules(head.rules, opsWithout);
+    }
+  }
+  await replaceRuleOperations(
+    db,
+    set,
+    normalizeRules(head.rules, rules, content, placements),
+  );
+  return 200;
+}
+
+export function resolveConflict(
+  db: Db,
+  owner: Owner,
+  conflictId: string,
+  request: Resolution,
+) {
+  return db.transaction().execute(async (trx) => {
+    await lockDraftPublication(trx);
+    await trx
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", owner.tenant)
+      .where("object_id", "=", owner.id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const set = await currentSet(trx, owner);
+    if (!set) return 404;
+    if (
+      set.revision !== request.revision ||
+      JSON.stringify([set.token, set.base_version]) !== request.token
+    )
+      return 409;
+    const conflict = (await conflictsFor(trx, set.id)).find(
+      (c) => c.id === conflictId,
+    );
+    if (!conflict) return 404;
+    const id = conflict.entity_id;
+    if (conflict.kind === "rule" || conflict.kind === "position") {
+      const status = await resolveRule(trx, set, owner, conflict, request);
+      if (status !== 200) return status;
+    } else if (request.choice === "theirs") {
+      await archiveOperations(
+        trx,
+        conflict.kind,
+        set.id,
+        set.base_version,
+        set.revision + 1,
+        id,
+      );
+    } else if (request.choice === "edit" && conflict.kind === "object") {
+      const base = await baseline(trx, set.base_version);
+      base.rules = replayRules(base.rules, await ruleOperations(trx, set.id));
+      base.zones = replayZones(base.zones, await zoneOperations(trx, set.id));
+      const kinds: Collection[] = ["addresses", "services", "serviceGroups"];
+      const remote = kinds.find((k) => base[k].some((o) => o.id === id));
+      for (const o of await objectOperations(trx, set.id))
+        if (o.object_id !== id) applyObject(base, o.kind, o.object_id, o.value);
+      const v = request.value;
+      if (!v || typeof v !== "object" || !("kind" in v)) return 422;
+      const collection: Collection =
+        v.kind === "service"
+          ? "services"
+          : v.kind === "serviceGroup"
+            ? "serviceGroups"
+            : "addresses";
+      if (remote && remote !== collection) applyObject(base, remote, id, null);
+      const tags = await trx
+        .selectFrom("service_tag_catalog")
+        .select("names")
+        .execute();
+      const valid = prepareObject(
+        base,
+        {
+          verb: "object",
+          collection,
+          id,
+          action: remote === collection ? "edit" : "create",
+          value: request.value,
+        },
+        tags.flatMap((t) => t.names),
+      );
+      if (valid.status !== 200 || !valid.value) return 422;
+      await archiveOperations(
+        trx,
+        "object",
+        set.id,
+        set.base_version,
+        set.revision + 1,
+        id,
+      );
+      const stamp = {
+        set_id: set.id,
+        author_id: owner.id,
+        author_tenant: owner.tenant,
+        object_id: id,
+      };
+      if (remote && remote !== collection)
+        await trx
+          .insertInto("object_operation")
+          .values({
+            ...stamp,
+            revision: ++set.revision,
+            verb: "delete",
+            kind: remote,
+            value: null,
+          })
+          .execute();
+      await trx
+        .insertInto("object_operation")
+        .values({
+          ...stamp,
+          revision: ++set.revision,
+          verb: remote === collection ? "edit" : "create",
+          kind: collection,
+          value: JSON.stringify(valid.value),
+        })
+        .execute();
+    } else if (request.choice !== "ours") return 422;
+    await advanceDraft(trx, set, set.base_version);
+    await sql`update rebase_conflict set resolved_revision=${set.revision},resolution=${JSON.stringify(request.choice === "edit" ? { choice: request.choice, value: request.value } : { choice: request.choice })}::jsonb,
+      resolver_tenant=${owner.tenant},resolver_id=${owner.id} where id=${conflictId}`.execute(
+      trx,
+    );
+    return 204;
+  });
+}
+
+export async function editingElsewhere(
+  db: Db,
+  owner: Owner,
+  kind: "rule" | "object" | "zone",
+  id: string,
+) {
+  const key = sql.ref("o." + kind + "_id"),
+    table = sql.table(kind + "_operation");
+  const matches =
+    kind === "zone"
+      ? sql`(${key}=${id} or lower(o.value->>'subnetId')=lower(${id}))`
+      : sql`${key}=${id}`;
+  const result = await sql<{
+    touched: boolean;
+  }>`select exists(select 1 from ${table} o join change_set s on s.id=o.set_id
+    where s.tenant_id=${owner.tenant} and not s.discarded and ${matches}
+    and not exists(select 1 from version_commit c where c.set_id=s.id)
+    and not exists(select 1 from current_change_set c where c.set_id=s.id and c.tenant_id=${owner.tenant} and c.owner_id=${owner.id})) as touched`.execute(
+    db,
+  );
+  return result.rows[0];
+}

@@ -19,6 +19,7 @@ import {
 } from "./version-values.js";
 import type { Database } from "./index.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
+import { rebaseOpenSets } from "./rebase.js";
 
 type Db = Kysely<Database>;
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
@@ -163,6 +164,8 @@ export async function commitVersion(
     );
   if (current.revision !== request.revision || current.token !== request.token)
     return { status: 409, body: { reason: "staleRevision" } } as const;
+  if (current.conflicts)
+    return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -194,6 +197,7 @@ export async function commitVersion(
   for (const [id, value] of Object.entries(historicalSettings))
     facts.push({ kind: "setting", id, value });
   return db.transaction().execute(async (trx) => {
+    const level = await approvalLevel(trx, true);
     await trx
       .selectFrom("user_preferences")
       .select("object_id")
@@ -201,7 +205,6 @@ export async function commitVersion(
       .where("object_id", "=", actor.id)
       .forUpdate()
       .executeTakeFirstOrThrow();
-    const level = await approvalLevel(trx, true);
     const replay = await receipt(trx, tenantId, actor.id, request);
     if (replay) return replay;
     if (level !== "none")
@@ -292,6 +295,12 @@ export async function commitVersion(
           )
           .execute();
     }
+    await rebaseOpenSets(
+      trx,
+      number,
+      translated.snapshot.base,
+      translated.snapshot.inventory,
+    );
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })

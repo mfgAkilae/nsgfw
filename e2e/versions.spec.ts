@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 
 test.use({ baseURL: "http://127.0.0.1:18084" });
 test("publishes a described Change set, reopens its Version and compares the stored Rule", async ({
@@ -86,3 +87,170 @@ test("publishes a described Change set, reopens its Version and compares the sto
     ).toBeVisible();
   }
 });
+
+for (const language of ["en", "de"] as const) {
+  test(
+    "two authors resolve a whole Rule conflict in " + language,
+    async ({ browser, page, baseURL }) => {
+      if (!baseURL) throw new Error("Missing fixture origin");
+      const other = await browser.newContext({ baseURL }),
+        publisher = await other.newPage();
+      const de = language === "de",
+        origin = baseURL;
+      const id = "conflict-" + language;
+      async function signIn(p: Page) {
+        await p.goto("/");
+        await p.getByRole("link", { name: "Sign in with Microsoft" }).click();
+        await p.getByRole("link", { name: "Test Rule editor" }).click();
+      }
+      async function write(verb: "create" | "edit", name: string) {
+        const ws = (await (
+          await publisher.request.get("/api/rule-base")
+        ).json()) as RuleWorkspace;
+        const result = await publisher.request.put("/api/rules/" + id, {
+          headers: { origin },
+          data: {
+            token: ws.token,
+            verb,
+            rule: {
+              id,
+              name,
+              action: "deny",
+              enabled: true,
+              source: ["fixture-zone"],
+              destination: ["builtin:any-address"],
+              service: ["builtin:any-service"],
+              owner: { kind: "user", id: "owner" },
+              comment: "",
+              ticketReference: "",
+            },
+          },
+        });
+        expect(result.ok(), await result.text()).toBe(true);
+      }
+      async function publish(p: Page) {
+        const summary = async () =>
+          (await (
+            await p.request.get("/api/change-sets/current/preview")
+          ).json()) as {
+            revision: number;
+            token: string;
+            setId: string;
+            summary: { status: string } | null;
+          };
+        await expect
+          .poll(async () => (await summary()).summary?.status)
+          .toBe("ready");
+        const { revision, token, setId } = await summary();
+        const result = await p.request.post("/api/versions", {
+          headers: { origin },
+          data: { revision, token, setId, description: id },
+        });
+        expect(result.ok(), await result.text()).toBe(true);
+        return (await result.json()) as { number: number };
+      }
+      try {
+        await signIn(publisher);
+        expect(
+          (
+            await publisher.request.put("/api/instance/approval", {
+              headers: { origin },
+              data: { level: "none" },
+            })
+          ).ok(),
+        ).toBe(true);
+        await write("create", id);
+        await publish(publisher);
+        await write("edit", "Published " + id);
+        await signIn(page);
+        if (de) await page.getByRole("button", { name: "Deutsch" }).click();
+        await page
+          .getByRole("button", {
+            name: (de ? "Rule-Details · " : "Rule details · ") + id,
+            exact: true,
+          })
+          .click();
+        const editor = page.getByRole("dialog");
+        await expect(
+          editor.getByText(
+            de
+              ? "Ein anderes offenes Change set ändert diesen Eintrag."
+              : "Another open Change set changes this item.",
+          ),
+        ).toBeVisible();
+        await editor
+          .getByLabel(de ? "Kommentar" : "Comment")
+          .fill("Private " + id);
+        await editor
+          .getByRole("button", { name: de ? "Fertig" : "Done" })
+          .click();
+        await expect(editor).toHaveCount(0);
+        const bar = page.locator(".draft-bar");
+        await bar.getByRole("button", { name: "Commit", exact: true }).click();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        const theirs = await publish(publisher);
+        await expect(page.getByRole("dialog")).toHaveCount(0, {
+          timeout: 10000,
+        });
+        await bar
+          .getByRole("button", {
+            name: de ? "Konflikte lösen" : "Resolve conflicts",
+          })
+          .click({ timeout: 10000 });
+        await expect(
+          bar.getByRole("button", { name: "Commit", exact: true }),
+        ).toBeDisabled();
+        const screen = page.getByRole("dialog");
+        await expect(
+          screen.getByRole("columnheader", {
+            name: new RegExp(de ? "Neue Version" : "Theirs"),
+          }),
+        ).toContainText("Test administrator");
+        await expect(
+          screen.getByText("Private " + id, { exact: true }),
+        ).toBeVisible();
+        await screen
+          .getByRole("button", {
+            name: de ? "Eigene Änderung behalten" : "Keep yours",
+          })
+          .click();
+        await expect(
+          screen.getByRole("columnheader", {
+            name: de ? "Ergebnis" : "Result",
+          }),
+        ).toBeVisible();
+        await screen
+          .getByRole("button", {
+            name: de ? "Lösung anwenden" : "Apply resolution",
+          })
+          .click();
+        await expect(screen).toHaveCount(0);
+        await expect(
+          bar.getByRole("button", { name: "Commit", exact: true }),
+        ).toBeEnabled();
+        const ours = await publish(page);
+        const comparison = await page.request.get(
+          "/api/versions/compare?from=" +
+            String(theirs.number) +
+            "&to=" +
+            String(ours.number),
+        );
+        expect(await comparison.json()).toMatchObject({
+          changes: expect.arrayContaining([
+            expect.objectContaining({
+              kind: "rule",
+              id,
+              before: expect.objectContaining({ name: "Published " + id }),
+              after: expect.objectContaining({
+                name: id,
+                comment: "Private " + id,
+              }),
+            }),
+          ]),
+        });
+      } finally {
+        await other.close();
+      }
+    },
+  );
+}

@@ -1,3 +1,4 @@
+import { EditWarning } from "./EditWarning.js";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ZoneOnboardingInput, ZoneProposal } from "@nsgfw/model/inventory";
@@ -119,6 +120,7 @@ function OnboardingForm({
         void submit();
       }}
     >
+      <EditWarning kind="zone" id={target.subnetId} />
       <label>
         {t("zoneName")}
         <input

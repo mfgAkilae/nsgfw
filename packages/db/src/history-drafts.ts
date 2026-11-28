@@ -1,3 +1,4 @@
+import { effectiveKeys, lockDraftPublication } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import {
@@ -28,10 +29,8 @@ async function retainedEdits(db: Kysely<Database>, source: CommitSource) {
     id: string;
     placement: boolean;
   }>`
-    select 'rule' as kind,rule_id as id,verb in ('move','delete') as placement from rule_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select kind,object_id,false from object_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select 'setting','internalAddressSpace',false from internal_space_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select 'zone',zone_id,false from zone_operation where set_id=${source.set_id} and revision<=${source.revision}`.execute(
+    select kind,id,(kind='rule' and verb in ('move','delete')) as placement
+    from (${effectiveKeys(sql.val(source.set_id), sql.val(source.revision))}) as effective`.execute(
     db,
   );
   const touched = (kind: (typeof rows)[number]["kind"]) =>
@@ -189,18 +188,13 @@ export async function historyDraft(
     return await db.transaction().execute(async (trx) => {
       const owner = { tenant_id: tenant, owner_id: author };
       if (selection) {
+        await lockDraftPublication(trx);
         await trx
           .selectFrom("user_preferences")
           .select("object_id")
           .where("tenant_id", "=", tenant)
           .where("object_id", "=", author)
           .forUpdate()
-          .executeTakeFirstOrThrow();
-        // Commit takes the exclusive lock on this row before checking its base.
-        await trx
-          .selectFrom("instance_commit_policy")
-          .select("singleton")
-          .forShare()
           .executeTakeFirstOrThrow();
       }
       const active = await trx

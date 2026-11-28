@@ -1,7 +1,7 @@
 import type { Rule } from "@nsgfw/model";
 import { replayRules, type Operation } from "./rule-operations.js";
 
-type AuthoredOperation = Operation & {
+export type AuthoredOperation = Operation & {
   author_id: string;
   author_tenant: string;
 };
@@ -57,16 +57,28 @@ export function rebaseRules(
     for (const after of groups.get(row.id) ?? []) rules.push(after);
   }
 
+  const normalized = normalizeRules(head, rules, contents, placements);
+  return { ours, rules, normalized, placed };
+}
+
+export function normalizeRules(
+  head: Rule[],
+  rules: Rule[],
+  contents: Map<string, AuthoredOperation>,
+  placements: Map<string, AuthoredOperation>,
+) {
+  const headById = new Map(head.map((r) => [r.id, r]));
+  const retained = new Set(rules.map((r) => r.id));
   // Replay the normalized operations on the new base. Insert/move rows in
   // their final order so every preceding anchor already exists when used.
   const normalized: AuthoredOperation[] = [];
   for (const [id, op] of contents) {
     const value = headById.get(id);
-    if (!retained.has(id) && value)
+    if (!retained.has(id))
       normalized.push({
         ...op,
         verb: "delete",
-        value,
+        value: value ?? op.value,
         previous_id: null,
         next_id: null,
       });
@@ -89,7 +101,7 @@ export function rebaseRules(
     if (placement)
       normalized.push({ ...placement, ...neighbours, verb: "move", value });
   }
-  return { ours, rules, normalized, placed };
+  return normalized;
 }
 
 /** Only a changed ordering of interacting opposite actions needs an Author.
@@ -99,22 +111,39 @@ export function positionConflicts(
   merged: readonly Rule[],
   placed: ReadonlySet<string>,
   overlaps: (a: string, b: string) => unknown,
+  concurrent?: { base: Rule[]; head: Rule[]; moved: Set<string> },
 ): Position[] {
   const original = new Map(ours.map((rule, index) => [rule.id, index]));
+  const indices = (rules: Rule[]) => new Map(rules.map((r, i) => [r.id, i]));
+  const base = indices(concurrent?.base ?? []),
+    head = indices(concurrent?.head ?? []);
   const compared = new Set<string>(),
     result: Position[] = [];
   for (const [i, a] of merged.entries()) {
     const old = original.get(a.id);
     if (!placed.has(a.id) || !a.enabled || old === undefined) continue;
+    const baseA = base.get(a.id),
+      headA = head.get(a.id);
     for (const [j, b] of merged.entries()) {
       const prior = original.get(b.id);
-      if (
-        !b.enabled ||
-        a.action === b.action ||
-        prior === undefined ||
-        old < prior === i < j
-      )
-        continue;
+      if (!b.enabled || a.action === b.action || prior === undefined) continue;
+      const above = old < prior;
+      if (above === i < j) {
+        // Our own anchor can undo a concurrent move of the very same Rule.
+        // Compare the head with both the base and our intent in this case.
+        if (!concurrent?.moved.has(a.id)) continue;
+        const baseB = base.get(b.id),
+          headB = head.get(b.id);
+        if (
+          baseA === undefined ||
+          baseB === undefined ||
+          headA === undefined ||
+          headB === undefined ||
+          headA < headB === baseA < baseB ||
+          headA < headB === above
+        )
+          continue;
+      }
       const key = JSON.stringify([a.id, b.id].sort());
       if (compared.has(key)) continue;
       compared.add(key);

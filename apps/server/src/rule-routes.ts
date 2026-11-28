@@ -1,4 +1,12 @@
-import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
+import {
+  ruleWorkspace,
+  currentPreview,
+  readDraftPreview,
+  readConflicts,
+  resolveConflict,
+  editingElsewhere,
+  type Resolution,
+} from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
@@ -47,6 +55,75 @@ export function ruleRoutes(
       if (!id || !options) throw new Error("Missing Preview author");
       return [options.db, options.tenantId, id] as const;
     }
+    scope.get("/api/change-sets/current/conflicts", async (req, reply) => {
+      const [db, tenant, id] = author(req);
+      return reply
+        .header("Cache-Control", "no-store")
+        .send(await readConflicts(db, { tenant, id }));
+    });
+    scope.post<{ Params: { id: string }; Body: Resolution }>(
+      "/api/change-sets/current/conflicts/:id",
+      {
+        schema: {
+          params: {
+            type: "object",
+            properties: { id: { type: "string", format: "uuid" } },
+            required: ["id"],
+          },
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "revision", "choice"],
+            properties: {
+              token: { type: "string" },
+              revision: { type: "integer", minimum: 1 },
+              choice: {
+                enum: ["ours", "theirs", "edit", "above", "below", "confirm"],
+              },
+              value: { type: "object" },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const [db, tenant, id] = author(req);
+        return reply
+          .code(
+            await resolveConflict(db, { tenant, id }, req.params.id, req.body),
+          )
+          .send();
+      },
+    );
+    scope.get<{
+      Querystring: { kind: "rule" | "object" | "zone"; id: string };
+    }>(
+      "/api/change-sets/overlap",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["kind", "id"],
+            properties: {
+              kind: { enum: ["rule", "object", "zone"] },
+              id: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const [db, tenant, id] = author(req);
+        return reply
+          .header("Cache-Control", "no-store")
+          .send(
+            await editingElsewhere(
+              db,
+              { tenant, id },
+              req.query.kind,
+              req.query.id,
+            ),
+          );
+      },
+    );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
       const result = await currentPreview(...author(req));
       return reply.header("Cache-Control", "no-store").send(result);

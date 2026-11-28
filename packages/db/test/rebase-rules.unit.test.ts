@@ -1,3 +1,5 @@
+import { anyService, ruleBaseSchema } from "@nsgfw/model";
+import { placementOverlap, resolveCoverage } from "@nsgfw/engine";
 import { describe, expect, it } from "vitest";
 import { ruleSchema, type Rule } from "@nsgfw/model";
 import { rebaseRules, positionConflicts } from "../src/rebase-rules.js";
@@ -78,4 +80,93 @@ describe("rebasing Rule operations", () => {
       ),
     ).toEqual([{ id: "new", peer: "d", above: true }]);
   });
+});
+
+it("checks a competing move of the same Rule even when our anchor masks the head order", () => {
+  const a = make("a"),
+    b = make("b"),
+    c = make("c", "deny"),
+    base = [a, b, c],
+    head = [b, c, a];
+  const plan = rebaseRules(base, head, [op("move", a, b.id, c.id)]);
+  expect(plan.rules).toEqual([b, a, c]);
+  expect(
+    positionConflicts(plan.ours, plan.rules, plan.placed, () => true, {
+      base,
+      head,
+      moved: new Set(["a"]),
+    }),
+  ).toEqual([{ id: "a", peer: "c", above: true }]);
+});
+
+it("checks opposite-action intersections on the same NSG and direction with VNet bindings", () => {
+  const zone = (id: string) => ({
+    id,
+    name: id,
+    environmentId: "env",
+    vnetId: "vnet-" + id,
+    subnetId: "subnet-" + id,
+    managedNsgId: "nsg-" + id,
+    prefixes: ["10.0.0.0/24"],
+    settings: {
+      egressPosture: "strict",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  });
+  const left = {
+    ...make("r"),
+    source: ["left"],
+    destination: ["outside"],
+    service: [anyService.id],
+  };
+  const right = {
+    ...left,
+    id: "s",
+    source: ["right"],
+    action: "deny" as const,
+  };
+  const makeBase = (binding: string) =>
+    ruleBaseSchema.parse({
+      zones: [zone("a"), zone("b")],
+      addresses: [
+        {
+          id: "left",
+          kind: "ip",
+          name: "L",
+          address: "10.0.0.10",
+          vnetBinding: ["vnet-a"],
+        },
+        {
+          id: "right",
+          kind: "ip",
+          name: "R",
+          address: "10.0.0.10",
+          vnetBinding: [binding],
+        },
+        { id: "outside", kind: "ip", name: "External", address: "192.0.2.2" },
+      ],
+      services: [],
+      serviceGroups: [],
+      rules: [left, right],
+    });
+  const inventory = {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  };
+  for (const binding of ["vnet-a", "vnet-b"]) {
+    const base = makeBase(binding);
+    const overlaps = placementOverlap(
+      base,
+      inventory,
+      resolveCoverage(base, inventory).zonePrefixes,
+    );
+    expect(
+      positionConflicts([left, right], [right, left], new Set(["r"]), overlaps),
+    ).toHaveLength(binding === "vnet-a" ? 1 : 0);
+  }
 });

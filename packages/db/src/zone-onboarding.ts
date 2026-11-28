@@ -46,7 +46,9 @@ export async function zoneOperations(db: Kysely<Database>, setId: string) {
     verb: OnboardingTables["zone_operation"]["verb"];
     pins: Pins;
     revision: number;
-  }>`select o.verb,o.value,coalesce(p.pins,o.pins) pins,o.revision
+    author_id: string;
+    author_tenant: string;
+  }>`select o.verb,o.value,o.author_id,o.author_tenant,coalesce(p.pins,o.pins) pins,o.revision
     from zone_operation o left join lateral(select pins from zone_pin_revision where set_id=o.set_id and zone_id=o.zone_id
       order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
     db,
@@ -88,7 +90,13 @@ export function pinnedInventory(
         ),
       ]),
     ],
-    subnets: [...subnets, ...pins.flatMap((p) => (p.subnet ? [p.subnet] : []))],
+    subnets: [
+      ...new Map(
+        [...subnets, ...pins.flatMap((p) => (p.subnet ? [p.subnet] : []))].map(
+          (s) => [s.id.toLowerCase(), s],
+        ),
+      ).values(),
+    ],
     vnets: [
       ...new Map(
         [
@@ -291,11 +299,33 @@ export async function refreshOnboardingPins(
   await db.insertInto("zone_pin_revision").values(updates).execute();
   return "changed";
 }
+/** Concurrent proposals for one subnet address the same Zone. A later onboarding
+ * after removal gets a new identity. Only the stable ID is shared between drafts. */
+export async function onboardingZoneId(
+  db: Kysely<Database>,
+  tenant: string,
+  subnet: string,
+) {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([tenant, subnet.toLowerCase()])},0))`.execute(
+    db,
+  );
+  const row = (
+    await sql<{
+      zone_id: string;
+    }>`select o.zone_id from zone_operation o join change_set s on s.id=o.set_id
+    where s.tenant_id=${tenant} and not s.discarded and lower(o.value->>\'subnetId\')=lower(${subnet}) and o.verb=\'onboard\'
+      and not exists(select 1 from version_commit c where c.set_id=s.id)
+    order by o.zone_id limit 1`.execute(db)
+  ).rows[0];
+  return row?.zone_id ?? randomUUID();
+}
+
 export function planOnboarding(
   candidate: Candidate,
   base: Base,
   input: ZoneOnboardingInput,
   author: string,
+  zoneId: string,
 ) {
   const { subnet, pins, resourceGroup, targetGroup } = candidate;
   if (!targetGroup)
@@ -318,7 +348,7 @@ export function planOnboarding(
   if (base.zones.some((z) => same(z.name, input.name.trim())))
     return { status: 422, body: { reason: "zoneNameTaken" } } as const;
   const zone: Zone = {
-    id: randomUUID(),
+    id: zoneId,
     name: input.name.trim(),
     subnetId: subnet.id,
     environmentId: input.environmentId,

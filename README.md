@@ -70,7 +70,7 @@ Migration 008 adds the Preview cache, Version translation snapshots and resource
 
 An InstanceAdmin can change the Instance Approval level under Admin. It starts at **Four-eyes**. Select **None** to enable direct Commit for the bootstrap InstanceAdmin, who holds the editor Role across the Instance. The Approver and Four-eyes levels require the Approval workflow.
 
-Once a draft has a ready Preview, choose **Commit**, enter a description and optionally a ticket. **Versions** records the author, time, reason and engine version. Select two Versions to compare their Rule base, generated NSG rules, pinned inventory and non-secret Instance settings. A stale Change set stays private and requires a Rebase. Repeating the same successful request returns the published Version. The Version records the target policy. Deployed state advances after resource writes.
+Once a draft has a ready Preview, choose **Commit**, enter a description and optionally a ticket. **Versions** records the author, time, reason and engine version. Select two Versions to compare their Rule base, generated NSG rules, pinned inventory and non-secret Instance settings. Publication rebases every open Change set. When edits conflict, its Author opens **Resolve conflicts**, chooses a whole entity or a Rule position, and reviews the new Preview before Commit. Repeating the same successful request returns the published Version. The Version records the target policy. Deployed state advances after resource writes.
 
 Migration 009 stores changed values in half-open intervals and retains the committed Change set operations. Schema 008 readers can read the compiled policy through the compatibility view. Alongside existing edit and Preview access, API and combined database roles need:
 
@@ -83,6 +83,10 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 Under **Zones → Candidates**, select an eligible subnet without an associated NSG. Review the Zone name, Managed NSG name, target resource group and Egress posture. For a VNet with custom DNS, the form proposes an allow Rule to those servers on UDP and TCP port 53. **Add Zone to Change set** makes the Zone, Rule and supporting Objects available in the current draft. Review shows the pinned inventory facts, generated NSG rules and subnet association. Commit publishes the Zone for every editor.
 
 Migration 010 schedules a fresh network observation for existing Environments. API and combined database roles need SELECT and INSERT on `zone_operation` and `zone_pin_revision`, INSERT on `deployed_state`, and their existing network observation permissions.
+
+Migration 014 adds Rebase conflicts and an archive of superseded operations. API and combined roles need SELECT, INSERT and UPDATE on `rebase_conflict`, INSERT on `superseded_operation`, DELETE on operation and Zone pin tables, and the draft write grants in `scripts/test-image.sh`. Each publication advances all open Change sets and queues a new revision-scoped Preview. The current operation tables are the effective input for Preview and Revert. The archive retains prior operations, their base Version and Authors. The conflict record retains the whole-entity or placement choice and its Author.
+
+The Rebase screen reads `GET /api/change-sets/current/conflicts`. Posting a choice to `/api/change-sets/current/conflicts/{id}` requires the Author's current edit token and revision. The editor's `/api/change-sets/overlap` query returns a boolean for one target. The Approvals workflow in #105 can compare each Zone's stored approved Preview with the new revision under ADR 0007. The inbox in #79 can use the open conflicts on the Author's Change set as its source.
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
 

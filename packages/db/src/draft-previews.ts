@@ -9,6 +9,7 @@ import type {
 import { previewSummary, type PreviewSummary } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import { replayRules } from "./rule-operations.js";
 import { applyObject } from "./object-edits.js";
@@ -98,9 +99,11 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     historyAction: "restore" | "revert" | null;
     historyVersion: number | null;
     editCount: number;
+    conflicts: number;
     summary: PreviewSummary | null;
   }>`
     select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+      (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(
         (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
@@ -120,6 +123,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
             history: { action: row.historyAction, version: row.historyVersion },
           }),
         editCount: row.editCount,
+        conflicts: row.conflicts,
         summary: row.summary,
         token: JSON.stringify([row.token, row.base]),
       }
@@ -164,18 +168,6 @@ export function loadPreview(
       if (!set) return;
       const base = await baseline(trx, set.base_version);
       const zones = await zoneOperations(trx, claim.set_id);
-      const rules = await trx
-        .selectFrom("rule_operation")
-        .select(["revision", "verb", "value", "previous_id", "next_id"])
-        .where("set_id", "=", claim.set_id)
-        .orderBy("revision")
-        .execute();
-      const objects = await trx
-        .selectFrom("object_operation")
-        .select(["revision", "kind", "object_id", "verb", "value"])
-        .where("set_id", "=", claim.set_id)
-        .orderBy("revision")
-        .execute();
       const spaceEdits = await trx
         .selectFrom("internal_space_operation")
         .select(["revision", "prefixes"])
@@ -183,6 +175,8 @@ export function loadPreview(
         .where("revision", "<=", claim.revision)
         .orderBy("revision")
         .execute();
+      const rules = await ruleOperations(trx, claim.set_id);
+      const objects = await objectOperations(trx, claim.set_id);
       const stored = await trx
         .selectFrom("version_translation")
         .selectAll()
