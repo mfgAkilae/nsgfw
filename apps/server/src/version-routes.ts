@@ -248,10 +248,10 @@ export function versionRoutes(
           req.params.id,
           req.body.revision,
           options.checkPlannedPolicies ??
-            (async (writes) => {
-              if (writes.length) throw new Error("Policy provider unavailable");
-              return { blocked: false, findings: [] };
-            }),
+            ((writes) =>
+              writes.length
+                ? Promise.reject(new Error("Policy provider unavailable"))
+                : Promise.resolve({ blocked: false, findings: [] })),
           options.paths,
           "submit",
         );

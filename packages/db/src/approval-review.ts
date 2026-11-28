@@ -138,8 +138,8 @@ async function validApprovals(
       where tenant_id=${tenant} and object_id in (select approver_id from reviewed)
         and least(expires_at,idle_until)>clock_timestamp() order by session_hash for share
   ), membership as (
-    select distinct on(object_id) object_id,group_ids,group_checked_at from active
-    where group_checked_at is not null order by object_id,group_checked_at desc
+    select active.* from active join (select object_id,max(group_checked_at) as latest from active group by object_id) m
+    on active.object_id=m.object_id and active.group_checked_at=m.latest
   )
   select r.scope,r.approver_id as approver,r.approved_at::text as at,r.revision from reviewed r
     where (r.level<>'four-eyes' or not exists(select from authors where lower(author_id)=lower(r.approver_id)))
@@ -148,7 +148,7 @@ async function validApprovals(
         and g.role in ('admin','approver') and (
           (g.kind='user' and g.principal_id::text=lower(r.approver_id)) or
           (g.kind='group' and exists(select from membership where object_id=r.approver_id
-            and group_checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() and g.principal_id::text=any(group_ids))))))
+            and group_checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() group by object_id having bool_and(coalesce(g.principal_id::text=any(group_ids),false)))))))
     order by r.scope,r.approved_at,r.approver_id`.execute(db);
   return rows;
 }

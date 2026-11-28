@@ -180,7 +180,7 @@ export async function draftPolicyCheck(
       };
     });
   const before = await scopes();
-  if (before.status !== 200 || !before.body) return { status: 403 };
+  if (before.status !== 200) return { status: 403 };
   const config = before.body;
   const writes = preview.plan.writes.map((w) => {
     const id = w.resourceId.toLowerCase();
@@ -207,7 +207,7 @@ export async function draftPolicyCheck(
   });
   const result = await check(writes).catch(() => null);
   const after = await scopes();
-  if (after.status !== 200 || !after.body) return { status: 403 };
+  if (after.status !== 200) return { status: 403 };
   const configAfter = after.body;
   if (
     writes.some(

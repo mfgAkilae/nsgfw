@@ -163,7 +163,7 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
       cookies: editor,
     });
   expect((await current()).json()).toMatchObject({
-    missingEditorScopes: ["zone:edge"],
+    missingEditorScopes: [],
   });
   expect((await post(app, editor, draft)).json()).toMatchObject({
     reason: "approvalRequired",
@@ -171,6 +171,9 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
   expect(
     (await put("/api/instance/approval", { level: "none" })).statusCode,
   ).toBe(204);
+  expect((await current()).json()).toMatchObject({
+    missingEditorScopes: ["zone:edge"],
+  });
   const denied = await post(app, editor, draft);
   expect(denied.statusCode).toBe(403);
   expect(denied.json()).toEqual({

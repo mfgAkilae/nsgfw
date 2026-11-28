@@ -525,6 +525,10 @@ async function withPublicationLocks<T>(
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
         await lockPublicationAuthors(trx, tenantId, actor.id);
+        if ("expiresAt" in actor)
+          await sql`select from bearer_membership where tenant_id=${tenantId} and object_id=${actor.id}::uuid for share`.execute(
+            trx,
+          );
         const grants = await publisherGrants(trx, tenantId, actor);
         if (!("automatic" in actor) && !hasRole(grants, "editor"))
           return { status: 403, body: { reason: "editorRequired" } } as const;
