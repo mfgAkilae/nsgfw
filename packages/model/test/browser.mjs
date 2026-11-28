@@ -39,13 +39,17 @@ const base = {
 };
 const inputs = [
   base,
+  ...["2001:db8:1::/64", "2001:db8:1::4/64"].map((prefix) => ({
+    ...base,
+    addresses: [{ kind: "cidr", id: "v6", name: "IPv6 LAN", prefix }],
+  })),
   { ...base, rules: [{ ...rule, source: [anyService.id] }] },
   { ...base, internalAddressSpace: ["192.0.2.99/24"] },
 ];
 const expected = inputs.map(validateRuleBase);
 assert.deepEqual(
   expected.map((result) => result.ok),
-  [true, false, false],
+  [true, true, false, false, false],
 );
 
 const browser = await chromium.launch();

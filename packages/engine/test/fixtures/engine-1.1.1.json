@@ -1,0 +1,316 @@
+{
+  "engineVersion": "1.1.1",
+  "base": {
+    "rules": [
+      {
+        "id": "access",
+        "name": "Access",
+        "source": ["client"],
+        "destination": ["edge"],
+        "service": ["builtin:any-service"],
+        "action": "allow",
+        "enabled": true,
+        "comment": "",
+        "ticketReference": "",
+        "owner": {
+          "kind": "group",
+          "id": "net"
+        }
+      }
+    ],
+    "zones": [
+      {
+        "id": "edge",
+        "name": "edge",
+        "environmentId": "prod",
+        "vnetId": "vnet",
+        "subnetId": "subnet-a",
+        "managedNsgId": "nsg-a",
+        "prefixes": ["fd00:1::/64"],
+        "settings": {
+          "egressPosture": "strict",
+          "extraPrefixes": [],
+          "inheritedDefaults": {
+            "inboundFromVirtualNetwork": false,
+            "outboundToVirtualNetwork": false,
+            "outboundToInternet": false
+          }
+        }
+      },
+      {
+        "id": "other",
+        "name": "other",
+        "environmentId": "prod",
+        "vnetId": "vnet",
+        "subnetId": "subnet-b",
+        "managedNsgId": "nsg-b",
+        "prefixes": ["10.0.1.0/24"],
+        "settings": {
+          "egressPosture": "strict",
+          "extraPrefixes": [],
+          "inheritedDefaults": {
+            "inboundFromVirtualNetwork": false,
+            "outboundToVirtualNetwork": false,
+            "outboundToInternet": false
+          }
+        }
+      }
+    ],
+    "addresses": [
+      {
+        "id": "client",
+        "name": "Client",
+        "kind": "ip",
+        "address": "::192.0.2.8"
+      }
+    ],
+    "services": [],
+    "serviceGroups": [],
+    "internalAddressSpace": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "fc00::/7"
+    ]
+  },
+  "inventory": {
+    "applicationGatewayV2SubnetIds": [],
+    "outsideZonePrefixes": [],
+    "subnets": [
+      {
+        "id": "subnet-a",
+        "vnetId": "vnet",
+        "prefixes": ["fd00:1::/64"]
+      },
+      {
+        "id": "subnet-b",
+        "vnetId": "vnet",
+        "prefixes": ["10.0.1.0/24"]
+      }
+    ],
+    "vnets": [
+      {
+        "id": "vnet",
+        "addressSpaces": ["fd00:1::/64", "10.0.1.0/24"],
+        "peerings": []
+      }
+    ]
+  },
+  "nsgs": [
+    {
+      "zoneId": "edge",
+      "managedNsgId": "nsg-a",
+      "inbound": [
+        {
+          "name": "nsgfw-platform-lb",
+          "priority": 100,
+          "origin": {
+            "kind": "system",
+            "element": "platformException"
+          },
+          "access": "allow",
+          "source": ["AzureLoadBalancer"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-platform-lb-v6",
+          "priority": 101,
+          "origin": {
+            "kind": "system",
+            "element": "platformException"
+          },
+          "access": "allow",
+          "source": ["fe80::1234:5678:9abc"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "protocol": "*",
+          "destinationPorts": "*",
+          "origin": {
+            "kind": "rule",
+            "ruleId": "access"
+          },
+          "access": "allow",
+          "sourcePorts": "*",
+          "source": ["::ffff:c000:208"],
+          "destination": ["fd00:1::/64"],
+          "sourcePartition": ["prefix", 6],
+          "destinationPartition": ["prefix", 6],
+          "description": "Rule access: Access",
+          "name": "nsgfw-raccess-in-26aa18fd",
+          "priority": 971
+        },
+        {
+          "name": "nsgfw-intrazone-in-v6",
+          "priority": 4081,
+          "origin": {
+            "kind": "system",
+            "element": "intraZoneDefault"
+          },
+          "access": "allow",
+          "source": ["fd00:1::/64"],
+          "destination": ["fd00:1::/64"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-denyall-in",
+          "priority": 4096,
+          "origin": {
+            "kind": "system",
+            "element": "denyAll"
+          },
+          "access": "deny",
+          "source": ["*"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        }
+      ],
+      "outbound": [
+        {
+          "name": "nsgfw-intrazone-out-v6",
+          "priority": 4081,
+          "origin": {
+            "kind": "system",
+            "element": "intraZoneDefault"
+          },
+          "access": "allow",
+          "source": ["fd00:1::/64"],
+          "destination": ["fd00:1::/64"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-denyall-out",
+          "priority": 4096,
+          "origin": {
+            "kind": "system",
+            "element": "denyAll"
+          },
+          "access": "deny",
+          "source": ["*"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        }
+      ]
+    },
+    {
+      "zoneId": "other",
+      "managedNsgId": "nsg-b",
+      "inbound": [
+        {
+          "name": "nsgfw-platform-lb",
+          "priority": 100,
+          "origin": {
+            "kind": "system",
+            "element": "platformException"
+          },
+          "access": "allow",
+          "source": ["AzureLoadBalancer"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-intrazone-in-v4",
+          "priority": 4080,
+          "origin": {
+            "kind": "system",
+            "element": "intraZoneDefault"
+          },
+          "access": "allow",
+          "source": ["10.0.1.0/24"],
+          "destination": ["10.0.1.0/24"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-denyall-in",
+          "priority": 4096,
+          "origin": {
+            "kind": "system",
+            "element": "denyAll"
+          },
+          "access": "deny",
+          "source": ["*"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        }
+      ],
+      "outbound": [
+        {
+          "name": "nsgfw-intrazone-out-v4",
+          "priority": 4080,
+          "origin": {
+            "kind": "system",
+            "element": "intraZoneDefault"
+          },
+          "access": "allow",
+          "source": ["10.0.1.0/24"],
+          "destination": ["10.0.1.0/24"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        },
+        {
+          "name": "nsgfw-denyall-out",
+          "priority": 4096,
+          "origin": {
+            "kind": "system",
+            "element": "denyAll"
+          },
+          "access": "deny",
+          "source": ["*"],
+          "destination": ["*"],
+          "protocol": "*",
+          "sourcePorts": "*",
+          "destinationPorts": "*"
+        }
+      ]
+    }
+  ],
+  "usage": [
+    {
+      "managedNsgId": "nsg-a",
+      "rulesPerNsg": 7,
+      "sourcePrefixes": 6,
+      "destinationPrefixes": 7,
+      "asgsPerNsg": 0,
+      "projected": []
+    },
+    {
+      "managedNsgId": "nsg-b",
+      "rulesPerNsg": 5,
+      "sourcePrefixes": 4,
+      "destinationPrefixes": 5,
+      "asgsPerNsg": 0,
+      "projected": []
+    }
+  ],
+  "placements": [
+    {
+      "zoneId": "edge",
+      "ruleIds": ["access"]
+    },
+    {
+      "zoneId": "other",
+      "ruleIds": []
+    }
+  ]
+}

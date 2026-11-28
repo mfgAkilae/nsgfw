@@ -98,4 +98,14 @@ export type { TableAction } from "./rule-action.js";
 
 export type { AuditEvent, AuditEntry, AuditChainHealth } from "./audit.js";
 export { versionSettingsSchema } from "./version-settings.js";
-export { toolPathsSchema } from "./tool-paths.js";
+export {
+  toolPathsSchema,
+  adminToolPathsSchema,
+  type ToolPath,
+} from "./tool-paths.js";
+export {
+  parseAddress,
+  parseCidr,
+  networkAddress,
+  sameIpFamily,
+} from "./ip-literal.js";
