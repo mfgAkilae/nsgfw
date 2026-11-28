@@ -1,11 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test as browserTest, expect } from "@playwright/test";
 
 // Each flow commits a global Version. Start its own migrated PostgreSQL schema
 // and local identity server so that either language also runs independently.
-export const test = browserTest.extend({
-  baseURL: async ({ playwright }, use, info) => {
+export const test = browserTest.extend<{ instanceSchema: string }>({
+  instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
+  baseURL: async ({ playwright, instanceSchema }, use, info) => {
     const port =
       Number(process.env.SETTINGS_PORT ?? 18102) + 2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
@@ -13,7 +15,11 @@ export const test = browserTest.extend({
       process.execPath,
       ["e2e/identity-server.ts", "--settings"],
       {
-        env: { ...process.env, SETTINGS_PORT: String(port) },
+        env: {
+          ...process.env,
+          SETTINGS_PORT: String(port),
+          NSGFW_FIXTURE_SCHEMA: instanceSchema,
+        },
         stdio: ["ignore", "ignore", "inherit"],
       },
     );
