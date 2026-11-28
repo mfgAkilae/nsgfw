@@ -32,6 +32,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
 import { scopedRead } from "./coverage-access.js";
@@ -333,6 +334,7 @@ export async function commitVersion(
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
     // Operations and the base are fixed by the locked revision. Deployment
     // and peering observations can change while the worker waits to publish.
+    await publicationLock.execute(trx);
     const observed = await observedPreviewState(trx, tenantId);
     const changed =
       !isDeepStrictEqual(observed.resources, source.resources) ||
@@ -534,7 +536,7 @@ async function historicalValues(db: Db, version: number) {
   return rows;
 }
 
-export async function compareVersions(
+async function storedVersionDifferences(
   db: Db,
   tenant: string,
   from: number,
@@ -607,4 +609,44 @@ export async function compareVersions(
     });
   }
   return { from, to, changes };
+}
+
+/** Project each recorded setting through the export schema before detecting a
+ * public difference. Unknown keys and malformed legacy sides disclose no value. */
+export async function compareVersions(
+  db: Db,
+  tenant: string,
+  from: number,
+  to: number,
+) {
+  const result = await storedVersionDifferences(db, tenant, from, to);
+  if (!result) return;
+  return {
+    ...result,
+    changes: result.changes.flatMap((row) => {
+      if (row.kind !== "setting") return [row];
+      const shape = versionSettingsSchema.shape;
+      if (!Object.hasOwn(shape, row.id)) return [];
+      const field = shape[row.id as keyof typeof shape];
+      const before =
+        row.change !== "added" ? field.safeParse(row.before).data : undefined;
+      const after =
+        row.change !== "removed" ? field.safeParse(row.after).data : undefined;
+      if (isDeepStrictEqual(before, after)) return [];
+      return [
+        {
+          kind: row.kind,
+          id: row.id,
+          change:
+            before === undefined
+              ? "added"
+              : after === undefined
+                ? "removed"
+                : "changed",
+          before,
+          after,
+        },
+      ];
+    }),
+  };
 }

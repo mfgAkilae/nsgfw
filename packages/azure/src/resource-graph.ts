@@ -1,8 +1,10 @@
 import { isIP } from "node:net";
 import { subscriptionId } from "@nsgfw/model/environments";
-import type {
-  NetworkObservation,
-  ObservedSubnet,
+import {
+  reservedZoneSubnet,
+  excludesZoneDelegation,
+  type NetworkObservation,
+  type ObservedSubnet,
 } from "@nsgfw/model/inventory";
 import { arm, record, type AzureRead } from "./read.js";
 
@@ -253,6 +255,9 @@ export async function readNetworkInventory(
           for (const config of list(
             p.applicationGatewayIPConfigurations ?? [],
           )) {
+            (subnet.applicationGatewayIPConfigurationIds ??= []).push(
+              ref(config),
+            );
             const gatewayId =
               ref(config).split("/gatewayipconfigurations/")[0] ?? "";
             const gateway = rows.get(gatewayId);
@@ -268,13 +273,7 @@ export async function readNetworkInventory(
                 evidence: gatewayId,
               });
           }
-          if (
-            [
-              "gatewaysubnet",
-              "routeserversubnet",
-              "azurefirewallsubnet",
-            ].includes(subnetName.toLowerCase())
-          )
+          if (reservedZoneSubnet(subnetName))
             subnet.reasons.push({
               code: "reservedSubnet",
               evidence: subnetName,
@@ -283,12 +282,7 @@ export async function readNetworkInventory(
             const service = str(
               record(record(delegation).properties).serviceName,
             );
-            if (
-              [
-                "microsoft.sql/managedinstances",
-                "microsoft.databricks/workspaces",
-              ].includes(service.toLowerCase())
-            )
+            if (excludesZoneDelegation(service))
               subnet.reasons.push({
                 code: "serviceDelegation",
                 evidence: service,

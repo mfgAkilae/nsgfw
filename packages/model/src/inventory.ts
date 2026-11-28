@@ -1,3 +1,15 @@
+export function reservedZoneSubnet(name: string) {
+  return ["gatewaysubnet", "routeserversubnet", "azurefirewallsubnet"].includes(
+    name.toLowerCase(),
+  );
+}
+export function excludesZoneDelegation(service: string) {
+  return [
+    "microsoft.sql/managedinstances",
+    "microsoft.databricks/workspaces",
+  ].includes(service.toLowerCase());
+}
+
 export interface InventoryReason {
   code:
     | "reservedSubnet"
@@ -10,6 +22,7 @@ export interface InventoryReason {
 }
 export interface ObservedSubnet {
   applicationGatewayV2?: boolean;
+  applicationGatewayIPConfigurationIds?: string[];
   id: string;
   name: string;
   vnetId: string;

@@ -116,6 +116,20 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
     })
   ).body;
   expect(raw).not.toContain(remote.managedNsgId);
+  expect(raw).not.toContain(remote.prefixes[0]);
+  const bobState = await read(bob);
+  const inUse = await replica.inject({
+    method: "DELETE",
+    url: "/api/objects/services/https",
+    headers: { origin },
+    cookies: bob,
+    payload: { token: bobState.token },
+  });
+  expect(inUse.statusCode, inUse.body).toBe(422);
+  expect(inUse.json<unknown>()).toEqual({
+    usedBy: [{ kind: "rule", id: "local-b", name: "Sandbox HTTPS" }],
+  });
+  expect((await read(bob)).token).toBe(bobState.token);
   const newRule = draftRule("request", zone.id, remote.id);
   expect((await write(alice, initial.token, newRule)).statusCode).toBe(403);
   await grant(admin, "vnet:" + zone.vnetId, group, "editor", "group");
@@ -146,7 +160,23 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
   expect((await write(alice, initial.token, newRule, "edit")).statusCode).toBe(
     409,
   );
-  const hidden = ruleById(await read(admin), "prod-dns");
+  const publisher = await read(admin);
+  const publishedRule = ruleById(publisher, "prod-https");
+  const pending = await write(
+    admin,
+    publisher.token,
+    { ...publishedRule, comment: "Private review" },
+    "edit",
+  );
+  expect(pending.statusCode, pending.body).toBe(200);
+  const warning = (cookies: Cookies) =>
+    replica.inject({
+      url: "/api/change-sets/overlap?kind=rule&id=prod-https",
+      cookies,
+    });
+  expect((await warning(alice)).json<unknown>()).toEqual({ touched: true });
+  expect((await warning(bob)).json<unknown>()).toEqual({ touched: false });
+  const hidden = ruleById(publisher, "prod-dns");
   expect((await write(alice, draft.token, hidden, "edit")).statusCode).toBe(
     404,
   );
@@ -267,6 +297,33 @@ it("uses published authorship for zero-Coverage Rules and filters each side of V
   expect((await read(reader)).rules.map((r) => r.id)).not.toContain(zero.id);
   const compare = (cookies: Cookies) =>
     app.inject({ url: "/api/versions/compare?from=0&to=1", cookies });
+  // Older Versions can contain nested, unrecognized properties or unlisted settings.
+  await sql`delete from version_fact where kind='setting' and id='alertChannel'`.execute(
+    db,
+  );
+  await sql`insert into version_fact(kind,id,first_version,end_version,value) values
+    ('setting','alertChannel',0,1,'{"kind":"webhook","format":"json","secretName":"first","legacyField":"fixture-private"}'),
+    ('setting','alertChannel',1,null,'{"kind":"webhook","format":"teams","secretName":"second","legacyField":"fixture-private"}'),
+    ('setting','oldPrivateKey',1,null,'"fixture-private"')`.execute(db);
+  const publicDiff = await compare(admin);
+  expect(publicDiff.statusCode, publicDiff.body).toBe(200);
+  expect(publicDiff.body).not.toContain("fixture-private");
+  expect(publicDiff.body).not.toContain("legacyField");
+  expect(publicDiff.body).not.toContain("oldPrivateKey");
+  expect(
+    publicDiff
+      .json<{ changes: { id: string; before: unknown; after: unknown }[] }>()
+      .changes.find((c) => c.id === "alertChannel"),
+  ).toMatchObject({
+    before: { kind: "webhook", format: "json", secretName: "first" },
+    after: { kind: "webhook", format: "teams", secretName: "second" },
+  });
+  await sql`update version_fact set value='{"kind":"webhook","format":"json","secretName":"first","legacyField":"different-private-value"}'
+    where kind='setting' and id='alertChannel' and first_version=1`.execute(db);
+  const onlyPrivate = await compare(admin);
+  expect(onlyPrivate.body).not.toContain("alertChannel");
+  expect(onlyPrivate.body).not.toContain("different-private-value");
+  expect((await compare(reader)).body).not.toContain("alertChannel");
   expect((await compare(reader)).body).not.toContain(zero.id);
   expect((await compare(author)).body).toContain(zero.id);
   expect(

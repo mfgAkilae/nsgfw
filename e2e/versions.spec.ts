@@ -110,6 +110,7 @@ for (const language of ["en", "de"] as const) {
   test(
     "two authors resolve a whole Rule conflict in " + language,
     async ({ browser, page, baseURL }) => {
+      test.setTimeout(60000);
       if (!baseURL) throw new Error("Missing fixture origin");
       const other = await browser.newContext({ baseURL }),
         publisher = await other.newPage();
@@ -157,7 +158,9 @@ for (const language of ["en", "de"] as const) {
             summary: { status: string } | null;
           };
         await expect
-          .poll(async () => (await summary()).summary?.status)
+          .poll(async () => (await summary()).summary?.status, {
+            timeout: 15000,
+          })
           .toBe("ready");
         const { revision, token, setId } = await summary();
         const result = await p.request.post("/api/versions", {

@@ -247,6 +247,9 @@ const post = (
     payload,
   });
 export {
+  address,
+  root,
+  schema,
   base,
   subscriptionId,
   vnetId,

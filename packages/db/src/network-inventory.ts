@@ -154,23 +154,35 @@ export async function observedNetwork(
   if (!row) return;
   if (!row.snapshot || access.instance)
     return { ...state(row), snapshot: row.snapshot };
-  const visible = await inventoryZones(db, access);
-  const hidden = new Set(
-    [...visible.values()]
-      .filter((z) => !z.readable && z.value.environmentId === environmentId)
-      .map((z) => z.value.subnetId.toLowerCase()),
+  const zones = await inventoryZones(db, access);
+  const restricted = [...zones.values()].filter(
+    (z) => !z.readable && z.value.environmentId === environmentId,
+  );
+  const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
+  const hiddenNsgs = new Set(
+    restricted.map((z) => z.value.managedNsgId.toLowerCase()),
+  );
+  const hiddenVnets = new Set(
+    restricted.map((z) => z.value.vnetId.toLowerCase()),
   );
   const snapshot = row.snapshot;
-  const hiddenNsgs = new Set(
-    snapshot.subnets.flatMap((s) =>
-      hidden.has(s.id.toLowerCase()) && s.nsgId ? [s.nsgId.toLowerCase()] : [],
-    ),
-  );
+  const subnets = snapshot.subnets.filter((s) => {
+    if (!hidden.has(s.id.toLowerCase())) {
+      hiddenVnets.delete(s.vnetId.toLowerCase());
+      return true;
+    }
+    if (s.nsgId) hiddenNsgs.add(s.nsgId.toLowerCase());
+    return false;
+  });
   return {
     ...state(row),
     snapshot: {
       ...snapshot,
-      subnets: snapshot.subnets.filter((s) => !hidden.has(s.id.toLowerCase())),
+      subnets,
+      vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
+      privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+        (id) => !hidden.has(id.toLowerCase()),
+      ),
       ...(snapshot.naming && {
         naming: {
           ...snapshot.naming,

@@ -33,8 +33,9 @@ export function readableRules(
     inventory,
   );
   const services = new Set([anyService.id, ...base.services.map((s) => s.id)]);
+  const available = new Set(services);
   for (const group of base.serviceGroups)
-    if (group.members.every((id) => services.has(id))) services.add(group.id);
+    if (group.members.every((id) => services.has(id))) available.add(group.id);
   const visible = new Set<string>();
   const throughChangeSet = new Set<string>();
   const placeable: Rule[] = [];
@@ -49,7 +50,7 @@ export function readableRules(
     const canPlace =
       draftEdits.size > 0 &&
       !members.some((m) => m.unknownPrefixes) &&
-      rule.service.every((id) => services.has(id));
+      rule.service.every((id) => available.has(id));
     if (canPlace)
       placeable.push(rule.enabled ? rule : { ...rule, enabled: true });
     const covered = members.some((m) => m.zones.size);

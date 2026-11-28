@@ -97,6 +97,7 @@ export function Environments() {
     [group, setGroup] = useState("");
   const [nsg, setNsg] = useState(patternDefaults.nsgPattern),
     [rg, setRg] = useState(patternDefaults.resourceGroupPattern);
+  const [flushConnection, setFlushConnection] = useState(false);
   const [checked, setChecked] = useState<PermissionCheck>();
   const invalidateSession = async (res: Response) => {
     if (res.status === 401 || res.status === 403)
@@ -110,6 +111,18 @@ export function Environments() {
       if (!res.ok) throw new Error("Cannot load Environments.");
       return environmentView.array().parse(await res.json());
     },
+  });
+  const updateFlush = useMutation({
+    mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) => {
+      const res = await fetch(endpoint + "/" + id + "/flush-connection", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ flushConnection: enabled }),
+      });
+      await invalidateSession(res);
+      if (!res.ok) throw new Error("Could not update flushConnection.");
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: ["environments"] }),
   });
   const mutation = useMutation({
     mutationFn: async ({
@@ -162,6 +175,7 @@ export function Environments() {
     setNsg(patternDefaults.nsgPattern);
     setRg(patternDefaults.resourceGroupPattern);
     setChecked(undefined);
+    setFlushConnection(false);
     setStep("scope");
   }
   function submit(e: SubmitEvent) {
@@ -183,7 +197,7 @@ export function Environments() {
               },
         ...(step === "scope"
           ? patternDefaults
-          : { nsgPattern: nsg, resourceGroupPattern: rg }),
+          : { nsgPattern: nsg, resourceGroupPattern: rg, flushConnection }),
       },
     });
   }
@@ -240,6 +254,23 @@ export function Environments() {
                 {t("resourceGroupPattern")} ·{" "}
                 <code>{env.resourceGroupPattern}</code>
               </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={env.flushConnection ?? false}
+                  disabled={updateFlush.isPending}
+                  onChange={(e) => {
+                    updateFlush.mutate({
+                      id: env.id,
+                      enabled: e.target.checked,
+                    });
+                  }}
+                />
+                {t("flushConnection")}
+              </label>
+              {updateFlush.isError && updateFlush.variables.id === env.id && (
+                <p role="alert">{t("failure")}</p>
+              )}
               <Report check={env.check} />
             </details>
           ))}
@@ -314,6 +345,16 @@ export function Environments() {
                   </>
                 )}
                 <h3>{t("reviewSettings")}</h3>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={flushConnection}
+                    onChange={(e) => {
+                      setFlushConnection(e.target.checked);
+                    }}
+                  />
+                  {t("flushConnection")}
+                </label>
                 <label>
                   {t("nsgPattern")}
                   <input
