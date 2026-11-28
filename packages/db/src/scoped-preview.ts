@@ -1,4 +1,7 @@
 import {
+  addressRange,
+  addressUnion,
+  firstOverlap,
   previewSummary,
   type DraftPreview,
   type WriteEdge,
@@ -49,10 +52,12 @@ async function projectPreview(
   const zones = new Set<string>(),
     resources = new Set<string>(),
     denied = new Set<string>();
+  const hiddenPrefixes: string[] = [];
   for (const { value } of rows) {
     if (!access.canReadZone(value)) {
       denied.add(value.subnetId.toLowerCase());
       denied.add(value.managedNsgId.toLowerCase());
+      hiddenPrefixes.push(...value.prefixes, ...value.settings.extraPrefixes);
       continue;
     }
     zones.add(value.id);
@@ -162,8 +167,21 @@ async function projectPreview(
   if (artifact.status === "ready") {
     const writes = artifact.plan.writes.filter((w) => resource(w.resourceId));
     const ids = new Set(writes.map((w) => w.id));
+    const hidden = addressUnion(hiddenPrefixes);
     return {
       ...artifact,
+      ...(artifact.toolPaths && {
+        toolPaths: {
+          ...artifact.toolPaths,
+          results: artifact.toolPaths.results.filter(({ path }) =>
+            [path.source, path.destination].every((endpoint) =>
+              endpoint.managedNsgId
+                ? resource(endpoint.managedNsgId)
+                : !firstOverlap(addressRange(endpoint.address), hidden),
+            ),
+          ),
+        },
+      }),
       edits,
       preview,
       plan: {

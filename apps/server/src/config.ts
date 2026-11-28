@@ -53,7 +53,7 @@ export function readConfig(args: string[], env: NodeJS.ProcessEnv) {
   return { role, databaseUrl, healthPort, appPort } as const;
 }
 
-export function readExpiryPaths(input: string | undefined) {
+export function readToolPathsConfig(input: string | undefined) {
   if (!input) return;
   try {
     return toolPathsSchema.parse(JSON.parse(input));

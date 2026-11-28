@@ -76,6 +76,7 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
       },
       ruleBaseValues(snapshot.base),
       translationValues(snapshot),
+      "historical-review",
       snapshot,
       record,
     );

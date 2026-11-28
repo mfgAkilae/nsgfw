@@ -159,6 +159,7 @@ export function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
+  ownSubnets: readonly string[] = [],
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const mode =
@@ -509,6 +510,7 @@ export function ruleWorkspace(
           ...retired,
           ...zoneOps.filter((op) => op.verb === "remove").map((op) => op.value),
         ],
+        ownSubnets,
       );
       if (!candidate)
         return {

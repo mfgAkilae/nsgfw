@@ -248,10 +248,23 @@ function overviewSubnets(
   environmentId: string,
   zones: Awaited<ReturnType<typeof inventoryZones>>,
   canSeeCandidates: boolean,
+  ownSubnets: ReadonlySet<string>,
 ): ZoneOverview["subnets"] {
   const observed = snapshot?.subnets ?? [];
   const visible = snapshot ? readableObservation(snapshot, zones).subnets : [];
-  const remaining = new Map(visible.map((s) => [s.id.toLowerCase(), s]));
+  const annotated = visible.map((subnet) =>
+    ownSubnets.has(subnet.id.toLowerCase()) &&
+    !subnet.reasons.some((reason) => reason.code === "toolSubnet")
+      ? {
+          ...subnet,
+          reasons: [
+            ...subnet.reasons,
+            { code: "toolSubnet" as const, evidence: subnet.id },
+          ],
+        }
+      : subnet,
+  );
+  const remaining = new Map(annotated.map((s) => [s.id.toLowerCase(), s]));
   const result: ZoneOverview["subnets"] = [];
   for (const { value, readable, retired, editable } of zones) {
     if (value.environmentId !== environmentId) continue;
@@ -304,12 +317,20 @@ export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
   access: CoverageAccess,
+  ownSubnets: readonly string[] = [],
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
   const zones = await inventoryZones(db, tenantId, access);
+  const excluded = new Set(ownSubnets.map((id) => id.toLowerCase()));
   const candidates = hasRole(access.grants, "editor");
   return rows.flatMap((row) => {
-    const subnets = overviewSubnets(row.snapshot, row.id, zones, candidates);
+    const subnets = overviewSubnets(
+      row.snapshot,
+      row.id,
+      zones,
+      candidates,
+      excluded,
+    );
     return subnets.length ||
       access.instance ||
       hasRole(access.grants, "viewer", ["environment:" + row.id])

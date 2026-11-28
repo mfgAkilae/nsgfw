@@ -257,6 +257,10 @@ it("publishes the registered script operations and cookie-only operations", asyn
       "/api/instance/approval": {
         put: { security: [{ session: [] }], responses: { "428": {} } },
       },
+      "/api/instance/tool-paths": {
+        get: { responses: { "200": {} } },
+        put: { requestBody: { required: true } },
+      },
       "/api/rules/{id}": { put: { requestBody: { required: true } } },
       "/api/objects/{collection}/{id}": {
         put: {
@@ -638,6 +642,21 @@ it("keeps browser-only actions closed to a signed InstanceAdmin, even with the c
   const token = signed(randomUUID(), {
     idtyp: "app",
     roles: ["InstanceAdmin"],
+  });
+  const path = "/api/instance/tool-paths";
+  const additions = [
+    {
+      source: { address: "192.0.2.0/24" },
+      destination: { address: "198.51.100.53" },
+      protocol: "udp",
+      port: 53,
+    },
+  ];
+  const saved = await call(token, path, 0, "PUT", { revision: 0, additions });
+  expect(saved.status).toBe(200);
+  expect(await (await call(token, path, 1)).json()).toMatchObject({
+    revision: 1,
+    additions,
   });
   expect((await call(token, "/api/audit-log/verify", 0, "POST")).status).toBe(
     202,
