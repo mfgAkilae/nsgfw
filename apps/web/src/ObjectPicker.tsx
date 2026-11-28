@@ -2,7 +2,7 @@ import { anyAddress, anyService } from "@nsgfw/model";
 import { useState } from "react";
 import { useText } from "./Console.js";
 import { blankObject, type ObjectDraft } from "./ObjectEditor.js";
-import { matchesObject } from "./object-api.js";
+import { matchesObject, selectedReferences } from "./object-api.js";
 import type { RuleWorkspace } from "./rule-api.js";
 
 export function ObjectPicker({
@@ -48,7 +48,7 @@ export function ObjectPicker({
         value={selection}
         onChange={(e) => {
           const ids = Array.from(e.target.selectedOptions, (o) => o.value);
-          change(ids);
+          change(selectedReferences(selection, ids));
         }}
       >
         <optgroup label={t("objects")}>

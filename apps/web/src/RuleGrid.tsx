@@ -62,6 +62,7 @@ function dropSide(e: RowDragEvent<TableRow>) {
 
 export function RuleGrid(
   props: GridControls & {
+    busy: boolean;
     update: (data: GridControls["data"]) => void;
     create: (after?: string) => void;
   },
@@ -72,6 +73,7 @@ export function RuleGrid(
     api = useRef<GridApi<TableRow> | undefined>(undefined);
   const previous = useRef(new Map<string, TableRow>());
   const current = useRef(props);
+  const editedCell = useRef<{ ruleId: string; column: string } | null>(null);
   const [query, setQuery] = useState(""),
     [active, setActive] = useState(new Set<RuleFilter>());
   const [objectFilter, setObjectFilter] = useState<string | undefined>();
@@ -205,6 +207,7 @@ export function RuleGrid(
         });
       },
       onCellEditRequest: (e) => {
+        if (e.newValue === e.oldValue) return;
         const field = e.column.getColId(),
           value: unknown = e.newValue;
         if (
@@ -212,6 +215,7 @@ export function RuleGrid(
           typeof value !== "string"
         )
           return;
+        editedCell.current = { ruleId: e.data.rule.id, column: field };
         current.current.edit({ ...e.data.rule, [field]: value });
       },
     });
@@ -241,6 +245,15 @@ export function RuleGrid(
       grid?.refreshCells({ rowNodes: affected, force: true });
     setCounts(model.counts);
   }, [props.data, intl]);
+  useEffect(() => {
+    if (props.busy || !editedCell.current) return;
+    const { ruleId, column } = editedCell.current;
+    editedCell.current = null;
+    const grid = api.current;
+    const rowIndex = grid?.getRowNode(ruleId)?.rowIndex;
+    if (grid && rowIndex != null && document.activeElement === document.body)
+      grid.setFocusedCell(rowIndex, column);
+  }, [props.busy]);
   useEffect(() => {
     filter.current = {
       query: query.trim().toLocaleLowerCase(),
@@ -435,7 +448,13 @@ export function RuleGrid(
           cell={referenceCell}
           data={props.data}
           update={props.update}
-          edit={props.edit}
+          edit={(rule) => {
+            editedCell.current = {
+              ruleId: rule.id,
+              column: referenceCell.field,
+            };
+            props.edit(rule);
+          }}
           close={() => {
             setReferenceCell(null);
           }}

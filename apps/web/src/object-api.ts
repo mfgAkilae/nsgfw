@@ -55,3 +55,18 @@ export function matchesObject(object: LibraryObject, query: string) {
   const port = Number(query);
   return object.ports.from <= port && port <= object.ports.to;
 }
+
+// A multi-select reports DOM order. Keep the stored order of retained IDs
+// and append additional selections. Return the original array for a no-op.
+export function selectedReferences(
+  original: string[],
+  chosen: readonly string[],
+) {
+  const selected = new Set(chosen);
+  const originalIds = new Set(original);
+  const added = [...selected].filter((id) => !originalIds.has(id));
+  const retained = original.filter((id) => selected.has(id));
+  return !added.length && retained.length === original.length
+    ? original
+    : [...retained, ...added];
+}

@@ -23,6 +23,7 @@ async function create(
   id: string,
   name: string,
   action = "allow",
+  source = ["builtin:any-address"],
 ) {
   const res = await page.request.put(origin + "/api/rules/" + id, {
     headers: { origin },
@@ -32,7 +33,7 @@ async function create(
       rule: {
         id,
         name,
-        source: ["builtin:any-address"],
+        source,
         destination: ["builtin:any-address"],
         service: ["builtin:any-service"],
         action,
@@ -48,6 +49,81 @@ async function create(
 }
 const row = (page: Page, id: string) =>
   page.locator('.ag-row[row-id="' + id + '"]');
+
+test("confirming an unchanged Reference selection preserves the revision and stored order", async ({
+  page,
+}) => {
+  if (!process.env.DATABASE_URL)
+    throw new Error("Missing reference fixture database");
+  const db = openDatabase(process.env.DATABASE_URL, "migrate");
+  const ids = ["z-" + randomUUID(), "a-" + randomUUID()];
+  try {
+    await db
+      .insertInto("rule_base_value")
+      .values(
+        ids.map((id, i) => ({
+          kind: "address",
+          id,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify({
+            kind: "ip",
+            id,
+            name: i ? "Alpha ref" : "Zeta ref",
+            address: "192.0.2." + String(i + 1),
+          }),
+        })),
+      )
+      .execute();
+    await signIn(page);
+    const saved = await create(
+      page,
+      await workspace(page),
+      "ordered",
+      "Ordered references",
+      "deny",
+      ids,
+    );
+    await page.reload();
+    const cell = row(page, "ordered").locator('[col-id="source"]');
+    await cell.dblclick();
+    const list = page.getByRole("listbox", { name: "Source" });
+    await expect(list.locator("option:checked")).toHaveText([
+      "Alpha ref",
+      "Zeta ref",
+    ]);
+    const done = page
+      .locator(".grid-picker")
+      .getByRole("button", { name: "Done" });
+    await done.click();
+    await expect(list).toHaveCount(0);
+    const after = await workspace(page);
+    expect(after.token).toBe(saved.token);
+    expect(after.rules.find((r) => r.id === "ordered")?.source).toEqual(ids);
+    await cell.dblclick();
+    await list.selectOption([...ids, "builtin:any-address"]);
+    const write = page.waitForResponse(
+      (res) =>
+        res.request().method() === "PUT" &&
+        res.url().endsWith("/api/rules/ordered"),
+    );
+    await done.click();
+    expect((await write).status()).toBe(200);
+    expect(
+      (await workspace(page)).rules.find((r) => r.id === "ordered")?.source,
+    ).toEqual([...ids, "builtin:any-address"]);
+  } finally {
+    try {
+      await db
+        .deleteFrom("rule_base_value")
+        .where("kind", "=", "address")
+        .where("id", "in", ids)
+        .execute();
+    } finally {
+      await db.destroy();
+    }
+  }
+});
 
 test("filtered selection drag, inline editing, clone and bulk actions persist in a private Change set", async ({
   page,
@@ -109,6 +185,9 @@ test("filtered selection drag, inline editing, clone and bulk actions persist in
   await editor.fill("Scoped policy");
   await editor.press("Enter");
   await expect(row(page, "C").locator("strong")).toHaveText("Scoped policy");
+  await expect(row(page, "C").locator('[col-id="name"]')).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(row(page, "E").locator('[col-id="name"]')).toBeFocused();
   await row(page, "C").locator('[col-id="action"]').dblclick();
   await row(page, "C").getByRole("combobox").click();
   await page.getByRole("option", { name: "allow", exact: true }).click();

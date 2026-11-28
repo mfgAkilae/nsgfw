@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { anyAddress, anyService, type Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
+import { selectedReferences } from "./object-api.js";
 import { ObjectPicker } from "./ObjectPicker.js";
 import type { RuleWorkspace } from "./rule-api.js";
 
@@ -46,7 +47,9 @@ export function GridObjectPicker({
     el.querySelector("select")?.focus();
   }, [cell]);
   function finish() {
-    edit({ ...cell.rule, [cell.field]: selection });
+    const original = cell.rule[cell.field];
+    const refs = selectedReferences(original, selection);
+    if (refs !== original) edit({ ...cell.rule, [cell.field]: refs });
     close();
   }
   return (
