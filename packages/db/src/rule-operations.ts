@@ -76,6 +76,9 @@ export function replayRules(
       rows.set(id, op.value);
       continue;
     }
+    // A move edits placement only, even when its recorded Rule predates a field edit.
+    const value = op.verb === "move" ? rows.get(id) : op.value;
+    if (!value || (op.verb === "delete" && !rows.has(id))) continue;
     if (op.verb === "move" || op.verb === "delete") {
       const before = previous.get(id) ?? null,
         after = next.get(id) ?? null;
@@ -85,7 +88,7 @@ export function replayRules(
       previous.delete(id);
       next.delete(id);
     }
-    if (op.verb !== "delete") insert(op.value, op.previous_id);
+    if (op.verb !== "delete") insert(value, op.previous_id);
   }
   const rules: Rule[] = [];
   for (let id = next.get(null); id != null; id = next.get(id)) {

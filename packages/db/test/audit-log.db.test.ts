@@ -203,7 +203,6 @@ beforeAll(async () => {
         .selectFrom("kysely_migration")
         .select("name")
         .where("name", ">=", "011-audit-log")
-        .where("name", "<=", "013-scope-assignments")
         .orderBy("name")
         .execute()
     ).map((row) => row.name),
@@ -212,7 +211,15 @@ beforeAll(async () => {
     "012-history-zone-operations",
     "012b-history-retirement-guard",
     "013-scope-assignments",
+    "014-rebase",
+    "015-rule-expiry",
   ]);
+  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
   await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
     owner,

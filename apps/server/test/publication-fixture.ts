@@ -1,0 +1,270 @@
+import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { afterAll, afterEach, beforeEach, expect } from "vitest";
+import {
+  openDatabase,
+  migrate,
+  replaceSession,
+  type CommitRequest,
+} from "@nsgfw/db";
+import {
+  ruleBaseSchema,
+  zoneSchema,
+  anyAddress,
+  anyService,
+  type Rule,
+} from "@nsgfw/model";
+import { createTranslationSnapshot, versionWriteState } from "@nsgfw/engine";
+import { buildAppServer } from "../src/http.js";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
+
+const url = process.env.DATABASE_URL;
+if (!url)
+  throw new Error("DATABASE_URL required for the Version integration test");
+const root = openDatabase(url, "migrate"),
+  schema = "versions_" + randomUUID().replaceAll("-", "");
+const address = new URL(url);
+address.searchParams.set("options", "-c search_path=" + schema);
+const db = openDatabase(address.href);
+const tenantId = randomUUID(),
+  origin = "https://versions.example.test",
+  envId = randomUUID();
+const options = {
+  db,
+  tenantId,
+  origin,
+  accessContact: "contact-one",
+  identityProvider: {
+    credential: "fixture-only-identity-credential",
+    authorizationUrl() {
+      throw new Error("Unused");
+    },
+    redeem() {
+      throw new Error("Unused");
+    },
+  },
+};
+const subscriptionId = randomUUID(),
+  vnetId =
+    "/subscriptions/" +
+    subscriptionId +
+    "/resourcegroups/test/providers/microsoft.network/virtualnetworks/estate";
+const zone = zoneSchema.parse({
+  id: "edge",
+  name: "Edge",
+  environmentId: envId,
+  vnetId,
+  subnetId: "subnet-a",
+  managedNsgId: "nsg-a",
+  prefixes: ["10.0.0.0/24"],
+  settings: {
+    egressPosture: "strict",
+    extraPrefixes: [],
+    inheritedDefaults: {
+      inboundFromVirtualNetwork: false,
+      outboundToVirtualNetwork: false,
+      outboundToInternet: false,
+    },
+  },
+});
+const base = ruleBaseSchema.parse({
+  zones: [zone],
+  rules: [],
+  addresses: [],
+  services: [],
+  serviceGroups: [],
+});
+const inventory = {
+  applicationGatewayV2SubnetIds: [],
+  outsideZonePrefixes: [],
+  subnets: [
+    { id: zone.subnetId, vnetId: zone.vnetId, prefixes: zone.prefixes },
+  ],
+  vnets: [{ id: zone.vnetId, addressSpaces: ["10.0.0.0/16"], peerings: [] }],
+  privateEndpointSubnetIds: [],
+};
+let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
+beforeEach(async () => {
+  await root.schema.createSchema(schema).execute();
+  await migrate(db);
+  await db
+    .insertInto("environment")
+    .values({
+      id: envId,
+      name: "Versions",
+      tenant_id: tenantId,
+      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+      deployment_mode: "ARM",
+      nsg_pattern: "safe",
+      resource_group_pattern: "test",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: "/subscriptions/" + subscriptionId,
+    })
+    .execute();
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      value: JSON.stringify(zone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const initial = createTranslationSnapshot(base, inventory);
+  await db
+    .insertInto("legacy_version_translation")
+    .values({
+      version: 0,
+      inventory: JSON.stringify(inventory),
+      nsgs: JSON.stringify(initial.nsgs),
+      usage: JSON.stringify(initial.usage),
+    })
+    .execute();
+  const actual = versionWriteState(initial);
+  for (const value of actual.nsgs)
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "nsg",
+        resource_id: value.managedNsgId,
+        value: JSON.stringify(value),
+      })
+      .execute();
+  for (const value of actual.subnets)
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "subnet",
+        resource_id: value.subnetId,
+        value: JSON.stringify(value),
+      })
+      .execute();
+  app = await buildAppServer(undefined, options);
+  replica = await buildAppServer(undefined, {
+    ...options,
+    accessContact: "contact-two",
+  });
+  await Promise.all([app.ready(), replica.ready()]);
+});
+afterEach(async () => {
+  await Promise.all([app.close(), replica.close()]);
+  await root.schema.dropSchema(schema).cascade().execute();
+});
+afterAll(async () => {
+  await db.destroy();
+  await root.destroy();
+});
+async function session(id: string, admin = true) {
+  const token = randomBytes(32).toString("base64url");
+  await replaceSession(db, undefined, {
+    session_hash: createHash("sha256").update(token).digest("base64url"),
+    tenant_id: tenantId,
+    object_id: id,
+    display_name: "Editor " + id,
+    instance_admin: admin,
+  });
+  return { "__Host-nsgfw-session": token };
+}
+type Cookies = Awaited<ReturnType<typeof session>>;
+async function readyPreview(cookies: Cookies) {
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({ url: "/api/change-sets/current/preview", cookies })
+        ).json<{ summary: { status: string } | null }>().summary?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+}
+async function edit(
+  cookies: Cookies,
+  id: string,
+  name: string,
+  verb: "create" | "edit",
+  fields: Partial<Rule> = {},
+  waitForPreview = true,
+) {
+  const workspace = (
+    await app.inject({ url: "/api/rule-base", cookies })
+  ).json<RuleWorkspace>();
+  const response = await app.inject({
+    url: "/api/rules/" + id,
+    method: "PUT",
+    cookies,
+    headers: { origin },
+    payload: {
+      verb,
+      token: workspace.token,
+      rule: {
+        id,
+        name,
+        action: "deny",
+        source: [zone.id],
+        destination: [anyAddress.id],
+        service: [anyService.id],
+        owner: { kind: "group", id: "net" },
+        enabled: true,
+        ticketReference: "",
+        comment: "",
+        ...fields,
+      },
+    },
+  });
+  expect(response.statusCode).toBe(200);
+  const result = response.json<RuleWorkspace>();
+  if (!result.changeSet) throw new Error("Missing draft");
+  if (waitForPreview) await readyPreview(cookies);
+  return {
+    setId: result.changeSet.id,
+    revision: result.changeSet.revision,
+    token: result.token,
+    description: name + " publication",
+    ticket: "NET-4",
+  };
+}
+const post = (
+  server: typeof app,
+  cookies: Cookies,
+  payload: CommitRequest,
+  requestOrigin = origin,
+) =>
+  server.inject({
+    url: "/api/versions",
+    method: "POST",
+    cookies,
+    headers: { origin: requestOrigin },
+    payload,
+  });
+export {
+  address,
+  schema,
+  root,
+  options,
+  base,
+  subscriptionId,
+  vnetId,
+  readyPreview,
+  app,
+  replica,
+  db,
+  tenantId,
+  origin,
+  envId,
+  inventory,
+  zone,
+  session,
+  edit,
+  post,
+  type Cookies,
+};

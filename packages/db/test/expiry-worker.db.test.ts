@@ -9,6 +9,7 @@ import { sql } from "kysely";
 import { anyAddress, anyService, ruleBaseSchema } from "@nsgfw/model";
 import { createTranslationSnapshot } from "@nsgfw/engine";
 import {
+  auditTransaction,
   migrate,
   migrateJobQueue,
   openDatabase,
@@ -76,6 +77,14 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       owner,
     );
     for (const grant of [
+      "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
+      "update(theme) on user_preferences",
+      "update(base_version,revision,rebase_positions) on change_set",
+      "update(set_id,token) on current_change_set",
+      "insert,update on rebase_conflict",
+      "insert on superseded_operation",
+      "insert,delete on rule_operation,object_operation",
+      "delete on zone_operation,zone_pin_revision",
       "update(delivered) on audit_stdout",
       "update(end_version) on version_fact,rule_base_value",
       "update(approval_level) on instance_commit_policy",
@@ -128,11 +137,11 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       })
       .returning("id")
       .executeTakeFirstOrThrow();
-    await owner.transaction().execute((trx) =>
+    await auditTransaction(owner, (trx, record) =>
       publishVersion(
         trx,
         1,
-        "Operator",
+        { id: actor, name: "Operator" },
         {
           setId: set.id,
           revision: 1,
@@ -141,6 +150,8 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         },
         ruleBaseValues(base),
         translationValues(snapshot),
+        snapshot,
+        record,
       ),
     );
     const paths = [

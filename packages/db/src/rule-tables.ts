@@ -20,6 +20,10 @@ export interface RuleTables {
     discarded: Generated<boolean>;
     history_action: "restore" | "revert" | null;
     history_version: number | null;
+    rebase_positions: JSONColumnType<
+      import("./rebase-rules.js").PositionEvidence[],
+      string | undefined
+    >;
   };
   current_change_set: {
     tenant_id: string;

@@ -7,11 +7,14 @@ import {
   translateDraft,
   type Flow,
 } from "@nsgfw/engine";
+import { lockDraftPublication } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import {
   approvalLevel,
   commitSettingValues,
   publishVersion,
+  lockPublicationAuthors,
+  retryPublication,
   type CommitSettings,
 } from "./versions.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
@@ -265,6 +268,7 @@ async function processRule(
       });
     return;
   }
+  await lockPublicationAuthors(db, tenant, toolActor);
   const setId = await prepare(
     db,
     tenant,
@@ -301,7 +305,7 @@ async function processRule(
   await publishVersion(
     db,
     head.number + 1,
-    "Rule expiry",
+    { id: toolActor, name: "Rule expiry" },
     {
       setId,
       token: randomUUID(),
@@ -310,6 +314,8 @@ async function processRule(
     },
     values,
     facts,
+    next,
+    record,
   );
   const affected = new Set(translation.preview.affectedZoneIds);
   record({
@@ -340,8 +346,10 @@ export async function runRuleExpiry(
   const errors: unknown[] = [];
   for (const { id } of due.rows) {
     try {
-      await auditTransaction(db, (trx, record) =>
-        processRule(trx, settings, id, today, record),
+      await retryPublication(() =>
+        auditTransaction(db, (trx, record) =>
+          processRule(trx, settings, id, today, record),
+        ),
       );
     } catch (error) {
       errors.push(error);
@@ -459,6 +467,7 @@ export async function claimExpiryProposal(
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenant, actor);
     if (!hasRole(grants, "editor")) return 403;
+    await lockDraftPublication(trx);
     await trx
       .selectFrom("user_preferences")
       .select("object_id")
@@ -466,7 +475,6 @@ export async function claimExpiryProposal(
       .where("object_id", "=", user)
       .forUpdate()
       .executeTakeFirstOrThrow();
-    await approvalLevel(trx, true);
     const current = await trx
       .selectFrom("current_change_set")
       .select("set_id")
@@ -479,10 +487,9 @@ export async function claimExpiryProposal(
         base: number;
         live: boolean;
         proposed: Rule;
-      }>`select s.owner_id as owner,s.base_version as base,op.value as proposed,
-      exists(select 1 from rule_base_value r where r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null) as live
-      from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id and op.revision=1
-      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and op.value->>'action'='deny'`.execute(
+      }>`select s.owner_id as owner,s.base_version as base,r.value || '{"enabled":false}'::jsonb as proposed, r.end_version is null as live
+      from rule_expiry_action a join change_set s on s.id=a.set_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version
+      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and r.value->>'action'='deny'`.execute(
         trx,
       )
     ).rows[0];

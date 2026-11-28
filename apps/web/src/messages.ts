@@ -1,6 +1,7 @@
 import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
+import { rebaseMessages } from "./rebase-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
@@ -64,6 +65,7 @@ const en = {
   ...auditMessages.en,
   ...previewMessages.en,
   ...versionMessages.en,
+  ...rebaseMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -189,6 +191,7 @@ const de: Record<keyof typeof en, string> = {
   ...auditMessages.de,
   ...previewMessages.de,
   ...versionMessages.de,
+  ...rebaseMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",
