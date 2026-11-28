@@ -133,6 +133,8 @@ export interface Database
 import * as importReview from "./migrations/021b-import-review.js";
 import * as zoneImport from "./migrations/021-zone-import.js";
 export { cachedZoneFlows } from "./zone-flows.js";
+export { refreshRuleHits } from "./rule-hits.js";
+import * as ruleHits from "./migrations/025-rule-hits.js";
 import * as zoneFlows from "./migrations/024-zone-flows.js";
 
 const migrations = {
@@ -172,6 +174,7 @@ const migrations = {
   "022a-regional-write-attempts": writeAttempts,
   "023-change-set-coeditors": coeditors,
   "024-zone-flows": zoneFlows,
+  "025-rule-hits": ruleHits,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

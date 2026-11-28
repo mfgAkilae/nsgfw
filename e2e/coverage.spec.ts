@@ -35,6 +35,17 @@ test("Viewer and Editor see global Rule numbers, scoped Zones and private overla
         .getByRole("row", { name: /Sandbox HTTPS/ })
         .getByRole("gridcell", { name: "4", exact: true }),
     ).toBeVisible();
+    for (const [id, count] of Object.entries({
+      "local-a": "23",
+      "local-b": "0",
+    })) {
+      await expect(
+        ui.locator(`.ag-row[row-id="${id}"] [col-id="hits"]`),
+      ).toHaveText(count);
+    }
+    await expect(
+      ui.locator('.ag-row[row-id="local-a"] [col-id="hits"]'),
+    ).toHaveAttribute("title", /Last updated/);
     await expect(ui.getByText("Production HTTPS", { exact: true })).toHaveCount(
       0,
     );
@@ -78,6 +89,9 @@ test("Viewer and Editor see global Rule numbers, scoped Zones and private overla
     await expect(
       ui.getByText("Production HTTPS", { exact: true }),
     ).toBeVisible();
+    await expect(
+      ui.locator('.ag-row[row-id="prod-https"] [col-id="hits"]'),
+    ).toHaveText("—");
     await expect(ui.getByText(/Through your Change set/)).toBeVisible();
     await expect(ui.getByText("Production DNS", { exact: true })).toHaveCount(
       0,
