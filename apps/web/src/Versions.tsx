@@ -174,13 +174,15 @@ export function CommitDialog({
             {t(
               reason === "approvalRequired"
                 ? "commitApproval"
-                : reason === "rebaseRequired"
-                  ? "commitRebase"
-                  : reason === "busy"
-                    ? "commitBusy"
-                    : reason === "unknown"
-                      ? "versionFailure"
-                      : "commitStale",
+                : reason === "candidateUnavailable"
+                  ? "candidateUnavailable"
+                  : reason === "rebaseRequired"
+                    ? "commitRebase"
+                    : reason === "busy"
+                      ? "commitBusy"
+                      : reason === "unknown"
+                        ? "versionFailure"
+                        : "commitStale",
             )}
           </p>
         )}

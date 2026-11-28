@@ -2,6 +2,7 @@ import type { Rule } from "@nsgfw/model";
 
 export interface InventoryVnet {
   readonly id: string;
+  readonly dnsServers?: readonly string[];
   readonly addressSpaces: readonly string[];
   readonly peerings: readonly {
     readonly remoteVnetId: string;

@@ -4,6 +4,7 @@ import {
   openDatabase,
   migrate,
   replaceSession,
+  saveNetworkRead,
   type CommitRequest,
   type VersionHeader,
 } from "@nsgfw/db";
@@ -18,9 +19,12 @@ import {
   versionWriteState,
   engineVersion,
   type ManagedNsg,
+  type DraftPreview,
 } from "@nsgfw/engine";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
+import type { ZoneProposal } from "@nsgfw/model/inventory";
+import { onboardingFixture, vnetId } from "../../../e2e/onboarding-fixture.js";
 
 // Version reads use committed database state. An external call is a test failure.
 vi.mock("@nsgfw/azure", () => ({}));
@@ -451,6 +455,372 @@ it("projects only the public fields of historical settings", async () => {
     response.json<{ instanceSettings: unknown }>().instanceSettings,
   ).toEqual({ alertChannel: webhook });
   expect(response.body).not.toContain(secret);
+});
+
+it("onboards from authoritative inventory, revises changed pins, and preserves the approved subnet through later Versions", async () => {
+  const owner = await session("zone-author"),
+    other = await session("other-zone-author");
+  const observed = onboardingFixture(),
+    blue = vnetId + "/subnets/blue",
+    green = vnetId + "/subnets/green";
+  const observe = () => saveNetworkRead(db, envId, 1, observed);
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "edge-{vnet}-{subnet}-{region}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await observe();
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  const propose = (subnetId: string, cookies = owner, environmentId = envId) =>
+    app.inject({
+      url:
+        "/api/zones/onboarding?" +
+        new URLSearchParams({ environmentId, subnetId }).toString(),
+      cookies,
+    });
+  const send = (payload: Record<string, unknown>) =>
+    app.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+  const payload = (
+    subnetId: string,
+    p: ZoneProposal,
+    name: string,
+    includeDns = true,
+  ) => ({
+    environmentId: envId,
+    subnetId,
+    token: p.token,
+    proposalKey: p.proposalKey,
+    name,
+    includeDns,
+    egressPosture: "strict",
+  });
+  expect((await propose(blue, owner, randomUUID())).statusCode).toBe(409);
+  const proposal = (await propose(blue)).json<ZoneProposal>();
+  expect(proposal).toMatchObject({
+    name: "blue",
+    nsgName: "edge-Spoke-blue-eastus",
+    dnsServers: ["10.26.0.4", "10.26.0.5"],
+  });
+  expect((await send(payload(blue, proposal, " EDGE "))).json()).toMatchObject({
+    reason: "zoneNameTaken",
+  });
+  expect(
+    (
+      await send({
+        ...payload(blue, proposal, "Workload"),
+        nsgName: "bad name",
+      })
+    ).json(),
+  ).toMatchObject({ reason: "invalidNsgName" });
+  const blueSubnet = observed.subnets.find((s) => s.id === blue);
+  if (!blueSubnet) throw new Error("Missing fixture subnet");
+  blueSubnet.nsgId = "existing-nsg";
+  await observe();
+  expect(
+    (await send(payload(blue, proposal, "Workload"))).json(),
+  ).toMatchObject({ reason: "candidateUnavailable" });
+  blueSubnet.nsgId = null;
+  blueSubnet.prefixes = ["10.26.9.0/24"];
+  await observe();
+  expect(
+    (await send(payload(blue, proposal, "Workload"))).json(),
+  ).toMatchObject({ reason: "staleZoneProposal" });
+  const input = payload(
+    blue,
+    (await propose(blue)).json<ZoneProposal>(),
+    "Workload",
+  );
+  const pair = await Promise.all([send(input), send(input)]);
+  expect(pair.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  const draft = pair.find((r) => r.statusCode === 200)?.json<RuleWorkspace>();
+  const added = draft?.zones.find((z) => z.name === "Workload");
+  if (!draft || !added) throw new Error("Missing onboarded Zone");
+  expect(added).toMatchObject({
+    subnetId: blue,
+    prefixes: ["10.26.9.0/24"],
+    settings: { egressPosture: "strict" },
+  });
+  expect(draft.rules).toHaveLength(1);
+  const dns = draft.rules[0];
+  expect(dns).toMatchObject({ source: [added.id], action: "allow" });
+  expect(
+    draft.objects.filter(
+      (o) => o.kind === "service" && dns?.service.includes(o.id),
+    ),
+  ).toMatchObject([
+    { protocol: "udp", ports: { from: 53, to: 53 } },
+    { protocol: "tcp", ports: { from: 53, to: 53 } },
+  ]);
+  expect(
+    draft.objects.filter(
+      (o) => o.kind === "ip" && dns?.destination.includes(o.id),
+    ),
+  ).toMatchObject([{ address: "10.26.0.4" }, { address: "10.26.0.5" }]);
+  expect(
+    (
+      await app.inject({ url: "/api/rule-base", cookies: other })
+    ).json<RuleWorkspace>().zones,
+  ).toEqual([zone]);
+  const current = async () =>
+    (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: owner,
+      })
+    ).json<{
+      setId: string;
+      token: string;
+      revision: number;
+      summary: { status: string } | null;
+    }>();
+  const ready = async () => {
+    await expect
+      .poll(async () => (await current()).summary?.status, { timeout: 10000 })
+      .toBe("ready");
+    return { ...(await current()), description: "Workload onboarding" };
+  };
+  const readArtifact = async (d: { setId: string; revision: number }) =>
+    (
+      await app.inject({
+        cookies: owner,
+        url: "/api/change-sets/" + d.setId + "/previews/" + String(d.revision),
+      })
+    ).json<{ artifact: DraftPreview }>().artifact;
+  const first = await ready();
+  const before = await readArtifact(first);
+  expect(
+    before.edits.find((e) => e.kind === "zone")?.pins?.subnet?.prefixes,
+  ).toEqual(["10.26.9.0/24"]);
+  if (before.status !== "ready")
+    throw new Error("Expected a ready onboarding Preview");
+  const nsg = before.preview.nsgs.find(
+    (n) => n.managedNsgId === added.managedNsgId,
+  );
+  expect(
+    nsg?.rules.flatMap((r) => ("after" in r ? [r.after.rule.name] : [])),
+  ).toEqual(
+    expect.arrayContaining([
+      "nsgfw-platform-lb",
+      "nsgfw-denyall-in",
+      "nsgfw-denyall-out",
+    ]),
+  );
+  expect(before.preview.associations).toMatchObject([
+    {
+      kind: "added",
+      after: { subnetId: blue, managedNsgId: added.managedNsgId },
+    },
+  ]);
+  const publish = (d: typeof first) =>
+    post(app, owner, {
+      revision: d.revision,
+      token: d.token,
+      setId: d.setId,
+      description: d.description,
+    });
+  blueSubnet.nsgId = "newly-associated";
+  await observe();
+  expect((await publish(first)).json()).toEqual({
+    reason: "candidateUnavailable",
+  });
+  blueSubnet.nsgId = null;
+  blueSubnet.prefixes = ["10.26.10.0/24"];
+  await observe();
+  expect((await publish(first)).json()).toEqual({ reason: "previewChanged" });
+  const revised = await ready();
+  expect(revised.revision).toBeGreaterThan(first.revision);
+  expect(
+    (await readArtifact(revised)).edits.find((e) => e.kind === "zone")?.pins
+      ?.subnet?.prefixes,
+  ).toEqual(["10.26.10.0/24"]);
+  expect(await readArtifact(first)).toEqual(before);
+  expect((await publish(revised)).statusCode).toBe(201);
+  expect((await publish(revised)).statusCode).toBe(200);
+  const committed = (
+    await app.inject({ url: "/api/rule-base", cookies: other })
+  ).json<RuleWorkspace>();
+  expect(committed.addresses).toContainEqual({
+    id: added.id,
+    name: "Workload",
+  });
+  const historical = async (version: number) =>
+    (
+      await db
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", version)
+        .executeTakeFirstOrThrow()
+    ).inventory;
+  const pinned = await historical(1);
+  expect(pinned.subnets?.find((s) => s.id === blue)?.prefixes).toEqual([
+    "10.26.10.0/24",
+  ]);
+  expect((await historical(0)).subnets?.some((s) => s.id === blue)).toBe(false);
+  blueSubnet.prefixes = ["10.26.11.0/24"];
+  await observe();
+  const second = await send(
+    payload(
+      green,
+      (await propose(green)).json<ZoneProposal>(),
+      "Next zone",
+      false,
+    ),
+  );
+  expect(second.statusCode).toBe(200);
+  expect(second.json<RuleWorkspace>().rules).toHaveLength(1);
+  expect((await publish(await ready())).statusCode).toBe(201);
+  expect(await historical(1)).toEqual(pinned);
+  expect(
+    (await historical(2)).subnets?.find((s) => s.id === blue)?.prefixes,
+  ).toEqual(["10.26.10.0/24"]);
+  expect(
+    (await historical(2)).vnets?.filter((v) => v.id === vnetId),
+  ).toHaveLength(1);
+}, 30000);
+
+it("uses the base Version's existing subnet and DNS facts, validates naming collisions, and leaves a discarded onboarding private", async () => {
+  const owner = await session("historical"),
+    observed = onboardingFixture(),
+    subnet = observed.subnets[0],
+    vnet = observed.vnets[0];
+  if (!subnet || !vnet || !observed.naming) throw new Error("Missing fixture");
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "{region}-{vnetResourceGroup}-{vnet}-{subnet}",
+      resource_group_pattern: "{subscriptionName}-{region}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  const destinationGroup =
+    vnet.id.split("/").slice(0, 4).join("/") + "/Development-eastus";
+  const occupied =
+    destinationGroup +
+    "/providers/Microsoft.Network/networkSecurityGroups/eastus-networks-spoke-blue";
+  observed.naming.resourceGroups.push(destinationGroup);
+  observed.naming.nsgIds.push(occupied);
+  await saveNetworkRead(db, envId, 1, observed);
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify({
+        ...inventory,
+        subnets: [
+          ...inventory.subnets,
+          { ...subnet, prefixes: ["10.44.0.0/24"] },
+        ],
+        vnets: [...inventory.vnets, { ...vnet, dnsServers: [] }],
+      }),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const req = { environmentId: envId, subnetId: subnet.id };
+  const proposal = (
+    await app.inject({
+      url: "/api/zones/onboarding?" + new URLSearchParams(req).toString(),
+      cookies: owner,
+    })
+  ).json<ZoneProposal>();
+  expect(proposal).toMatchObject({
+    nsgName: "eastus-Networks-Spoke-blue",
+    dnsServers: [],
+    resourceGroup: "Development-eastus",
+  });
+  const input = {
+    ...req,
+    token: proposal.token,
+    proposalKey: proposal.proposalKey,
+    name: "New",
+    includeDns: true,
+    egressPosture: "strict",
+  };
+  const submit = (data: typeof input & { nsgName?: string }) =>
+    app.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      cookies: owner,
+      headers: { origin },
+      payload: data,
+    });
+  expect((await submit(input)).json()).toEqual({ reason: "invalidNsgName" });
+  const result = await submit({ ...input, nsgName: "explicit-name" });
+  expect(result.statusCode).toBe(200);
+  const draft = result.json<RuleWorkspace>();
+  expect(draft.zones.at(-1)).toMatchObject({
+    managedNsgId:
+      destinationGroup +
+      "/providers/Microsoft.Network/networkSecurityGroups/explicit-name",
+    prefixes: ["10.44.0.0/24"],
+  });
+  expect(draft.rules).toHaveLength(0);
+  if (!draft.changeSet) throw new Error("Missing onboarding Change set");
+  const active = draft.changeSet;
+  const skipped = {
+    number: 1,
+    set_id: active.id,
+    revision: active.revision,
+    edit_token: draft.token,
+    actor_name: "Previous replica",
+    engine_version: "1.0.0",
+    description: "Skipped operation",
+    ticket: "",
+  };
+  await expect(
+    db.transaction().execute(async (trx) => {
+      await trx.insertInto("rule_base_version").values({ number: 1 }).execute();
+      await trx
+        .$extendTables<{ version_commit: typeof skipped }>()
+        .insertInto("version_commit")
+        .values(skipped)
+        .execute();
+    }),
+  ).rejects.toThrow("Version omitted an onboarded Zone");
+  expect(
+    (
+      await db
+        .selectFrom("zone_operation")
+        .select("pins")
+        .executeTakeFirstOrThrow()
+    ).pins,
+  ).toEqual({});
+  expect(
+    (
+      await app.inject({
+        url: "/api/change-sets/current",
+        method: "DELETE",
+        headers: { origin },
+        cookies: owner,
+        payload: { token: draft.token },
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await app.inject({ url: "/api/rule-base", cookies: owner })
+    ).json<RuleWorkspace>().zones,
+  ).toEqual([zone]);
+  expect(
+    await db
+      .selectFrom("deployed_state")
+      .select("resource_id")
+      .where("resource_id", "=", subnet.id)
+      .execute(),
+  ).toEqual([]);
 });
 it("publishes one Version across two replicas, preserves a stale private draft and reconstructs historical data", async () => {
   const owner = await session("alpha"),
