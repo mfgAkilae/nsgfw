@@ -1,0 +1,377 @@
+import { vnetSpaces } from "./evaluate.js";
+import { required } from "./coverage.js";
+import type { TranslationSnapshot } from "./incremental.js";
+import { filtersPrivateEndpoints } from "./private-endpoints.js";
+import {
+  intersection,
+  policyDeltas,
+  witness,
+  type CrossingWitness,
+  type PlanPolicy,
+  type PolicyDelta,
+} from "./flow-space.js";
+import { addressRange, addressUnion, zoneRangeIndex } from "./prefixes.js";
+import type { InventoryVnet } from "./types.js";
+
+export type { CrossingWitness, PlanPolicy, PolicyRow } from "./flow-space.js";
+
+export interface PlanSubnet {
+  subnetId: string;
+  zoneId: string;
+  vnetId: string;
+  prefixes: readonly string[];
+  /** Null means the subnet is known to have no NSG. */
+  nsgId: string | null;
+  hasPrivateEndpoint?: boolean;
+  /** Endpoint addresses not filtered by this subnet's NSG. */
+  unfilteredEndpointIps?: readonly string[];
+}
+export interface WriteState {
+  /** Unmanaged policies supply existing content for swaps and are never deleted. */
+  nsgs: readonly (PlanPolicy & { managed?: boolean })[];
+  subnets: readonly PlanSubnet[];
+}
+/** Resource targets from a translated Version. For deployment, supply the
+ * separately persisted Deployed state, including pre-onboarding associations. */
+export function versionWriteState(snapshot: TranslationSnapshot): WriteState {
+  const inventory = indexed(snapshot.inventory.subnets ?? [], (s) => s.id);
+  const endpointSubnets = new Set(
+    snapshot.inventory.privateEndpointSubnetIds?.map(key),
+  );
+  return {
+    nsgs: snapshot.nsgs,
+    subnets: snapshot.base.zones.map((zone) => {
+      const pinned = inventory.get(key(zone.subnetId));
+      return {
+        subnetId: zone.subnetId,
+        zoneId: zone.id,
+        vnetId: zone.vnetId,
+        prefixes: [
+          ...(pinned?.prefixes ?? zone.prefixes),
+          ...zone.settings.extraPrefixes,
+        ],
+        nsgId: zone.managedNsgId,
+        hasPrivateEndpoint: Boolean(
+          pinned?.privateEndpointIps?.length ||
+          endpointSubnets.has(key(zone.subnetId)),
+        ),
+        unfilteredEndpointIps:
+          pinned && !filtersPrivateEndpoints(pinned)
+            ? (pinned.privateEndpointIps ?? [])
+            : [],
+      };
+    }),
+  };
+}
+export interface WriteFacts {
+  pinnedVnets?: readonly InventoryVnet[];
+  observedVnets?: readonly InventoryVnet[];
+  asgMembers?: ReadonlyMap<string, readonly string[]>;
+}
+export interface ResourceWrite {
+  id: string;
+  kind: "createNsg" | "updateNsg" | "associateSubnet" | "deleteNsg";
+  resourceId: string;
+}
+interface Crossing {
+  sourceZone: string;
+  destinationZone: string;
+  witness: CrossingWitness;
+}
+export interface WriteEdge {
+  before: string;
+  after: string;
+  wait: "succeeded" | "settle" | "privateEndpointSettle";
+  crossings: Crossing[];
+}
+
+const key = (id: string) => id.toLowerCase();
+const nsgWrite = (id: string) => "nsg:" + key(id);
+const subnetWrite = (id: string) => "subnet:" + key(id);
+function indexed<T>(items: readonly T[], id: (item: T) => string) {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    const k = key(id(item));
+    if (map.has(k)) throw new Error("Duplicate resource: " + k);
+    map.set(k, item);
+  }
+  return map;
+}
+
+function pinnedPeerings(facts: WriteFacts) {
+  const observed = indexed(facts.observedVnets ?? [], (v) => v.id);
+  return (facts.pinnedVnets ?? []).map((vnet) => {
+    const present = new Set(
+      observed
+        .get(key(vnet.id))
+        ?.peerings.filter(
+          (p) =>
+            p.connected && p.allowVirtualNetworkAccess && p.coversWholeVnet,
+        )
+        .map((p) => key(p.remoteVnetId)),
+    );
+    return {
+      ...vnet,
+      peerings: vnet.peerings.filter((p) => present.has(key(p.remoteVnetId))),
+    };
+  });
+}
+interface Change {
+  subnet: PlanSubnet;
+  write: string;
+  inbound: PolicyDelta[];
+  outbound: PolicyDelta[];
+}
+function findCrossings(
+  changes: Change[],
+  add: (a: Change, b: Change, crossing: Crossing) => void,
+) {
+  const bySubnet = new Map(
+    changes
+      .filter((c) => c.inbound.length)
+      .map((c) => [key(c.subnet.subnetId), c]),
+  );
+  const index = zoneRangeIndex(
+    new Map([...bySubnet].map(([id, c]) => [id, c.subnet.prefixes])),
+    addressRange,
+  );
+  for (const source of changes)
+    for (const out of source.outbound) {
+      const candidates = new Set<string>();
+      for (const range of out.box.destination)
+        index({ ...range, family: out.box.family }, (id) => {
+          candidates.add(id);
+          return true;
+        });
+      for (const id of candidates) {
+        const destination = required(bySubnet, id, "destination subnet");
+        if (source.write === destination.write) continue;
+        // One witness proves this direction of the edge. A different protocol or
+        // a different pair of Zones can still impose the reverse edge.
+        for (const incoming of destination.inbound) {
+          if (out.access === incoming.access) continue;
+          const hit = intersection(out.box, incoming.box);
+          const packet = hit && witness(hit);
+          if (!packet) continue;
+          const evidence = {
+            sourceZone: source.subnet.zoneId,
+            destinationZone: destination.subnet.zoneId,
+            witness: packet,
+          };
+          if (out.access === "deny") add(source, destination, evidence);
+          else add(destination, source, evidence);
+          break;
+        }
+      }
+    }
+}
+
+export class WriteOrderError extends Error {
+  readonly code = "notOrderable";
+  constructor(readonly cycle: readonly WriteEdge[]) {
+    super(
+      "The write order has a cycle: " +
+        [cycle[0]?.before, ...cycle.map((e) => e.after)].join(" → "),
+    );
+  }
+}
+
+// Topological levels expose independent writes. On failure follow real incoming
+// edges among the remaining nodes until they repeat, excluding downstream tails.
+function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
+  const incoming = new Map(
+    [...writes.keys()].map((id) => [id, new Set<WriteEdge>()]),
+  );
+  const outgoing = new Map<string, WriteEdge[]>();
+  for (const edge of edges) {
+    required(incoming, edge.after, "dependent write").add(edge);
+    const next = outgoing.get(edge.before) ?? [];
+    next.push(edge);
+    outgoing.set(edge.before, next);
+  }
+  const steps: string[][] = [];
+  const deletions: string[] = [];
+  let ready = [...incoming].filter(([, deps]) => !deps.size).map(([id]) => id);
+  while (ready.length) {
+    const active = ready.filter((id) => writes.get(id)?.kind !== "deleteNsg");
+    if (active.length)
+      steps.push(
+        active.sort(
+          (a, b) =>
+            Number(writes.get(b)?.kind === "createNsg") -
+              Number(writes.get(a)?.kind === "createNsg") ||
+            (a < b ? -1 : a > b ? 1 : 0),
+        ),
+      );
+    deletions.push(
+      ...ready.filter((id) => writes.get(id)?.kind === "deleteNsg"),
+    );
+    const next: string[] = [];
+    for (const id of ready) {
+      incoming.delete(id);
+      for (const edge of outgoing.get(id) ?? []) {
+        const deps = required(incoming, edge.after, "dependent write");
+        deps.delete(edge);
+        if (!deps.size) next.push(edge.after);
+      }
+    }
+    ready = next;
+  }
+  const first = incoming.keys().next().value;
+  if (first !== undefined) {
+    const history = new Map<string, number>();
+    const trace: WriteEdge[] = [];
+    let node = first;
+    while (!history.has(node)) {
+      history.set(node, trace.length);
+      const [edge] = required(incoming, node, "blocked write");
+      if (!edge) throw new Error("Missing dependency for " + node);
+      trace.push(edge);
+      node = edge.before;
+    }
+    throw new WriteOrderError(trace.slice(history.get(node)).reverse());
+  }
+  if (deletions.length) steps.push(deletions.sort());
+  return steps;
+}
+
+/** Plan from what the subnets actually carry. An adopted or Retired NSG is an
+ * ordinary policy in these states. A shared legacy NSG has managed: false. */
+export function planWrites(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts = {},
+) {
+  const old = indexed(deployed.nsgs, (n) => n.managedNsgId);
+  const desired = indexed(target.nsgs, (n) => n.managedNsgId);
+  const subnets = indexed(deployed.subnets, (s) => s.subnetId);
+  const targets = indexed(target.subnets, (s) => s.subnetId);
+  const vnets = pinnedPeerings(facts);
+  const writes = new Map<string, ResourceWrite>();
+  const edges = new Map<string, WriteEdge>();
+  const changes: Change[] = [];
+  function addEdge(
+    before: string,
+    after: string,
+    wait: WriteEdge["wait"],
+    crossing?: Crossing,
+  ) {
+    const id = JSON.stringify([before, after]);
+    let edge = edges.get(id);
+    if (!edge) {
+      edge = { before, after, wait, crossings: [] };
+      edges.set(id, edge);
+    }
+    if (wait === "privateEndpointSettle" || edge.wait === "succeeded")
+      edge.wait = wait;
+    if (
+      crossing &&
+      !edge.crossings.some(
+        (c) =>
+          c.sourceZone === crossing.sourceZone &&
+          c.destinationZone === crossing.destinationZone,
+      )
+    )
+      edge.crossings.push(crossing);
+  }
+  for (const id of new Set([...old.keys(), ...desired.keys()])) {
+    const a = old.get(id);
+    const b = desired.get(id);
+    if (a === b || b?.managed === false || (!b && a?.managed === false))
+      continue;
+    if (
+      a &&
+      b &&
+      JSON.stringify([a.inbound, a.outbound]) ===
+        JSON.stringify([b.inbound, b.outbound])
+    )
+      continue;
+    const resourceId =
+      b?.managedNsgId ?? required(old, id, "deployed NSG").managedNsgId;
+    writes.set(nsgWrite(id), {
+      id: nsgWrite(id),
+      resourceId,
+      kind: !b ? "deleteNsg" : a ? "updateNsg" : "createNsg",
+    });
+  }
+  for (const [id, subnet] of targets) {
+    const prior = subnets.get(id);
+    if (!prior) throw new Error("Missing deployed association for " + id);
+    const from = prior.nsgId && key(prior.nsgId);
+    const to = subnet.nsgId && key(subnet.nsgId);
+    const previous = from === null ? null : old.get(from);
+    const current = to === null ? null : desired.get(to);
+    if (previous === undefined || current === undefined)
+      throw new Error("Missing associated NSG content for " + id);
+    const swapped = from !== to;
+    const write = swapped ? subnetWrite(id) : to && nsgWrite(to);
+    if (!write) continue;
+    if (swapped) {
+      writes.set(write, {
+        id: write,
+        resourceId: subnet.subnetId,
+        kind: "associateSubnet",
+      });
+      if (to && writes.has(nsgWrite(to)))
+        addEdge(nsgWrite(to), write, "succeeded");
+      if (from && writes.get(nsgWrite(from))?.kind === "deleteNsg")
+        addEdge(write, nsgWrite(from), "succeeded");
+    } else if (!writes.has(write)) continue;
+    const subnetScope = { managedNsgId: id, vnetId: subnet.vnetId };
+    const local = addressUnion(
+      vnetSpaces(id, { scopes: [subnetScope], vnets }),
+    );
+    const context = {
+      local,
+      ...(facts.asgMembers && { asgs: facts.asgMembers }),
+    };
+    const prefixes = [...prior.prefixes, ...subnet.prefixes];
+    const effective = {
+      ...subnet,
+      prefixes,
+      hasPrivateEndpoint: Boolean(
+        prior.hasPrivateEndpoint || subnet.hasPrivateEndpoint,
+      ),
+    };
+    const bypass = subnet.unfilteredEndpointIps ?? [];
+    changes.push({
+      subnet: effective,
+      write,
+      inbound: policyDeltas(
+        previous,
+        current,
+        "inbound",
+        prefixes,
+        context,
+        bypass,
+      ),
+      outbound: policyDeltas(
+        previous,
+        current,
+        "outbound",
+        prefixes,
+        context,
+        bypass,
+      ),
+    });
+  }
+  for (const [id, subnet] of subnets) {
+    if (!targets.has(id) && subnet.nsgId && writes.has(nsgWrite(subnet.nsgId)))
+      throw new Error("Missing target association for " + id);
+  }
+  findCrossings(changes, (a, b, c) => {
+    addEdge(
+      a.write,
+      b.write,
+      a.subnet.hasPrivateEndpoint ? "privateEndpointSettle" : "settle",
+      c,
+    );
+  });
+  const dependencies = [...edges.values()];
+  const steps = order(writes, dependencies);
+  return {
+    writes: steps.flat().map((id) => required(writes, id, "planned write")),
+    edges: dependencies,
+    steps,
+  };
+}

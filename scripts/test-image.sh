@@ -99,7 +99,9 @@ for role in all api worker; do
   login=nsgfw_runtime
   if [[ "$role" == api ]]; then login=nsgfw_api; fi
   options=(--network "container:$db" --env "DATABASE_URL=postgresql://$login@127.0.0.1/postgres")
+  started=$(sql "select clock_timestamp()")
   sql "update environment set inventory='verified', next_check_at=now()"
+  sql "update network_observation set next_read_at=now()"
   app=$(docker run --detach "${options[@]}" "$image" --role "$role")
   await_ready "$app" 8081
   docker exec "$app" node --input-type=module -e '
@@ -122,9 +124,14 @@ for role in all api worker; do
     # With no Tool credential configured, real worker dispatch persists unknown actions without contacting Azure.
     check="select count(*) from permission_check c join environment e on e.id=c.environment_id where e.inventory='unreadable' and next_check_at>now() and cardinality(c.missing)=0 and cardinality(c.unverified)>0"
     await_sql "$check" 2 20
-    await_sql "select count(*) from network_observation where not complete and next_read_at > now()" 1 25
+    # Permission renewal can invalidate a read after the startup sweep. The
+    # next minute's scheduled sweep must run it under this role's worker.
+    await_sql "select count(*) from network_observation where not complete
+      and attempted_at >= '$started' and next_read_at between attempted_at + interval '4 minutes 59 seconds'
+      and attempted_at + interval '5 minutes 1 second'" 1 100
   else
     [[ $(sql "select inventory from environment") == verified ]]
+    [[ $(sql "select count(*) from network_observation where attempted_at >= '$started'") == 0 ]]
   fi
   if [[ "$role" == worker ]]; then
     echo "Checking two workers, scheduled renewal, retention and retry"

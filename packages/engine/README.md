@@ -43,6 +43,16 @@ Run `node packages/engine/bench/incremental.mjs 1000 20000` after the build to m
 
 Approval uses the Rule base and pinned inventory on both sides of the edit. Supply the moved Rule IDs from the retained Change set operations for exact attribution. Two Versions alone cannot distinguish moving C ahead of A and B from moving A and B together after C. With snapshot data alone, the engine includes every Rule whose order relative to another surviving Rule reversed. Inserts and deletes preserve the relative order of their unchanged neighbours. [Approval by Affected Zones](../../docs/adr/0008-approval-by-affected-zones.md)
 
-Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, and the limits in Step 9. [Translation engine design](../../docs/design/translation-engine.md)
+## Deployment write order
+
+`planWrites(deployed, target, facts)` returns resource writes, their dependency edges and a valid grouping into parallel steps. Build the target with `versionWriteState(snapshot)`. Supply the actual content last written or adopted for the Deployed state, including each subnet's current NSG or an explicit `null` for an unattached subnet. Include a shared legacy NSG with `managed: false`. A Retired NSG remains in the target with its retirement policy.
+
+The planner computes first-match decision changes over address ranges, source and destination port ranges, protocols and per-NSG tag membership. It intersects opposite changes on the outbound and inbound sides. Each Crossing-flow edge identifies the Zones and a packet that demonstrates the required order. For a new association or a swap, that edge attaches to the subnet write. An unreferenced NSG creation can run immediately. Cleanup deletions run last.
+
+Each edge declares its wait. A resource dependency waits for `Succeeded`. A Crossing-flow edge also waits for the configured Settle time, with the private-endpoint setting when the closing Zone contains a private endpoint. If the graph contains a cycle, `WriteOrderError` carries the code `notOrderable`, the ordered cycle edges and their flow evidence. After a partially completed Deployment, call the planner again with the updated Deployed state.
+
+Pass the Version's `pinnedVnets` and the last `observedVnets` for tag facts. A qualifying direct peering must appear in both. An unavailable peering observation leaves that tag membership open. Supply complete IPv4 addresses per ASG for policies with ASG selectors. The subnet inputs identify unfiltered private endpoints so their traffic contributes no crossing at that subnet. [Write order and Settle time](../../docs/adr/0023-writes-are-ordered-only-by-crossing-flows-with-a-settle-time.md)
+
+Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, the limits in Step 9 and the write orders in examples 11 and 19. [Translation engine design](../../docs/design/translation-engine.md)
 
 See [Flow evaluation and Rule warnings](EVALUATION.md) for the first-match API, tag cases and instance settings.
