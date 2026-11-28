@@ -83,6 +83,8 @@ export const environmentView = environmentInput.extend({
 });
 export type Environment = z.infer<typeof environmentView>;
 
+export const armWriteTimeoutMs = 15_000;
+
 export type ArmTarget =
   | { kind: "subnet"; nsgId: string | null }
   | {

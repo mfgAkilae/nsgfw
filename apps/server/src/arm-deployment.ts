@@ -1,3 +1,4 @@
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import {
   reservedZoneSubnet,
   excludesZoneDelegation,
@@ -237,7 +238,12 @@ async function deliver(
       };
     if (permit === "busy")
       return { status: "retry", delay: 600, deferred: true };
-    const result = await arm.write(step.resource_id, live, step.target);
+    const result = await arm.write(
+      step.resource_id,
+      live,
+      step.target,
+      step.dispatchDeadline,
+    );
     return {
       status: "retry",
       operation: result.operation,
@@ -254,6 +260,10 @@ async function deliver(
     return {
       status: "retry",
       delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
+      ...(error instanceof ArmFailure &&
+        error.writeCooldownMs !== undefined && {
+          cooldownMs: error.writeCooldownMs,
+        }),
       rejected: error instanceof ArmFailure && error.writeRejected,
       reason:
         error instanceof ArmFailure
@@ -276,7 +286,7 @@ export function armDeploymentJobs(
       const [entry] = await environmentCatalog(db, tenant, env);
       if (!entry) return;
       const { environment } = entry;
-      const checked = new Set<string>();
+      const checked = new Map<string, boolean>();
       async function access(
         resourceId: string,
       ): Promise<WriteResult | undefined> {
@@ -293,13 +303,16 @@ export function armDeploymentJobs(
           };
         if (!checked.has(scope)) {
           const roles = await checkScope(azure, scope, ["Reader", "Writer"]);
-          if (roles.some((r) => r.missing.length || r.unverified.length))
-            return {
-              status: "failed",
-              reason: "Deployment permissions unavailable.",
-            };
-          checked.add(scope);
+          checked.set(
+            scope,
+            roles.every((r) => !r.missing.length && !r.unverified.length),
+          );
         }
+        if (!checked.get(scope))
+          return {
+            status: "failed",
+            reason: "Deployment permissions unavailable.",
+          };
       }
       await runArmDeployment(
         db,
@@ -327,12 +340,32 @@ export function armDeploymentJobs(
           }
         },
         async (resources, context) => {
-          for (const { resourceId } of resources) {
-            const denied = await access(resourceId);
-            if (denied)
-              return denied.reason ?? "Deployment permissions unavailable.";
+          const denied = new Map<string, string>();
+          const eligible = [];
+          for (const item of resources) {
+            const failure = await access(item.resourceId);
+            if (failure)
+              denied.set(
+                item.resourceId,
+                failure.reason ?? "Deployment permissions unavailable.",
+              );
+            else eligible.push(item);
           }
-          return deploymentPrecheck(arm, policy)(resources, context);
+          try {
+            const failure = await deploymentPrecheck(arm, policy)(
+              eligible,
+              context,
+            );
+            return { failure, denied };
+          } catch (error) {
+            if (
+              (error instanceof ArmFailure ||
+                error instanceof AzureReadDeferred) &&
+              error.retryMs !== undefined
+            )
+              return { retryMs: error.retryMs, reason: error.message };
+            throw error;
+          }
         },
       );
     },

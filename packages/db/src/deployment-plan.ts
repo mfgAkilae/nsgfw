@@ -69,7 +69,8 @@ export async function prepareDeployment(
         await sql`update arm_resource_write set rechecked_for=null where environment_id=${env} and version<${job.version} and status='uncertain'`.execute(
           trx,
         );
-      await sql`update arm_deployment set status=${job.status},verify_started_at=null,verify_due_at=null,error=null where environment_id=${env} and version=${job.version}`.execute(
+      await sql`update arm_deployment set status=${job.status},precheck_due_at=null,
+        prechecked=prechecked and not exists(select from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and precheck_denied),verify_started_at=null,verify_due_at=null,error=null where environment_id=${env} and version=${job.version}`.execute(
         trx,
       );
       await auditDeployment(trx, record, tenant, [

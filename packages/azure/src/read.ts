@@ -6,7 +6,10 @@ import {
   redirectPolicyName,
 } from "@azure/core-rest-pipeline";
 import type { TokenCredential } from "@azure/identity";
-import type { AzureReadBudget } from "@nsgfw/model/inventory";
+import {
+  AzureReadDeferred,
+  type AzureReadBudget,
+} from "@nsgfw/model/inventory";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const arm = "https://management.azure.com";
@@ -69,8 +72,9 @@ export function azureRead(
       });
       if (result.response.status === 200 && result.response.bodyAsText)
         return record(JSON.parse(result.response.bodyAsText));
-      if (!result.retry || attempt >= 2 || result.delay > 15000)
-        throw new Error("Azure read failed.");
+      if (!result.retry) throw new Error("Azure read failed.");
+      if (attempt >= 2 || result.delay > 15000)
+        throw new AzureReadDeferred("Azure read failed.", result.delay);
       await sleep(result.delay);
     }
   };

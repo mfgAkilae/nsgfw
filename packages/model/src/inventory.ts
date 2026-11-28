@@ -107,6 +107,15 @@ export interface ZoneOverview extends InventoryState {
   })[];
 }
 
+export class AzureReadDeferred extends Error {
+  constructor(
+    message: string,
+    readonly retryMs: number,
+  ) {
+    super(message);
+  }
+}
+
 // Each admitted request consumes budget, including transport failures and retries.
 export interface AzureReadBudget {
   run<T>(

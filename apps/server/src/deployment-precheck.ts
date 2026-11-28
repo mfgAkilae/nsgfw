@@ -1,4 +1,5 @@
-import { armMatches, type deploymentArm } from "@nsgfw/azure";
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
 import {
   verifiedPrecheckScopes,
   type DeploymentPrecheck,
@@ -49,7 +50,13 @@ export function deploymentPrecheck(
           failure ??= "NSG limit exceeded in " + subscription + "/" + region;
       }
       return failure ?? (policy ? await policy(resources, context) : null);
-    } catch {
+    } catch (error) {
+      if (
+        context.stage === "deployment" &&
+        (error instanceof ArmFailure || error instanceof AzureReadDeferred) &&
+        error.retryMs !== undefined
+      )
+        throw error;
       return "Live deployment pre-check unavailable.";
     }
   };

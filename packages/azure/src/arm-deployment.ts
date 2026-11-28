@@ -8,7 +8,11 @@ import type { AzureReadBudget } from "@nsgfw/model/inventory";
 import { arm, armPipeline, azureRead, record, retryDelay } from "./read.js";
 import { isDeepStrictEqual } from "node:util";
 
-import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
+import {
+  armWriteTimeoutMs,
+  type ArmTarget,
+  type ArmBaseline,
+} from "@nsgfw/model/environments";
 
 type Document = Record<string, unknown>;
 const markers = ["nsgfw-managed-by", "nsgfw-zone", "nsgfw-version"];
@@ -140,6 +144,7 @@ export class ArmFailure extends Error {
     message: string,
     readonly retryMs?: number,
     readonly writeRejected = false,
+    readonly writeCooldownMs?: number,
   ) {
     super(message);
   }
@@ -172,6 +177,7 @@ export function deploymentArm(
     body?: object,
     etag?: string,
     create = false,
+    dispatchDeadline?: number,
   ) {
     if (url.origin !== arm || url.username || url.password || url.hash)
       throw new Error("Invalid ARM operation URL.");
@@ -185,7 +191,36 @@ export function deploymentArm(
     else if (create) req.headers.set("If-None-Match", "*");
     async function send() {
       req.abortSignal = AbortSignal.timeout(15000);
-      const response = await pipeline.sendRequest(transport, req);
+      let dispatched = false;
+      const deadline =
+        dispatchDeadline ?? performance.now() + armWriteTimeoutMs;
+      const response = await pipeline.sendRequest(
+        method === "GET"
+          ? transport
+          : {
+              sendRequest(request) {
+                // A credential challenge can ask the SDK to send again.
+                if (dispatched)
+                  throw new ArmFailure(
+                    "ARM write requires a fresh permit.",
+                    250,
+                  );
+                // Authentication may block after the lease check. A paused holder
+                // cannot dispatch an old permit after takeover's timeout allowance.
+                const remaining = Math.ceil(deadline - performance.now());
+                if (remaining <= 0)
+                  throw new ArmFailure(
+                    "ARM dispatch permit expired.",
+                    250,
+                    true,
+                  );
+                request.abortSignal = AbortSignal.timeout(remaining);
+                dispatched = true;
+                return transport.sendRequest(request);
+              },
+            },
+        req,
+      );
       const delay = retryDelay(response.headers.get("retry-after"), 0);
       return {
         value: { response, delay },
@@ -229,6 +264,7 @@ export function deploymentArm(
           response.status >= 400 &&
           response.status < 500 &&
           response.status !== 408,
+        method !== "GET" && response.status === 429 ? delay : undefined,
       );
     }
     return { response, delay };
@@ -292,7 +328,12 @@ export function deploymentArm(
         etag: response.headers.get("etag") ?? doc.etag,
       } as Document;
     },
-    async write(id: string, live: Document | null, target: ArmTarget | null) {
+    async write(
+      id: string,
+      live: Document | null,
+      target: ArmTarget | null,
+      dispatchDeadline?: number,
+    ) {
       if (live && !usableEtag(live.etag))
         throw new ArmFailure("Missing or invalid ARM resource ETag.");
       if (!live && target?.kind !== "nsg")
@@ -303,6 +344,7 @@ export function deploymentArm(
         target ? payload(live, target) : undefined,
         typeof live?.etag === "string" ? live.etag : undefined,
         !live && !!target,
+        dispatchDeadline,
       );
       if (response.status === 404 && target)
         throw new ArmFailure("ARM resource missing.", undefined, true);

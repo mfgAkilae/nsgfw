@@ -2858,7 +2858,30 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   const calls = fake.history.length;
   await run();
   expect(fake.history).toHaveLength(calls);
+  const writesBeforeCooldown = fake.writes.length;
   await publishRule("superseding-rule");
+  await run();
+  expect(fake.writes).toHaveLength(writesBeforeCooldown);
+  const budgets = db.$extendTables<{
+    arm_write_budget: { cooldown_until: Date | null; available_at: Date };
+  }>();
+  const cooldown = await budgets
+    .selectFrom("arm_write_budget")
+    .select("available_at")
+    .where("cooldown_until", "is not", null)
+    .executeTakeFirstOrThrow();
+  expect(cooldown.available_at.getTime() - Date.now()).toBeGreaterThan(3580000);
+  await budgets
+    .updateTable("arm_write_budget")
+    .set({ cooldown_until: new Date(0) })
+    .where("cooldown_until", "is not", null)
+    .execute();
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({ due_at: new Date(0) })
+    .where("environment_id", "=", envId)
+    .where("version", "=", 7)
+    .execute();
   await expect
     .poll(
       async () => {
@@ -3531,6 +3554,30 @@ it.each(["target", "previous", "drift"] as const)(
       expect(fake.writes.filter((w) => w === step.resource_id)).toHaveLength(
         outcome === "previous" ? 1 : 0,
       );
+      const attempts = await db
+        .$extendTables<{
+          arm_write_budget: {
+            write_id: string;
+            version: number;
+            environment_id: string;
+            reserved_at: Date;
+            closed_at: Date;
+            available_at: Date;
+          };
+        }>()
+        .selectFrom("arm_write_budget")
+        .selectAll()
+        .where("write_id", "=", step.id)
+        .where("version", "=", step.version)
+        .where("environment_id", "=", id)
+        .orderBy("reserved_at")
+        .execute();
+      expect(attempts).toHaveLength(outcome === "previous" ? 2 : 1);
+      const abandoned = attempts[0];
+      if (!abandoned) throw new Error("Missing interrupted attempt.");
+      expect(
+        abandoned.available_at.getTime() - abandoned.closed_at.getTime(),
+      ).toBeGreaterThanOrEqual(315000);
       if (outcome === "drift") {
         const done = once(interrupted, "exit");
         interrupted.postMessage("resume");
@@ -4005,3 +4052,335 @@ it.each(["revision", "head"] as const)(
   },
   20000,
 );
+
+it("continues a healthy Zone after a Stage 2 Writer denial in the same Environment", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Blue"),
+    subscription = randomUUID();
+  const secondary = JSON.parse(
+    JSON.stringify(a.observation)
+      .replaceAll(a.subscription, subscription)
+      .replaceAll("10.26.", "10.27."),
+  ) as typeof a.observation;
+  await db
+    .updateTable("environment")
+    .set({
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: [a.subscription, subscription],
+      }),
+    })
+    .where("id", "=", a.id)
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      resource: "/subscriptions/" + subscription,
+      environment_id: a.id,
+    })
+    .execute();
+  const obs = {
+    ...a.observation,
+    subnets: [...a.observation.subnets, ...secondary.subnets],
+    vnets: [...a.observation.vnets, ...secondary.vnets],
+    naming: {
+      ...a.observation.naming,
+      subscriptions: {
+        ...a.observation.naming.subscriptions,
+        ...secondary.naming.subscriptions,
+      },
+      resourceGroups: [
+        ...a.observation.naming.resourceGroups,
+        ...secondary.naming.resourceGroups,
+      ],
+    },
+  };
+  await saveNetworkRead(db, a.id, 1, obs);
+  const b = a.subnet.replace(a.subscription, subscription);
+  const { request } = await stageDeploymentZone(owner, a.id, b, "Green");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const live = a.fake.resources.get(a.subnet);
+  if (!live) throw new Error("Missing fixture subnet.");
+  a.fake.resources.set(b, {
+    ...live,
+    id: b,
+    properties: { ...live.properties, addressPrefix: "10.27.2.0/24" },
+  });
+  const allow = a.access.permissions.bind(a.access);
+  a.access.permissions = async (scope) =>
+    scope.endsWith(subscription) ? [] : allow(scope);
+  await a.worker.deploy(tenantId, a.id);
+  const state = (
+    await app.inject({ url: "/api/deployments/" + a.id + "/1", cookies: owner })
+  ).json<{
+    writes: { resourceId: string; status: string; error: string | null }[];
+  }>();
+  const denied = state.writes.filter((w) =>
+    w.resourceId.includes(subscription),
+  );
+  expect(denied).toHaveLength(2);
+  expect(
+    denied.every(
+      (w) => w.status === "failed" && w.error?.includes("permissions"),
+    ),
+  ).toBe(true);
+  await expect
+    .poll(async () => {
+      await a.worker.deploy(tenantId, a.id);
+      return (await jobFor(a.id)).status;
+    })
+    .toBe("failed");
+  expect(a.fake.writes).toEqual([a.nsg, a.subnet]);
+  a.access.permissions = allow;
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/deployments/" + a.id + "/1/retry",
+        headers: { origin },
+        cookies: owner,
+      })
+    ).statusCode,
+  ).toBe(202);
+  await expect
+    .poll(async () => {
+      await a.worker.deploy(tenantId, a.id);
+      return (await jobFor(a.id)).status;
+    })
+    .toBe("deployed");
+  expect(a.fake.writes).toHaveLength(4);
+}, 20000);
+
+it("persists the Stage 2 Retry-After deadline across worker sweeps", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Throttle");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  const original = a.fake.transport.sendRequest.bind(a.fake.transport);
+  a.fake.transport.sendRequest = async (req) => {
+    if (req.method === "GET" && new URL(req.url).pathname === a.nsg) {
+      const result = await original(req);
+      result.status = 429;
+      result.headers.set("retry-after", "60");
+      return result;
+    }
+    return original(req);
+  };
+  await a.worker.deploy(tenantId, a.id);
+  const prechecks = db.$extendTables<{
+    arm_deployment: { environment_id: string; precheck_due_at: Date };
+  }>();
+  const deadline = await prechecks
+    .selectFrom("arm_deployment")
+    .select("precheck_due_at")
+    .where("environment_id", "=", a.id)
+    .executeTakeFirstOrThrow();
+  expect(deadline.precheck_due_at.getTime() - Date.now()).toBeGreaterThan(
+    59000,
+  );
+  expect(await a.worker.due()).toEqual([]);
+  const before = a.fake.history.length;
+  await a.worker.deploy(tenantId, a.id);
+  expect(a.fake.history).toHaveLength(before);
+  await prechecks
+    .updateTable("arm_deployment")
+    .set({ precheck_due_at: new Date(0) })
+    .where("environment_id", "=", a.id)
+    .execute();
+  expect(await a.worker.due()).toEqual([{ id: a.id, tenant_id: tenantId }]);
+  a.fake.transport.sendRequest = original;
+  // The shared read pacer still holds the same provider deadline.
+  await a.worker.deploy(tenantId, a.id);
+  expect((await jobFor(a.id)).status).toBe("running");
+  expect(await a.worker.due()).toEqual([]);
+  await prechecks
+    .updateTable("arm_deployment")
+    .set({ precheck_due_at: new Date(0) })
+    .where("environment_id", "=", a.id)
+    .execute();
+  await db
+    .$extendTables<{
+      azure_read_budget: { scope: string; available_at: Date };
+    }>()
+    .updateTable("azure_read_budget")
+    .set({ available_at: new Date(0) })
+    .where("scope", "=", "arm:" + a.subscription)
+    .execute();
+  await a.worker.deploy(tenantId, a.id);
+  expect(a.fake.writes).toEqual([a.nsg]);
+}, 20000);
+
+it("charges five minutes from the outbound attempt after Audit backpressure", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Window");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  const signals = new EventEmitter();
+  const held = once(signals, "held"),
+    released = once(signals, "release");
+  let checked = false,
+    blocked = false,
+    locking: Promise<unknown> | undefined,
+    dispatched = 0;
+  const dbs = db.$extendTables<{
+    audit_stdout: { singleton: boolean };
+    arm_write_budget: { subscription: string; available_at: Date };
+  }>();
+  const original = a.fake.transport.sendRequest.bind(a.fake.transport);
+  a.fake.transport.sendRequest = async (req) => {
+    if (req.method === "PUT") dispatched = Date.now();
+    const result = await original(req);
+    if (new URL(req.url).pathname.endsWith("/usages")) checked = true;
+    else if (checked && !blocked && req.method === "GET") {
+      blocked = true;
+      locking = dbs.transaction().execute(async (trx) => {
+        await trx
+          .selectFrom("audit_stdout")
+          .select("singleton")
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        signals.emit("held");
+        await released;
+      });
+      await held;
+    }
+    return result;
+  };
+  const pending = a.worker.deploy(tenantId, a.id);
+  try {
+    await held;
+    const get = () =>
+      dbs
+        .selectFrom("arm_write_budget")
+        .select("available_at")
+        .where("subscription", "=", a.subscription + "/eastus/0")
+        .executeTakeFirst();
+    await expect.poll(async () => !!(await get())).toBe(true);
+    await new Promise((r) => setTimeout(r, 1700));
+    signals.emit("release");
+    await locking;
+    await pending;
+    const attempt = await get();
+    if (!attempt) throw new Error("Missing write attempt.");
+    const end = attempt.available_at.getTime();
+    expect(dispatched).toBeGreaterThan(0);
+    expect(end - dispatched).toBeGreaterThanOrEqual(299990);
+  } finally {
+    signals.emit("release");
+    await locking;
+    await pending;
+  }
+}, 20000);
+
+it("defers an eleventh regional write until an accepted operation clears", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "First");
+  a.fake.control.completed = false;
+  const initial = a.observation.subnets.find((s) => s.id === a.subnet);
+  if (!initial) throw new Error("Missing subnet observation.");
+  const extras = Array.from({ length: 10 }, (_, i) => ({
+    ...initial,
+    id: a.subnet.replace(/blue$/, "extra" + String(i)),
+    name: "extra" + String(i),
+    prefixes: ["10.26." + String(i + 10) + ".0/24"],
+  }));
+  await saveNetworkRead(db, a.id, 1, {
+    ...a.observation,
+    subnets: [...a.observation.subnets, ...extras],
+  });
+
+  const live = a.fake.resources.get(a.subnet);
+  if (!live) throw new Error("Missing fixture subnet.");
+  for (const x of extras) {
+    a.fake.resources.set(x.id, {
+      ...live,
+      id: x.id,
+      properties: { ...live.properties, addressPrefix: x.prefixes[0] },
+    });
+    await stageDeploymentZone(owner, a.id, x.id, x.name);
+  }
+  const other = await onboard(owner, "West", "westus");
+  expect((await post(app, owner, other.request)).statusCode).toBe(201);
+  await a.worker.deploy(tenantId, a.id);
+  const rows = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", a.id)
+    .where("status", "=", "inflight")
+    .execute();
+  expect(rows).toHaveLength(10);
+  expect(a.fake.writes).toHaveLength(10);
+  const deferred = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", a.id)
+    .where("status", "=", "pending")
+    .where("due_at", ">", new Date())
+    .executeTakeFirstOrThrow();
+  await other.worker.deploy(tenantId, other.id);
+  expect(other.fake.writes).toEqual([other.nsg]);
+  a.fake.control.completed = true;
+  await expect
+    .poll(
+      async () => {
+        await a.worker.deploy(tenantId, a.id);
+        return (await jobFor(a.id)).status;
+      },
+      { timeout: 15000 },
+    )
+    .toBe("deployed");
+  expect(
+    (
+      await deployments
+        .selectFrom("arm_resource_write")
+        .select("status")
+        .where("id", "=", deferred.id)
+        .executeTakeFirstOrThrow()
+    ).status,
+  ).toBe("confirmed");
+}, 60000);
+
+it("charges an ambiguous HTTP 500 and reconciles the applied PUT before another attempt", async () => {
+  const owner = await armSession();
+  const { id, worker, fake, nsg, request } = await onboard(owner, "Ambiguous");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (req) => {
+    const response = await send(req);
+    if (req.method === "PUT" && new URL(req.url).pathname === nsg)
+      response.status = 500;
+    return response;
+  };
+  await worker.deploy(tenantId, id);
+  const attempts = db.$extendTables<{
+    arm_write_budget: {
+      version: number;
+      environment_id: string;
+      write_id: string;
+      closed_at: Date;
+      available_at: Date;
+    };
+  }>();
+  const attempt = await attempts
+    .selectFrom("arm_write_budget")
+    .selectAll()
+    .where("environment_id", "=", id)
+    .executeTakeFirstOrThrow();
+  expect(
+    attempt.available_at.getTime() - attempt.closed_at.getTime(),
+  ).toBeGreaterThanOrEqual(300000);
+  const step = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("version", "=", attempt.version)
+    .where("id", "=", attempt.write_id)
+    .executeTakeFirstOrThrow();
+  expect(step).toMatchObject({ status: "inflight", error: "ARM HTTP 500" });
+  await expect
+    .poll(async () => {
+      await worker.deploy(tenantId, id);
+      return (await jobFor(id)).status;
+    })
+    .toBe("deployed");
+  expect(
+    fake.history.filter((h) => h.method === "PUT" && h.id === nsg),
+  ).toHaveLength(1);
+}, 20000);

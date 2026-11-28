@@ -61,3 +61,26 @@ it("requires a single resource ETag for replacement and deletion and a create-on
     ["PUT", undefined, "*"],
   ]);
 });
+
+it("allows at most one wire dispatch per unexpired permit, including credential challenges", async () => {
+  const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
+    Promise.resolve({
+      request,
+      status: 401,
+      headers: createHttpHeaders({
+        "www-authenticate": 'Bearer error="insufficient_claims", claims="e30="',
+      }),
+    }),
+  );
+  const arm = deploymentArm(
+    fakeCredential,
+    { run: async (_scope, send) => (await send()).value },
+    { sendRequest },
+  );
+  await expect(
+    arm.write(id, null, target, performance.now() - 1),
+  ).rejects.toThrow("permit expired");
+  expect(sendRequest).not.toHaveBeenCalled();
+  await expect(arm.write(id, null, target)).rejects.toThrow("fresh permit");
+  expect(sendRequest).toHaveBeenCalledTimes(1);
+});
