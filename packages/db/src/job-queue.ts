@@ -2,6 +2,7 @@ import { PgBoss } from "pg-boss";
 
 import {
   inventoryQueues,
+  driftQueues,
   deploymentQueues,
   migrateEnvironmentJobs,
   startEnvironmentJobs,
@@ -60,6 +61,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
     await migrateEnvironmentJobs(boss, deploymentQueues);
+    await migrateEnvironmentJobs(boss, driftQueues);
   } finally {
     await boss.stop();
   }
@@ -82,6 +84,7 @@ export async function startInstanceWorker(
     ruleHits?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
+    drift?: InventoryJobs;
     deployments?: {
       due: InventoryJobs["due"];
       deploy: InventoryJobs["observe"];
@@ -110,6 +113,13 @@ export async function startInstanceWorker(
         inventoryQueues,
         jobs.inventory.due.bind(jobs.inventory),
         jobs.inventory.observe.bind(jobs.inventory),
+      );
+    if (jobs.drift)
+      await startEnvironmentJobs(
+        boss,
+        driftQueues,
+        jobs.drift.due.bind(jobs.drift),
+        jobs.drift.observe.bind(jobs.drift),
       );
     if (jobs.deployments)
       await startEnvironmentJobs(

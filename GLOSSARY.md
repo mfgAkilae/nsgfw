@@ -303,7 +303,7 @@ _Avoid_: legacy copy
 A flag that Import sets where an NSG rule did not map cleanly, naming the source NSG, NSG rule, priority and direction. It is blocking (no Submit and no Commit until resolved), warning (behaviour changes or is approximated) or info (redundant or dropped).
 
 **Drift**:
-A difference between Azure and the Deployed state, caused outside the tool, for example in the portal, the CLI or other IaC. A resource that a Deployment has not reached yet is pending, not drifted, and a tag that others set on a Managed NSG or Managed ASG is not Drift.
+A difference between Azure and the Deployed state, caused outside the tool, for example in the portal, the CLI or other IaC. A resource that a Deployment has not reached yet is pending, not drifted, and a tag that others set on a Managed NSG or Managed ASG is not Drift. For ARM resources, the detector compares the provider GET with the last worker-confirmed checkpoint for that particular resource.
 
 **Adopt**:
 Resolving Drift, or a change of Azure facts that would change the translation, such as a new subnet prefix, by changing the Rule base or the Azure inventory of the next Version to match Azure, through a Change set that the tool prepares. [ADR 0008](docs/adr/0008-approval-by-affected-zones.md) lists the Adopts that the tool commits on its own.

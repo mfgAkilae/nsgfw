@@ -398,6 +398,13 @@ if (deploymentFixture) {
     subscription,
     offlineAccess,
   );
+  const { observeBrowserDrift } = await import("./drift-fixture.ts");
+  await observeBrowserDrift(
+    db,
+    tenantId,
+    zone,
+    process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
+  );
 }
 if (coverage) {
   const baseline = new Date(Date.now() - 86400000);

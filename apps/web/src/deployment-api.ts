@@ -4,6 +4,7 @@ import type {
   DeploymentBadge,
   DeploymentSummary,
   DeploymentDetail,
+  DriftReport,
 } from "@nsgfw/model/deployments";
 import { request } from "./session.js";
 
@@ -22,6 +23,7 @@ interface Reads {
   "/api/versions": VersionRow[];
   "/api/deployments": DeploymentSummary[];
   "/api/deployments/overview": DeploymentEnvironment[];
+  "/api/deployments/drift": DriftReport;
   [detail: `/api/deployments/${string}/${string}`]: DeploymentDetail;
 }
 

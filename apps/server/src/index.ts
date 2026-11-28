@@ -136,6 +136,8 @@ async function main(): Promise<void> {
       const { armDeploymentJobs } = await import("./arm-deployment.js");
       const { refreshRuleHits } = await import("@nsgfw/db");
       const hits = credential && read && trafficRuleHits(credential, read);
+      const { driftJobs } = await import("./drift-worker.js");
+      const arm = credential && deploymentArm(credential, budget);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         ...(identity &&
           hits && {
@@ -161,14 +163,10 @@ async function main(): Promise<void> {
             ...(paths && { paths }),
           }),
         ...(identity &&
-          credential &&
+          arm &&
           azure && {
-            deployments: armDeploymentJobs(
-              db,
-              identity.tenantId,
-              azure,
-              deploymentArm(credential, budget),
-            ),
+            drift: driftJobs(db, identity.tenantId, azure, read, arm),
+            deployments: armDeploymentJobs(db, identity.tenantId, azure, arm),
           }),
         inventory: inventoryJobs(
           db,

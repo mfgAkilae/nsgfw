@@ -44,7 +44,9 @@ grant select on nsgfw_instance to nsgfw_runtime;
 grant select(id) on nsgfw_instance to nsgfw_api;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
-  if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
+  if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+    or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
+    or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
     or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')

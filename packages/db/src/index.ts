@@ -2,6 +2,8 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as driftDetection from "./migrations/026-drift-detection.js";
+export * from "./drift.js";
 import * as adminSettings from "./migrations/018-admin-settings.js";
 export * from "./admin-settings.js";
 import * as sessions from "./migrations/002-sessions.js";
@@ -175,6 +177,7 @@ const migrations = {
   "023-change-set-coeditors": coeditors,
   "024-zone-flows": zoneFlows,
   "025-rule-hits": ruleHits,
+  "026-drift-detection": driftDetection,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

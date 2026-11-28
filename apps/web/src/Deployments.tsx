@@ -1,3 +1,4 @@
+import { Drift } from "./Drift.js";
 import { useState } from "react";
 import { useIntl } from "react-intl";
 import type {
@@ -385,11 +386,13 @@ export function Deployments({
 }) {
   const t = useText();
   const history = useDeploymentRead("/api/deployments");
+  const drift = useDeploymentRead("/api/deployments/drift");
+  const showDrift = path === "#/deployments/drift";
   const [filter, setFilter] = useState<string | null>(null);
   const jobs = history?.data?.filter(
     (j) => !filter || filter === j.environmentId,
   );
-  if (path.startsWith("#/deployments/")) {
+  if (!showDrift && path.startsWith("#/deployments/")) {
     const match =
       /^#\/deployments\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/([1-9]\d*)$/i.exec(
         path,
@@ -444,50 +447,83 @@ export function Deployments({
           </button>
         ))}
       </section>
-      <section className="dep-panel">
-        <h2>{t("depHistory")}</h2>
-        {filter && (
-          <button
-            className="basic-button"
-            onClick={() => {
-              setFilter(null);
-            }}
-          >
-            {t("depAll")}
-          </button>
-        )}
-        {history?.failed ? (
-          <p role="alert">{t("depFailure")}</p>
-        ) : !jobs ? (
-          <p role="status">{t("depLoading")}</p>
-        ) : !jobs.length ? (
-          <p>{t("depEmpty")}</p>
-        ) : (
-          <div className="version-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Version</th>
-                  <th>Environment</th>
-                  <th>{t("versionReason")}</th>
-                  <th>{t("depState")}</th>
-                  <th>{t("depWrites")}</th>
-                  <th>{t("versionActor")}</th>
-                  <th>{t("versionTime")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.map((job) => (
-                  <HistoryRow
-                    key={deploymentLink(job.environmentId, job.version)}
-                    j={job}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <nav className="deployment-tabs" aria-label={t("deployments")}>
+        <a
+          className="basic-button"
+          href="#/deployments"
+          aria-current={!showDrift ? "page" : undefined}
+        >
+          {t("deployments")}
+          {jobs && " (" + String(jobs.length) + ")"}
+        </a>
+        <a
+          className="basic-button"
+          href="#/deployments/drift"
+          aria-current={showDrift ? "page" : undefined}
+        >
+          {t("driftTab")}
+          {drift?.data &&
+            " (" +
+              String(
+                drift.data.resources.filter(
+                  (r) => !filter || filter === r.environmentId,
+                ).length,
+              ) +
+              ")"}
+        </a>
+      </nav>
+      {showDrift ? (
+        <Drift
+          report={drift?.data}
+          failed={drift?.failed}
+          environment={filter}
+        />
+      ) : (
+        <section className="dep-panel">
+          <h2>{t("depHistory")}</h2>
+          {filter && (
+            <button
+              className="basic-button"
+              onClick={() => {
+                setFilter(null);
+              }}
+            >
+              {t("depAll")}
+            </button>
+          )}
+          {history?.failed ? (
+            <p role="alert">{t("depFailure")}</p>
+          ) : !jobs ? (
+            <p role="status">{t("depLoading")}</p>
+          ) : !jobs.length ? (
+            <p>{t("depEmpty")}</p>
+          ) : (
+            <div className="version-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Version</th>
+                    <th>Environment</th>
+                    <th>{t("versionReason")}</th>
+                    <th>{t("depState")}</th>
+                    <th>{t("depWrites")}</th>
+                    <th>{t("versionActor")}</th>
+                    <th>{t("versionTime")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((job) => (
+                    <HistoryRow
+                      key={deploymentLink(job.environmentId, job.version)}
+                      j={job}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

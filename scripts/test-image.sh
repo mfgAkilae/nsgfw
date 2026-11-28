@@ -82,6 +82,24 @@ for audit_role in nsgfw_api nsgfw_runtime; do
   if [[ "$audit_role" == nsgfw_runtime ]]; then audit_worker=true; fi
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" -v audit_worker="$audit_worker" < "$script_dir/grant-audit-runtime.sql"
 done
+# Upgrade a worker with inherited Deployed-state reads and direct ARM checkpoint writes.
+sql 'create role deployed_state_reader nologin'
+sql 'grant select on deployed_state to deployed_state_reader'
+sql 'revoke select on deployed_state from nsgfw_runtime'
+sql 'grant deployed_state_reader to nsgfw_runtime'
+[[ $(sql "select has_table_privilege('nsgfw_runtime','deployed_state','SELECT')
+  and has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
+  and not has_table_privilege('nsgfw_runtime','resource_drift','UPDATE')") == t ]]
+for drift_role in nsgfw_api nsgfw_runtime; do
+  drift_worker=false
+  if [[ "$drift_role" == nsgfw_runtime ]]; then drift_worker=true; fi
+  docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$drift_role" -v drift_worker="$drift_worker" < "$script_dir/grant-drift-runtime.sql"
+done
+[[ $(sql "select has_table_privilege('nsgfw_runtime','resource_drift','UPDATE')
+  and has_table_privilege('nsgfw_runtime','drift_check','UPDATE')
+  and has_table_privilege('nsgfw_api','resource_drift','SELECT')
+  and not has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+  and not has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')") == t ]]
 # Simulate an upgrade where audit privileges are present but a bearer grant is missing.
 sql 'revoke update(refresh_until) on bearer_membership from nsgfw_api'
 app=$(docker run --detach --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
