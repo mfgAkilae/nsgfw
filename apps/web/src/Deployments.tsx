@@ -1,0 +1,447 @@
+import { useState } from "react";
+import { useIntl } from "react-intl";
+import type {
+  DeploymentBadge,
+  DeploymentEnvironment,
+  DeploymentSummary,
+  DeploymentDetail,
+} from "@nsgfw/model/deployments";
+import { useText } from "./messages.js";
+import {
+  deploymentLink,
+  retryDeployment,
+  useDeploymentRead,
+  type useDeploymentOverview,
+} from "./deployment-api.js";
+import "./deployments.css";
+
+const states = {
+  queued: "depQueued",
+  running: "depRunning",
+  failed: "depFailed",
+  deployed: "depDeployed",
+  superseded: "depSuperseded",
+  pending: "depPending",
+  inflight: "depInflight",
+  uncertain: "depUncertain",
+  confirmed: "depConfirmed",
+} as const;
+const operations = {
+  createNsg: "depCreateNsg",
+  updateNsg: "depUpdateNsg",
+  deleteNsg: "depDeleteNsg",
+  associateSubnet: "depAssociate",
+} as const;
+
+export function VersionDeploymentBadges({
+  version,
+  badges,
+  environments,
+}: {
+  version: number;
+  badges: DeploymentBadge[] | undefined;
+  environments: DeploymentEnvironment[];
+}) {
+  const t = useText();
+  // Older API replicas can still serve the Version list during a rolling update.
+  if (!badges || (!badges.length && !environments.length)) return <>—</>;
+  const affected = new Set(badges.map((b) => b.environmentId));
+  return (
+    <>
+      {badges.map((b) => (
+        <a
+          key={b.environmentId}
+          className="dep-version-link"
+          href={deploymentLink(b.environmentId, version)}
+        >
+          <span className="dep-badge" data-state={b.status}>
+            {b.environmentName} ·{" "}
+            {b.status === "deployed" || b.status === "superseded"
+              ? t(states[b.status])
+              : t("depPending") + " · " + t(states[b.status])}
+          </span>
+        </a>
+      ))}
+      {environments
+        .filter((e) => !affected.has(e.environmentId))
+        .map((e) => (
+          <small className="dep-version-link" key={e.environmentId}>
+            {e.environmentName} · {t("depNoJob")}
+          </small>
+        ))}
+    </>
+  );
+}
+
+export function DeploymentIndicator({
+  environments,
+}: {
+  environments?: DeploymentEnvironment[] | null | undefined;
+}) {
+  const t = useText();
+  const failed = environments?.some((e) => e.latest?.status === "failed");
+  const active = environments?.some(
+    (e) => e.latest?.status === "running" || e.latest?.status === "queued",
+  );
+  if (!failed && !active) return null;
+  const label = t(failed ? "depStatusFailed" : "depStatusActive");
+  return (
+    <span
+      className={"deployment-dot " + (failed ? "failed" : "active")}
+      role="img"
+      aria-label={label}
+      title={label}
+    />
+  );
+}
+
+function Retry({ job, writeId }: { job: DeploymentDetail; writeId?: string }) {
+  const t = useText();
+  const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
+  return (
+    <>
+      <button
+        className="basic-button"
+        type="button"
+        disabled={state === "pending"}
+        onClick={() => {
+          setState("pending");
+          void retryDeployment(job.environmentId, job.version, writeId).then(
+            () => {
+              setState("idle");
+            },
+            () => {
+              setState("failed");
+            },
+          );
+        }}
+      >
+        {t(writeId ? "depRetryWrite" : "depRetry")}
+      </button>
+      {state === "failed" && <p role="alert">{t("depRetryFailure")}</p>}
+    </>
+  );
+}
+function WritePlan({ job }: { job: DeploymentDetail }) {
+  const { writes } = job;
+  const t = useText();
+  return (
+    <section className="dep-panel">
+      <h2>{t("depPlan")}</h2>
+      {writes.length === 0 ? (
+        <p>{t("depNoWrites")}</p>
+      ) : (
+        <ol className="dep-plan">
+          {writes.map((write) => (
+            <li key={write.id}>
+              <div className="dep-write">
+                <div>
+                  <strong>{t(operations[write.kind])}</strong>
+                  <code>{write.resourceId}</code>
+                </div>
+                <div className="dep-write-result">
+                  <span data-state={write.status} className="dep-badge">
+                    {t(states[write.status])}
+                  </span>
+                  {write.attempts > 0 && (
+                    <small>
+                      {t("depAttempts")} · {write.attempts}
+                    </small>
+                  )}
+                </div>
+              </div>
+              {write.dependencies.length ? (
+                <ul
+                  className="dep-dependencies"
+                  aria-label={t("depDependencies")}
+                >
+                  {write.dependencies.map((d, index) => (
+                    <li key={d.id ?? index}>
+                      {d.resourceId && d.status
+                        ? t("depAfter", {
+                            resource: d.resourceId,
+                            state: t(states[d.status]),
+                          })
+                        : t("depUnseen")}
+                      {d.seconds > 0 && (
+                        <> · {t("depWait", { seconds: d.seconds })}</>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <small>{t("depIndependent")}</small>
+              )}
+              {write.error && <p className="dep-error">{write.error}</p>}
+              {write.lastError && write.lastError !== write.error && (
+                <p>
+                  {t("depPreviousError")}: {write.lastError}
+                </p>
+              )}
+              {write.canRetry && <Retry job={job} writeId={write.id} />}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Detail({
+  environment,
+  version,
+  siblings,
+}: {
+  environment: string;
+  version: number;
+  siblings: DeploymentSummary[];
+}) {
+  const t = useText();
+  const result = useDeploymentRead(
+    `/api/deployments/${environment}/${String(version)}`,
+  );
+  const job = result?.data;
+  return (
+    <>
+      <a href="#/deployments">{t("depBack")}</a>
+      {result?.failed ? (
+        <p role="alert">{t("depFailure")}</p>
+      ) : !job ? (
+        <p role="status">{t("depLoading")}</p>
+      ) : (
+        <>
+          <nav className="dep-links" aria-label={t("depEnvironments")}>
+            {siblings
+              .filter((j) => j.version === job.version)
+              .map((j) => (
+                <a
+                  key={j.environmentId}
+                  href={deploymentLink(j.environmentId, j.version)}
+                  aria-current={
+                    job.environmentId === j.environmentId ? "page" : undefined
+                  }
+                >
+                  {j.environmentName}
+                </a>
+              ))}
+          </nav>
+          <header className="dep-panel">
+            <h2>
+              {t("depVersion", { version: job.version })} ·{" "}
+              {job.environmentName}
+            </h2>
+            <p>
+              {job.description} · {job.actor}
+            </p>
+            <span className="dep-badge" data-state={job.status}>
+              {t(states[job.status])}
+            </span>{" "}
+            {t("depProgress", {
+              done: job.confirmedWrites,
+              total: job.totalWrites,
+            })}
+            {job.error && <p className="dep-error">{job.error}</p>}
+            {job.canRetry && <Retry job={job} />}
+            {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
+          </header>
+          <WritePlan job={job} />
+        </>
+      )}
+    </>
+  );
+}
+
+function HistoryWrites({ job }: { job: DeploymentSummary }) {
+  const t = useText();
+  const result = useDeploymentRead(
+    `/api/deployments/${job.environmentId}/${String(job.version)}`,
+  );
+  if (!result?.data)
+    return (
+      <p role={result?.failed ? "alert" : "status"}>
+        {t(result?.failed ? "depFailure" : "depLoading")}
+      </p>
+    );
+  return <WritePlan job={result.data} />;
+}
+
+function HistoryRow({ j }: { j: DeploymentSummary }) {
+  const t = useText(),
+    intl = useIntl(),
+    [open, setOpen] = useState(false);
+  return (
+    <>
+      {" "}
+      <tr>
+        <th>
+          <a
+            href={deploymentLink(j.environmentId, j.version)}
+            aria-label={
+              t("depOpen") +
+              " · V" +
+              String(j.version) +
+              " · " +
+              j.environmentName
+            }
+          >
+            V{j.version}
+          </a>
+        </th>
+        <td>{j.environmentName}</td>
+        <td>{j.description}</td>
+        <td>
+          <span className="dep-badge" data-state={j.status}>
+            {t(states[j.status])}
+          </span>
+        </td>
+        <td>
+          <button
+            type="button"
+            className="basic-button"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(!open);
+            }}
+          >
+            {t("depProgress", {
+              done: j.confirmedWrites,
+              total: j.totalWrites,
+            })}
+          </button>
+        </td>
+        <td>{j.actor}</td>
+        <td>
+          <time dateTime={j.committedAt}>
+            {intl.formatDate(new Date(j.committedAt), {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}
+          </time>
+        </td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={7}>
+            <HistoryWrites job={j} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+export function Deployments({
+  path,
+  overview,
+}: {
+  path: string;
+  overview: ReturnType<typeof useDeploymentOverview>;
+}) {
+  const t = useText();
+  const history = useDeploymentRead("/api/deployments");
+  const [filter, setFilter] = useState<string | null>(null);
+  const jobs = history?.data?.filter(
+    (j) => !filter || filter === j.environmentId,
+  );
+  if (path.startsWith("#/deployments/")) {
+    const match =
+      /^#\/deployments\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/([1-9]\d*)$/i.exec(
+        path,
+      );
+    if (!match?.[1] || Number(match[2]) > 2147483647)
+      return (
+        <p role="alert">
+          <a href="#/deployments">{t("depBack")}</a> · {t("depFailure")}
+        </p>
+      );
+    return (
+      <div className="dep-page">
+        <Detail
+          environment={match[1]}
+          version={Number(match[2])}
+          siblings={history?.data ?? []}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="dep-page">
+      {overview?.failed && <p role="alert">{t("depFailure")}</p>}
+      <section className="dep-strip" aria-label={t("depEnvironments")}>
+        {overview?.data?.map((e) => (
+          <button
+            type="button"
+            className="dep-card"
+            key={e.environmentId}
+            aria-pressed={filter === e.environmentId}
+            onClick={() => {
+              setFilter(filter === e.environmentId ? null : e.environmentId);
+            }}
+          >
+            <strong>{e.environmentName}</strong>
+            <small>{e.deploymentMode}</small>
+            {e.latest ? (
+              <>
+                <span className="dep-badge" data-state={e.latest.status}>
+                  {t(states[e.latest.status])} · V{e.latest.version}
+                </span>
+                <span>
+                  {t("depProgress", {
+                    done: e.latest.confirmedWrites,
+                    total: e.latest.totalWrites,
+                  })}
+                </span>
+              </>
+            ) : (
+              <span>{t("depNoJob")}</span>
+            )}
+          </button>
+        ))}
+      </section>
+      <section className="dep-panel">
+        <h2>{t("depHistory")}</h2>
+        {filter && (
+          <button
+            className="basic-button"
+            onClick={() => {
+              setFilter(null);
+            }}
+          >
+            {t("depAll")}
+          </button>
+        )}
+        {history?.failed ? (
+          <p role="alert">{t("depFailure")}</p>
+        ) : !jobs ? (
+          <p role="status">{t("depLoading")}</p>
+        ) : !jobs.length ? (
+          <p>{t("depEmpty")}</p>
+        ) : (
+          <div className="version-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Environment</th>
+                  <th>{t("versionReason")}</th>
+                  <th>{t("depState")}</th>
+                  <th>{t("depWrites")}</th>
+                  <th>{t("versionActor")}</th>
+                  <th>{t("versionTime")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.map((job) => (
+                  <HistoryRow
+                    key={deploymentLink(job.environmentId, job.version)}
+                    j={job}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

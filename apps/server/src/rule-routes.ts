@@ -21,6 +21,7 @@ import type { SessionOptions } from "./session-routes.js";
 import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
@@ -102,6 +103,7 @@ export function ruleRoutes(
           .send(result.body);
       },
     );
+    if (options) deploymentRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       if (!options) throw new Error("Missing Preview configuration");
       return [options.db, options.tenantId, actor(req)] as const;

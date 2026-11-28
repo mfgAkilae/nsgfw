@@ -6,6 +6,7 @@ import { rebaseMessages } from "./rebase-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
+import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
@@ -27,6 +28,7 @@ const en = {
   writesNothing: "This enabled Rule writes no NSG rules.",
   allowsEverything: "This Rule allows everything.",
   ...environmentMessages.en,
+  ...deploymentMessages.en,
   ...accessMessages.en,
   newObject: "New Object",
   editObject: "Edit Object",
@@ -209,6 +211,7 @@ const de: Record<keyof typeof en, string> = {
   writesNothing: "Diese aktivierte Rule schreibt keine NSG-Regeln.",
   allowsEverything: "Diese Rule erlaubt alles.",
   ...environmentMessages.de,
+  ...deploymentMessages.de,
   ...accessMessages.de,
   newObject: "Neues Object",
   editObject: "Object bearbeiten",

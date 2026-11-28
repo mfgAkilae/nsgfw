@@ -16,14 +16,18 @@ import { auditTransaction, zoneScopes } from "./audit-log.js";
 import type { Zone } from "@nsgfw/model";
 import { versionEntities } from "./version-values.js";
 
+import type { LeaseGuard } from "./deployment-lease.js";
+
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,
   env: string,
+  guard: LeaseGuard,
 ) {
   return auditTransaction(db, async (trx, record) => {
     await publicationLock.execute(trx);
+    await guard(trx);
     const {
       rows: [job],
     } = await sql<{
@@ -33,6 +37,45 @@ export async function prepareDeployment(
       trx,
     );
     if (!job) return;
+    const requests = await sql<{
+      version: number;
+      write_ids: string[];
+    }>`delete from arm_deployment_retry where environment_id=${env} returning version,write_ids`.execute(
+      trx,
+    );
+    const retry = requests.rows.find((r) => r.version === job.version);
+    if (retry && ["running", "waiting", "failed"].includes(job.status)) {
+      // A blocked descendant has never been sent. Release it back to the
+      // dependency check when its prerequisite is retried. Other failures stay put.
+      await sql`with recursive resumed(id) as (
+        select unnest(${retry.write_ids}::text[])
+        union select w.id from arm_resource_write w join resumed r
+        on w.dependencies @> jsonb_build_array(jsonb_build_object('id',r.id))
+        where w.environment_id=${env} and w.version=${job.version} and w.status='failed' and w.error='Dependency failed.'
+      ) update arm_resource_write set status=case when status='uncertain' then 'inflight' else 'pending' end,
+        recovering=status='uncertain', accepted=status='uncertain' and accepted,
+        operation=case when status='uncertain' then operation end, retry_started_at=null,due_at=clock_timestamp(),error=null
+        where environment_id=${env} and version=${job.version} and status in ('failed','uncertain') and id in(select id from resumed)`.execute(
+        trx,
+      );
+      // With zero planned writes the failure was in planning. A failed final
+      // verification already has its plan and repeats only the readbacks.
+      const plan =
+        await sql`select from arm_resource_write where environment_id=${env} and version=${job.version} limit 1`.execute(
+          trx,
+        );
+      job.status = plan.rows.length ? "running" : "queued";
+      if (job.status === "queued")
+        await sql`update arm_resource_write set rechecked_for=null where environment_id=${env} and version<${job.version} and status='uncertain'`.execute(
+          trx,
+        );
+      await sql`update arm_deployment set status=${job.status},verify_started_at=null,verify_due_at=null,error=null where environment_id=${env} and version=${job.version}`.execute(
+        trx,
+      );
+      await auditDeployment(trx, record, tenant, [
+        { environment_id: env, version: job.version, status: job.status },
+      ]);
+    }
     const superseded =
       await sql<DeploymentChange>`update arm_deployment set status='superseded' where environment_id=${env} and version<${job.version} and status in ('queued','running','failed') and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(arm_deployment.environment_id,arm_deployment.version) and w.status='inflight') returning environment_id,version,status`.execute(
         trx,

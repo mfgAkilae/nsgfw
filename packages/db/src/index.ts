@@ -18,6 +18,8 @@ export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
+import * as deploymentReads from "./migrations/017a-deployment-reads.js";
+import * as recovery from "./migrations/017b-deployment-recovery.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -54,6 +56,7 @@ export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
 export { exportVersion, exportVisibleVersion } from "./version-export.js";
+export * from "./deployment-views.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,
@@ -125,6 +128,8 @@ const migrations = {
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
   "017-tool-paths": toolPaths,
+  "017a-deployment-reads": deploymentReads,
+  "017b-deployment-recovery": recovery,
   "018-admin-settings": adminSettings,
 } satisfies Record<string, Migration>;
 
@@ -189,3 +194,4 @@ export async function hasRequiredSchema(
   }
 }
 export * from "./arm-deployments.js";
+export * from "./deployment-recovery.js";

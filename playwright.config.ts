@@ -27,6 +27,15 @@ export default defineConfig({
         (process.env.COVERAGE_PORT ?? "18090") +
         "/api/session",
       reuseExistingServer: false,
+      timeout: 60000,
+    },
+    {
+      command: "node e2e/identity-server.ts --deployments",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.DEPLOYMENT_FIXTURE_PORT ?? "18092") +
+        "/api/session",
+      reuseExistingServer: false,
       stderr: "pipe",
     },
     {

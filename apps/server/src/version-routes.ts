@@ -10,6 +10,7 @@ import {
   versionList,
   exportVisibleVersion,
   compareVisibleVersions,
+  deploymentBadges,
   databaseUrlForWorker,
   type ApprovalLevel,
   type CommitRequest,
@@ -42,7 +43,16 @@ export function versionRoutes(
     await Promise.all([...running].map((worker) => worker.terminate()));
   });
   const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
-  app.get("/api/versions", async () => versionList(db, tenantId));
+  app.get("/api/versions", async (req) => {
+    const [versions, badges] = await Promise.all([
+      versionList(db, tenantId),
+      deploymentBadges(db, tenantId, actor(req).grants),
+    ]);
+    return versions.map((v) => ({
+      ...v,
+      deployments: badges.get(v.number) ?? [],
+    }));
+  });
   app.get<{ Params: { number: number } }>(
     "/api/versions/:number/export",
     {

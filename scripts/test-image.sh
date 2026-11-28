@@ -98,12 +98,19 @@ grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsg
 grant select, insert, update on arm_write_budget to nsgfw_runtime;
 grant update on arm_deployment to nsgfw_runtime;
 grant select, insert, update on arm_resource_write to nsgfw_runtime;
+grant select(environment_id,version,id,position,resource_id,kind,status,error,last_error,attempts,confirmed_at,dependencies,scopes) on arm_resource_write to nsgfw_api;
+grant select, insert, update on arm_environment_lease to nsgfw_runtime;
+grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
+grant select, insert on arm_deployment_retry to nsgfw_api;
 grant select on nsgfw_instance to nsgfw_runtime;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
   if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
+    or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')
+    or has_column_privilege('nsgfw_api','arm_resource_write','target','SELECT')
+    or has_table_privilege('nsgfw_api','arm_deployment_retry','DELETE')
     or has_table_privilege('nsgfw_api','arm_resource_write','UPDATE')
     or not has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
     then raise exception 'ARM Deployment role boundary failed'; end if;
