@@ -1,5 +1,5 @@
 import type { Zone } from "@nsgfw/model";
-import type { FrameRule, RulePlacement } from "./types.js";
+import type { FrameRule } from "./types.js";
 
 function fixed(
   name: string,
@@ -19,24 +19,6 @@ function fixed(
     sourcePorts: "*",
     destinationPorts: "*",
   };
-}
-
-export function ranked(rules: RulePlacement[], zone: Zone) {
-  // First translation into an empty Rules band (design step 8).
-  // #52 adds names, previous-Version priority retention and Azure limits.
-  const lower = 119;
-  const upper = 4080;
-  if (rules.length >= upper - lower) {
-    throw new RangeError(
-      `Rules exceed the priority band on ${zone.managedNsgId}`,
-    );
-  }
-  return rules.map((rule, index) => ({
-    ...rule,
-    priority: Math.round(
-      lower + ((index + 1) * (upper - lower)) / (rules.length + 1),
-    ),
-  }));
 }
 
 export function frame(

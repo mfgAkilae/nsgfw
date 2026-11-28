@@ -1,6 +1,6 @@
 # @nsgfw/engine
 
-`translate(base, inventory)` takes a validated IPv4 `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
+`translate(base, inventory, previous?)` takes a validated IPv4 `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
 
 Pass the Version's pinned facts as `PlacementInventory`.
 
@@ -13,7 +13,7 @@ Pass the Version's pinned facts as `PlacementInventory`.
 
 A Zone's Extra prefixes count on both sides. The engine flattens Address groups, keeps only covering members on the local side and expands the complete selection on the other side. For example, a /16 that covers a /24 Zone retains its /16 value there. Service tags occupy separate rows and never place a Rule on a Zone themselves. Service groups expand to direct Services. Built-in any selects every address or every service, respectively. Disabled Rules skip resolution.
 
-The standalone engine emits a row for each distinct selected Service and compatible pair of address partitions. Every user rule carries its immutable Rule ID in `origin.ruleId`. Protocol packing, stable names, priority retention and Azure limit validation are owned by #52.
+The engine groups expanded Services by protocol and merges overlapping or adjacent destination port ranges. A single range has the shape `{ from, to }`, disjoint ranges form an ordered array, and unrestricted ports use `"*"`. Each user rule retains its source Rule ID in `origin.ruleId`.
 
 A destination-enforced Zone has outbound allows to the instance's Internal address space at 4094 (IPv4) and 4095 (IPv6). The model defaults this list to RFC 1918 and fc00::/7. An explicit empty list gives neither allow. A strict Zone retains its outbound Rules. Each Zone independently enables the inbound VirtualNetwork, outbound VirtualNetwork and outbound Internet Inherited defaults. In both directions a user Rule precedes the Intra-zone default, which in turn precedes the Inherited defaults.
 
@@ -21,4 +21,12 @@ For a subnet with private endpoints, also supply the subnet's ARM location as `r
 
 After placement and packing, call `prepareEgress(internalAddressSpace, placements, inventory)` once. Each Zone contributes its effective prefixes (including Extra prefixes) and its inbound rows. For each source Zone call `effectiveOutbound(packedRows, zone, gateway, facts)` before assigning priorities. It retains the original packed rows in Rule base order. A deny needs inbound enforcement of its own Rule ID over the matching addresses in every overlapping Zone. This matters for bound objects where another Zone reuses the prefix. An internal allow stays when a later retained deny overlaps its source, destination, protocol and ports. Wildcards and service tags cannot prove containment. `frame(zone, prefixes, gateway, internalAddressSpace)` returns the fixed rows in each direction.
 
-Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The offline fixtures cover address placement and expansion from examples 1–4, the egress and frame rows from examples 5–6, the private endpoint exception from example 17 and Application Gateway v2. [Translation engine design](../../docs/design/translation-engine.md)
+Pass the last committed Version as `previous`, an array of `{ managedNsgId, inbound, outbound }` records with `{ name, priority }` entries per direction. A previous `translate` result can be passed directly. Omitting it performs an initial translation. Each Rule's output carries its name, description and partition keys. [Naming and priority algorithm](../../docs/design/translation-engine.md#step-7-nsg-rule-names)
+
+`translateWithDiagnostics` takes the same inputs and adds per-NSG usage, findings from 90% of a quota, Rule costs and the limits data version to the target NSGs. Both entry points throw `TranslationValidationError` on a quota breach, a name collision or an immutable Rule ID that produces an invalid Azure rule name. Its `findings` identify all affected NSGs and include the count, limit and largest contributing Rules for each quota breach. [Version 1 limits and sources](src/limits.v1.json)
+
+In generated names, uppercase ASCII letters in the Rule ID use an underscore followed by the lowercase letter. A literal underscore becomes two underscores. This preserves distinct resource names when Azure compares IDs case-insensitively.
+
+When a subnet has recorded private endpoint IPs, its product limit applies regardless of its filtering policy. Compact inventories can supply the complete set of subnet IDs in `privateEndpointSubnetIds`. An empty set or a subnet's empty `privateEndpointIps` records confirmed absence. If a rule exceeds the product limit and endpoint presence is unknown, translation reports `missingPrivateEndpointInventory` for that rule. Resource and membership planners can supply `projectedUsage` including unmanaged usage.
+
+Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, and the limits in Step 9. [Translation engine design](../../docs/design/translation-engine.md)

@@ -1,93 +1,52 @@
-import {
-  type Rule,
-  type RuleBase,
-  type ServiceObject,
-  type Zone,
-} from "@nsgfw/model";
-import {
-  required,
-  resolveCoverage,
-  type AddressSide,
-  type PlacementCandidate,
-} from "./coverage.js";
-import { frame, ranked } from "./frame.js";
+import type { RuleBase, Zone } from "@nsgfw/model";
+import { required, resolveCoverage } from "./coverage.js";
 import { effectiveOutbound, prepareEgress } from "./egress.js";
+import { frame } from "./frame.js";
+import { packRule } from "./packing.js";
+import { translationResult } from "./translation-result.js";
 import type {
   ManagedNsg,
+  PackedRule,
   PlacementInventory,
-  RulePlacement,
-  ServiceMatch,
+  PreviousNsg,
 } from "./types.js";
 
 export { resolveCoverage } from "./coverage.js";
-
 export type {
   ManagedNsg,
   NsgRule,
   PlacementInventory,
-  InventoryVnet,
   InventorySubnet,
+  InventoryVnet,
   FrameRule,
   RulePlacement,
+  PreviousNsg,
+  PackedRule,
+  ProjectedUsage,
 } from "./types.js";
+export { TranslationValidationError, type Finding } from "./limits.js";
 
 interface ZoneRules {
   zone: Zone;
   prefixes: string[];
-  inbound: RulePlacement[];
-  outbound: RulePlacement[];
+  inbound: PackedRule[];
+  outbound: PackedRule[];
 }
 
-const protocols = {
-  tcp: "Tcp",
-  udp: "Udp",
-  icmp: "Icmp",
-  esp: "Esp",
-  ah: "Ah",
-} as const;
-
-function serviceMatch(service: ServiceObject): ServiceMatch {
-  if (service.kind === "anyService")
-    return { protocol: "*", destinationPorts: "*" };
-  const ports = "ports" in service ? service.ports : undefined;
-  return {
-    protocol: protocols[service.protocol],
-    destinationPorts:
-      ports && (ports.from !== 0 || ports.to !== 65535) ? { ...ports } : "*",
-  };
-}
-
-// Standalone #51 representation until the candidate is handed to #52's packer.
-function partitions(side: AddressSide) {
-  if (side.any) return [["*"]];
-  return [
-    ...(side.prefixes.length ? [side.prefixes] : []),
-    ...side.serviceTags.map((tag) => [tag]),
-  ];
-}
-
-function* placements(
-  rule: Rule,
-  candidate: PlacementCandidate,
-): Generator<RulePlacement> {
-  for (const service of candidate.services)
-    for (const source of partitions(candidate.source))
-      for (const destination of partitions(candidate.destination))
-        yield {
-          ...serviceMatch(service),
-          access: rule.action,
-          sourcePorts: "*",
-          origin: { kind: "rule", ruleId: rule.id },
-          source,
-          destination,
-        };
-}
-
-/** Translate a validated IPv4 Rule base against its pinned inventory. */
+/** Translate a validated Rule base against its pinned inventory. */
 export function translate(
   base: RuleBase,
   inventory: PlacementInventory,
+  previous: readonly PreviousNsg[] = [],
 ): ManagedNsg[] {
+  return translateWithDiagnostics(base, inventory, previous).nsgs;
+}
+
+export function translateWithDiagnostics(
+  base: RuleBase,
+  inventory: PlacementInventory,
+  previous: readonly PreviousNsg[] = [],
+) {
   const coverage = resolveCoverage(base, inventory);
   const zones = new Map<string, ZoneRules>(
     coverage.zones.map((zone) => [
@@ -103,9 +62,14 @@ export function translate(
   for (const rule of base.rules) {
     for (const candidate of coverage.candidates(rule)) {
       const target = required(zones, candidate.zoneId, "placement Zone");
-      for (const placement of placements(rule, candidate)) {
-        target[candidate.direction].push(placement);
-      }
+      const rows = packRule(
+        rule,
+        candidate.direction,
+        candidate.source,
+        candidate.destination,
+        candidate.services,
+      );
+      for (const row of rows) target[candidate.direction].push(row);
     }
   }
 
@@ -117,7 +81,7 @@ export function translate(
     zones.values(),
     inventory,
   );
-  return [...zones.values()].map((rules) => {
+  const targets = [...zones.values()].map((rules) => {
     const gateway = gateways.has(rules.zone.subnetId.toLowerCase());
     const outbound = effectiveOutbound(
       rules.outbound,
@@ -125,20 +89,18 @@ export function translate(
       gateway,
       facts,
     );
-    const nsg = frame(
+    const fixed = frame(
       rules.zone,
       rules.prefixes,
       gateway,
       base.internalAddressSpace,
     );
     return {
-      ...nsg,
-      inbound: [...nsg.inbound, ...ranked(rules.inbound, rules.zone)].sort(
-        (a, b) => a.priority - b.priority,
-      ),
-      outbound: [...nsg.outbound, ...ranked(outbound, rules.zone)].sort(
-        (a, b) => a.priority - b.priority,
-      ),
+      fixed,
+      subnetId: rules.zone.subnetId,
+      inbound: rules.inbound,
+      outbound,
     };
   });
+  return translationResult(base.rules, targets, inventory, previous);
 }
