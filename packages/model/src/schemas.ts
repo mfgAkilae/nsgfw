@@ -1,5 +1,6 @@
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
+import { networkAddress, parseCidr } from "./ip-literal.js";
 
 // Keep identity comparisons exact. Never silently change an ID on input.
 const label = z
@@ -32,17 +33,12 @@ export const portRangeSchema = z
 
 function networkAligned(prefix: string): boolean {
   if (!ipaddr.isValidCIDR(prefix)) return false;
-  const [address] = ipaddr.parseCIDR(prefix);
-  const family = address.kind() === "ipv4" ? ipaddr.IPv4 : ipaddr.IPv6;
-  return (
-    address.toString() === family.networkAddressFromCIDR(prefix).toString()
-  );
+  const [address] = parseCidr(prefix);
+  return address.toString() === networkAddress(prefix).toString();
 }
-const network = z
-  .string()
+export const networkPrefix = z
+  .union([z.cidrv4(), z.cidrv6()])
   .refine(networkAligned, { params: { modelCode: "invalidPrefix" } });
-const ipv4Prefix = z.cidrv4().pipe(network);
-const internalPrefix = z.union([z.cidrv4(), z.cidrv6()]).pipe(network);
 
 const ip = z.strictObject({
   ...named,
@@ -53,7 +49,7 @@ const ip = z.strictObject({
 const cidr = z.strictObject({
   ...named,
   kind: z.literal("cidr"),
-  prefix: ipv4Prefix,
+  prefix: networkPrefix,
   vnetBinding,
 });
 const serviceTag = z.strictObject({
@@ -127,7 +123,7 @@ export const zoneSettingsSchema = z.strictObject({
   egressPosture: z
     .enum(["destination-enforced", "strict"])
     .default("destination-enforced"),
-  extraPrefixes: z.array(ipv4Prefix),
+  extraPrefixes: z.array(networkPrefix),
   inheritedDefaults: z.strictObject({
     inboundFromVirtualNetwork: z.boolean(),
     outboundToVirtualNetwork: z.boolean(),
@@ -141,18 +137,19 @@ export const zoneSchema = z
     vnetId: label,
     subnetId: label,
     managedNsgId: label,
-    prefixes: z.array(internalPrefix).min(1),
+    prefixes: z.array(networkPrefix).min(1),
     settings: zoneSettingsSchema,
   })
   .transform((zone, context) => {
-    const subnetPrefixes = zone.prefixes
-      .filter((prefix) => !prefix.includes(":"))
-      .map((prefix) => ipaddr.IPv4.parseCIDR(prefix));
+    const subnetPrefixes = zone.prefixes.map(parseCidr);
     zone.settings.extraPrefixes.forEach((prefix, index) => {
-      const [address, bits] = ipaddr.IPv4.parseCIDR(prefix);
+      const [address, bits] = parseCidr(prefix);
       if (
         subnetPrefixes.some(
-          ([subnet, length]) => bits >= length && address.match(subnet, length),
+          ([subnet, length]) =>
+            address.kind() === subnet.kind() &&
+            bits >= length &&
+            address.match(subnet, length),
         )
       ) {
         context.addIssue({
@@ -191,7 +188,7 @@ export const ruleBaseFields = z.strictObject({
   services: z.array(storedServiceSchema),
   serviceGroups: z.array(serviceGroupSchema),
   internalAddressSpace: z
-    .array(internalPrefix)
+    .array(networkPrefix)
     .default(() => [...defaultInternalAddressSpace]),
 });
 

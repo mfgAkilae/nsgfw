@@ -9,6 +9,7 @@ import {
 } from "@nsgfw/engine";
 import { lockDraftAuthor } from "./draft-author.js";
 import { lockDraftPublication } from "./effective-operations.js";
+import { pinnedTranslation } from "./draft-previews.js";
 import { baseline } from "./rule-edits.js";
 import {
   approvalLevel,
@@ -81,22 +82,12 @@ export interface ExpirySettings extends Partial<CommitSettings> {
 }
 
 async function expiryBaseline(db: Db, version: number) {
-  const stored = await db
-    .selectFrom("version_translation")
-    .selectAll()
-    .where("version", "=", version)
-    .executeTakeFirst();
+  const pinned = await pinnedTranslation(db, version);
   const base = ruleBaseSchema.parse({
     ...(await baseline(db, version)),
-    internalAddressSpace: stored?.internal_address_space ?? undefined,
+    internalAddressSpace: pinned?.internalAddressSpace ?? undefined,
   });
-  const snapshot = stored && {
-    base,
-    inventory: stored.inventory,
-    nsgs: stored.nsgs,
-    usage: stored.usage,
-    ...(stored.placements && { placements: stored.placements }),
-  };
+  const snapshot = pinned && { base, ...pinned.stored };
   return { base, snapshot };
 }
 

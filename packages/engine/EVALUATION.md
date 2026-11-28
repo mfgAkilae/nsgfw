@@ -23,7 +23,7 @@ const decision = evaluateFlow(
 const warnings = ruleWarnings(base, ruleCosts);
 ```
 
-Supply the Managed NSG ID at each endpoint, including a Retired NSG's ID and actual rows for a retired subnet. Explicit IDs distinguish overlapping address spaces. Omit the ID for an outside endpoint. `outbound` and `inbound` each report that side's verdict, or `null` when it has no NSG. A flow inside one Zone checks both directions. Every present side must allow the flow. Two outside endpoints give `noVerdict`.
+Supply the Managed NSG ID at each endpoint, including a Retired NSG's ID and actual rows for a retired subnet. Both IP addresses of a packet must belong to the same family. Explicit IDs distinguish overlapping address spaces. Omit the ID for an outside endpoint. `outbound` and `inbound` each report that side's verdict, or `null` when it has no NSG. A flow inside one Zone checks both directions. Every present side must allow the flow. Two outside endpoints give `noVerdict`.
 
 NSG rules are evaluated by ascending priority, including platform exceptions, user Rules, Inherited defaults and egress posture. Each case preserves its NSG rule name, priority, access and origin. A Rule uses its immutable `origin.ruleId`. Posture uses `origin.element`. When a direction runs out of custom rules, Azure defaults apply. This includes outbound on Application Gateway v2. Evaluation describes Managed NSGs only. It excludes routing, NIC-level NSGs, admin rules and private endpoint filtering policy.
 
@@ -46,12 +46,13 @@ Pass the complete `ruleCosts` from the same translation. Every finding has a sta
 | Code                     | Parameters and meaning                                                                                   |
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
 | `writesNothing`          | `ruleId` for an enabled Rule whose final NSG rule count is zero                                          |
+| `icmpOnDualStack`        | `ruleId` for an ICMP Service on a dual-stack Zone; Azure ICMPv6 matching is unconfirmed                  |
 | `allowsEverything`       | `ruleId` for an allow with any on source, destination and service                                        |
 | `internetManagementPort` | `ruleId` and matching `managementPorts` for an allow from any, either catch-all CIDR or the Internet tag |
 | `manyManagedNsgs`        | `ruleId`, distinct `managedNsgCount` and the exceeded `threshold`                                        |
 | `unusedObject`           | `objectId` for a stored Address object, Service object or group unreachable from every Rule              |
 
-Selector warnings describe what an allow Rule declares. They include group membership, destination port ranges and transport protocol. Object usage starts at enabled and disabled Rules and follows nested groups. Zones and built-in selectors have no stored Object to mark. The current model accepts IPv4 CIDR objects. The warning also recognizes the IPv6 catch-all selector when supplied.
+Selector warnings describe what an allow Rule declares. They include group membership, destination port ranges and transport protocol. Object usage starts at enabled and disabled Rules and follows nested groups. Zones and built-in selectors have no stored Object to mark. Both IPv4 and IPv6 catch-all CIDR objects count as Internet selectors.
 
 Override defaults with `ruleWarnings(base, ruleCosts, { managementPorts: [{ protocol: "tcp", port: 22 }], fanOutThreshold: 50 })`. The default management ports are TCP 22, 3389, 5985 and 5986. The default threshold is 100 distinct Managed NSGs. A Rule landing on exactly the threshold raises no fan-out warning.
 

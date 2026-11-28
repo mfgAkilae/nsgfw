@@ -133,7 +133,7 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 
 The worker checks enabled Rules at midnight UTC and on startup. It records each notice once per tenant, Rule, expiry date and audience. Destination Zone audiences follow the Rule's destination Coverage. The window includes the fourteenth day and catches up until the expiry date. The worker then prepares an expired deny Rule for a person or commits the disable of an expired allow Rule at the current Approval level.
 
-Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies source and destination addresses, protocol and destination port. Include the managed NSG ID for each endpoint covered by a Zone, and its pinned ASG IDs if the policy references ASGs. List all applicable source addresses and dependencies. The following flow protects a DNS lookup.
+Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies a source host or network-aligned source prefix, a destination host in the same IP family, a protocol and a destination port. Include the managed NSG ID for each endpoint filtered by a Zone. If the decision depends on source ASG membership, list each source host with its pinned ASG IDs. The following flow protects a DNS lookup.
 
 ```json
 [

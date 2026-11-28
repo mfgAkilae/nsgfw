@@ -45,15 +45,12 @@ export interface DraftInput {
   candidateInventory?: PlacementInventory;
   stored: Pick<
     TranslationSnapshot,
-    "inventory" | "nsgs" | "usage" | "placements"
+    "engineVersion" | "inventory" | "nsgs" | "usage" | "placements"
   > | null;
   deployed: WriteState;
   observedVnets: readonly InventoryVnet[];
   edits: PreviewEdit[];
 }
-
-/** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.1.1";
 
 export function translateDraft(
   input: Pick<

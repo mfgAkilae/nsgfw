@@ -97,6 +97,9 @@ export function placementTargets(
     return {
       fixed,
       subnetId: rules.zone.subnetId,
+      dualStack:
+        rules.zone.prefixes.some((p) => p.includes(":")) &&
+        rules.zone.prefixes.some((p) => !p.includes(":")),
       inbound: rules.inbound,
       outbound,
     };
