@@ -2040,6 +2040,13 @@ it("invalidates a prepared deny proposal and a held allow when a later human Com
     ).toBe(201);
   }
   await sweep("2099-03-16");
+  expect(
+    await db
+      .selectFrom("change_set")
+      .select(["discarded", "base_version"])
+      .where("id", "=", old)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ discarded: true, base_version: 3 });
   expect((await report(admin)).prepared).toEqual([]);
   expect(
     (

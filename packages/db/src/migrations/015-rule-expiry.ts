@@ -33,4 +33,17 @@ export async function up(db: Kysely<unknown>) {
     for each row execute function advance_unclaimed_expiry_proposals()`.execute(
     db,
   );
+  // Closing the source Rule interval invalidates its pending proposal immediately.
+  // A claimed set belongs to its editor and follows the regular conflict workflow.
+  await sql`create function retire_expiry_proposals() returns trigger language plpgsql as $$
+    begin
+      update change_set s set discarded=true
+      where s.owner_id='tool:rule-expiry' and not s.discarded
+        and not exists(select from version_commit c where c.set_id=s.id)
+        and exists(select from rule_operation o where o.set_id=s.id and o.revision=1 and o.rule_id=old.id and o.value->>'action'='deny');
+      return null;
+    end $$`.execute(db);
+  await sql`create trigger retire_expiry_proposals after update of end_version on rule_base_value
+    for each row when (old.kind='rule' and old.end_version is null and new.end_version is not null and old.value->>'action'='deny' and old.value ? 'expiryDate')
+    execute function retire_expiry_proposals()`.execute(db);
 }

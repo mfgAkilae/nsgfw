@@ -79,7 +79,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     for (const grant of [
       "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
       "update(theme) on user_preferences",
-      "update(base_version,revision,rebase_positions) on change_set",
+      "update(discarded,base_version,revision,rebase_positions) on change_set",
       "update(set_id,token) on current_change_set",
       "insert,update on rebase_conflict",
       "insert on superseded_operation",
