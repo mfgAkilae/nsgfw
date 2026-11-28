@@ -10,7 +10,14 @@ import {
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
-import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { DraftBar } from "./DraftBar.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
@@ -97,6 +104,7 @@ export function ConsoleShell({
 }) {
   const t = useText();
   const section = useSyncExternalStore(observeSection, currentSection);
+  const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
   const nextLanguage = preferences.language === "en" ? "de" : "en";
@@ -190,13 +198,13 @@ export function ConsoleShell({
           {section.id === "rules" || section.id === "changes" ? (
             <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
               <RuleWorkspace
-                key={section.id}
+                key={section.id + String(reset)}
                 changes={section.id === "changes"}
               />
             </Suspense>
           ) : section.id === "objects" ? (
             <Suspense fallback={<p role="status">{t("loading")}</p>}>
-              <ObjectLibrary />
+              <ObjectLibrary key={reset} />
             </Suspense>
           ) : section.id === "zones" ? (
             <Zones />
@@ -211,6 +219,11 @@ export function ConsoleShell({
             </section>
           )}
         </main>
+        <DraftBar
+          onDiscard={() => {
+            setReset((n) => n + 1);
+          }}
+        />
       </div>
     </div>
   );

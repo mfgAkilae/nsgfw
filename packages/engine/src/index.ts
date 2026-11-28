@@ -21,6 +21,7 @@ export {
 } from "./incremental.js";
 export { previewResources } from "./preview.js";
 export * from "./write-plan.js";
+export * from "./draft-preview.js";
 
 export {
   evaluateFlow,

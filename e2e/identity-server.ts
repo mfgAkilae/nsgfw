@@ -80,7 +80,7 @@ await db
 const zone = {
   id: "fixture-zone",
   name: "App subnet",
-  environmentId: "test",
+  environmentId: "aaa00000-0000-4000-8000-000000000001",
   vnetId: "vnet-a",
   subnetId: "subnet-a",
   managedNsgId: "nsg-a",
@@ -95,6 +95,43 @@ const zone = {
     },
   },
 };
+await db
+  .insertInto("environment")
+  .values({
+    id: zone.environmentId,
+    tenant_id: tenantId,
+    name: "App networks",
+    scope: JSON.stringify({
+      kind: "subscriptions",
+      subscriptionIds: ["aaa00000-0000-4000-8000-000000000002"],
+    }),
+    deployment_mode: "ARM",
+    nsg_pattern: "nsg-{subnet}",
+    resource_group_pattern: "{vnetResourceGroup}",
+    inventory: "verified",
+    checked_at: new Date(),
+    next_check_at: new Date(),
+  })
+  .onConflict((oc) => oc.column("id").doUpdateSet({ tenant_id: tenantId }))
+  .execute();
+await db
+  .insertInto("deployed_state")
+  .values({
+    environment_id: zone.environmentId,
+    resource_id: zone.subnetId,
+    kind: "subnet",
+    value: JSON.stringify({
+      subnetId: zone.subnetId,
+      zoneId: zone.id,
+      vnetId: zone.vnetId,
+      prefixes: zone.prefixes,
+      nsgId: null,
+    }),
+  })
+  .onConflict((oc) =>
+    oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+  )
+  .execute();
 await db
   .insertInto("rule_base_value")
   .values({

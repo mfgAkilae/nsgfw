@@ -1,4 +1,5 @@
 import type { LibraryObject } from "./rule-api.js";
+import { afterDraftWrite } from "./draft-events.js";
 
 export function writeObject(
   token: string,
@@ -20,7 +21,7 @@ export function writeObject(
         verb === "delete" ? { token } : { token, verb, object },
       ),
     },
-  );
+  ).then(afterDraftWrite);
 }
 
 export function objectDetail(object: LibraryObject) {

@@ -76,6 +76,11 @@ grant select, insert, update, delete on environment, environment_member, permiss
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on network_observation to nsgfw_runtime;
 grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
+grant select, insert, update, delete on preview_request to nsgfw_runtime, nsgfw_api;
+grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
+grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
+  change_set, current_change_set to nsgfw_runtime, nsgfw_api;
+grant select on environment to nsgfw_api;
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
 grant insert on pgboss.bam to nsgfw_runtime;

@@ -58,6 +58,9 @@ importers:
       '@nsgfw/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@nsgfw/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       '@nsgfw/model':
         specifier: workspace:*
         version: link:../../packages/model
@@ -95,6 +98,9 @@ importers:
         specifier: 12.2.2
         version: 12.2.2(@types/react@19.3.3)(react@19.3.1)
     devDependencies:
+      '@nsgfw/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       '@types/react':
         specifier: 19.3.3
         version: 19.3.3
@@ -124,6 +130,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@nsgfw/engine':
+        specifier: workspace:*
+        version: link:../engine
       '@nsgfw/model':
         specifier: workspace:*
         version: link:../model

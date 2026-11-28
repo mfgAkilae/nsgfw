@@ -1,0 +1,360 @@
+import { useEffect, useRef, useState } from "react";
+import type { DraftPreview, PreviewSummary, NsgRule } from "@nsgfw/engine";
+import { draftChanged } from "./draft-events.js";
+import { discardChangeSet } from "./rule-api.js";
+import { request } from "./session.js";
+import { useText } from "./messages.js";
+import "./preview.css";
+
+interface Summary {
+  setId: string;
+  revision: number;
+  token: string;
+  summary: PreviewSummary | null;
+}
+const labels = {
+  added: "previewAdded",
+  removed: "previewRemoved",
+  changed: "previewChanged",
+  renumbered: "previewRenumbered",
+  create: "previewAdded",
+  delete: "previewRemoved",
+  edit: "previewChanged",
+  move: "previewMoved",
+} as const;
+function Blocker({ summary }: { summary: PreviewSummary }) {
+  const t = useText();
+  return (
+    <div role="alert">
+      <strong>{t("previewBlocked")}</strong>{" "}
+      {summary.reason === "validation"
+        ? summary.limits.map((f, i) => (
+            <span key={i}>
+              {f.code === "limit"
+                ? t("previewLimit", {
+                    id: f.managedNsgId,
+                    limit: f.limit,
+                    count: String(f.count),
+                    max: String(f.maximum),
+                  })
+                : f.code === "missingPrivateEndpointInventory"
+                  ? t("previewMissingPe", { id: f.managedNsgId })
+                  : t("previewName", { id: f.managedNsgId, name: f.name })}{" "}
+            </span>
+          ))
+        : t(
+            summary.reason === "notOrderable"
+              ? "previewCycle"
+              : summary.reason === "missingDeployedState"
+                ? "previewMissing"
+                : "previewInvalid",
+          )}
+    </div>
+  );
+}
+function ruleLine(rule: NsgRule) {
+  const ports = rule.destinationPorts;
+  const list =
+    ports === "*"
+      ? "*"
+      : ("from" in ports ? [ports] : ports)
+          .map((p) =>
+            p.from === p.to ? String(p.from) : [p.from, p.to].join("–"),
+          )
+          .join(", ");
+  return [
+    rule.priority,
+    rule.access,
+    rule.source.join(", ") + " → " + rule.destination.join(", "),
+    rule.protocol,
+    list,
+  ].join(" · ");
+}
+function Review({ set, close }: { set: Summary; close: () => void }) {
+  const t = useText(),
+    dialog = useRef<HTMLDialogElement>(null);
+  const [artifact, setArtifact] = useState<DraftPreview | null>(null),
+    [error, setError] = useState(false);
+  const writes = new Map(
+    artifact?.status === "ready"
+      ? artifact.plan.writes.map((w) => [w.id, w])
+      : [],
+  );
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    if (set.summary)
+      void request(
+        "/api/change-sets/" +
+          encodeURIComponent(set.setId) +
+          "/previews/" +
+          String(set.revision),
+        { signal: controller.signal },
+      )
+        .then((r) => r.json() as Promise<{ artifact: DraftPreview | null }>)
+        .then((r) => {
+          if (!controller.signal.aborted) setArtifact(r.artifact);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setError(true);
+        });
+    return () => {
+      controller.abort();
+    };
+  }, [set.setId, set.revision, Boolean(set.summary)]);
+  return (
+    <dialog
+      ref={dialog}
+      className="preview-review"
+      aria-labelledby="preview-heading"
+      onCancel={close}
+    >
+      <header>
+        <h2 id="preview-heading">{t("reviewDraft")}</h2>
+        <button className="basic-button" onClick={close}>
+          {t("closeReview")}
+        </button>
+      </header>
+      {set.summary?.status === "blocked" && <Blocker summary={set.summary} />}
+      {error ? (
+        <p role="alert">{t("workspaceFailure")}</p>
+      ) : !set.summary || !artifact ? (
+        <p role="status">{t("computingPreview")}</p>
+      ) : (
+        <>
+          <h3>{t("previewEditsTitle")}</h3>
+          <ol>
+            {artifact.edits.map((e) => (
+              <li key={e.revision}>
+                {t(labels[e.verb])} · {e.name} <small>{e.id}</small>
+              </li>
+            ))}
+          </ol>
+          {"preview" in artifact && (
+            <>
+              <h3>{t("previewNsgs")}</h3>
+              {!artifact.preview.nsgs.length && <p>{t("previewNoChanges")}</p>}
+              {artifact.preview.nsgs.map((n) => (
+                <details key={n.managedNsgId}>
+                  <summary>
+                    {t(labels[n.kind])} · {n.managedNsgId} ({n.rules.length})
+                  </summary>
+                  <ul>
+                    {n.rules.map((change) => {
+                      const loc =
+                        "after" in change ? change.after : change.before;
+                      return (
+                        <li key={loc.direction + loc.rule.name}>
+                          <strong>
+                            {t(labels[change.kind])} · {loc.direction} ·{" "}
+                            {loc.rule.name}
+                          </strong>
+                          {"before" in change && (
+                            <div>
+                              {t("previewBefore")} ·{" "}
+                              {ruleLine(change.before.rule)}
+                            </div>
+                          )}
+                          {"after" in change && (
+                            <div>
+                              {t("previewAfter")} ·{" "}
+                              {ruleLine(change.after.rule)}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              ))}
+              <h3>{t("previewLinks")}</h3>
+              {!artifact.preview.associations.length && (
+                <p>{t("previewNoChanges")}</p>
+              )}
+              <ul>
+                {artifact.preview.associations.map((c) => (
+                  <li key={("after" in c ? c.after : c.before).subnetId}>
+                    {t(labels[c.kind])} ·{" "}
+                    {("after" in c ? c.after : c.before).subnetId} ·{" "}
+                    {[
+                      "before" in c && c.before.managedNsgId,
+                      "after" in c && c.after.managedNsgId,
+                    ]
+                      .filter(Boolean)
+                      .join(" → ")}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {artifact.status === "blocked" &&
+            artifact.reason === "missingDeployedState" && (
+              <ul>
+                {artifact.resources.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            )}
+          {artifact.status === "ready" && artifact.plan.steps.length > 0 && (
+            <>
+              <h3>{t("previewWrites")}</h3>
+              <ol>
+                {artifact.plan.steps.map((step) => (
+                  <li key={step[0]}>
+                    <ul>
+                      {step.map((id) => {
+                        const write = writes.get(id);
+                        return (
+                          write && (
+                            <li key={id}>
+                              {t(write.kind)} · {write.resourceId}
+                            </li>
+                          )
+                        );
+                      })}
+                    </ul>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+          {artifact.status === "blocked" &&
+            artifact.reason === "notOrderable" && (
+              <ul>
+                {artifact.cycle.map((edge) => (
+                  <li key={edge.before}>
+                    {edge.before} → {edge.after}
+                    {edge.crossings.map((c) => (
+                      <div key={c.sourceZone + c.destinationZone}>
+                        {c.sourceZone} → {c.destinationZone} ·{" "}
+                        {c.witness.source} → {c.witness.destination} ·{" "}
+                        {c.witness.protocol}/{c.witness.destinationPort}
+                      </div>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+        </>
+      )}
+    </dialog>
+  );
+}
+
+export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
+  const t = useText(),
+    [set, setCurrent] = useState<Summary | null>(null),
+    [review, setReview] = useState(false),
+    [refreshing, setRefreshing] = useState(false),
+    [failed, setFailed] = useState(false),
+    [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>,
+      controller: AbortController | undefined;
+    async function load() {
+      clearTimeout(timer);
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      let delay = 5000;
+      try {
+        const response = await request("/api/change-sets/current/preview", {
+          signal: current.signal,
+        });
+        const data = (await response.json()) as Summary | null;
+        if (current.signal.aborted) return;
+        setCurrent(data);
+        setFailed(false);
+        setRefreshing(false);
+        if (!data) setReview(false);
+        else if (!data.summary) delay = 200;
+      } catch {
+        if (current.signal.aborted) return;
+        setFailed(true);
+        delay = 1500;
+      } finally {
+        if (!current.signal.aborted)
+          timer = setTimeout(() => void load(), delay);
+      }
+    }
+    const refresh = () => {
+      setRefreshing(true);
+      void load();
+    };
+    void load();
+    window.addEventListener(draftChanged, refresh);
+    return () => {
+      window.removeEventListener(draftChanged, refresh);
+      clearTimeout(timer);
+      controller?.abort();
+    };
+  }, []);
+  async function discard() {
+    if (!set || !window.confirm(t("confirmDiscard"))) return;
+    setDeleting(true);
+    try {
+      const response = await discardChangeSet(set.token);
+      if (response.ok) {
+        setCurrent(null);
+        setReview(false);
+        onDiscard();
+      } else window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setFailed(true);
+    } finally {
+      setDeleting(false);
+    }
+  }
+  if (!set)
+    return failed ? <p role="alert">{t("previewUnavailable")}</p> : null;
+  const summary = refreshing ? null : set.summary;
+  return (
+    <aside className="draft-bar" aria-label={t("currentSet")}>
+      <div aria-live="polite">
+        <strong>
+          {t("currentSet")} · {t("previewEdits", { count: set.revision })}
+        </strong>
+        {failed ? (
+          <div>{t("previewUnavailable")}</div>
+        ) : !summary ? (
+          <div>{t("computingPreview")}</div>
+        ) : summary.status === "blocked" ? (
+          <Blocker summary={summary} />
+        ) : (
+          <div>
+            {t("previewCounts", {
+              nsgs: summary.nsgs ?? 0,
+              steps: summary.steps ?? 0,
+            })}
+          </div>
+        )}
+      </div>
+      <button
+        className="basic-button"
+        onClick={() => {
+          setReview(true);
+        }}
+      >
+        {t("reviewDraft")}
+      </button>
+      <button
+        className="basic-button"
+        disabled={deleting || refreshing}
+        onClick={() => void discard()}
+      >
+        {t("discard")}
+      </button>
+      {review && (
+        <Review
+          key={set.setId + String(set.revision)}
+          set={{ ...set, summary }}
+          close={() => {
+            setReview(false);
+          }}
+        />
+      )}
+    </aside>
+  );
+}

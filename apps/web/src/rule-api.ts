@@ -1,4 +1,5 @@
 import type { Rule, RuleBase, TableAction } from "@nsgfw/model";
+import { afterDraftWrite } from "./draft-events.js";
 
 export type LibraryObject = RuleBase[
   "addresses" | "services" | "serviceGroups"][number];
@@ -47,14 +48,14 @@ export function writeRule(
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, verb, rule, after }),
-  });
+  }).then(afterDraftWrite);
 }
 export function discardChangeSet(token: string) {
   return fetch("/api/change-sets/current", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token }),
-  });
+  }).then(afterDraftWrite);
 }
 
 export function writeTableAction(action: TableAction, token: string) {
@@ -62,5 +63,5 @@ export function writeTableAction(action: TableAction, token: string) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...action, token }),
-  });
+  }).then(afterDraftWrite);
 }

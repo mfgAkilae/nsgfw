@@ -1,4 +1,5 @@
-import { ruleWorkspace } from "@nsgfw/db";
+import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
+import { startPreviewPool } from "./preview-pool.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
 
@@ -10,6 +11,14 @@ export function ruleRoutes(
   ) => Promise<{ objectId?: string; preferences: unknown } | undefined>,
 ) {
   app.register((scope) => {
+    let stopPreview: (() => Promise<void>) | undefined;
+    scope.addHook("onReady", (done) => {
+      if (options) stopPreview = startPreviewPool(options.db);
+      done();
+    });
+    scope.addHook("onClose", async () => {
+      await stopPreview?.();
+    });
     scope.addHook("onRequest", async (req, reply) => {
       if (
         req.method !== "GET" &&
@@ -24,6 +33,44 @@ export function ruleRoutes(
       authors.set(req, active.objectId);
     });
     const authors = new WeakMap<FastifyRequest, string>();
+    function author(req: FastifyRequest) {
+      const id = authors.get(req);
+      if (!id || !options) throw new Error("Missing Preview author");
+      return [options.db, options.tenantId, id] as const;
+    }
+    scope.get("/api/change-sets/current/preview", async (req, reply) => {
+      const result = await currentPreview(...author(req));
+      return reply.header("Cache-Control", "no-store").send(result);
+    });
+    scope.get<{ Params: { id: string; revision: number } }>(
+      "/api/change-sets/:id/previews/:revision",
+      {
+        schema: {
+          params: {
+            type: "object",
+            properties: {
+              id: { type: "string", format: "uuid" },
+              revision: { type: "integer", minimum: 1, maximum: 2147483647 },
+            },
+            required: ["id", "revision"],
+          },
+        },
+      },
+      async (req, reply) => {
+        const row = await readDraftPreview(
+          ...author(req),
+          req.params.id,
+          req.params.revision,
+        );
+        return row
+          ? reply.header("Cache-Control", "no-store").send({
+              setId: row.id,
+              revision: row.revision,
+              artifact: row.result,
+            })
+          : reply.code(404).send();
+      },
+    );
     function workspace(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
