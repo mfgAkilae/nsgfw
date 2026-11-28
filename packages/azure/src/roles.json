@@ -9,6 +9,7 @@
       "Microsoft.Authorization/permissions/read": "Check the Tool identity's effective permissions.",
       "Microsoft.Network/virtualNetworks/read": "Discover VNets, address spaces, peerings and DNS settings for Coverage.",
       "Microsoft.Network/virtualNetworks/subnets/read": "Read subnet prefixes, NSG associations and special subnets.",
+      "Microsoft.Network/applicationGateways/read": "Verify the gateway SKU before onboarding its subnet.",
       "Microsoft.Network/networkSecurityGroups/read": "Inspect Managed, Unmanaged and NIC-level NSGs.",
       "Microsoft.Network/networkSecurityGroups/securityRules/read": "Read rules for Import, Drift and comparison with Deployed state.",
       "Microsoft.Network/networkSecurityGroups/defaultSecurityRules/read": "Display Azure's default rules.",

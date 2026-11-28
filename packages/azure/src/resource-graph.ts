@@ -7,6 +7,8 @@ import type {
 import { arm, record, type AzureRead } from "./read.js";
 
 const networks = "microsoft.network/virtualnetworks";
+const nsgs = "microsoft.network/networksecuritygroups";
+const gateways = "microsoft.network/applicationgateways";
 const interfaces = "microsoft.network/networkinterfaces";
 const scaleSetInterfaces =
   "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces";
@@ -14,7 +16,7 @@ const endpoints = "microsoft.network/privateendpoints";
 const subscriptions = "microsoft.resources/subscriptions";
 const resourceGroups = subscriptions + "/resourcegroups";
 // Include subscription witnesses: an inaccessible subscription can disappear from ARG without an error.
-const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}')
+const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}')
 | union (ComputeResources | where type =~ '${scaleSetInterfaces}')
 | union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
 | project id, name, type, location, properties, managedBy
@@ -157,7 +159,13 @@ export async function readNetworkInventory(
       rows,
     );
 
+  const naming: NonNullable<NetworkObservation["naming"]> = {
+    subscriptions: {},
+    resourceGroups: [],
+    nsgIds: [],
+  };
   const result: NetworkObservation = {
+    naming,
     vnets: [],
     subnets: [],
     networkInterfaces: [],
@@ -169,7 +177,19 @@ export async function readNetworkInventory(
   const declaredEndpoints = new Map<string, string>();
   for (const [key, row] of rows) {
     const type = id(row.type);
-    if (type === resourceGroups || type === subscriptions) continue;
+    if (type === gateways) continue; // Read the SKU when processing its subnet's back-reference.
+    if (type === resourceGroups) {
+      naming.resourceGroups.push(str(row.id));
+      continue;
+    }
+    if (type === subscriptions) {
+      if (typeof row.name === "string") naming.subscriptions[key] = row.name;
+      continue;
+    }
+    if (type === nsgs) {
+      naming.nsgIds.push(key);
+      continue;
+    }
     const props = record(row.properties);
     const name = str(row.name);
     switch (type) {
@@ -194,6 +214,13 @@ export async function readNetworkInventory(
           id: key,
           name,
           region,
+          dnsServers: list(
+            props.dhcpOptions
+              ? (record(props.dhcpOptions).dnsServers ?? [])
+              : [],
+          ).map((ip) =>
+            typeof ip === "string" && isIP(ip) ? ip : incomplete(),
+          ),
           addressSpaces: prefixes(record(props.addressSpace).addressPrefixes),
           peerings,
         });
@@ -223,6 +250,24 @@ export async function readNetworkInventory(
             privateEndpointIps: [],
             reasons: [],
           };
+          for (const config of list(
+            p.applicationGatewayIPConfigurations ?? [],
+          )) {
+            const gatewayId =
+              ref(config).split("/gatewayipconfigurations/")[0] ?? "";
+            const gateway = rows.get(gatewayId);
+            const sku = gateway?.properties && record(gateway.properties).sku;
+            const tierValue = sku && record(sku).tier;
+            const tier =
+              typeof tierValue === "string" ? tierValue.toLowerCase() : "";
+            if (tier === "standard_v2" || tier === "waf_v2")
+              subnet.applicationGatewayV2 = true;
+            else if (tier !== "standard" && tier !== "waf")
+              subnet.reasons.push({
+                code: "unknownGatewaySku",
+                evidence: gatewayId,
+              });
+          }
           if (
             [
               "gatewaysubnet",

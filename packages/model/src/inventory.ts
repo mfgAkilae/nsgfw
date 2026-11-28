@@ -4,10 +4,12 @@ export interface InventoryReason {
     | "serviceDelegation"
     | "forwardingNic"
     | "aksManagedNsg"
+    | "unknownGatewaySku"
     | "toolSubnet";
   evidence: string;
 }
 export interface ObservedSubnet {
+  applicationGatewayV2?: boolean;
   id: string;
   name: string;
   vnetId: string;
@@ -23,10 +25,17 @@ export interface ObservedSubnet {
   reasons: InventoryReason[];
 }
 export interface NetworkObservation {
+  /** Absent in observations made before Zone onboarding was introduced. */
+  naming?: {
+    subscriptions: Record<string, string>;
+    resourceGroups: string[];
+    nsgIds: string[];
+  };
   vnets: {
     id: string;
     name: string;
     region: string;
+    dnsServers?: string[];
     addressSpaces: string[];
     peerings: {
       remoteVnetId: string;
@@ -49,6 +58,27 @@ export interface NetworkObservation {
     networkInterfaceIds: string[];
   }[];
   privateEndpointSubnetIds: string[];
+}
+
+export interface ZoneOnboardingInput {
+  proposalKey: string;
+  environmentId: string;
+  subnetId: string;
+  name: string;
+  egressPosture: "destination-enforced" | "strict";
+  includeDns: boolean;
+  nsgName?: string;
+}
+export interface ZoneProposal {
+  gateway: boolean;
+  unfilteredEndpoints: boolean;
+  proposalKey: string;
+  name: string;
+  nsgName: string;
+  needsNsgName: boolean;
+  resourceGroup: string;
+  dnsServers: readonly string[];
+  token: string;
 }
 export interface InventoryState {
   environmentId: string;

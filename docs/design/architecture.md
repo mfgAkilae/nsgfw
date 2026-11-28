@@ -204,6 +204,7 @@ The tool has four Azure roles: `nsgfw Reader`, `nsgfw Flow Reader`, `nsgfw Write
 | `Microsoft.Authorization/permissions/read` | the permission check |
 | `Microsoft.Network/virtualNetworks/read` | VNets, prefixes, peerings, DNS servers, Coverage |
 | `Microsoft.Network/virtualNetworks/subnets/read` | subnets, prefixes, associations, special subnets |
+| `Microsoft.Network/applicationGateways/read` | Verify the gateway SKU when onboarding its subnet |
 | `Microsoft.Network/networkSecurityGroups/read` | Managed and Unmanaged NSGs, NIC-level NSGs |
 | `Microsoft.Network/networkSecurityGroups/securityRules/read` | Import, Drift, Deployed state comparison |
 | `Microsoft.Network/networkSecurityGroups/defaultSecurityRules/read` | Azure default rules shown read-only |
@@ -228,7 +229,7 @@ The tool has four Azure roles: `nsgfw Reader`, `nsgfw Flow Reader`, `nsgfw Write
 | `Microsoft.Network/networkGroupMemberships/read` | the network groups of Azure Virtual Network Manager that a VNet belongs to ("List Network Group Memberships", [Azure permissions for Networking](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/networking), retrieved 2026-11-12) |
 | `Microsoft.Insights/eventtypes/values/read` | the Activity Log caller in the Handover evidence ("Read Activity Log events", [Azure permissions for Monitor](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/monitor), retrieved 2026-11-12) |
 
-The Reader has 31 rows. The first 23 come from [Grilling: Hosting, identity and least-privilege role][t20], the four policy reads from [Grilling: Policy and security-layer visibility][t21], the two flow-log reads from [Research: Traffic Analytics access for the Flow view and hits][t28], and the last two from [Review: Grill review of the complete design package][t23]. The three workspace entries that the Reader held before moved to `nsgfw Flow Reader`.
+The Reader has 32 actions, including the Application Gateway SKU read for Zone onboarding. Of the original 31 actions, 23 come from [Grilling: Hosting, identity and least-privilege role][t20], the four policy reads from [Grilling: Policy and security-layer visibility][t21], the two flow-log reads from [Research: Traffic Analytics access for the Flow view and hits][t28], and the last two from [Review: Grill review of the complete design package][t23]. The three workspace entries that the Reader held before moved to `nsgfw Flow Reader`.
 
 **`nsgfw Flow Reader`**, on the flow-data workspace only, always with the condition that limits it to the table `NTANetAnalytics`:
 
