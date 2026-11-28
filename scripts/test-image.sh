@@ -81,9 +81,24 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
-grant select on environment to nsgfw_api;
+grant select,update(flush_connection) on environment to nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
-grant insert on deployed_state to nsgfw_runtime, nsgfw_api;
+grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
+grant insert on deployed_state to nsgfw_runtime;
+grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsgfw_runtime;
+grant select, insert, update on arm_write_budget to nsgfw_runtime;
+grant update on arm_deployment to nsgfw_runtime;
+grant select, insert, update on arm_resource_write to nsgfw_runtime;
+grant select on nsgfw_instance to nsgfw_runtime;
+grant update, delete on deployed_state to nsgfw_runtime;
+do $$ begin
+  if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
+    or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
+    or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
+    or has_table_privilege('nsgfw_api','arm_resource_write','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
+    then raise exception 'ARM Deployment role boundary failed'; end if;
+end $$;
 grant select on access_scope to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
 grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,

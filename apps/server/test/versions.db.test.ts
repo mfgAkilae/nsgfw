@@ -2,6 +2,9 @@ import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   openDatabase,
+  migrateJobQueue,
+  startInstanceWorker,
+  sharedReadBudget,
   migrate,
   replaceSession,
   historyDraft,
@@ -24,6 +27,10 @@ import {
   type ManagedNsg,
   type DraftPreview,
 } from "@nsgfw/engine";
+import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
+import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
+import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
@@ -33,7 +40,12 @@ import {
 } from "../../../e2e/onboarding-fixture.js";
 
 // Version reads use committed database state. An external call is a test failure.
-vi.mock("@nsgfw/azure", () => ({}));
+vi.mock("@nsgfw/azure", async (original) => ({
+  ...(await original<typeof import("@nsgfw/azure")>()),
+  armCredential() {
+    throw new Error("Only the fixture credential is available.");
+  },
+}));
 vi.mock("@nsgfw/git", () => ({}));
 
 const url = process.env.DATABASE_URL;
@@ -2470,3 +2482,771 @@ it("reverts a retained move while preserving a later Rule and detects a subseque
   });
   expect((await workspace(owner)).changeSet).toBeNull();
 }, 30000);
+
+function deploymentAccess(): EnvironmentAccess {
+  return {
+    permissions: () =>
+      Promise.resolve([
+        {
+          actions: ["*"],
+          notActions: [],
+          dataActions: [],
+          notDataActions: [],
+          conditional: false,
+          flowTableCondition: false,
+        },
+      ]),
+    groupInventory: vi.fn(),
+    verifySubscription: vi.fn(),
+  };
+}
+async function stageDeploymentZone(
+  owner: Cookies,
+  environmentId: string,
+  subnet: string,
+  name: string,
+) {
+  const params = new URLSearchParams({
+    environmentId,
+    subnetId: subnet,
+  });
+  const proposal = (
+    await app.inject({
+      url: "/api/zones/onboarding?" + params.toString(),
+      cookies: owner,
+    })
+  ).json<ZoneProposal>();
+  const workspace = (
+    await app.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      headers: { origin },
+      cookies: owner,
+      payload: {
+        environmentId,
+        subnetId: subnet,
+        token: proposal.token,
+        proposalKey: proposal.proposalKey,
+        name,
+        includeDns: false,
+        egressPosture: "strict",
+      },
+    })
+  ).json<RuleWorkspace>();
+  const added = workspace.zones.find((z) => z.subnetId === subnet);
+  if (!added || !workspace.changeSet)
+    throw new Error("Onboarding did not create the Zone.");
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: owner,
+          })
+        ).json<{ summary?: { status: string } }>().summary?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+  return {
+    added,
+    request: {
+      revision: workspace.changeSet.revision,
+      token: workspace.token,
+      setId: workspace.changeSet.id,
+      description: "Onboard Zone",
+    },
+  };
+}
+it("dispatches the committed Zone, resumes whole-resource writes and confirms Azure readback before advancing", async () => {
+  const owner = await session("deployment"),
+    guest = await session("guest", false);
+  // Start the delivery test at genesis, before any Zone belongs to the Environment.
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  await db.deleteFrom("legacy_version_translation").execute();
+  const observed = onboardingFixture(),
+    subnet = onboardingVnetId + "/subnets/blue";
+  const gatewayConfig =
+    onboardingVnetId.slice(0, onboardingVnetId.indexOf("/virtualnetworks/")) +
+    "/applicationgateways/edge/gatewayipconfigurations/frontend";
+  const observedSubnet = observed.subnets.find((s) => s.id === subnet);
+  if (!observedSubnet) throw new Error("Missing observed gateway subnet.");
+  observedSubnet.applicationGatewayIPConfigurationIds = [gatewayConfig];
+
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: subnet.split("/").slice(0, 3).join("/"),
+    })
+    .execute();
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, observed);
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  const { added, request } = await stageDeploymentZone(
+    owner,
+    envId,
+    subnet,
+    "Deployed Zone",
+  );
+  expect((await post(app, guest, request)).statusCode).toBe(403);
+  await db.schema
+    .alterTable("audit_entry")
+    .renameTo("unavailable_arm_audit")
+    .execute();
+  try {
+    expect((await post(app, owner, request)).statusCode).toBe(500);
+    expect(
+      await db
+        .$extendTables<{ arm_deployment: { version: number } }>()
+        .selectFrom("arm_deployment")
+        .select("version")
+        .execute(),
+    ).toEqual([]);
+  } finally {
+    await db.schema
+      .alterTable("unavailable_arm_audit")
+      .renameTo("audit_entry")
+      .execute();
+  }
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  expect((await post(replica, owner, request)).statusCode).toBe(200);
+  const tables = db.$extendTables<{
+    arm_deployment: { version: number; status: string };
+    arm_resource_write: {
+      id: string;
+      operation: string | null;
+      status: string;
+      error: string | null;
+    };
+  }>();
+  const jobs = () =>
+    tables
+      .selectFrom("arm_deployment")
+      .selectAll()
+      .orderBy("version")
+      .execute();
+  expect(await jobs()).toMatchObject([{ version: 1, status: "queued" }]);
+  const fake = deploymentFixture(subnet),
+    nsg = added.managedNsgId;
+  const gatewaySubnet = fake.resources.get(subnet);
+  if (!gatewaySubnet) throw new Error("Missing gateway subnet.");
+  gatewaySubnet.properties.applicationGatewayIPConfigurations = [
+    { id: gatewayConfig },
+  ];
+  const access = deploymentAccess();
+  const worker = () =>
+    armDeploymentJobs(
+      db,
+      tenantId,
+      access,
+      deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+    );
+  const run = () => worker().deploy(tenantId, envId);
+  await worker().deploy(randomUUID(), envId);
+  expect(fake.reads).toEqual([]);
+  const queue = schema + "_arm";
+  await migrateJobQueue(address.href, queue);
+  const stop = await startInstanceWorker(
+    address.href,
+    { permissions: async () => {}, deployments: worker() },
+    queue,
+  );
+  try {
+    await expect
+      .poll(
+        async () =>
+          (
+            await tables
+              .selectFrom("arm_resource_write")
+              .select("operation")
+              .where("operation", "is not", null)
+              .execute()
+          ).length,
+        { timeout: 18000 },
+      )
+      .toBe(1);
+  } finally {
+    await stop();
+    await root.schema.dropSchema(queue).cascade().execute();
+  }
+  const instance = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  expect(fake.writes).toEqual([nsg]);
+  expect(fake.resources.get(nsg)).toMatchObject({
+    location: "eastus",
+    tags: {
+      "nsgfw-managed-by": instance.id,
+      "nsgfw-zone": added.id,
+      "nsgfw-version": "1",
+    },
+    properties: {
+      flushConnection: false,
+    },
+  });
+  expect(fake.resources.get(nsg)?.properties.securityRules).toContainEqual(
+    expect.objectContaining({ name: "nsgfw-denyall-out" }),
+  );
+  const checkpoint = () =>
+    db
+      .selectFrom("deployed_state")
+      .selectAll()
+      .where("resource_id", "=", nsg)
+      .executeTakeFirst();
+  await run();
+  fake.control.completed = true;
+  await run();
+  expect(fake.reads).toContain("/operations/fixture");
+  expect(await checkpoint()).toBeUndefined();
+  fake.control.visible = true;
+  const liveSubnet = fake.resources.get(subnet);
+  if (!liveSubnet) throw new Error("Missing fixture subnet.");
+  liveSubnet.properties.networkSecurityGroup = { id: "external-association" };
+  await expect
+    .poll(
+      async () => {
+        await Promise.all([run(), run()]);
+        return (await jobs())[0]?.status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("failed");
+  expect(await checkpoint()).toMatchObject({ kind: "nsg" });
+  expect(fake.writes).toEqual([nsg]);
+  expect(
+    await tables
+      .selectFrom("arm_resource_write")
+      .select("error")
+      .where("status", "=", "failed")
+      .execute(),
+  ).toEqual([{ error: "Drift" }]);
+
+  delete liveSubnet.properties.networkSecurityGroup;
+  const tags = fake.resources.get(nsg)?.tags;
+  if (!tags) throw new Error("Missing written NSG tags.");
+  tags.owner = "network-team";
+  const update = await edit(owner, "deny-zone", "Deny Zone", "create", {
+    source: [added.id],
+  });
+  expect((await post(app, owner, update)).statusCode).toBe(201);
+  fake.control.loseResponse = true;
+  await expect
+    .poll(
+      async () => {
+        await Promise.all([run(), run()]);
+        return (await jobs())[1]?.status;
+      },
+      { timeout: 10000 },
+    )
+    .toBe("deployed");
+  expect(fake.writes.filter((id) => id === nsg)).toHaveLength(2);
+  expect(fake.writes.filter((id) => id === subnet)).toHaveLength(1);
+  expect(fake.resources.get(subnet)?.properties).toMatchObject({
+    networkSecurityGroup: { id: nsg },
+    routeTable: { id: "routing" },
+    applicationGatewayIPConfigurations: [{ id: gatewayConfig }],
+    privateEndpointNetworkPolicies: "Enabled",
+    addressPrefix: "10.26.2.0/24",
+  });
+  expect(fake.resources.get(nsg)?.tags).toMatchObject({
+    owner: "network-team",
+    "nsgfw-version": "2",
+  });
+  expect(await jobs()).toMatchObject([
+    { status: "superseded" },
+    { status: "deployed" },
+  ]);
+  await run();
+  expect(fake.writes).toHaveLength(3);
+
+  // Publish a successor while the preceding NSG PUT is still in flight.
+  const publishRule = async (id: string) => {
+    const request = await edit(owner, id, id, "create", { source: [added.id] });
+    expect((await post(app, owner, request)).statusCode).toBe(201);
+  };
+  await db
+    .updateTable("environment")
+    .set({ flush_connection: true })
+    .where("id", "=", envId)
+    .execute();
+  fake.control.completed = false;
+  await publishRule("later-rule");
+  await expect
+    .poll(async () => {
+      await run();
+      return fake.writes.length;
+    })
+    .toBe(4);
+  expect(fake.resources.get(nsg)?.properties.flushConnection).toBe(true);
+  await publishRule("latest-rule");
+  await run();
+  expect(fake.resources.get(nsg)?.tags?.["nsgfw-version"]).toBe("3");
+  expect((await jobs()).slice(-2)).toMatchObject([
+    { status: "running" },
+    { status: "queued" },
+  ]);
+  fake.control.completed = true;
+  await expect
+    .poll(
+      async () => {
+        await run();
+        return (await jobs()).at(-1)?.status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(fake.resources.get(nsg)?.tags?.["nsgfw-version"]).toBe("4");
+  expect(fake.writes).toHaveLength(5);
+
+  // A schema-008 adopted policy has its original rows and no ARM marker checkpoint.
+  await db
+    .updateTable("deployed_state")
+    .set({ arm_state: null })
+    .where("resource_id", "=", nsg)
+    .execute();
+  const adopted = fake.resources.get(nsg);
+  if (!adopted) throw new Error("Missing adopted policy.");
+  adopted.tags = { owner: "network-team" };
+  const originalRules = adopted.properties.securityRules;
+  adopted.properties.securityRules = [];
+  await publishRule("drifted-rule");
+  await run();
+  expect((await jobs()).at(-1)?.status).toBe("failed");
+  expect(fake.writes).toHaveLength(5);
+  adopted.properties.securityRules = originalRules;
+  await publishRule("throttled-rule");
+  fake.control.retryAfter = 120;
+  await expect
+    .poll(async () => {
+      await run();
+      return fake.control.retryAfter;
+    })
+    .toBe(0);
+  const calls = fake.history.length;
+  await run();
+  expect(fake.history).toHaveLength(calls);
+  await publishRule("superseding-rule");
+  await expect
+    .poll(
+      async () => {
+        await run();
+        return (await jobs()).at(-1)?.status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(fake.resources.get(nsg)?.tags?.["nsgfw-version"]).toBe("7");
+  // Retiring a Zone changes its managed NSG in place. The worker must retain
+  // the enforced association even though the new Version has no active Zone.
+  const retirement = await app.inject({
+    url: "/api/versions/0/restore",
+    method: "POST",
+    headers: { origin },
+    cookies: owner,
+    payload: { head: 7, zoneIds: [added.id] },
+  });
+  expect(retirement.statusCode).toBe(201);
+  const { setId: retirementId } = retirement.json<{ setId: string }>();
+  await publishHistory(owner, "Retire the deployed Zone");
+  const beforeRetirement = fake.writes.length;
+  const stdout = vi.spyOn(process.stdout, "write");
+  try {
+    await expect
+      .poll(
+        async () => {
+          await run();
+          return (await jobs()).at(-1)?.status;
+        },
+        { timeout: 7500 },
+      )
+      .toBe("deployed");
+    await run();
+    expect(fake.writes.slice(beforeRetirement)).toEqual([nsg]);
+    expect(fake.resources.get(subnet)?.properties.networkSecurityGroup).toEqual(
+      { id: nsg },
+    );
+    const retired = await checkpoint();
+    expect(retired?.value).toMatchObject({
+      managedNsgId: nsg,
+      retiredSubnet: { id: subnet },
+    });
+    const audit = (
+      await app.inject({
+        url: "/api/audit-log?scope=zone:" + added.id,
+        cookies: owner,
+      })
+    ).json<{ entries: AuditEntry[] }>().entries;
+    const outcomes = audit.filter(
+      (e) => e.setId === retirementId && e.action === "armResourceWrite",
+    );
+    expect(outcomes).toMatchObject([
+      {
+        actorId: "nsgfw",
+        reason: "Retire the deployed Zone",
+        result: "confirmed",
+        scopes: [
+          "environment:" + envId,
+          "vnet:" + onboardingVnetId,
+          "zone:" + added.id,
+        ].sort(),
+      },
+      { actorId: "nsgfw", result: "sending" },
+    ]);
+    const lines = stdout.mock.calls
+      .map((c) => String(c[0]))
+      .join("")
+      .split("\n")
+      .filter((line) => line.startsWith('{"id"'))
+      .map((line) => JSON.parse(line) as AuditEntry);
+    expect(lines).toEqual(expect.arrayContaining(outcomes));
+    expect(
+      lines
+        .filter((e) => e.action === "armDeployment" && e.setId === retirementId)
+        .map((e) => e.result),
+    ).toEqual(["running", "deployed"]);
+    const failed = audit.find(
+      (e) =>
+        e.setId === request.setId &&
+        e.action === "armResourceWrite" &&
+        e.result === "failed",
+    );
+    expect(failed).toMatchObject({ reason: "Drift", kind: "failed" });
+  } finally {
+    stdout.mockRestore();
+  }
+  for (const [index, request] of fake.history.entries()) {
+    if (request.method === "PUT")
+      expect(fake.history[index - 1]).toEqual({
+        id: request.id,
+        method: "GET",
+      });
+  }
+}, 45000);
+
+async function onboard(owner: Cookies, name: string) {
+  const id = randomUUID(),
+    subscription = randomUUID();
+  const observation = JSON.parse(
+    JSON.stringify(onboardingFixture()).replaceAll(
+      "aaa00000-0000-4000-8000-000000000002",
+      subscription,
+    ),
+  ) as ReturnType<typeof onboardingFixture>;
+  const subnet =
+    onboardingVnetId.replace(
+      "aaa00000-0000-4000-8000-000000000002",
+      subscription,
+    ) + "/subnets/blue";
+  await db
+    .insertInto("environment")
+    .values({
+      id,
+      name,
+      tenant_id: tenantId,
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: [subscription],
+      }),
+      deployment_mode: "ARM",
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: id,
+      resource: "/subscriptions/" + subscription,
+    })
+    .execute();
+  await saveNetworkRead(db, id, 1, observation);
+  const { request } = await stageDeploymentZone(owner, id, subnet, name);
+  const fake = deploymentFixture(subnet),
+    access = deploymentAccess();
+  fake.control.visible = true;
+  fake.control.completed = true;
+  const worker = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  return { id, request, fake, access, worker, subnet, observation };
+}
+it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
+  const owner = await session("multi-environment");
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  const first = await onboard(owner, "North"),
+    second = await onboard(owner, "South");
+  expect((await post(app, owner, second.request)).statusCode).toBe(201);
+  expect((await first.worker.due()).map((e) => e.id).sort()).toEqual(
+    [first.id, second.id].sort(),
+  );
+  first.access.permissions = () => Promise.resolve([]);
+  await Promise.all([
+    first.worker.deploy(tenantId, first.id),
+    second.worker.deploy(tenantId, second.id),
+  ]);
+  await expect
+    .poll(
+      async () => {
+        await second.worker.deploy(tenantId, second.id);
+        return second.worker.due();
+      },
+      { timeout: 7000 },
+    )
+    .toEqual([]);
+  expect(first.fake.reads).toEqual([]);
+  expect(second.fake.writes).toHaveLength(2);
+  expect(
+    await db
+      .$extendTables<{
+        arm_deployment: { environment_id: string; status: string };
+      }>()
+      .selectFrom("arm_deployment")
+      .select(["environment_id", "status"])
+      .execute(),
+  ).toEqual(
+    expect.arrayContaining([
+      { environment_id: first.id, status: "failed" },
+      { environment_id: second.id, status: "deployed" },
+    ]),
+  );
+}, 30000);
+
+const deployments = db.$extendTables<{
+  arm_deployment: {
+    environment_id: string;
+    version: number;
+    status: string;
+    error: string | null;
+  };
+  arm_resource_write: {
+    environment_id: string;
+    version: number;
+    id: string;
+    status: string;
+    error: string | null;
+    due_at: Date;
+    retry_started_at: Date;
+  };
+}>();
+async function armSession() {
+  const owner = await session("verification");
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  return owner;
+}
+const jobFor = (env: string) =>
+  deployments
+    .selectFrom("arm_deployment")
+    .selectAll()
+    .where("environment_id", "=", env)
+    .orderBy("version", "desc")
+    .executeTakeFirstOrThrow();
+
+it("deploys a disjoint Environment while an older monitor times out and fences its resource", async () => {
+  const owner = await armSession();
+  const north = await onboard(owner, "North");
+  expect((await post(app, owner, north.request)).statusCode).toBe(201);
+  north.fake.control.completed = false;
+  await north.worker.deploy(tenantId, north.id);
+  expect(north.fake.writes).toHaveLength(1);
+  const south = await onboard(owner, "South");
+  expect((await post(app, owner, south.request)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await south.worker.deploy(tenantId, south.id);
+        return (await jobFor(south.id)).status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(south.fake.writes).toHaveLength(2);
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({
+      retry_started_at: new Date(Date.now() - 31 * 60_000),
+      due_at: new Date(0),
+    })
+    .where("environment_id", "=", north.id)
+    .where("status", "=", "inflight")
+    .execute();
+  await north.worker.deploy(tenantId, north.id);
+  const held = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", north.id)
+    .where("status", "=", "uncertain")
+    .executeTakeFirstOrThrow();
+  expect(held.error).toMatch(/timed out/i);
+  await north.worker.deploy(tenantId, north.id);
+  const calls = north.fake.history.length;
+  await north.worker.deploy(tenantId, north.id);
+  expect(north.fake.history).toHaveLength(calls);
+  expect(north.fake.writes).toHaveLength(1);
+  expect(await jobFor(north.id)).toMatchObject({ status: "failed" });
+  expect((await jobFor(north.id)).error).toContain("unresolved");
+  north.fake.control.completed = true;
+  const third = await onboard(owner, "West");
+  expect((await post(app, owner, third.request)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await north.worker.deploy(tenantId, north.id);
+        return (await jobFor(north.id)).status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(north.fake.writes).toHaveLength(2);
+  expect(north.fake.writes[1]).toBe(north.subnet);
+}, 20000);
+
+it.each([
+  "ETag",
+  "412",
+  "prefixes",
+  "delegation",
+  "final drift",
+  "readback recovery",
+  "facts recovery",
+] as const)(
+  "verifies a first managed association with %s",
+  async (issue) => {
+    const owner = await armSession();
+    const { id, request, worker, fake, subnet, observation } = await onboard(
+      owner,
+      "Verification",
+    );
+    expect((await post(app, owner, request)).statusCode).toBe(201);
+    const live = fake.resources.get(subnet);
+    if (!live) throw new Error("Missing fixture subnet.");
+    fake.control.loseResponse = true;
+    // First reconcile a lost create acknowledgement. Rebuild the worker on each sweep.
+    const run = () =>
+      armDeploymentJobs(
+        db,
+        tenantId,
+        deploymentAccess(),
+        deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+      ).deploy(tenantId, id);
+    await worker.deploy(tenantId, id);
+    const nsg = fake.writes[0];
+    if (!nsg) throw new Error("Expected first NSG write.");
+    if (issue === "412") fake.control.concurrentRouteChange = true;
+    if (issue === "ETag") {
+      delete live.etag;
+      live.properties.routeTable = { id: "concurrent-route" };
+    }
+    if (issue === "prefixes") {
+      live.properties.addressPrefix = "10.99.0.0/24";
+      await saveNetworkRead(db, id, 1, null);
+    }
+    if (issue === "facts recovery") {
+      await saveNetworkRead(db, id, 1, null);
+      await expect
+        .poll(
+          async () => {
+            await run();
+            return deployments
+              .selectFrom("arm_resource_write")
+              .select("error")
+              .where("environment_id", "=", id)
+              .where("id", "=", "subnet:" + subnet.toLowerCase())
+              .executeTakeFirst();
+          },
+          { timeout: 7000 },
+        )
+        .toEqual({ error: "Current scoped subnet inventory unavailable." });
+      expect(fake.writes).toEqual([nsg]);
+      await saveNetworkRead(db, id, 1, observation);
+    }
+    if (issue === "delegation")
+      live.properties.delegations = [
+        { properties: { serviceName: "Microsoft.Sql/managedInstances" } },
+      ];
+    if (issue === "final drift" || issue === "readback recovery") {
+      await expect
+        .poll(
+          async () => {
+            await run();
+            return fake.writes.length;
+          },
+          { timeout: 7000 },
+        )
+        .toBe(2);
+      const policy = fake.resources.get(nsg);
+      if (!policy) throw new Error("Missing fixture policy.");
+      if (issue === "final drift") policy.properties.securityRules = [];
+      else {
+        delete policy.properties.provisioningState;
+        await run();
+        const checking = await jobFor(id);
+        expect(checking.status).toBe("running");
+        expect(checking.error).toContain("readback");
+        policy.properties.provisioningState = "Succeeded";
+      }
+    }
+    await expect
+      .poll(
+        async () => {
+          await run();
+          return (await jobFor(id)).status;
+        },
+        { timeout: 7000 },
+      )
+      .toBe(issue.endsWith("recovery") ? "deployed" : "failed");
+    if (issue === "final drift" || issue.endsWith("recovery")) {
+      expect(fake.writes).toEqual([nsg, subnet]);
+      if (issue === "final drift")
+        expect((await jobFor(id)).error).toContain("Drift");
+    } else {
+      expect(fake.writes).toEqual([nsg]);
+      expect(
+        (
+          await deployments
+            .selectFrom("arm_resource_write")
+            .select("error")
+            .where("environment_id", "=", id)
+            .where("status", "=", "failed")
+            .executeTakeFirstOrThrow()
+        ).error,
+      ).toContain(issue);
+      if (issue === "ETag" || issue === "412")
+        expect(live.properties.routeTable).toEqual({ id: "concurrent-route" });
+    }
+  },
+  20000,
+);

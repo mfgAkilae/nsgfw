@@ -16,18 +16,14 @@ export function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function retryDelay(header: string | undefined, attempt: number) {
+export function retryDelay(header: string | undefined, attempt: number) {
   if (header && /^\d+$/.test(header)) return Number(header) * 1000;
   if (header && Number.isFinite(Date.parse(header)))
     return Math.max(0, Date.parse(header) - Date.now());
   return 250 * 2 ** attempt;
 }
 
-export function azureRead(
-  credential: TokenCredential,
-  budget: AzureReadBudget,
-  transport = createDefaultHttpClient(),
-) {
+export function armPipeline(credential: TokenCredential) {
   const pipeline = createPipelineFromOptions({
     retryOptions: { maxRetries: 0 },
   });
@@ -38,6 +34,15 @@ export function azureRead(
       scopes: [arm + "/.default"],
     }),
   );
+  return pipeline;
+}
+
+export function azureRead(
+  credential: TokenCredential,
+  budget: AzureReadBudget,
+  transport = createDefaultHttpClient(),
+) {
+  const pipeline = armPipeline(credential);
   return async (url: URL, query?: object) => {
     if (url.origin !== arm || url.username || url.password)
       throw new Error("Invalid ARM URL.");

@@ -36,6 +36,7 @@ export const environmentInput = z.strictObject({
     .refine((s) => !/\p{Cc}/u.test(s)),
   scope: environmentScope,
   deploymentMode: z.literal("ARM"),
+  flushConnection: z.boolean().optional(),
   nsgPattern: z.string().refine((pattern) => {
     const name = pattern.replace(
       /\{(?:vnet|subnet|vnetResourceGroup|region)\}/g,
@@ -81,3 +82,15 @@ export const environmentView = environmentInput.extend({
   check: permissionCheck,
 });
 export type Environment = z.infer<typeof environmentView>;
+
+export type ArmTarget =
+  | { kind: "subnet"; nsgId: string | null }
+  | {
+      kind: "nsg";
+      rules: unknown[];
+      tags: Record<string, unknown>;
+      flushConnection: boolean;
+      location: string | null;
+    };
+
+export type ArmBaseline = ArmTarget | { kind: "adoptedNsg"; rules: unknown[] };

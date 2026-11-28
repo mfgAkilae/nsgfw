@@ -1,8 +1,10 @@
 import { PgBoss } from "pg-boss";
 
 import {
-  migrateInventoryJobs,
-  startInventoryJobs,
+  inventoryQueues,
+  deploymentQueues,
+  migrateEnvironmentJobs,
+  startEnvironmentJobs,
   type InventoryJobs,
 } from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
@@ -46,7 +48,8 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
-    await migrateInventoryJobs(boss);
+    await migrateEnvironmentJobs(boss, inventoryQueues);
+    await migrateEnvironmentJobs(boss, deploymentQueues);
   } finally {
     await boss.stop();
   }
@@ -67,6 +70,10 @@ export async function startInstanceWorker(
     auditVerification?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
+    deployments?: {
+      due: InventoryJobs["due"];
+      deploy: InventoryJobs["observe"];
+    };
   },
   schema = "pgboss",
 ) {
@@ -83,7 +90,20 @@ export async function startInstanceWorker(
       await boss.work(name, run);
       await boss.send(name); // Catch up after downtime, including a missed daily tick.
     }
-    if (jobs.inventory) await startInventoryJobs(boss, jobs.inventory);
+    if (jobs.inventory)
+      await startEnvironmentJobs(
+        boss,
+        inventoryQueues,
+        jobs.inventory.due.bind(jobs.inventory),
+        jobs.inventory.observe.bind(jobs.inventory),
+      );
+    if (jobs.deployments)
+      await startEnvironmentJobs(
+        boss,
+        deploymentQueues,
+        jobs.deployments.due.bind(jobs.deployments),
+        jobs.deployments.deploy.bind(jobs.deployments),
+      );
     return () => boss.stop({ graceful: true, timeout: 8000 });
   } catch (error) {
     await boss.stop();
