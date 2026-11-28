@@ -96,7 +96,9 @@ export async function finishPreview(
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
   ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary) select set_id,revision,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
-    || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(db);
+    || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(
+    db,
+  );
   return result.rows.length === 1;
 }
 
@@ -170,68 +172,86 @@ export function loadPreview(
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
-    .execute(async (trx) => {
-      const set = await trx
-        .selectFrom("change_set")
-        .select(["base_version", "tenant_id"])
-        .where("id", "=", claim.set_id)
-        .where("revision", "=", claim.revision)
-        .where("discarded", "=", false)
-        .executeTakeFirst();
-      if (!set) return;
-      const base = await baseline(trx, set.base_version);
-      const zones = await zoneOperations(trx, claim.set_id);
-      const imports: ReviewedImport[] = [];
-      if (zones.some((z) => z.pins.import)) {
-        const snapshots = await sql<{
-          nsg_id: string;
-          snapshot: ReviewedImport["snapshot"];
-        }>`select nsg_id,snapshot from zone_import_snapshot where set_id=${claim.set_id}`.execute(
-          trx,
-        );
-        for (const op of zones) {
-          const decision = op.pins.import;
-          if (op.verb !== "onboard" || !decision) continue;
-          const snapshot = snapshots.rows.find(
-            (n) => n.nsg_id === decision.nsgId.toLowerCase(),
-          )?.snapshot;
-          if (!snapshot) throw new Error("Missing Import snapshot");
-          imports.push({ ...decision, zoneId: op.value.id, snapshot });
+    .execute((trx) => loadPreviewSource(trx, claim));
+}
+export async function loadPreviewSource(
+  trx: Db,
+  claim: Pick<PreviewClaim, "set_id" | "revision">,
+) {
+  const set = await trx
+    .selectFrom("change_set")
+    .select(["base_version", "tenant_id"])
+    .where("id", "=", claim.set_id)
+    .where("revision", "=", claim.revision)
+    .where("discarded", "=", false)
+    .executeTakeFirst();
+  if (!set) return;
+  const base = await baseline(trx, set.base_version);
+  const zones = await zoneOperations(trx, claim.set_id);
+  const imports: ReviewedImport[] = [];
+  if (zones.some((z) => z.pins.import)) {
+    const snapshots = await sql<{
+      nsg_id: string;
+      snapshot: ReviewedImport["snapshot"];
+    }>`select nsg_id,snapshot from zone_import_snapshot where set_id=${claim.set_id}`.execute(
+      trx,
+    );
+    for (const op of zones) {
+      const decision = op.pins.import;
+      if (op.verb !== "onboard" || !decision) continue;
+      const snapshot = snapshots.rows.find(
+        (n) => n.nsg_id === decision.nsgId.toLowerCase(),
+      )?.snapshot;
+      if (!snapshot) throw new Error("Missing Import snapshot");
+      imports.push({
+        ...decision,
+        zoneId: op.value.id,
+        snapshot: decision.sourceReview?.current ?? snapshot,
+      });
+    }
+  }
+  const spaceEdits = await trx
+    .selectFrom("internal_space_operation")
+    .select(["revision", "prefixes"])
+    .where("set_id", "=", claim.set_id)
+    .where("revision", "<=", claim.revision)
+    .orderBy("revision")
+    .execute();
+  const rules = await ruleOperations(trx, claim.set_id);
+  for (const entry of imports) {
+    if (entry.sourceReview?.action !== "pending") continue;
+    const importedIds = new Set(entry.provenance.map((p) => p.ruleId));
+    entry.sourceReview = {
+      ...entry.sourceReview,
+      edits: rules
+        .filter((r) => importedIds.has(r.rule_id) && r.verb !== "create")
+        .map((r) => ({ verb: r.verb, rule: r.value, author: r.author_id })),
+    };
+  }
+  const objects = await objectOperations(trx, claim.set_id);
+  const stored = await trx
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", set.base_version)
+    .executeTakeFirst();
+  return {
+    base,
+    imports,
+    zones,
+    rules,
+    objects,
+    stored: stored
+      ? {
+          inventory: stored.inventory,
+          nsgs: stored.nsgs,
+          usage: stored.usage,
+          ...(stored.placements && { placements: stored.placements }),
         }
-      }
-      const spaceEdits = await trx
-        .selectFrom("internal_space_operation")
-        .select(["revision", "prefixes"])
-        .where("set_id", "=", claim.set_id)
-        .where("revision", "<=", claim.revision)
-        .orderBy("revision")
-        .execute();
-      const rules = await ruleOperations(trx, claim.set_id);
-      const objects = await objectOperations(trx, claim.set_id);
-      const stored = await trx
-        .selectFrom("version_translation")
-        .selectAll()
-        .where("version", "=", set.base_version)
-        .executeTakeFirst();
-      return {
-        base,
-        imports,
-        zones,
-        rules,
-        objects,
-        stored: stored
-          ? {
-              inventory: stored.inventory,
-              nsgs: stored.nsgs,
-              usage: stored.usage,
-              ...(stored.placements && { placements: stored.placements }),
-            }
-          : null,
-        spaceEdits,
-        internalAddressSpace: stored?.internal_address_space,
-        ...(await observedPreviewState(trx, set.tenant_id)),
-      };
-    });
+      : null,
+    spaceEdits,
+    internalAddressSpace: stored?.internal_address_space,
+    ...(await observedPreviewState(trx, set.tenant_id)),
+  };
 }
 
 export async function observedPreviewState(trx: Db, tenantId: string) {

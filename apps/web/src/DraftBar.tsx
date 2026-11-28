@@ -56,17 +56,19 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
             </span>
           ))
         : t(
-            summary.reason === "importBaselineChanged"
-              ? "importBaselineChanged"
-              : summary.reason === "importNotes"
-                ? "openImport"
-                : summary.reason === "notOrderable"
-                  ? "previewCycle"
-                  : summary.reason === "missingDeployedState"
-                    ? "previewMissing"
-                    : summary.reason === "handoverRequired"
-                      ? "historyHandover"
-                      : "previewInvalid",
+            summary.reason === "importSourceChanged"
+              ? "importSourceChanged"
+              : summary.reason === "importBaselineChanged"
+                ? "importBaselineChanged"
+                : summary.reason === "importNotes"
+                  ? "openImport"
+                  : summary.reason === "notOrderable"
+                    ? "previewCycle"
+                    : summary.reason === "missingDeployedState"
+                      ? "previewMissing"
+                      : summary.reason === "handoverRequired"
+                        ? "historyHandover"
+                        : "previewInvalid",
           )}
     </div>
   );
@@ -85,14 +87,15 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
     dialog = useRef<HTMLDialogElement>(null);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
-  async function acknowledge(zoneId: string, index: number) {
+  async function importAction(endpoint: string, payload: object) {
     try {
-      const response = await request("/api/zones/onboarding/acknowledgments", {
+      const response = await request("/api/zones/onboarding/" + endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ zoneId, index, token: set.token }),
+        body: JSON.stringify({ ...payload, token: set.token }),
       });
-      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+      if (!response.ok) setError(true);
+      window.dispatchEvent(new Event(draftChanged));
     } catch {
       setError(true);
     }
@@ -166,6 +169,64 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                 <p>
                   {t(entry.disposition === "adopt" ? "adoptNsg" : "swapNsg")}
                 </p>
+                {entry.sourceReview && (
+                  <div>
+                    <p>
+                      {t(
+                        entry.sourceReview.action === "pending"
+                          ? "importSourceChanged"
+                          : entry.sourceReview.action === "keep"
+                            ? "keepSnapshot"
+                            : "reimportSnapshot",
+                      )}{" "}
+                      · {t("reviewedBy", { author: entry.sourceReview.author })}{" "}
+                      ·{" "}
+                      <time dateTime={entry.sourceReview.at}>
+                        {entry.sourceReview.at}
+                      </time>
+                    </p>
+                    <details>
+                      <summary>{t("previousSnapshot")}</summary>
+                      <pre>
+                        {JSON.stringify(entry.sourceReview.previous, null, 2)}
+                      </pre>
+                    </details>
+                    <details>
+                      <summary>{t("currentSnapshot")}</summary>
+                      <pre>
+                        {JSON.stringify(entry.sourceReview.current, null, 2)}
+                      </pre>
+                    </details>
+                    {entry.sourceReview.edits.length > 0 && (
+                      <details>
+                        <summary>{t("affectedImportEdits")}</summary>
+                        <pre>
+                          {JSON.stringify(entry.sourceReview.edits, null, 2)}
+                        </pre>
+                      </details>
+                    )}
+                    {entry.canResolve !== false &&
+                      entry.sourceReview.action === "pending" &&
+                      (["reimport", "keep"] as const).map((choice) => (
+                        <button
+                          key={choice}
+                          className="basic-button"
+                          onClick={() =>
+                            void importAction("source-decision", {
+                              choice,
+                              zoneId: entry.zoneId,
+                            })
+                          }
+                        >
+                          {t(
+                            choice === "keep"
+                              ? "keepSnapshot"
+                              : "reimportSnapshot",
+                          )}
+                        </button>
+                      ))}
+                  </div>
+                )}
                 {entry.changes === null ? (
                   <p>{t("trafficUnknown")}</p>
                 ) : !entry.changes.length ? (
@@ -215,7 +276,8 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                   </details>
                 )}
                 <h4>{t("importNotes")}</h4>
-                {entry.notes.map((note, index) => {
+                {entry.notes.map((note, position) => {
+                  const index = entry.noteIndices?.[position] ?? position;
                   const ack = entry.acknowledgments.find(
                     (a) => a.index === index,
                   );
@@ -227,16 +289,24 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                           {ack.author} · <time dateTime={ack.at}>{ack.at}</time>
                         </span>
                       ) : (
-                        <button
-                          className="basic-button"
-                          onClick={() => void acknowledge(entry.zoneId, index)}
-                        >
-                          {t(
-                            note.severity === "blocking"
-                              ? "resolveImport"
-                              : "ackImport",
-                          )}
-                        </button>
+                        entry.canResolve !== false &&
+                        entry.sourceReview?.action !== "pending" && (
+                          <button
+                            className="basic-button"
+                            onClick={() =>
+                              void importAction("acknowledgments", {
+                                zoneId: entry.zoneId,
+                                index,
+                              })
+                            }
+                          >
+                            {t(
+                              note.severity === "blocking"
+                                ? "resolveImport"
+                                : "ackImport",
+                            )}
+                          </button>
+                        )
                       )}
                     </div>
                   );

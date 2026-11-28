@@ -114,6 +114,18 @@ export function snapshotPolicy(snapshot: ObservedNsg) {
   };
 }
 export interface ImportDecision {
+  sourceReview?: {
+    action: "pending" | "keep" | "automatic" | "reimport";
+    author: string;
+    at: string;
+    previous: ObservedNsg;
+    current: ObservedNsg;
+    edits: {
+      verb: string;
+      rule: import("@nsgfw/model").Rule;
+      author: string;
+    }[];
+  };
   nsgId: string;
   disposition: "adopt" | "swap";
   preserveBehaviour: boolean;
@@ -124,6 +136,8 @@ export interface ImportDecision {
 }
 export interface ReviewedImport extends ImportDecision {
   zoneId: string;
+  canResolve?: boolean;
+  noteIndices?: number[];
   snapshot: ObservedNsg;
 }
 export function compareImport(

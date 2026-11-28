@@ -1,3 +1,4 @@
+import { refreshImport } from "./import-refresh.js";
 import { pastExpiry } from "./rule-operations.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { sql, type Kysely, type Transaction } from "kysely";
@@ -351,6 +352,8 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
+  if ((await refreshImport(db, tenantId, actor)) === 200)
+    return { status: 409, body: { reason: "previewChanged" } } as const;
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -414,7 +417,12 @@ export async function commitVersion(
       trx,
       tenantId,
       grants,
-      translated.preview.affectedZoneIds,
+      [
+        ...new Set([
+          ...translated.preview.affectedZoneIds,
+          ...source.imports.map((i) => i.zoneId),
+        ]),
+      ],
       draft.candidate.zones,
     );
     if (missing.length)

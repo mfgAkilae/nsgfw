@@ -250,8 +250,10 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014-rebase",
-    "021-zone-import",
     "015-rule-expiry",
+    "019-deployment-recovery",
+    "021-zone-import",
+    "021b-import-review",
   ]);
   expect(
     (

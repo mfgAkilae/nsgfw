@@ -179,6 +179,31 @@ export async function observedNetwork(
     ...state(row),
     snapshot: {
       ...snapshot,
+      ...(snapshot.nsgs && {
+        nsgs: snapshot.nsgs.filter(
+          (n) =>
+            n.subnetIds.length > 0 &&
+            !hiddenNsgs.has(n.id.toLowerCase()) &&
+            n.subnetIds.every((id) => {
+              const subnet = subnets.find(
+                (s) => s.id.toLowerCase() === id.toLowerCase(),
+              );
+              const zone = zones.find(
+                (z) => z.value.subnetId.toLowerCase() === id.toLowerCase(),
+              );
+              return (
+                subnet &&
+                access.canReadZone(
+                  zone?.value ?? {
+                    id: "",
+                    environmentId,
+                    vnetId: subnet.vnetId,
+                  },
+                )
+              );
+            }),
+        ),
+      }),
       subnets,
       vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
       privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(

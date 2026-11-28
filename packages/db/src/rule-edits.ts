@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   planRuleOperations,
   replayRules,
@@ -22,7 +23,7 @@ import {
 } from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
-import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+import type { ZoneOnboardingInput, ObservedNsg } from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
   availableNsgId,
@@ -397,6 +398,13 @@ export function ruleWorkspace(
         ).length
       )
         return { status: 403 } as const;
+      if (decision.sourceReview?.action === "pending")
+        return { status: 409 } as const;
+      if (
+        "zoneId" in note &&
+        !base.zones.some((z) => z.id === note.zoneId && access.canReadZone(z))
+      )
+        return { status: 403 } as const;
       if (decision.acknowledgments.some((a) => a.index === edit.index))
         return workspace();
       const at = new Date().toISOString();
@@ -445,6 +453,26 @@ export function ruleWorkspace(
           status: 409,
           body: { reason: "candidateUnavailable" },
         } as const;
+      const zoneId = await onboardingZoneId(trx, author.tenant, edit.subnetId);
+      if (
+        candidate.snapshot &&
+        (
+          await missingEditorScopes(
+            trx,
+            author.tenant,
+            access.grants,
+            [zoneId],
+            [
+              {
+                id: zoneId,
+                environmentId: edit.environmentId,
+                vnetId: candidate.subnet.vnetId,
+              },
+            ],
+          )
+        ).length
+      )
+        return { status: 403 } as const;
       const needsNsgName =
         Boolean(candidate.targetGroup) &&
         !availableNsgId(candidate, base.zones, candidate.nsgName);
@@ -469,7 +497,6 @@ export function ruleWorkspace(
       };
       if (edit.verb === "proposeZone" && !candidate.snapshot)
         return { status: 200, body: proposal } as const;
-      const zoneId = await onboardingZoneId(trx, author.tenant, edit.subnetId);
       const input = {
         name,
         includeDns: true,
@@ -515,7 +542,16 @@ export function ruleWorkspace(
                 snapshot: candidate.snapshot,
                 disposition: candidate.disposition,
                 ...(plan.status !== 200 && { problem: plan.body.reason }),
-                notes: decision ? decision.notes : [],
+                notes: decision
+                  ? decision.notes.filter(
+                      (n) =>
+                        !("zoneId" in n) ||
+                        n.zoneId === zoneId ||
+                        base.zones.some(
+                          (z) => z.id === n.zoneId && access.canReadZone(z),
+                        ),
+                    )
+                  : [],
                 importedRules: decision
                   ? decision.provenance.map((p) => p.origin.name)
                   : [],
@@ -538,15 +574,27 @@ export function ruleWorkspace(
             trx,
           );
         if (!result.numAffectedRows) {
-          const matches =
-            await sql`select 1 from zone_import_snapshot where set_id=${active.id} and nsg_id=${id} and snapshot=${JSON.stringify(candidate.snapshot)}::jsonb`.execute(
-              trx,
-            );
-          if (!matches.rows.length)
-            return {
-              status: 409,
-              body: { reason: "staleZoneProposal" },
-            } as const;
+          const {
+            rows: [capture],
+          } = await sql<{
+            snapshot: ObservedNsg;
+          }>`select snapshot from zone_import_snapshot where set_id=${active.id} and nsg_id=${id}`.execute(
+            trx,
+          );
+          if (!capture || !plan.pins.import)
+            throw new Error("Missing shared Import capture");
+          if (!isDeepStrictEqual(capture.snapshot, candidate.snapshot)) {
+            // Another Zone already retained this NSG's first capture. Bind the
+            // new mapping to the source in this proposal without rewriting it.
+            plan.pins.import.sourceReview = {
+              action: "automatic",
+              author: author.id,
+              at: new Date().toISOString(),
+              previous: capture.snapshot,
+              current: candidate.snapshot,
+              edits: [],
+            };
+          }
         }
       }
       const stamp = {

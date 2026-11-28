@@ -1,5 +1,7 @@
 import {
   ruleWorkspace,
+  refreshImport,
+  type ImportChoice,
   personalPreviewSummary,
   personalPreview,
   readConflicts,
@@ -187,6 +189,8 @@ export function ruleRoutes(
       },
     );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(...author(req));
       const result = await personalPreviewSummary(...author(req));
       return reply
         .header("Cache-Control", "no-store")
@@ -321,6 +325,25 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.post<{ Body: ImportChoice }>(
+      "/api/zones/onboarding/source-decision",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "zoneId", "choice"],
+            properties: {
+              token: { type: "string" },
+              zoneId: { type: "string" },
+              choice: { enum: ["reimport", "keep"] },
+            },
+          },
+        },
+      },
+      async (req, reply) =>
+        reply.code(await refreshImport(...author(req), req.body)).send(),
+    );
     scope.post<{ Body: { token: string; zoneId: string; index: number } }>(
       "/api/zones/onboarding/acknowledgments",
       {
@@ -345,6 +368,8 @@ export function ruleRoutes(
       },
     );
     scope.get("/api/rule-base", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(...author(req));
       const result = await workspace(req);
       return reply
         .header("Cache-Control", "no-store")

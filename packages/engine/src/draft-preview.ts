@@ -223,6 +223,14 @@ export function computeDraftPreview(
         );
       }
     }
+    if (details?.some((entry) => entry.sourceReview?.action === "pending"))
+      return {
+        ...imported,
+        status: "blocked",
+        reason: "importSourceChanged",
+        edits,
+        preview,
+      } as const;
     if (
       details?.some((entry) =>
         entry.notes.some(

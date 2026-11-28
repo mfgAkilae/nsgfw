@@ -93,6 +93,8 @@ grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_a
 grant insert on deployed_state to nsgfw_runtime;
 grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsgfw_runtime;
 grant select, insert, update on arm_write_budget to nsgfw_runtime;
+grant select,insert,update on arm_environment_lease to nsgfw_runtime;
+grant select,delete on arm_deployment_retry to nsgfw_runtime;
 grant update on arm_deployment to nsgfw_runtime;
 grant select, insert, update on arm_resource_write to nsgfw_runtime;
 grant select on nsgfw_instance to nsgfw_runtime;

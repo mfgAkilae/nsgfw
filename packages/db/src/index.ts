@@ -45,6 +45,7 @@ import * as ruleTable from "./migrations/006-rule-table.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
+export { refreshImport, type ImportChoice } from "./import-refresh.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
@@ -101,6 +102,8 @@ export interface Database
   kysely_migration: { name: string; timestamp: string };
 }
 
+import * as recovery from "./migrations/019-deployment-recovery.js";
+import * as importReview from "./migrations/021b-import-review.js";
 import * as zoneImport from "./migrations/021-zone-import.js";
 const migrations = {
   "001-instance": instance,
@@ -120,8 +123,10 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
-  "021-zone-import": zoneImport,
   "015-rule-expiry": expiry,
+  "019-deployment-recovery": recovery,
+  "021-zone-import": zoneImport,
+  "021b-import-review": importReview,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

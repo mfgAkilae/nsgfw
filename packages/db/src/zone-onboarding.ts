@@ -348,7 +348,9 @@ export async function refreshOnboardingPins(
         candidate.snapshot,
         source.imports.find((i) => i.zoneId === op.value.id)?.snapshot,
       ) ||
-      (op.pins.import && op.pins.import.disposition !== candidate.disposition)
+      (op.pins.import &&
+        (op.pins.import.disposition !== candidate.disposition ||
+          !isDeepStrictEqual(candidate.prefixes, op.value.prefixes)))
     )
       return "candidateUnavailable";
     if (op.pins.import) candidate.pins.import = op.pins.import;

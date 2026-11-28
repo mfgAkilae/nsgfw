@@ -51,7 +51,7 @@ function onboardingCheck(
     !pin.privateEndpointNetworkPolicies
   )
     return { status: "failed", reason: "Missing pinned subnet facts." };
-  const id = step.resource_id.toLowerCase();
+  const id = step.onboarding.subnetId.toLowerCase();
   const properties = live?.properties as Record<string, unknown> | undefined;
   const ids = (refs: unknown) =>
     Array.isArray(refs)
@@ -60,6 +60,7 @@ function onboardingCheck(
   const name = id.split("/").at(-1) ?? "";
   if (
     !properties ||
+    !armMatches(live, { kind: "subnet", nsgId: step.onboarding.nsgId }) ||
     id !== pin.vnetId.toLowerCase() + "/subnets/" + name ||
     (live?.name !== undefined &&
       (typeof live.name !== "string" || live.name.toLowerCase() !== name)) ||
@@ -109,10 +110,7 @@ function onboardingCheck(
     observed.name.toLowerCase() !== name ||
     observed.vnetId.toLowerCase() !== pin.vnetId.toLowerCase() ||
     observed.region.toLowerCase() !== pin.region.toLowerCase() ||
-    observed.nsgId?.toLowerCase() !==
-      (step.previous?.kind === "subnet"
-        ? step.previous.nsgId?.toLowerCase()
-        : undefined) ||
+    observed.nsgId?.toLowerCase() !== step.onboarding.nsgId?.toLowerCase() ||
     !sameSet(observed.prefixes, pin.prefixes)
   )
     return {
@@ -140,66 +138,96 @@ function onboardingCheck(
       reason: "Subnet platform facts differ from pinned inventory.",
     };
 }
+function confirmedReadback(
+  step: ArmWrite,
+  live: Resource,
+): WriteResult | undefined {
+  const state = provisioning(live);
+  if (
+    step.status === "inflight" &&
+    (!live || state === "succeeded") &&
+    armMatches(live, step.target)
+  )
+    return {
+      status: "confirmed",
+      observed:
+        step.target?.kind === "nsg" && typeof live?.location === "string"
+          ? { ...step.target, location: live.location }
+          : step.target,
+    };
+}
 async function deliver(
   arm: Adapter,
   step: ArmWrite,
   start: () => Promise<WritePermit>,
+  beforeImportSend: () => Promise<boolean>,
 ): Promise<WriteResult> {
   try {
+    let operationReason: string | undefined;
     let operationFailed = false,
       terminal = false;
+    // On takeover the resource may already have reached its target while ARM's monitor lags.
+    const takeover = step.recovering
+      ? { live: await arm.get(step.resource_id) }
+      : undefined;
+    if (takeover) {
+      const confirmed = confirmedReadback(step, takeover.live);
+      if (confirmed) return confirmed;
+    }
     if (step.operation) {
       const poll = await arm.poll(step.operation);
       operationFailed = poll.failed === true;
+      operationReason = poll.reason;
       terminal = poll.terminal === true;
       if (!poll.done)
         return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
     }
-    const live = await arm.get(step.resource_id);
+    const live = takeover ? takeover.live : await arm.get(step.resource_id);
     const state = provisioning(live);
     if (
       live &&
       (!state || !["succeeded", "failed", "canceled"].includes(state))
     )
       return retry("Waiting for terminal resource provisioning state.");
-    if (
-      step.status === "inflight" &&
-      (!live || state === "succeeded") &&
-      armMatches(live, step.target)
-    )
-      return {
-        status: "confirmed",
-        observed:
-          step.target?.kind === "nsg" && typeof live?.location === "string"
-            ? { ...step.target, location: live.location }
-            : step.target,
-      };
+    const confirmed = confirmedReadback(step, live);
+    if (confirmed) return confirmed;
     if (!armMatches(live, step.previous))
       return {
         status: "failed",
         reason: "Drift",
-        resolved: terminal,
+        resolved:
+          terminal || (step.recovering && !step.operation && !step.accepted),
       };
     if (
-      operationFailed ||
-      (step.accepted && (state === "failed" || state === "canceled"))
+      !step.recovering &&
+      (operationFailed ||
+        (step.accepted && (state === "failed" || state === "canceled")))
     )
       return {
         status: "failed",
-        reason: "ARM operation failed.",
+        reason: operationReason || "ARM operation failed.",
         resolved: terminal,
       };
-    if (step.accepted || (step.superseded && step.status === "inflight"))
+    if (
+      (step.accepted && (!step.recovering || !terminal) && !step.superseded) ||
+      (step.superseded && step.status === "inflight" && !terminal)
+    )
       return retry("Waiting for target readback.");
     if (step.superseded) return { status: "superseded" };
-    const eligibility = onboardingCheck(step, live);
-    if (eligibility) return eligibility;
+    const imported = Boolean(
+      step.sourcePolicy || (step.onboarding && step.target?.kind === "nsg"),
+    );
+    if (!imported) {
+      const eligibility = onboardingCheck(step, live);
+      if (eligibility) return eligibility;
+    }
     if (live && !usableEtag(live.etag))
       return {
         status: "failed",
         reason: "Missing or invalid ARM resource ETag.",
       };
-    if (step.expired) return retry("ARM retry deadline reached.");
+    if (step.expired && !step.recovering)
+      return retry("ARM retry deadline reached.");
     if (
       step.target?.kind === "nsg" &&
       !step.target.location &&
@@ -220,6 +248,67 @@ async function deliver(
       };
     if (permit === "busy")
       return { status: "retry", delay: 600, deferred: true };
+    if (imported) {
+      if (step.target?.kind === "nsg") {
+        const observed = step.onboarding?.source;
+        if (
+          !observed ||
+          !armMatches(
+            {
+              properties: {
+                securityRules: observed.rules,
+                subnets: observed.subnetIds.map((id) => ({ id })),
+                networkInterfaces: observed.nicIds.map((id) => ({ id })),
+              },
+            },
+            step.previous,
+          )
+        )
+          return {
+            status: "failed",
+            resolved: true,
+            reason:
+              "Scoped inventory differs from the reviewed adoption source.",
+          };
+      }
+      if (step.sourcePolicy) {
+        const source = await arm.get(step.sourcePolicy.id);
+        if (
+          !source ||
+          provisioning(source) !== "succeeded" ||
+          !step.sourcePolicy.baseline ||
+          !armMatches(source, step.sourcePolicy.baseline)
+        )
+          return {
+            status: "failed",
+            resolved: true,
+            reason: "Import source NSG policy or associations changed.",
+          };
+      }
+      const subnet =
+        step.onboarding && step.target?.kind === "nsg"
+          ? await arm.get(step.onboarding.subnetId)
+          : live;
+      if (subnet && provisioning(subnet) !== "succeeded")
+        return {
+          status: "retry",
+          delay: 1000,
+          rejected: true,
+          reason: "Waiting for subnet provisioning.",
+        };
+      const eligibility = onboardingCheck(step, subnet);
+      if (eligibility)
+        return eligibility.status === "retry"
+          ? { ...eligibility, rejected: true }
+          : { ...eligibility, resolved: true };
+      if (!(await beforeImportSend()))
+        return {
+          status: "retry",
+          delay: 250,
+          rejected: true,
+          reason: "Scoped subnet inventory changed before write.",
+        };
+    }
     const result = await arm.write(step.resource_id, live, step.target);
     return {
       status: "retry",
@@ -238,7 +327,10 @@ async function deliver(
       status: "retry",
       delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
       rejected: error instanceof ArmFailure && error.writeRejected,
-      reason: "ARM request unavailable.",
+      reason:
+        error instanceof ArmFailure
+          ? error.message
+          : "ARM request unavailable.",
     };
   }
 }
@@ -284,8 +376,18 @@ export function armDeploymentJobs(
         db,
         tenant,
         env,
-        async (step, start) =>
-          (await access(step.resource_id)) ?? deliver(arm, step, start),
+        async (step, start, beforeImportSend) => {
+          for (const id of [
+            step.resource_id,
+            step.onboarding?.subnetId,
+            step.sourcePolicy?.id,
+          ]) {
+            if (!id) continue;
+            const denied = await access(id);
+            if (denied) return denied;
+          }
+          return deliver(arm, step, start, beforeImportSend);
+        },
         async (id, target) => {
           try {
             const denied = await access(id);

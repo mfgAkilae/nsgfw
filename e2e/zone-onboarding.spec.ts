@@ -1,3 +1,4 @@
+import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import type { ZoneOverview } from "../packages/model/dist/inventory.js";
 import type { EvaluationRow } from "../packages/engine/dist/index.js";
@@ -287,6 +288,36 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
     "The translated NSG allows the same traffic",
   );
   await expect(review).toContainText("Legacy-adopt");
+  const workspace = (await (
+    await page.request.get("/api/rule-base")
+  ).json()) as RuleWorkspace;
+  const imported = workspace.rules.find((r) => r.name === "Allow-Web");
+  if (!imported) throw new Error("Missing imported Rule");
+  expect(
+    (
+      await page.request.put("/api/rules/" + imported.id, {
+        headers: { origin: new URL(page.url()).origin },
+        data: {
+          verb: "edit",
+          token: workspace.token,
+          rule: { ...imported, comment: "Retain the reviewed HTTPS rule" },
+        },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect((await page.request.post("/fixture/change-import-source")).ok()).toBe(
+    true,
+  );
+  await expect(
+    review.getByText("Rule edits that Re-import replaces"),
+  ).toBeVisible({ timeout: 15000 });
+  await review.getByText("Rule edits that Re-import replaces").click();
+  await expect(review).toContainText("Retain the reviewed HTTPS rule");
+  await review.getByRole("button", { name: "Keep snapshot" }).click();
+  await expect(
+    review.getByRole("button", { name: "Keep snapshot" }),
+  ).toHaveCount(0);
+  await expect(review).toContainText("Traffic changes");
   await review.getByRole("button").first().click();
   await page.getByRole("button", { name: "Commit", exact: true }).click();
   await page.getByLabel("Description").fill("Adopt existing NSG");

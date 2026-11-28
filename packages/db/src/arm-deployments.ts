@@ -1,15 +1,17 @@
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import {
   armSecurityRules,
   type InventorySubnet,
   type PlanPolicy,
 } from "@nsgfw/engine";
 import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
-import type { ObservedSubnet } from "@nsgfw/model/inventory";
+import type { ObservedSubnet, ObservedNsg } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
+
+import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 
 type Db = Kysely<Database>;
 export interface ArmWrite {
@@ -20,13 +22,19 @@ export interface ArmWrite {
   target: ArmTarget | null;
   status: "pending" | "inflight";
   accepted: boolean;
+  recovering: boolean;
   operation: string | null;
   attempts: number;
   previous: ArmBaseline | null;
   superseded: boolean;
   expired: boolean;
+  observationStamp?: string;
+  sourcePolicy?: { id: string; baseline: ArmBaseline | null };
   onboarding?: {
+    subnetId: string;
+    nsgId: string | null;
     pin?: InventorySubnet;
+    source?: ObservedNsg;
     observed?: ObservedSubnet;
     gateway: boolean;
     endpointIds: string[];
@@ -58,13 +66,16 @@ type Verify = (
 type Execute = (
   step: ArmWrite,
   start: () => Promise<WritePermit>,
+  beforeImportSend: () => Promise<boolean>,
 ) => Promise<WriteResult>;
 export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
     id: string;
     tenant_id: string;
   }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
+    not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running'))
+    or exists(select from arm_deployment_retry r where r.environment_id=e.id)
     or exists(select from arm_resource_write w where w.environment_id=e.id and w.status='inflight')) order by e.id`.execute(
     db,
   );
@@ -76,8 +87,15 @@ async function runWrites(
   env: string,
   execute: Execute,
   verify: Verify,
+  guard: LeaseGuard,
 ) {
-  await prepareDeployment(db, tenant, env);
+  // A checkpoint must own the Environment lease in the same transaction as its write.
+  const checkpoint = (statement: RawBuilder<unknown>) =>
+    db.transaction().execute(async (trx) => {
+      await guard(trx);
+      return statement.execute(trx);
+    });
+  await prepareDeployment(db, tenant, env, guard);
   const { rows } = await sql<
     ArmWrite & {
       engine_value: unknown;
@@ -85,10 +103,12 @@ async function runWrites(
       previous_id: string | null;
       has_prior: boolean;
       imported_subnet: boolean;
+      imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
   >`select w.*,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
+    coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
@@ -115,9 +135,10 @@ async function runWrites(
       resource: { id: step.resource_id, kind: step.kind, scopes: step.scopes },
     });
     // Persist intent BEFORE sending. A process may die after Azure accepts it.
-    const start = () =>
-      auditTransaction(db, async (trx, record) => {
+    const start = async () => {
+      const permit = await auditTransaction(db, async (trx, record) => {
         await publicationLock.execute(trx);
+        await guard(trx);
         const newer =
           await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
             trx,
@@ -135,7 +156,7 @@ async function runWrites(
           status: string;
         }>`select status from arm_resource_write where (version,id)<>(${step.version},${step.id})
           and status in ('inflight','uncertain') and (
-            (status='inflight' and environment_id=${env}) or lower(resource_id)=lower(${step.resource_id})
+            lower(resource_id)=lower(${step.resource_id})
             or (kind='associateSubnet' and ${step.kind}='associateSubnet'
             and split_part(lower(resource_id),'/subnets/',1)=split_part(lower(${step.resource_id}),'/subnets/',1)))
           order by status desc limit 1`.execute(trx);
@@ -148,12 +169,20 @@ async function runWrites(
             trx,
           );
         if (!permit.rows.length) return "busy" as const;
-        await sql`update arm_resource_write set status='inflight',retry_started_at=coalesce(retry_started_at,clock_timestamp()),accepted=false,operation=null where ${where}`.execute(
+        await sql`update arm_resource_write set status='inflight',recovering=false,retry_started_at=case when recovering then clock_timestamp() else coalesce(retry_started_at,clock_timestamp()) end,accepted=false,operation=null where ${where}`.execute(
           trx,
         );
         await auditDeployment(trx, record, tenant, [event("sending")]);
         return "ready" as const;
       });
+      // Audit delivery may have blocked after the intent committed. Check
+      // ownership again immediately before returning the network permit.
+      if (permit === "ready") {
+        await guard(db);
+        if (step.recovering) step.expired = false;
+      }
+      return permit;
+    };
     // Before 013c an adopted NSG carried its policy rows but no tool markers.
     if (step.legacy_policy) {
       try {
@@ -165,10 +194,45 @@ async function runWrites(
         step.previous = null;
       }
     }
+    let adoptionSubnet: string | undefined;
+    if (step.imported_nsg && step.target?.kind === "nsg") {
+      const {
+        rows: [zone],
+      } = await sql<{
+        subnet: string;
+      }>`select value->>'subnetId' subnet from rule_base_value
+        where kind='zone' and id=${step.target.tags["nsgfw-zone"]} and first_version<=${step.version}
+        and (end_version is null or end_version>${step.version}) and value->>'environmentId'=${env}
+        and lower(value->>'managedNsgId')=lower(${step.resource_id})`.execute(
+        db,
+      );
+      if (
+        zone &&
+        step.previous?.kind === "adoptedNsg" &&
+        step.previous.nicIds?.length === 0 &&
+        step.previous.subnetIds?.length === 1 &&
+        step.previous.subnetIds[0]?.toLowerCase() === zone.subnet.toLowerCase()
+      )
+        adoptionSubnet = zone.subnet;
+    }
     if (
-      step.target?.kind === "subnet" &&
+      step.imported_subnet &&
       step.previous?.kind === "subnet" &&
-      (step.previous.nsgId === null || step.imported_subnet)
+      step.previous.nsgId
+    ) {
+      const sourceId = step.previous.nsgId;
+      const { rows } = await sql<{
+        baseline: ArmBaseline;
+      }>`select value->'importBaseline' baseline from deployed_state where environment_id=${env} and kind='nsg' and lower(resource_id)=lower(${sourceId})`.execute(
+        db,
+      );
+      step.sourcePolicy = { id: sourceId, baseline: rows[0]?.baseline ?? null };
+    }
+    if (
+      adoptionSubnet ||
+      (step.target?.kind === "subnet" &&
+        step.previous?.kind === "subnet" &&
+        (step.previous.nsgId === null || step.imported_subnet))
     ) {
       const { inventory } = await db
         .selectFrom("version_translation")
@@ -177,7 +241,7 @@ async function runWrites(
         .executeTakeFirstOrThrow();
       const facts = await db
         .selectFrom("network_observation")
-        .select("snapshot")
+        .select(["snapshot", sql<string>`observed_at::text`.as("stamp")])
         .where("environment_id", "=", env)
         .where("complete", "=", true)
         .where(
@@ -187,13 +251,26 @@ async function runWrites(
         )
         .where("next_read_at", ">", sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
-      const id = step.resource_id.toLowerCase();
+      const id = (adoptionSubnet ?? step.resource_id).toLowerCase();
       const pin = inventory.subnets?.find((s) => s.id.toLowerCase() === id);
       const observed = facts?.snapshot?.subnets.find(
         (s) => s.id.toLowerCase() === id,
       );
+      if (facts) step.observationStamp = facts.stamp;
+      const source =
+        adoptionSubnet &&
+        facts?.snapshot?.nsgs?.find(
+          (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
+        );
       step.onboarding = {
+        subnetId: adoptionSubnet ?? step.resource_id,
+        nsgId: adoptionSubnet
+          ? step.resource_id
+          : step.previous?.kind === "subnet"
+            ? step.previous.nsgId
+            : null,
         ...(pin && { pin }),
+        ...(source && { source }),
         ...(observed && { observed }),
         gateway: inventory.applicationGatewayV2SubnetIds.some(
           (s) => s.toLowerCase() === id,
@@ -205,15 +282,30 @@ async function runWrites(
       };
     }
     const outcome: WriteResult =
-      step.has_prior && !step.previous
+      (step.imported_nsg && !adoptionSubnet) ||
+      (step.has_prior && !step.previous)
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
-        : await execute(step, start);
+        : await execute(step, start, async () => {
+            // Cross-resource GETs cannot share the target PUT's If-Match. Recheck
+            // the inventory generation and fence the sender after those GETs.
+            return db.transaction().execute(async (trx) => {
+              await guard(trx);
+              const fresh =
+                await sql`select from network_observation where environment_id=${env}
+              and complete and observed_at::text=${step.observationStamp ?? null}
+              and next_read_at>clock_timestamp() and observed_at>clock_timestamp()-interval '24 hours'`.execute(
+                  trx,
+                );
+              return !!fresh.rows.length;
+            });
+          });
     await auditTransaction(db, async (trx, record) => {
       await publicationLock.execute(trx);
+      await guard(trx);
       if (outcome.status === "retry") {
         const attempts = step.attempts + (outcome.deferred ? 0 : 1);
         const busy = outcome.deferred && step.status === "pending";
-        if (busy || !step.expired) {
+        if (busy || !step.expired || (outcome.deferred && step.recovering)) {
           const backoff =
             outcome.accepted || outcome.deferred
               ? 0
@@ -264,6 +356,11 @@ async function runWrites(
         step.previous?.kind === "subnet" &&
         step.previous.nsgId
       ) {
+        await sql`update deployed_state d set value=jsonb_set(value,'{importBaseline,subnetIds}', (
+          select coalesce(jsonb_agg(id),'[]'::jsonb) from jsonb_array_elements_text(value#>'{importBaseline,subnetIds}') id where lower(id)<>lower(${step.resource_id})))
+          where environment_id=${env} and kind='nsg' and lower(resource_id)=lower(${step.previous.nsgId}) and value ? 'importBaseline'`.execute(
+          trx,
+        );
         // After the last swap the legacy NSG is outside management again. A later
         // onboarding must seed its policy and associations from a fresh snapshot.
         await sql`delete from deployed_state d where d.environment_id=${env} and d.kind='nsg'
@@ -277,15 +374,13 @@ async function runWrites(
     });
   }
   // Fail local descendants, while cross-Environment dependencies remain waiting.
-  await sql`with recursive blocked(version,id) as (
+  await checkpoint(sql`with recursive blocked(version,id) as (
     select version,id from arm_resource_write where environment_id=${env} and status in ('failed','uncertain')
     union select w.version,w.id from arm_resource_write w join blocked b on b.version=w.version
       and w.dependencies @> jsonb_build_array(jsonb_build_object('id',b.id))
       where w.environment_id=${env} and w.status='pending'
   ) update arm_resource_write w set status='failed',error='Dependency failed.'
-    from blocked b where (w.version,w.id)=(b.version,b.id) and w.status='pending'`.execute(
-    db,
-  );
+    from blocked b where (w.version,w.id)=(b.version,b.id) and w.status='pending'`);
   const { rows: ready } = await sql<{
     version: number;
     failure: string | null;
@@ -330,14 +425,18 @@ async function runWrites(
       }
     }
     if (result.status === "retry" && !job.expired) {
-      await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
+      await db.transaction().execute(async (trx) => {
+        await guard(trx);
+        await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
         verify_due_at=clock_timestamp()+${Math.min(1800000, Math.max(250, result.delay))}::float8*interval '1 millisecond',
         error=${result.reason ?? null} where environment_id=${env} and version=${job.version} and status='running'`.execute(
-        db,
-      );
+          trx,
+        );
+      });
     } else {
       await auditTransaction(db, async (trx, record) => {
         await publicationLock.execute(trx);
+        await guard(trx);
         const completed =
           await sql<DeploymentChange>`update arm_deployment d set status=case when exists(select from arm_deployment n where n.environment_id=d.environment_id and n.version>d.version) then 'superseded'
         else ${result.status === "confirmed" ? "deployed" : "failed"} end,error=${result.reason ?? null}
@@ -355,23 +454,13 @@ export async function runArmDeployment(
   env: string,
   execute: Execute,
   verify: Verify,
+  leaseMs?: number,
 ) {
-  // Session leases release automatically if the worker loses its connection.
-  return db.connection().execute(async (conn) => {
-    const {
-      rows: [lock],
-    } = await sql<{
-      locked: boolean;
-    }>`select pg_try_advisory_lock(69,hashtext(id::text)) locked from environment where id=${env} and tenant_id=${tenant}`.execute(
-      conn,
-    );
-    if (!lock?.locked) return;
-    try {
-      await runWrites(conn, tenant, env, execute, verify);
-    } finally {
-      await sql`select pg_advisory_unlock(69,hashtext(${env}::uuid::text))`.execute(
-        conn,
-      );
-    }
-  });
+  return withDeploymentLease(
+    db,
+    tenant,
+    env,
+    (conn, guard) => runWrites(conn, tenant, env, execute, verify, guard),
+    leaseMs,
+  );
 }

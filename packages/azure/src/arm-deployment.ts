@@ -138,6 +138,21 @@ function payload(live: Document | null, target: ArmTarget) {
   };
 }
 
+// Retain the ARM error code for the operator without storing a provider
+// message that can contain request contents or unrelated resource details.
+function errorCode(body: string | null | undefined) {
+  try {
+    const code: unknown = record(record(JSON.parse(body ?? "")).error).code;
+    if (
+      typeof code === "string" &&
+      /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(code)
+    )
+      return code;
+  } catch {
+    /* Some ARM gateways return an empty or non-JSON error. */
+  }
+}
+
 export class ArmFailure extends Error {
   constructor(
     message: string,
@@ -211,8 +226,9 @@ export function deploymentArm(
         response.status >= 500 ||
         (response.status === 409 &&
           response.bodyAsText?.includes("AnotherOperationInProgress"));
+      const code = errorCode(response.bodyAsText);
       throw new ArmFailure(
-        "ARM HTTP " + String(response.status),
+        "ARM HTTP " + String(response.status) + (code ? " " + code : ""),
         transient ? delay : undefined,
         method !== "GET" &&
           response.status >= 400 &&
@@ -268,7 +284,13 @@ export function deploymentArm(
           (doc.properties && record(doc.properties).provisioningState),
       );
       if (status === "failed" || status === "canceled")
-        return { done: true, terminal: true, failed: true, delay: 0 };
+        return {
+          done: true,
+          terminal: true,
+          failed: true,
+          delay: 0,
+          reason: errorCode(response.bodyAsText),
+        };
       return {
         done: status === "succeeded" || (!status && response.status !== 202),
         terminal: status === "succeeded",

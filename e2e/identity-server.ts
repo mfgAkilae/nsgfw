@@ -270,6 +270,21 @@ const app = await buildAppServer(undefined, {
   },
 });
 
+if (onboarding)
+  app.post("/fixture/change-import-source", async () => {
+    const { snapshot } = await db
+      .selectFrom("network_observation")
+      .select("snapshot")
+      .where("environment_id", "=", zone.environmentId)
+      .executeTakeFirstOrThrow();
+    const rule = snapshot?.nsgs?.find((n) => n.name === "Legacy-adopt")
+      ?.rules[0];
+    if (!snapshot || !rule) throw new Error("Missing adoption source");
+    rule.properties.destinationPortRange = "8443";
+    await saveNetworkRead(db, zone.environmentId, 1, snapshot);
+    return {};
+  });
+
 // Simulate a later complete inventory read on this isolated browser fixture.
 if (onboarding)
   app.post<{ Params: { name: string } }>(
