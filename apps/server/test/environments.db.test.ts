@@ -373,7 +373,7 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
     expect((await update(admin)).statusCode).toBe(204);
     const entries = (
       await app.inject({
-        url: "/api/audit-log?scope=environment:" + saved.id,
+        url: "/api/audit-log?kind=settings&scope=environment:" + saved.id,
         cookies: admin,
       })
     )
