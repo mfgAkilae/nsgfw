@@ -1,0 +1,73 @@
+import {
+  bearerTokenAuthenticationPolicy,
+  createDefaultHttpClient,
+  createPipelineFromOptions,
+  createPipelineRequest,
+  redirectPolicyName,
+} from "@azure/core-rest-pipeline";
+import type { TokenCredential } from "@azure/identity";
+import type { AzureReadBudget } from "@nsgfw/model/inventory";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export const arm = "https://management.azure.com";
+export function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Incomplete Azure response.");
+  return value as Record<string, unknown>;
+}
+
+function retryDelay(header: string | undefined, attempt: number) {
+  if (header && /^\d+$/.test(header)) return Number(header) * 1000;
+  if (header && Number.isFinite(Date.parse(header)))
+    return Math.max(0, Date.parse(header) - Date.now());
+  return 250 * 2 ** attempt;
+}
+
+export function azureRead(
+  credential: TokenCredential,
+  budget: AzureReadBudget,
+  transport = createDefaultHttpClient(),
+) {
+  const pipeline = createPipelineFromOptions({
+    retryOptions: { maxRetries: 0 },
+  });
+  pipeline.removePolicy({ name: redirectPolicyName });
+  pipeline.addPolicy(
+    bearerTokenAuthenticationPolicy({
+      credential,
+      scopes: [arm + "/.default"],
+    }),
+  );
+  return async (url: URL, query?: object) => {
+    if (url.origin !== arm || url.username || url.password)
+      throw new Error("Invalid ARM URL.");
+    const scope = query
+      ? "graph"
+      : "arm:" +
+        (url.pathname.match(/^\/subscriptions\/([^/]+)/i)?.[1]?.toLowerCase() ??
+          "management");
+    for (let attempt = 0; ; attempt++) {
+      const request = createPipelineRequest({
+        url: url.href,
+        method: query ? "POST" : "GET",
+        ...(query && { body: JSON.stringify(query) }),
+        abortSignal: AbortSignal.timeout(15000),
+      });
+      if (query) request.headers.set("content-type", "application/json");
+      const result = await budget.run(scope, async () => {
+        const response = await pipeline.sendRequest(transport, request);
+        const retry = response.status === 429 || response.status === 503;
+        const delay = retry
+          ? retryDelay(response.headers.get("retry-after"), attempt)
+          : 0;
+        return { value: { response, retry, delay }, cooldownMs: delay };
+      });
+      if (result.response.status === 200 && result.response.bodyAsText)
+        return record(JSON.parse(result.response.bodyAsText));
+      if (!result.retry || attempt >= 2 || result.delay > 15000)
+        throw new Error("Azure read failed.");
+      await sleep(result.delay);
+    }
+  };
+}
+export type AzureRead = ReturnType<typeof azureRead>;

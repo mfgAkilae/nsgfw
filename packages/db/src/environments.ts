@@ -28,10 +28,12 @@ export interface EnvironmentTables {
 export async function environmentCatalog(
   db: Kysely<Database>,
   tenantId: string,
+  environmentId?: string,
 ) {
   const rows = await db
     .selectFrom("environment")
     .where("tenant_id", "=", tenantId)
+    .$if(environmentId !== undefined, (q) => q.where("id", "=", environmentId!))
     .selectAll()
     .select((eb) => [
       jsonArrayFrom(
@@ -118,6 +120,20 @@ export async function saveObservations(
         .where("environment_id", "in", replaced)
         .execute();
     for (const { environment: env, members } of updates) {
+      const prior = previous.find((row) => row.environment.id === env.id);
+      const oldMembers = new Set(prior?.members);
+      if (
+        prior &&
+        ((members &&
+          (members.length !== oldMembers.size ||
+            members.some((m) => !oldMembers.has(m)))) ||
+          prior.environment.check.inventory !== env.check.inventory)
+      )
+        await trx
+          .updateTable("network_observation")
+          .set({ complete: false, next_read_at: sql<Date>`now()` })
+          .where("environment_id", "=", env.id)
+          .execute();
       const result = {
         inventory: env.check.inventory,
         checked_at: new Date(env.check.checkedAt),

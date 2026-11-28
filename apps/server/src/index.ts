@@ -2,7 +2,8 @@ import {
   hasRequiredSchema,
   migrate,
   migrateJobQueue,
-  startPermissionWorker,
+  startInstanceWorker,
+  sharedReadBudget,
   openDatabase,
 } from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
@@ -54,11 +55,16 @@ async function main(): Promise<void> {
     const { readToolIdentity, readEntraConfig } =
       await import("./entra-config.js");
     const identity = readToolIdentity(process.env);
-    const { armCredential, azureEnvironmentAccess } =
-      await import("@nsgfw/azure");
+    const {
+      armCredential,
+      azureRead,
+      azureEnvironmentAccess,
+      readNetworkInventory,
+    } = await import("@nsgfw/azure");
+    const read =
+      identity && azureRead(armCredential(identity), sharedReadBudget(db));
     const azure =
-      identity &&
-      azureEnvironmentAccess(identity.tenantId, armCredential(identity));
+      identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
     servers.push(health);
     if (config.role !== "worker") {
@@ -80,13 +86,27 @@ async function main(): Promise<void> {
     if (config.role !== "api") {
       const { refreshDuePermissions } =
         await import("./environment-service.js");
-      stopWorker = await startPermissionWorker(config.databaseUrl, () =>
-        refreshDuePermissions(
-          identity && azure
-            ? { db, tenantId: identity.tenantId, azure }
-            : { db },
+      const { inventoryJobs, toolSubnets } =
+        await import("./network-inventory.js");
+      const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
+      stopWorker = await startInstanceWorker(config.databaseUrl, {
+        inventory: inventoryJobs(
+          db,
+          identity && azure && read
+            ? {
+                tenantId: identity.tenantId,
+                azure,
+                read: (subs) => readNetworkInventory(read, subs, ownSubnets),
+              }
+            : undefined,
         ),
-      );
+        permissions: () =>
+          refreshDuePermissions(
+            identity && azure
+              ? { db, tenantId: identity.tenantId, azure }
+              : { db },
+          ),
+      });
     }
     await health.listen({ port: config.healthPort, host: "0.0.0.0" });
   } catch (error) {

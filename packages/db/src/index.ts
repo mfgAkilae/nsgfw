@@ -5,6 +5,10 @@ import * as instance from "./migrations/001-instance.js";
 import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
+import * as inventory from "./migrations/007-network-inventory.js";
+import type { InventoryTables } from "./network-inventory.js";
+export * from "./network-inventory.js";
+export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
 export * from "./job-queue.js";
@@ -20,7 +24,8 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables, RuleTables, EnvironmentTables {
+export interface Database
+  extends SessionTables, RuleTables, EnvironmentTables, InventoryTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -30,6 +35,7 @@ const migrations = {
   "002-sessions": sessions,
   "003-rule-edits": ruleEdits,
   "004-environments": environments,
+  "007-network-inventory": inventory,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

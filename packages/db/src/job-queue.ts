@@ -1,5 +1,10 @@
 import { PgBoss } from "pg-boss";
 
+import {
+  migrateInventoryJobs,
+  startInventoryJobs,
+  type InventoryJobs,
+} from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
@@ -34,23 +39,33 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       expireInSeconds: 3600,
     });
     await boss.schedule(permissionQueue, "* * * * *");
+    await migrateInventoryJobs(boss);
   } finally {
     await boss.stop();
   }
 }
 
-export async function startPermissionWorker(
+export function startPermissionWorker(
   url: string,
   checkDue: () => Promise<void>,
+  schema = "pgboss",
+) {
+  return startInstanceWorker(url, { permissions: checkDue }, schema);
+}
+
+export async function startInstanceWorker(
+  url: string,
+  jobs: { permissions: () => Promise<void>; inventory?: InventoryJobs },
   schema = "pgboss",
 ) {
   const boss = queue(url, false, schema);
   try {
     await boss.start();
     await boss.work(permissionQueue, async () => {
-      await checkDue();
+      await jobs.permissions();
     });
     await boss.send(permissionQueue); // Catch up on startup even after a missed cron tick.
+    if (jobs.inventory) await startInventoryJobs(boss, jobs.inventory);
     return () => boss.stop({ graceful: true, timeout: 8000 });
   } catch (error) {
     await boss.stop();

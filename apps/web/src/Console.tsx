@@ -13,6 +13,7 @@ import {
 import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
+import { Zones } from "./Zones.js";
 import { Environments } from "./Environments.js";
 import type { Preferences, Session } from "./session.js";
 
@@ -37,7 +38,7 @@ const sections = [
 
     Icon: List24Regular,
   },
-  { id: "zones", title: "zones", notice: "zonePending", Icon: Layer24Regular },
+  { id: "zones", title: "zones", Icon: Layer24Regular },
   {
     id: "objects",
     title: "objects",
@@ -190,6 +191,8 @@ export function ConsoleShell({
                 changes={section.id === "changes"}
               />
             </Suspense>
+          ) : section.id === "zones" ? (
+            <Zones />
           ) : section.id === "adminArea" ? (
             <Environments />
           ) : (

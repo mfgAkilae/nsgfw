@@ -1,11 +1,4 @@
-import {
-  bearerTokenAuthenticationPolicy,
-  createDefaultHttpClient,
-  createPipelineFromOptions,
-  createPipelineRequest,
-  redirectPolicyName,
-} from "@azure/core-rest-pipeline";
-import type { TokenCredential } from "@azure/identity";
+import { arm, record, type AzureRead } from "./read.js";
 import {
   groupId,
   subscriptionId,
@@ -33,11 +26,6 @@ export interface EnvironmentAccess {
   permissions(scope: string): Promise<Permission[]>;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid ARM response.");
-  return value as Record<string, unknown>;
-}
 function lower(value: unknown) {
   return typeof value === "string" ? value.toLowerCase() : undefined;
 }
@@ -52,32 +40,8 @@ function strings(value: unknown): string[] {
 
 export function azureEnvironmentAccess(
   tenantId: string,
-  credential: TokenCredential,
-  transport = createDefaultHttpClient(),
+  get: AzureRead,
 ): EnvironmentAccess {
-  const arm = "https://management.azure.com";
-  const pipeline = createPipelineFromOptions({
-    retryOptions: { maxRetries: 2 },
-  });
-  pipeline.removePolicy({ name: redirectPolicyName });
-  pipeline.addPolicy(
-    bearerTokenAuthenticationPolicy({
-      credential,
-      scopes: [arm + "/.default"],
-    }),
-  );
-  async function get(url: URL) {
-    const request = createPipelineRequest({
-      url: url.href,
-      method: "GET",
-      abortSignal: AbortSignal.timeout(15000),
-    });
-    const response = await pipeline.sendRequest(transport, request);
-    if (response.status !== 200 || !response.bodyAsText)
-      throw new Error("ARM read failed.");
-    return record(JSON.parse(response.bodyAsText));
-  }
-
   return {
     async verifySubscription(id) {
       const path = subscriptionScope(id);
@@ -97,7 +61,11 @@ export function azureEnvironmentAccess(
       const pending = [id];
       while (pending.length) {
         const current = pending.pop();
-        if (current === undefined || groups.has(current))
+        if (
+          current === undefined ||
+          groups.has(current) ||
+          groups.size >= 10000
+        )
           throw new Error("Inconsistent hierarchy.");
         groups.add(current);
         const path = managementScope(current);
@@ -144,7 +112,8 @@ export function azureEnvironmentAccess(
           next.username ||
           next.password ||
           next.pathname.toLowerCase() !== path.toLowerCase() ||
-          seen.has(next.href)
+          seen.has(next.href) ||
+          seen.size >= 1000
         )
           throw new Error("Invalid ARM continuation.");
         seen.add(next.href);

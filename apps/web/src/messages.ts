@@ -1,7 +1,9 @@
 import { useIntl } from "react-intl";
+import { zoneMessages } from "./zone-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...environmentMessages.en,
+  ...zoneMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -70,6 +72,7 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...environmentMessages.de,
+  ...zoneMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",
