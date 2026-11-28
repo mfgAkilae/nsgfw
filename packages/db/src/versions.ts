@@ -36,7 +36,47 @@ import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
+import { scopedRead } from "./coverage-access.js";
+import { versionVisibility } from "./version-visibility.js";
+
 type Db = Kysely<Database>;
+
+export function compareVisibleVersions(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  from: number,
+  to: number,
+) {
+  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
+    const result = await compareVersions(trx, tenant, from, to);
+    if (!result || access.instance || !result.changes.length) return result;
+    const left = await versionVisibility(trx, access, tenant, actor.id, from);
+    const right = await versionVisibility(trx, access, tenant, actor.id, to);
+    return {
+      from,
+      to,
+      changes: result.changes.flatMap((row) => {
+        const before =
+          row.change !== "added" && left.allows({ ...row, value: row.before });
+        const after =
+          row.change !== "removed" &&
+          right.allows({ ...row, value: row.after });
+        return before || after
+          ? [
+              {
+                kind: row.kind,
+                id: row.id,
+                change: before ? (after ? "changed" : "removed") : "added",
+                ...(before && { before: row.before }),
+                ...(after && { after: row.after }),
+              },
+            ]
+          : [];
+      }),
+    };
+  });
+}
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
 export interface CommitRequest {
   setId: string;
@@ -549,7 +589,7 @@ async function historicalValues(db: Db, version: number) {
   return rows;
 }
 
-export async function compareVersions(
+async function storedVersionDifferences(
   db: Db,
   tenant: string,
   from: number,
@@ -622,4 +662,44 @@ export async function compareVersions(
     });
   }
   return { from, to, changes };
+}
+
+/** Project each recorded setting through the export schema before detecting a
+ * public difference. Unknown keys and malformed legacy sides disclose no value. */
+export async function compareVersions(
+  db: Db,
+  tenant: string,
+  from: number,
+  to: number,
+) {
+  const result = await storedVersionDifferences(db, tenant, from, to);
+  if (!result) return;
+  return {
+    ...result,
+    changes: result.changes.flatMap((row) => {
+      if (row.kind !== "setting") return [row];
+      const shape = versionSettingsSchema.shape;
+      if (!Object.hasOwn(shape, row.id)) return [];
+      const field = shape[row.id as keyof typeof shape];
+      const before =
+        row.change !== "added" ? field.safeParse(row.before).data : undefined;
+      const after =
+        row.change !== "removed" ? field.safeParse(row.after).data : undefined;
+      if (isDeepStrictEqual(before, after)) return [];
+      return [
+        {
+          kind: row.kind,
+          id: row.id,
+          change:
+            before === undefined
+              ? "added"
+              : after === undefined
+                ? "removed"
+                : "changed",
+          before,
+          after,
+        },
+      ];
+    }),
+  };
 }

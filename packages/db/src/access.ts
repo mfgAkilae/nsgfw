@@ -40,14 +40,13 @@ export async function sessionGrants(
   db: Db,
   tenant: string,
   actor: AccessActor,
-  mode: "lock" | "snapshot" = "lock",
 ) {
   const { rows } = await sql<AccessGrant>`
     with active as (
       select object_id,instance_admin,
         case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
       from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
-        and least(expires_at,idle_until)>clock_timestamp() ${mode === "lock" ? sql`for share` : sql``}
+        and least(expires_at,idle_until)>clock_timestamp() for share
     )
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on
@@ -61,6 +60,19 @@ export async function sessionGrants(
 }
 
 type CandidateZone = { id: string; vnetId: string; environmentId: string };
+
+export function zonePath(
+  nodes: ReadonlyMap<string, ScopeNode>,
+  id: string,
+  candidate?: CandidateZone,
+) {
+  const path = scopePath(nodes, "zone:" + id);
+  if (path.length || !candidate) return path;
+  const parents = scopePath(nodes, "vnet:" + candidate.vnetId.toLowerCase());
+  return parents.includes("environment:" + candidate.environmentId)
+    ? parents
+    : [];
+}
 
 export async function missingEditorScopes(
   db: Db,
@@ -93,15 +105,7 @@ export async function missingEditorScopes(
   const staged = new Map(stagedZones.map((z) => [z.id, z]));
   return zoneIds
     .filter((id) => {
-      const path = scopePath(nodes, "zone:" + id);
-      if (!path.length) {
-        const zone = staged.get(id);
-        if (zone) {
-          const parents = scopePath(nodes, "vnet:" + zone.vnetId.toLowerCase());
-          if (parents.includes("environment:" + zone.environmentId))
-            path.push(...parents);
-        }
-      }
+      const path = zonePath(nodes, id, staged.get(id));
       return !hasRole(grants, "editor", path);
     })
     .map((id) => "zone:" + id);

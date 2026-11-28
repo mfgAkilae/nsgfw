@@ -108,7 +108,7 @@ end $$;
 grant select on access_scope to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on rebase_conflict to nsgfw_runtime, nsgfw_api;
-grant insert on superseded_operation to nsgfw_runtime, nsgfw_api;
+grant select, insert on superseded_operation to nsgfw_runtime, nsgfw_api;
 grant insert, delete on rule_operation, object_operation to nsgfw_runtime, nsgfw_api;
 grant delete on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant update(base_version,revision,rebase_positions) on change_set to nsgfw_runtime, nsgfw_api;
