@@ -48,7 +48,7 @@ The Azure adapter reads each management group with its direct children and trave
 
 #### PostgreSQL worker grants
 
-Run `--role migrate` as the schema owner. It provisions the permission queue, its minute schedule and the pg-boss compatibility queue. After migration, use the owner's psql connection to apply the [worker grants](scripts/grant-pgboss-runtime.sql) to the non-owner database role used by `worker` and `all`. An independent API-only login needs no queue grants. Serving roles also read `kysely_migration`, and the worker needs DML on `environment`, `environment_member` and `permission_check`.
+Run `--role migrate` as the schema owner. It provisions the permission queue (every minute), the regional service-tag queue (midnight UTC) and the pg-boss compatibility queue. On startup the worker also checks both queues for overdue work. The service-tag job discovers VNet regions across Environment subscriptions and replaces each regional snapshot after all ARM pages have been read. After migration, use the owner's psql connection to apply the [worker grants](scripts/grant-pgboss-runtime.sql) to the non-owner database role used by `worker` and `all`. An independent API-only login needs no queue grants. Serving roles also read `kysely_migration`, and the worker needs DML on `environment`, `environment_member`, `permission_check` and `service_tag_catalog`. The API reads the service-tag catalog.
 
 ```sh
 psql -v runtime_role=nsgfw_runtime -f scripts/grant-pgboss-runtime.sql
@@ -56,7 +56,7 @@ psql -v runtime_role=nsgfw_runtime -f scripts/grant-pgboss-runtime.sql
 
 The script replaces earlier direct queue grants in one transaction. Check effective privileges with the [PostgreSQL 17 assertions](scripts/test-pgboss-runtime.sql) on the worker connection. Remove broader inherited or public grants at their source. The owner retains queue definitions, the schema version and the background migration commands in `bam`. Workers can advance cron, flow and monitor timestamps on the version row, update schedule cursors and queue counts, and process jobs. The pg-boss 12.40.0 startup patch reads the compatibility queue when migrations are disabled. Index rebuilds run under owner control.
 
-Recheck the grants and the image test with each pg-boss upgrade or partition change. Both current queues use `job_common`. pg-boss addresses it directly for fetch, retry and cleanup, and uses the partitioned parent `job` for scheduled inserts and dependency resolution. The script stops before replacing grants if it finds a dedicated job partition. Review the partition's runtime operations and add its explicit grants and assertions before rollout. Preserve the startup patch until the pinned scheduler supports a pre-provisioned queue. When upgrading from the previous grants, replace workers that still call `create_queue` at startup before withdrawing their access.
+Recheck the grants and the image test with each pg-boss upgrade or partition change. All three current queues use `job_common`. pg-boss addresses it directly for fetch, retry and cleanup, and uses the partitioned parent `job` for scheduled inserts and dependency resolution. The script stops before replacing grants if it finds a dedicated job partition. Review the partition's runtime operations and add its explicit grants and assertions before rollout. Preserve the startup patch until the pinned scheduler supports a pre-provisioned queue. When upgrading from the previous grants, replace workers that still call `create_queue` at startup before withdrawing their access.
 
 ## Checks
 

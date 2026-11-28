@@ -11,6 +11,10 @@ import {
   subscriptionId,
   type RoleCheck,
 } from "@nsgfw/model/environments";
+import {
+  serviceTagAccess,
+  type ServiceTagAccess,
+} from "./service-tag-access.js";
 import { requiredActions } from "./actions.js";
 
 export const subscriptionScope = (id: string) =>
@@ -54,7 +58,7 @@ export function azureEnvironmentAccess(
   tenantId: string,
   credential: TokenCredential,
   transport = createDefaultHttpClient(),
-): EnvironmentAccess {
+): EnvironmentAccess & ServiceTagAccess {
   const arm = "https://management.azure.com";
   const pipeline = createPipelineFromOptions({
     retryOptions: { maxRetries: 2 },
@@ -79,6 +83,7 @@ export function azureEnvironmentAccess(
   }
 
   return {
+    ...serviceTagAccess(get),
     async verifySubscription(id) {
       const path = subscriptionScope(id);
       const sub = await get(new URL(path + "?api-version=2022-12-01", arm));

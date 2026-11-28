@@ -121,3 +121,119 @@
     )
     left / 4px 100% no-repeat;
 }
+.object-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.object-table td,
+.object-table th {
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 0.6rem;
+  border-top: 1px solid var(--line);
+}
+.object-table button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.table-search,
+.rule-filters,
+.grid-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.table-search input,
+.move-dialog select,
+.move-dialog input,
+.grid-picker select {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: var(--inset);
+  color: var(--ink);
+  font: inherit;
+  max-width: 100%;
+}
+.table-search input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.table-search span {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.rule-filters {
+  padding: 0 1rem 0.8rem;
+}
+.rule-filter,
+.grid-action {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  font: inherit;
+}
+.rule-filter {
+  border-radius: 1rem;
+  padding: 0.2rem 0.7rem;
+}
+.rule-filter[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.grid-actions {
+  flex-wrap: nowrap;
+  height: 100%;
+  gap: 0.2rem;
+}
+.grid-action {
+  border-radius: 0.35rem;
+  line-height: 1.5;
+  padding: 0 0.3rem;
+  min-width: 1.6rem;
+}
+.rule-menu,
+.move-dialog,
+.grid-picker {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  padding: 0.5rem;
+}
+.rule-menu {
+  position: fixed;
+  margin: 0;
+  max-width: min(240px, 100vw);
+  max-height: min(350px, 100vh);
+}
+.rule-menu > div,
+.grid-picker,
+.move-dialog form {
+  display: grid;
+  gap: 0.4rem;
+}
+.rule-menu button {
+  text-align: left;
+  font: inherit;
+  padding: 0.35rem;
+  border: 0;
+  background: var(--inset);
+  color: var(--ink);
+}
+.rule-menu button:disabled {
+  opacity: 0.5;
+}
+
+dialog.grid-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: 100vw;
+  max-height: 100dvh;
+  overflow: auto;
+}
