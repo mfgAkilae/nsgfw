@@ -37,7 +37,7 @@ migrate_image() {
   docker run --rm "${network[@]}" -e "DATABASE_URL=postgresql://postgres@127.0.0.1/${2:-postgres}" "$1" --role migrate
 }
 ledger() {
-  docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "select $2 from kysely_migration order by name"
+  docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "select $2 from kysely_migration order by timestamp, name"
 }
 if [[ -n "$previous" ]]; then
   docker exec "$db" createdb -U postgres nsgfw_target
