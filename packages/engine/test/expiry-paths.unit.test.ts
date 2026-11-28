@@ -30,3 +30,29 @@ it("holds unknown inherited defaults as well as a definite closure on a managed 
   ).toBe("unknownToolPath");
   expect(expiryPathHold(allow, allow)).toBe("missingToolPaths");
 });
+
+it.each([
+  ["192.0.2.0/24", "192.0.2.8", "10.1.3.0/24", "10.1.3.4"],
+  ["::192.0.2.0/120", "::192.0.2.8", "fd00:1::/64", "fd00:1::4"],
+])(
+  "checks hosts inside the protected source prefix %s for expiry",
+  (prefix, client, subnet, destination) => {
+    const base = estate([], [zone("db", subnet)]);
+    base.rules.push(rule("temporary", { source: ["client"] }));
+    base.addresses.push({
+      kind: "ip",
+      id: "client",
+      name: "Client",
+      address: client,
+    });
+    const before = createTranslationSnapshot(base, inventory);
+    const after = createTranslationSnapshot({ ...base, rules: [] }, inventory);
+    const path = {
+      ...packet,
+      source: { address: prefix },
+      destination: { address: destination, managedNsgId: "nsg-db" },
+    };
+    expect(expiryPathHold(before, before, [path])).toBeNull();
+    expect(expiryPathHold(before, after, [path])).toBe("closingToolPath");
+  },
+);

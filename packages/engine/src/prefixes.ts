@@ -1,9 +1,18 @@
+import ipaddr from "ipaddr.js";
 import { parseAddress, parseCidr } from "@nsgfw/model";
 
 export interface AddressRange {
   family: "ipv4" | "ipv6";
   first: bigint;
   last: bigint;
+}
+
+export function ipText(family: AddressRange["family"], value: bigint) {
+  const width = family === "ipv4" ? 4 : 16;
+  const bytes = Array.from({ length: width }, (_, i) =>
+    Number((value >> BigInt(8 * (width - i - 1))) & 255n),
+  );
+  return ipaddr.fromByteArray(bytes).toString();
 }
 
 export function addressRange(prefix: string): AddressRange {

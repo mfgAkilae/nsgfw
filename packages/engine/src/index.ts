@@ -18,6 +18,7 @@ export { TranslationValidationError, type Finding } from "./limits.js";
 
 export { translate, translateWithDiagnostics } from "./pipeline.js";
 export {
+  engineVersion,
   createTranslationSnapshot,
   translateIncremental,
   type TranslationSnapshot,

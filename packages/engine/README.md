@@ -33,7 +33,7 @@ When a subnet has recorded private endpoint IPs, its product limit applies regar
 
 ### Incremental translation and Preview
 
-`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A stored Version without this optional index can still reuse its NSGs and usage.
+`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its engine version, Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A Version from the same engine can reuse its NSGs and usage even when its placement index is missing. With a different or unknown engine version, translation rebuilds all active NSGs using the pinned rows for priority allocation. Preview compares the result with those stored rows and includes the Zones of changed resources alongside the Zones affected by the edits.
 
 `translateIncremental(previousSnapshot, base, inventory, movedRuleIds?)` returns the next `snapshot`, the `translatedNsgIds` in target Zone order, and the `preview`. Keep Version inputs immutable. For successive draft edits against one deployed Version, pass that same Version as `previousSnapshot` each time. For a sequence of committed Versions, pass each returned snapshot to the next call.
 

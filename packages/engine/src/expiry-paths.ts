@@ -1,4 +1,5 @@
 import { evaluateFlow, type Flow, type FlowEndpoint } from "./evaluate.js";
+import { sourcePackets } from "./tool-path-sources.js";
 import { addressRange } from "./prefixes.js";
 import type { TranslationSnapshot } from "./incremental.js";
 
@@ -34,10 +35,11 @@ export function expiryPathHold(
     const nsg = endpoint.managedNsgId?.toLowerCase();
     return nsg ? possible.some((z) => z.id === nsg) : possible.length === 0;
   }
-  for (const path of paths) {
+  function packetHold(path: Flow) {
     if (!matchesZone(path.source) || !matchesZone(path.destination))
       return "unknownToolPath";
-    if (!path.source.managedNsgId && !path.destination.managedNsgId) continue;
+    if (!path.source.managedNsgId && !path.destination.managedNsgId)
+      return null;
     try {
       const current = evaluateFlow(before.nsgs, path, facts).verdict;
       const next = evaluateFlow(after.nsgs, path, facts).verdict;
@@ -47,6 +49,15 @@ export function expiryPathHold(
     } catch (error) {
       if (error instanceof RangeError) return "unknownToolPath";
       throw error;
+    }
+    return null;
+  }
+  for (const path of paths) {
+    const packets = sourcePackets(path, before, after);
+    if (!packets.length) return "unknownToolPath";
+    for (const packet of packets) {
+      const hold = packetHold(packet);
+      if (hold) return hold;
     }
   }
   return null;

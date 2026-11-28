@@ -36,7 +36,7 @@ function networkAligned(prefix: string): boolean {
   const [address] = parseCidr(prefix);
   return address.toString() === networkAddress(prefix).toString();
 }
-const networkPrefix = z
+export const networkPrefix = z
   .union([z.cidrv4(), z.cidrv6()])
   .refine(networkAligned, { params: { modelCode: "invalidPrefix" } });
 
