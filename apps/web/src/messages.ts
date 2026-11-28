@@ -1,4 +1,5 @@
 import { useIntl } from "react-intl";
+import { zoneMessages } from "./zone-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...environmentMessages.en,
@@ -54,6 +55,7 @@ const en = {
   confirmDelete: "Delete the selected Rules ({count}) in your Change set?",
   noMatches: "No matching Rules.",
 
+  ...zoneMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -174,6 +176,7 @@ const de: Record<keyof typeof en, string> = {
   confirmDelete: "Ausgewählte Rules ({count}) in deinem Change set löschen?",
   noMatches: "Keine passenden Rules.",
 
+  ...zoneMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",

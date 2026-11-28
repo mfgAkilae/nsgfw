@@ -25,7 +25,11 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   await page.getByLabel("Environment name").fill(name);
   await page.getByLabel("Subscription IDs").fill(id);
   await page.getByRole("button", { name: "Check Azure access" }).click();
-  await expect(page.getByText("nsgfw Writer", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Azure access check" })
+      .getByText("nsgfw Writer", { exact: true }),
+  ).toBeVisible();
   await page.getByLabel("Managed NSG name pattern").fill("{zone}");
   await page.getByRole("button", { name: "Save Environment" }).click();
   await expect(page.getByRole("alert")).toContainText(
@@ -38,8 +42,11 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   await expect(page.locator("summary").filter({ hasText: name })).toBeVisible();
   await page.reload();
   await page.locator("summary").filter({ hasText: name }).click();
-  await expect(page.getByText("fw-{subnet}", { exact: true })).toBeVisible();
-  await expect(page.getByText("nsgfw Reader", { exact: true })).toBeVisible();
+  const saved = page
+    .locator("details")
+    .filter({ has: page.locator("summary").filter({ hasText: name }) });
+  await expect(saved.getByText("fw-{subnet}", { exact: true })).toBeVisible();
+  await expect(saved.getByText("nsgfw Reader", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Deutsch" }).click();
   await page.getByRole("button", { name: "Environment hinzufügen" }).click();
   await page.getByLabel("Environment-Name").fill("Duplicate");

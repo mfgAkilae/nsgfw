@@ -73,6 +73,9 @@ create role nsgfw_runtime login;
 create role nsgfw_api login;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
+grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
+grant select, insert, update on network_observation to nsgfw_runtime;
+grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
 grant insert on pgboss.bam to nsgfw_runtime;
@@ -119,6 +122,7 @@ for role in all api worker; do
     # With no Tool credential configured, real worker dispatch persists unknown actions without contacting Azure.
     check="select count(*) from permission_check c join environment e on e.id=c.environment_id where e.inventory='unreadable' and next_check_at>now() and cardinality(c.missing)=0 and cardinality(c.unverified)>0"
     await_sql "$check" 2 20
+    await_sql "select count(*) from network_observation where not complete and next_read_at > now()" 1 25
   else
     [[ $(sql "select inventory from environment") == verified ]]
   fi

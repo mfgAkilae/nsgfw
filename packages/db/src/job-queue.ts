@@ -1,5 +1,10 @@
 import { PgBoss } from "pg-boss";
 
+import {
+  migrateInventoryJobs,
+  startInventoryJobs,
+  type InventoryJobs,
+} from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
 const tagQueue = "regional-service-tags";
 function queue(connectionString: string, migrate: boolean, schema: string) {
@@ -38,6 +43,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     }
     await boss.schedule(permissionQueue, "* * * * *");
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
+    await migrateInventoryJobs(boss);
   } finally {
     await boss.stop();
   }
@@ -53,7 +59,11 @@ export function startPermissionWorker(
 
 export async function startInstanceWorker(
   url: string,
-  jobs: { permissions: () => Promise<void>; serviceTags?: () => Promise<void> },
+  jobs: {
+    permissions: () => Promise<void>;
+    serviceTags?: () => Promise<void>;
+    inventory?: InventoryJobs;
+  },
   schema = "pgboss",
 ) {
   const boss = queue(url, false, schema);
@@ -67,6 +77,7 @@ export async function startInstanceWorker(
       await boss.work(name, run);
       await boss.send(name); // Catch up after downtime, including a missed daily tick.
     }
+    if (jobs.inventory) await startInventoryJobs(boss, jobs.inventory);
     return () => boss.stop({ graceful: true, timeout: 8000 });
   } catch (error) {
     await boss.stop();

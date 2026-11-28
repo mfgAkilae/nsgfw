@@ -7,6 +7,7 @@ import {
   managementScope,
   subscriptionScope,
 } from "../src/environment-access.js";
+import { azureRead } from "../src/read.js";
 import { requiredActions } from "../src/actions.js";
 
 // Every request is consumed by the injected transport; no credential provider or network connection is used.
@@ -23,14 +24,17 @@ function fixture(...bodies: unknown[]) {
   );
   const api = azureEnvironmentAccess(
     tenant,
-    {
-      getToken: () =>
-        Promise.resolve({
-          token: randomUUID(),
-          expiresOnTimestamp: Date.now() + 3600000,
-        }),
-    },
-    { sendRequest: transport },
+    azureRead(
+      {
+        getToken: () =>
+          Promise.resolve({
+            token: randomUUID(),
+            expiresOnTimestamp: Date.now() + 3600000,
+          }),
+      },
+      { run: async (_scope, send) => (await send()).value },
+      { sendRequest: transport },
+    ),
   );
   return { api, transport };
 }

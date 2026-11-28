@@ -1,6 +1,8 @@
 import { ManagedIdentityApplication } from "@azure/msal-node";
 export { armCredential, type ToolIdentity } from "./credential.js";
 export * from "./environment-access.js";
+export { azureRead } from "./read.js";
+export { readNetworkInventory } from "./resource-graph.js";
 export { requiredActions } from "./actions.js";
 
 export function managedIdentityAssertion(clientId: string) {
