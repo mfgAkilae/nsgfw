@@ -104,3 +104,23 @@ export function translateWithDiagnostics(
   });
   return translationResult(base.rules, targets, inventory, previous);
 }
+
+export {
+  evaluateFlow,
+  type Flow,
+  type FlowEndpoint,
+  type EvaluationFacts,
+  type EvaluationNsg,
+  type EvaluationRow,
+  type FlowDecision,
+  type SideDecision,
+  type SideVerdict,
+  type DecisionCase,
+  type TagFact,
+} from "./evaluate.js";
+export {
+  ruleWarnings,
+  type ManagementPort,
+  type RuleWarning,
+  type WarningSettings,
+} from "./rule-warnings.js";

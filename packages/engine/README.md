@@ -30,3 +30,5 @@ In generated names, uppercase ASCII letters in the Rule ID use an underscore fol
 When a subnet has recorded private endpoint IPs, its product limit applies regardless of its filtering policy. Compact inventories can supply the complete set of subnet IDs in `privateEndpointSubnetIds`. An empty set or a subnet's empty `privateEndpointIps` records confirmed absence. If a rule exceeds the product limit and endpoint presence is unknown, translation reports `missingPrivateEndpointInventory` for that rule. Resource and membership planners can supply `projectedUsage` including unmanaged usage.
 
 Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, and the limits in Step 9. [Translation engine design](../../docs/design/translation-engine.md)
+
+See [Flow evaluation and Rule warnings](EVALUATION.md) for the first-match API, tag cases and instance settings.
