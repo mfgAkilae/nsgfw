@@ -1,3 +1,4 @@
+import { EditWarning } from "./EditWarning.js";
 import {
   useEffect,
   useLayoutEffect,
@@ -204,6 +205,7 @@ export function RuleEditor({
             <h2 id="rule-editor-title">
               {t(creating ? "newRule" : "editRule")}
             </h2>
+            <EditWarning kind="rule" id={rule.id} />
             <small>ID · {rule.id}</small>
           </header>
           <fieldset disabled={busy || failure === "stale"}>

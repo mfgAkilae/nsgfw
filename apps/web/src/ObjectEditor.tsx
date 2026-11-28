@@ -1,3 +1,4 @@
+import { EditWarning } from "./EditWarning.js";
 import { useState, useEffect, useRef } from "react";
 import { useText } from "./Console.js";
 import { writeObject } from "./object-api.js";
@@ -143,6 +144,7 @@ export function ObjectEditor({
           <h2 id="object-editor-title">
             {t(draft.creating ? "newObject" : "editObject")}
           </h2>
+          <EditWarning kind="object" id={value.id} />
           <small>ID · {value.id}</small>
         </header>
         <fieldset disabled={busy}>
