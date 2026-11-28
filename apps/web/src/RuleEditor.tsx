@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
@@ -42,10 +48,20 @@ export function RuleEditor({
     dialog.current?.showModal();
     dialog.current?.querySelector("input")?.focus();
   }, []);
+  const [focusRequest, setFocusRequest] = useState(0);
+  useLayoutEffect(() => {
+    // Focus after the invalid fields are rendered and re-enabled, before the
+    // user can start typing into another input.
+    if (focusRequest)
+      dialog.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+  }, [focusRequest]);
   function persist(value: Rule) {
     // A partially filled native date control also returns an empty value.
     // Check the control before queuing a write that would clear the expiry.
     if (expiryInput.current?.validity.badInput) {
+      setErrors([]);
       setIncompleteExpiry(true);
       return Promise.resolve(false);
     }
@@ -104,11 +120,7 @@ export function RuleEditor({
     if (await persist(rule)) onClose();
     else {
       setBusy(false);
-      requestAnimationFrame(() => {
-        dialog.current
-          ?.querySelector<HTMLElement>('[aria-invalid="true"]')
-          ?.focus();
-      });
+      setFocusRequest((n) => n + 1);
     }
   }
   function change<K extends keyof Rule>(field: K, value: Rule[K]) {

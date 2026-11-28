@@ -1,23 +1,49 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ClientSideRowModelModule,
+  ColumnApiModule,
   createGrid,
+  CustomEditorModule,
+  ExternalFilterModule,
   LocaleModule,
-  RowStyleModule,
-  type ICellRendererParams,
   ModuleRegistry,
+  RenderApiModule,
+  RowApiModule,
+  RowDragModule,
+  RowSelectionModule,
+  RowStyleModule,
+  SelectEditorModule,
+  TextEditorModule,
   themeQuartz,
   type GridApi,
-  type ColDef,
+  type RowDragEvent,
 } from "ag-grid-community";
+import { AG_GRID_LOCALE_DE_DE } from "@ag-grid-community/locale";
 import { useIntl } from "react-intl";
 import type { Rule } from "@nsgfw/model";
-import type { RuleWorkspace } from "./rule-api.js";
+import { useText } from "./Console.js";
+import { columns, type GridControls } from "./RuleGridColumns.js";
+import {
+  filters,
+  matches,
+  tableRows,
+  type RuleFilter,
+  type TableRow,
+} from "./rule-table-rows.js";
 
 ModuleRegistry.registerModules([
   ClientSideRowModelModule,
+  ColumnApiModule,
+  CustomEditorModule,
+  ExternalFilterModule,
   LocaleModule,
+  RenderApiModule,
+  RowApiModule,
+  RowDragModule,
+  RowSelectionModule,
   RowStyleModule,
+  SelectEditorModule,
+  TextEditorModule,
 ]);
 const theme = themeQuartz.withParams({
   fontFamily: "inherit",
@@ -29,39 +55,168 @@ const theme = themeQuartz.withParams({
   browserColorScheme: "inherit",
 });
 
-export function RuleGrid({
-  data,
-  open,
-}: {
-  data: RuleWorkspace;
-  open: (rule: Rule) => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const api = useRef<GridApi<Rule> | undefined>(undefined);
-  const intl = useIntl();
+function dropSide(e: RowDragEvent<TableRow>) {
+  return e.y < (e.overNode?.rowTop ?? 0) + (e.overNode?.rowHeight ?? 52) / 2
+    ? "before"
+    : "after";
+}
+
+export function RuleGrid(
+  props: GridControls & { create: (after?: string) => void },
+) {
+  const intl = useIntl(),
+    t = useText();
+  const host = useRef<HTMLDivElement>(null),
+    api = useRef<GridApi<TableRow> | undefined>(undefined);
+  const previous = useRef(new Map<string, TableRow>());
+  const current = useRef(props);
+  const [query, setQuery] = useState(""),
+    [active, setActive] = useState(new Set<RuleFilter>());
+  const [objectFilter, setObjectFilter] = useState<string | undefined>();
+  const filter = useRef({ query: "", active, objectFilter });
+  const [counts, setCounts] = useState({
+    deny: 0,
+    disabled: 0,
+    expiring: 0,
+    changed: 0,
+  });
+  const [visible, setVisible] = useState(0),
+    [selected, setSelected] = useState<string[]>([]);
+  const [sorted, setSorted] = useState(false);
+  const [menu, setMenu] = useState<{
+    rule: Rule;
+    x: number;
+    y: number;
+    refs: string[];
+  } | null>(null);
+  const [moving, setMoving] = useState<string[] | null>(null);
+  const menuDialog = useRef<HTMLDialogElement>(null),
+    moveDialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    current.current = props;
+  });
   useEffect(() => {
     if (!host.current) return;
-    const table = createGrid<Rule>(host.current, {
+    setSelected([]);
+    setSorted(false);
+    const table = createGrid<TableRow>(host.current, {
       theme,
       rowHeight: 52,
-      getRowClass: ({ data }) =>
-        data
-          ? ["flow-" + data.action, ...(data.enabled ? [] : ["rule-disabled"])]
-          : [],
-      getRowId: ({ data }) => data.id,
+      animateRows: false,
+      readOnlyEdit: true,
+      stopEditingWhenCellsLoseFocus: true,
+      selectionColumnDef: {
+        width: 42,
+        minWidth: 42,
+        maxWidth: 42,
+        resizable: false,
+      },
+      rowSelection: {
+        mode: "multiRow",
+        selectAll: "filtered",
+        enableClickSelection: false,
+      },
+      rowClassRules: {
+        "flow-deny": (p) => p.data?.rule.action === "deny",
+        "flow-allow": (p) => p.data?.rule.action === "allow",
+        "rule-disabled": (p) => !p.data?.rule.enabled,
+      },
+      getRowId: (p) => p.data.rule.id,
       defaultColDef: {
         sortable: false,
         resizable: true,
-        minWidth: 80,
+        minWidth: 94,
         flex: 1,
+        cellDataType: false,
       },
-      localeText: { noRowsToShow: intl.formatMessage({ id: "noRules" }) },
-      onRowClicked: ({ data }) => {
-        if (data) open(data);
+      columnDefs: columns(
+        (id) => intl.formatMessage({ id }),
+        () => current.current,
+      ),
+      localeText: {
+        ...(intl.locale === "de" && AG_GRID_LOCALE_DE_DE),
+        noRowsToShow: intl.formatMessage({ id: "noRules" }),
+        noMatchingRows: intl.formatMessage({ id: "noMatches" }),
       },
-      onCellKeyDown: ({ event, data }) => {
-        if (data && event instanceof KeyboardEvent && event.key === "Enter")
-          open(data);
+      isExternalFilterPresent: () =>
+        !!filter.current.query || filter.current.active.size > 0,
+      doesExternalFilterPass: ({ data }) =>
+        !!data &&
+        matches(
+          data,
+          filter.current.query,
+          filter.current.active,
+          filter.current.objectFilter,
+        ),
+      onModelUpdated: (e) => {
+        setVisible(e.api.getDisplayedRowCount());
+      },
+      onSelectionChanged: (e) => {
+        setSelected(e.api.getSelectedRows().map((r) => r.rule.id));
+      },
+      onSortChanged: (e) => {
+        const sorted = e.api.getColumnState().some((c) => c.sort);
+        e.api.setGridOption("suppressRowDrag", sorted);
+        setSorted(sorted);
+      },
+      onRowDragMove: (e) => {
+        if (!e.overNode) return;
+        e.api.setRowDropPositionIndicator({
+          row: e.overNode,
+          dropIndicatorPosition: dropSide(e) === "before" ? "above" : "below",
+        });
+      },
+      onRowDragEnd: (e) => {
+        const target = e.overNode?.data?.rule.id,
+          dragged = e.node.data?.rule.id;
+        if (!target || !dragged || e.api.getColumnState().some((c) => c.sort))
+          return;
+        const ids = e.node.isSelected()
+          ? e.api.getSelectedRows().map((r) => r.rule.id)
+          : [dragged];
+        if (!ids.includes(target))
+          current.current.action({
+            verb: "move",
+            ids,
+            target,
+            side: dropSide(e),
+          });
+      },
+      onCellContextMenu: (e) => {
+        const event = e.event;
+        if (!e.data || !(event instanceof MouseEvent)) return;
+        event.preventDefault();
+        const field = e.column.getColId();
+        const refs =
+          field === "source" || field === "destination" || field === "service"
+            ? e.data.rule[field]
+            : [];
+        setMenu({
+          rule: e.data.rule,
+          x: event.clientX,
+          y: event.clientY,
+          refs,
+        });
+      },
+      onCellEditRequest: (e) => {
+        const field = e.column.getColId(),
+          value: unknown = e.newValue;
+        if (
+          field === "source" ||
+          field === "destination" ||
+          field === "service"
+        ) {
+          if (
+            !Array.isArray(value) ||
+            !value.every((id) => typeof id === "string")
+          )
+            return;
+        } else if (
+          !["name", "comment", "action"].includes(field) ||
+          typeof value !== "string"
+        )
+          return;
+        current.current.edit({ ...e.data.rule, [field]: value });
       },
     });
     api.current = table;
@@ -69,68 +224,277 @@ export function RuleGrid({
       table.destroy();
       api.current = undefined;
     };
-  }, [intl, open]);
+  }, [intl]);
   useEffect(() => {
-    const address = new Map(data.addresses.map((o) => [o.id, o.name]));
-    const service = new Map(data.services.map((o) => [o.id, o.name]));
-    const changed = new Set(data.changeSet?.changedRuleIds);
-    const columns: ColDef<Rule>[] = [
-      {
-        headerName: "#",
-        valueGetter: (p) => (p.node?.rowIndex ?? 0) + 1,
-        minWidth: 54,
-        maxWidth: 64,
-      },
-      {
-        field: "name",
-        minWidth: 180,
-        cellRenderer: ({ data: rule }: ICellRendererParams<Rule>) => {
-          if (!rule) return "";
-          const cell = document.createElement("div");
-          cell.className = "rule-name";
-          const title = document.createElement("strong");
-          title.textContent = rule.name;
-          const detail = document.createElement("small");
-          detail.textContent = [
-            changed.has(rule.id) ? intl.formatMessage({ id: "edited" }) : "",
-            rule.ticketReference,
-            rule.owner.id,
-            rule.id,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          cell.title = detail.textContent;
-          cell.append(title, detail);
-          return cell;
-        },
-      },
-      ...(["source", "destination", "service"] as const).map((field) => ({
-        field,
-        valueGetter: ({ data: rule }: { data: Rule | undefined }) =>
-          rule?.[field]
-            .map(
-              (id) => (field === "service" ? service : address).get(id) ?? id,
-            )
-            .join(", "),
-      })),
-      {
-        field: "action",
-        valueFormatter: ({ data: rule }) =>
-          rule?.enabled === false
-            ? rule.action + " · " + intl.formatMessage({ id: "disabledRule" })
-            : (rule?.action ?? ""),
-      },
-      { colId: "hits", valueGetter: () => "—", maxWidth: 76 },
-      { field: "comment", minWidth: 145 },
-    ];
-    for (const col of columns) {
-      if (!col.headerName)
-        col.headerName = intl.formatMessage({
-          id: col.field ?? col.colId ?? "name",
-        });
-    }
-    api.current?.setGridOption("columnDefs", columns);
-    api.current?.setGridOption("rowData", data.rules);
-  }, [data, intl, open]);
-  return <div className="rule-grid" ref={host} />;
+    const old = previous.current;
+    const model = tableRows(props.data, old);
+    previous.current = new Map(model.rows.map((row) => [row.rule.id, row]));
+    api.current?.setGridOption("rowData", model.rows);
+    // Several renderers also display metadata (the disabled state or ticket)
+    // besides the editable cell value. Refresh only changed, rendered rows.
+    const grid = api.current;
+    const affected = grid
+      ?.getRenderedNodes()
+      .filter(
+        (n) =>
+          n.data &&
+          old.has(n.data.rule.id) &&
+          old.get(n.data.rule.id) !== n.data,
+      );
+    if (affected?.length)
+      grid?.refreshCells({ rowNodes: affected, force: true });
+    setCounts(model.counts);
+  }, [props.data, intl]);
+  useEffect(() => {
+    filter.current = {
+      query: query.trim().toLocaleLowerCase(),
+      active,
+      objectFilter,
+    };
+    api.current?.onFilterChanged();
+  }, [active, query, intl, objectFilter]);
+  useEffect(() => {
+    if (menu) menuDialog.current?.showModal();
+    if (moving) moveDialog.current?.showModal();
+  }, [menu, moving]);
+
+  function toggle(key: RuleFilter) {
+    const next = new Set(active);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setActive(next);
+  }
+  function moveToEdge(rule: Rule, side: "before" | "after") {
+    const target =
+      side === "before" ? props.data.rules[0] : props.data.rules.at(-1);
+    if (target && target.id !== rule.id)
+      props.action({ verb: "move", ids: [rule.id], target: target.id, side });
+  }
+  return (
+    <>
+      <div className="rules-toolbar table-search">
+        <button
+          className="primary-button"
+          onClick={() => {
+            props.create(selected[0]);
+          }}
+        >
+          {t("newRule")}
+        </button>
+        <input
+          type="search"
+          aria-label={t("searchRules")}
+          placeholder={t("searchRules")}
+          value={query}
+          onChange={(e) => {
+            setObjectFilter(undefined);
+            setQuery(e.target.value);
+          }}
+        />
+        <span aria-live="polite">
+          {t("visibleRules", {
+            visible: String(visible),
+            total: String(props.data.rules.length),
+          })}
+        </span>
+      </div>
+      <div className="rule-filters">
+        {selected.length ? (
+          <>
+            <strong>
+              {t("selectedRules", { count: String(selected.length) })}
+            </strong>
+            {(["enable", "disable", "clone", "delete"] as const).map((verb) => (
+              <button
+                className="basic-button"
+                key={verb}
+                onClick={() => {
+                  props.action({ verb, ids: selected });
+                }}
+              >
+                {t(verb)}
+              </button>
+            ))}
+            <button
+              className="basic-button"
+              disabled={sorted}
+              onClick={() => {
+                setMoving(selected);
+              }}
+            >
+              {t("moveTo")}
+            </button>
+            <button
+              className="basic-button"
+              onClick={() => api.current?.deselectAll()}
+            >
+              {t("clearSelection")}
+            </button>
+          </>
+        ) : (
+          filters.map((key) => (
+            <button
+              className="rule-filter"
+              key={key}
+              aria-pressed={active.has(key)}
+              onClick={() => {
+                toggle(key);
+              }}
+            >
+              {t(key)} · {counts[key]}
+            </button>
+          ))
+        )}
+      </div>
+      <div
+        className="rule-grid"
+        ref={host}
+        onContextMenu={(event) => {
+          event.preventDefault();
+        }}
+      />
+      {menu && (
+        <dialog
+          className="rule-menu"
+          ref={menuDialog}
+          style={{
+            left: Math.max(0, Math.min(menu.x, window.innerWidth - 240)),
+            top: Math.max(0, Math.min(menu.y, window.innerHeight - 350)),
+          }}
+          onCancel={() => {
+            setMenu(null);
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMenu(null);
+          }}
+        >
+          <div
+            onClick={() => {
+              setMenu(null);
+            }}
+          >
+            <button
+              onClick={() => {
+                props.open(menu.rule);
+              }}
+            >
+              {t("details")}
+            </button>
+            <button
+              onClick={() => {
+                props.create(menu.rule.id);
+              }}
+            >
+              {t("newBelow")}
+            </button>
+            {(
+              [
+                menu.rule.enabled ? "disable" : "enable",
+                "clone",
+                "delete",
+              ] as const
+            ).map((verb) => (
+              <button
+                key={verb}
+                onClick={() => {
+                  props.action({ verb, ids: [menu.rule.id] });
+                }}
+              >
+                {t(verb)}
+              </button>
+            ))}
+            <button
+              disabled={sorted}
+              onClick={() => {
+                moveToEdge(menu.rule, "before");
+              }}
+            >
+              {t("moveTop")}
+            </button>
+            <button
+              disabled={sorted}
+              onClick={() => {
+                moveToEdge(menu.rule, "after");
+              }}
+            >
+              {t("moveBottom")}
+            </button>
+            {menu.refs.map((id) => (
+              <button
+                key={id}
+                onClick={() => {
+                  setActive(new Set());
+                  setObjectFilter(id);
+                  setQuery(id);
+                }}
+              >
+                {t("rulesWithObject")} · {id}
+              </button>
+            ))}
+          </div>
+        </dialog>
+      )}
+      {moving && (
+        <dialog
+          className="move-dialog"
+          ref={moveDialog}
+          onCancel={() => {
+            setMoving(null);
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = new FormData(e.currentTarget);
+              const target = props.data.rules[Number(form.get("number")) - 1];
+              if (!target || moving.includes(target.id)) {
+                const input = e.currentTarget.elements.namedItem(
+                  "number",
+                ) as HTMLInputElement;
+                input.setCustomValidity(t("moveOutside"));
+                input.reportValidity();
+                return;
+              }
+              props.action({
+                verb: "move",
+                ids: moving,
+                target: target.id,
+                side: form.get("side") === "before" ? "before" : "after",
+              });
+              setMoving(null);
+            }}
+          >
+            <h2>{t("moveTo")}</h2>
+            <select name="side" aria-label={t("position")}>
+              <option value="before">{t("before")}</option>
+              <option value="after">{t("after")}</option>
+            </select>
+            <label>
+              {t("ruleNumber")}{" "}
+              <input
+                name="number"
+                type="number"
+                min={1}
+                max={props.data.rules.length}
+                required
+                onInput={(e) => {
+                  e.currentTarget.setCustomValidity("");
+                }}
+              />
+            </label>
+            <button
+              className="basic-button"
+              type="button"
+              onClick={() => {
+                setMoving(null);
+              }}
+            >
+              {t("cancel")}
+            </button>
+            <button className="primary-button">{t("move")}</button>
+          </form>
+        </dialog>
+      )}
+    </>
+  );
 }

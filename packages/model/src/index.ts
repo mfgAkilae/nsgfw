@@ -94,3 +94,4 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
 }
+export type { TableAction } from "./rule-action.js";

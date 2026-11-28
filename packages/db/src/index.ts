@@ -4,6 +4,7 @@ import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
 import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
+import * as ruleTable from "./migrations/006-rule-table.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { ruleWorkspace } from "./rule-edits.js";
@@ -25,6 +26,7 @@ const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
   "003-rule-edits": ruleEdits,
+  "006-rule-table": ruleTable,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

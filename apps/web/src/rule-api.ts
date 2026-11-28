@@ -1,4 +1,4 @@
-import type { Rule } from "@nsgfw/model";
+import type { Rule, TableAction } from "@nsgfw/model";
 
 export interface Option {
   id: string;
@@ -48,5 +48,13 @@ export function discardChangeSet(token: string) {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token }),
+  });
+}
+
+export function writeTableAction(action: TableAction, token: string) {
+  return fetch("/api/rules/actions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...action, token }),
   });
 }

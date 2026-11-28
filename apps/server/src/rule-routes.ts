@@ -75,6 +75,42 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    type Action = Extract<
+      NonNullable<Parameters<typeof ruleWorkspace>[2]>,
+      { ids: string[] }
+    >;
+    scope.post<{ Body: Action }>(
+      "/api/rules/actions",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "verb", "ids"],
+            properties: {
+              token: { type: "string" },
+              verb: { enum: ["enable", "disable", "clone", "move", "delete"] },
+              ids: {
+                type: "array",
+                items: { type: "string", minLength: 1 },
+                uniqueItems: true,
+                minItems: 1,
+              },
+              target: { type: "string", minLength: 1 },
+              side: { enum: ["before", "after"] },
+            },
+            if: { properties: { verb: { const: "move" } } },
+            then: { required: ["target", "side"] },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, req.body);
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.delete<{ Body: { token: string } }>(
       "/api/change-sets/current",
       {
