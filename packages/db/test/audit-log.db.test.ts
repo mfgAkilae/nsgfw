@@ -250,6 +250,7 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "020-write-order",
+    "020b-write-order-cycle",
   ]);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,

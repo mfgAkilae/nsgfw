@@ -16,6 +16,7 @@ export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import * as writeOrder from "./migrations/020-write-order.js";
+import * as writeOrderCycle from "./migrations/020b-write-order-cycle.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
@@ -94,6 +95,7 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "020-write-order": writeOrder,
+  "020b-write-order-cycle": writeOrderCycle,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

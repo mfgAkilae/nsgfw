@@ -85,7 +85,6 @@ async function runWrites(
   worker: ArmWorkerClock,
   checkpoint: (query: RawBuilder<unknown>) => Promise<unknown>,
 ) {
-  await prepareDeployment(db, tenant, env);
   // Sample the database clock once per worker lifetime. A new worker takes
   // the full Settle time; ordinary lease/scheduler ticks keep the same floor.
   if (!worker.startedAt) {
@@ -94,12 +93,7 @@ async function runWrites(
       .executeTakeFirstOrThrow();
     worker.startedAt ??= clock.at;
   }
-  // The Environment lease serializes sweeps. A marker left by an interrupted
-  // sweep also restarts the interval for a takeover by an already-running peer.
-  await checkpoint(sql`update arm_deployment set settle_sweep_active=true,
-    settle_from=greatest(settle_from,${worker.startedAt}::timestamptz,
-      case when settle_sweep_active then clock_timestamp() end)
-    where environment_id=${env} and status='running'`);
+  await prepareDeployment(db, tenant, env, worker.startedAt);
   const { rows } = await sql<
     ArmWrite & {
       engine_value: unknown;
@@ -146,6 +140,13 @@ async function runWrites(
             trx,
           );
         if (!membership.rows.length) return "outsideEnvironment" as const;
+        // Reconciliation may GET an inflight write at any time. Resending it
+        // against the old baseline still requires a fresh send permit.
+        if (
+          (await armWriteWaits(trx, tenant, env, step.version, [step.id]))
+            .length
+        )
+          return "busy" as const;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
@@ -225,7 +226,7 @@ async function runWrites(
       step.has_prior && !step.previous
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
         : await execute(step, start, async () => {
-            await checkpoint(sql`update arm_resource_write set succeeded_at=clock_timestamp()
+            await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
               where ${where} and status='inflight' and succeeded_at is null`);
           });
     await auditTransaction(db, async (trx, record) => {

@@ -221,6 +221,7 @@ async function deliver(
     if (permit === "busy")
       return { status: "retry", delay: 600, deferred: true };
     const result = await arm.write(step.resource_id, live, step.target);
+    if (result.succeeded) await succeeded();
     return {
       status: "retry",
       operation: result.operation,
