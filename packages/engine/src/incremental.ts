@@ -6,7 +6,12 @@ import { previewResources } from "./preview.js";
 import { rangeReader } from "./prefixes.js";
 import type { ManagedNsg, PlacementInventory, PreviousNsg } from "./types.js";
 
+/** Persist this identifier with the generated Rules. Change it when translation semantics change. */
+export const engineVersion = "1.2.1";
+
 export interface TranslationSnapshot {
+  /** Absent on legacy snapshots whose generating engine is unknown. */
+  readonly engineVersion?: string | null;
   readonly base: RuleBase;
   readonly inventory: PlacementInventory;
   readonly nsgs: readonly ManagedNsg[];
@@ -44,7 +49,14 @@ export function createTranslationSnapshot(
     new Map(),
     index,
   );
-  return { base, inventory, nsgs, usage, placements: entries(index) };
+  return {
+    engineVersion,
+    base,
+    inventory,
+    nsgs,
+    usage,
+    placements: entries(index),
+  };
 }
 
 /** Inputs and snapshots are immutable Version values. The same base NSGs supply priorities to every changed target. */
@@ -57,18 +69,23 @@ export function translateIncremental(
   const read = rangeReader();
   const before = versionContext(previous.base, previous.inventory, read);
   const after = versionContext(base, inventory, read);
-  const { affected, targets, candidateRuleIds } = dependencies(
-    before,
-    after,
-    movedRuleIds,
-  );
+  const {
+    affected,
+    targets: editTargets,
+    candidateRuleIds,
+  } = dependencies(before, after, movedRuleIds);
+  // Neither the placement index nor the retained rows prove what a different
+  // engine would emit. Rebuild every active target from the pinned inputs.
+  const sameEngine = previous.engineVersion === engineVersion;
+  const targets = sameEngine ? editTargets : new Set(after.zones.keys());
   const byZone = new Map(previous.nsgs.map((n) => [n.zoneId, n]));
   const byNsg = new Map(
     previous.usage.map((u) => [u.managedNsgId.toLowerCase(), u]),
   );
   const previousIndex = new Map(previous.placements?.map((p) => [p.zoneId, p]));
-  let indexed = true;
+  let indexed = sameEngine;
   for (const id of targets) {
+    if (!indexed) break;
     const entry = previousIndex.get(id);
     if (entry) for (const rule of entry.ruleIds) candidateRuleIds.add(rule);
     else if (before.zones.has(id)) indexed = false;
@@ -92,6 +109,7 @@ export function translateIncremental(
       byNsg.set(usage.managedNsgId.toLowerCase(), usage);
   }
   const snapshot: TranslationSnapshot = {
+    engineVersion,
     base,
     inventory,
     nsgs: base.zones.map((z) => required(byZone, z.id, "translated NSG")),
@@ -105,11 +123,20 @@ export function translateIncremental(
       ...entries(index),
     ],
   };
+  const resources = previewResources(previous, snapshot);
+  if (!sameEngine) {
+    const changedNsgs = new Set(
+      resources.nsgs.map((n) => n.managedNsgId.toLowerCase()),
+    );
+    for (const zone of [...previous.base.zones, ...base.zones])
+      if (changedNsgs.has(zone.managedNsgId.toLowerCase()))
+        affected.add(zone.id);
+  }
   return {
     snapshot,
     translatedNsgIds: changed ? changed.nsgs.map((n) => n.managedNsgId) : [],
     preview: {
-      ...previewResources(previous, snapshot),
+      ...resources,
       affectedZoneIds: [...affected].sort(),
       usage: snapshot.usage,
     },

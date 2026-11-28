@@ -7,10 +7,33 @@ import type {
   DeploymentEnvironment,
   DeploymentSummary,
 } from "@nsgfw/model/deployments";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
 type Key = { environmentId: string; version: number };
+
+export type DeploymentReader<T> = (
+  trx: Db,
+  grants: AccessGrant[],
+) => Promise<T>;
+
+export function scopedDeploymentRead<T>(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  read: DeploymentReader<T>,
+) {
+  return db.transaction().execute(async (trx) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "viewer")) return { status: 403 } as const;
+    const body = await read(trx, grants);
+    return body === undefined
+      ? ({ status: 404 } as const)
+      : ({ status: 200, body } as const);
+  });
+}
 
 // Anchor each narrow grant in its current Environment, then match the Scopes
 // recorded with each historical write. A grant alone never opens a sibling.
@@ -131,24 +154,21 @@ export async function deploymentBadges(
   return badges;
 }
 
-export async function deploymentRetryState(
-  db: Db,
-  tenant: string,
-  grants: AccessGrant[],
-  key: Key,
-) {
+interface RetryState {
+  setId: string;
+  ticket: string | null;
+  queued: boolean;
+  whole: boolean;
+  eligible: boolean;
+  failures: { id: string; scopes: string[]; editable: boolean }[];
+}
+
+function retryStateQuery(tenant: string, grants: AccessGrant[], key: Key) {
   const editable = visibility(
     tenant,
     grants.filter((g) => atLeast(g.role, "editor")),
   );
-  const { rows } = await sql<{
-    setId: string;
-    ticket: string | null;
-    queued: boolean;
-    whole: boolean;
-    eligible: boolean;
-    failures: { id: string; scopes: string[]; editable: boolean }[];
-  }>`with ${editable}, failures as (
+  return sql<RetryState>`with ${editable}, failures as (
     select w.id,w.scopes,exists(select from visible_writes v where (v.environment_id,v.version,v.id)=(w.environment_id,w.version,w.id)) editable
     from arm_resource_write w where w.environment_id=${key.environmentId} and w.version=${key.version}
       and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'))
@@ -160,16 +180,20 @@ export async function deploymentRetryState(
   from arm_deployment d join environment e on e.id=d.environment_id join version_commit c on c.number=d.version
   join change_set s on s.id=c.set_id and s.tenant_id=e.tenant_id
   left join arm_deployment_retry r on (r.environment_id,r.version)=(d.environment_id,d.version)
-  where e.tenant_id=${tenant} and d.environment_id=${key.environmentId} and d.version=${key.version}`.execute(
-    db,
-  );
+  where e.tenant_id=${tenant} and d.environment_id=${key.environmentId} and d.version=${key.version}`;
+}
+
+export async function deploymentRetryState(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const { rows } = await retryStateQuery(tenant, grants, key).execute(db);
   return rows[0];
 }
 
-export function retrySelection(
-  state: NonNullable<Awaited<ReturnType<typeof deploymentRetryState>>>,
-  writeId?: string,
-) {
+export function retrySelection(state: RetryState, writeId?: string) {
   const selected =
     writeId === undefined
       ? state.failures
@@ -184,7 +208,7 @@ export function retrySelection(
   };
 }
 
-async function readDetail(
+export async function deploymentDetail(
   db: Db,
   tenant: string,
   grants: AccessGrant[],
@@ -198,14 +222,14 @@ async function readDetail(
     sql`array(select id from visible_writes where environment_id=${key.environmentId} and version=${key.version})`,
   );
   const { rows } = await sql<
-    Omit<DeploymentDetail, "retryQueued" | "canRetry">
+    Omit<DeploymentDetail, "retryQueued" | "canRetry"> & { retry: RetryState }
   >`with ${visible}, active_waits as materialized (${waits}), visible_zones as (
       select z.id,z.first_version,z.end_version from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
       where z.kind='zone' and z.first_version<=${key.version}
         and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
-    select ${summaryColumns}, coalesce((
+    select ${summaryColumns}, to_jsonb(retry) as retry, coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
             where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'
@@ -234,40 +258,25 @@ async function readDetail(
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item
     ),'[]'::jsonb) as writes
-    from jobs j ${writeCounts} where j.environment_id=${key.environmentId} and j.version=${key.version}`.execute(
+    from jobs j ${writeCounts} cross join (${retryStateQuery(tenant, grants, key)}) retry where j.environment_id=${key.environmentId} and j.version=${key.version}`.execute(
     db,
   );
-  return rows[0];
-}
-
-export function deploymentDetail(
-  db: Db,
-  tenant: string,
-  grants: AccessGrant[],
-  key: Key,
-) {
-  return db
-    .transaction()
-    .setIsolationLevel("repeatable read")
-    .execute(async (trx) => {
-      const view = await readDetail(trx, tenant, grants, key);
-      if (!view) return;
-      const state = await deploymentRetryState(trx, tenant, grants, key);
-      if (!state) return;
-      const selection = retrySelection(state);
-      const allowed = new Set(
-        state.failures.filter((w) => w.editable).map((w) => w.id),
-      );
-      return {
-        ...view,
-        canRetry: selection.eligible && selection.authorized,
-        retryQueued: state.queued,
-        writes: view.writes.map((w) => ({
-          ...w,
-          canRetry: state.eligible && allowed.has(w.id),
-        })),
-      } satisfies DeploymentDetail;
-    });
+  const row = rows[0];
+  if (!row) return;
+  const { retry: state, ...view } = row;
+  const selection = retrySelection(state);
+  const allowed = new Set(
+    state.failures.filter((w) => w.editable).map((w) => w.id),
+  );
+  return {
+    ...view,
+    canRetry: selection.eligible && selection.authorized,
+    retryQueued: state.queued,
+    writes: view.writes.map((w) => ({
+      ...w,
+      canRetry: state.eligible && allowed.has(w.id),
+    })),
+  } satisfies DeploymentDetail;
 }
 
 export async function canReadDeployment(

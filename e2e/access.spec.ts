@@ -11,18 +11,37 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Access administrator" }).click();
   await page.goto("/#/admin/access");
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page.getByRole("link", { name: "Zustand" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "auth_time" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Zugriff", exact: true }).click();
   await page
     .getByRole("button", { name: "App networks (0)", exact: true })
     .click();
-  await page.getByLabel("Object type").selectOption("group");
-  await page.getByLabel("Search Entra by name").fill("Network");
+  await page.getByLabel("Object-Typ").selectOption("group");
+  await page.getByLabel("In Entra nach Namen suchen").fill("Network");
   await page.getByRole("button", { name: /Network readers ·/ }).click();
-  await page.getByLabel("Role", { exact: true }).selectOption("viewer");
-  await page.getByRole("button", { name: "Assign Role", exact: true }).click();
-  await expect(page.getByText(/Assigned here/)).toBeVisible();
-  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page
+    .getByRole("button", { name: "Rolle zuweisen", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Anmeldung bestätigen" });
+  await expect(dialog).toContainText("App networks");
+  await expect(dialog).toContainText("Gruppe");
+  await dialog.getByRole("button", { name: "Abbrechen" }).click();
+  await expect(page.getByText("Keine Zuweisungen")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Rolle zuweisen", exact: true })
+    .click();
+  const popupEvent = page.context().waitForEvent("page");
+  await dialog.getByRole("button", { name: "Mit Microsoft anmelden" }).click();
+  const popup = await popupEvent;
+  await popup.getByRole("link", { name: "Access administrator" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/Hier zugewiesen/)).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Rollenzuweisungen" }),
+    page.getByRole("heading", { name: "App networks" }),
   ).toBeVisible();
   const viewer = await browser.newContext({ baseURL: origin });
   try {
@@ -134,6 +153,10 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
     ).toHaveCount(0);
     await page.getByRole("button", { name: "Entfernen" }).click();
     await expect(page.getByText("Keine Zuweisungen")).toBeVisible();
+    await page.getByRole("link", { name: "Zustand" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "gültigen Anmeldezeitpunkt" }),
+    ).toBeVisible();
     await console.reload();
     await expect(
       console.getByText("access@example.test", { exact: true }),

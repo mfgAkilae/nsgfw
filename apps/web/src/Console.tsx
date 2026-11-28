@@ -14,6 +14,7 @@ import {
 import {
   lazy,
   Suspense,
+  useEffect,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -121,6 +122,22 @@ export function ConsoleShell({
   feedback: ReactNode;
 }) {
   const t = useText();
+  const { freshUntil } = session;
+  const [fresh, setFresh] = useState(
+    () => freshUntil !== null && Date.now() <= freshUntil,
+  );
+  useEffect(() => {
+    const remaining = (freshUntil ?? 0) - Date.now();
+    setFresh(remaining >= 0);
+    if (remaining >= 0) {
+      const timer = window.setTimeout(() => {
+        setFresh(false);
+      }, remaining + 1);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+  }, [freshUntil]);
   const overview = useDeploymentOverview();
   const requested = useSyncExternalStore(observeSection, currentSection);
   const canEdit = hasRole(session.grants, "editor");
@@ -253,6 +270,8 @@ export function ConsoleShell({
               key={JSON.stringify(session.grants)}
               page={page}
               grants={session.grants}
+              fresh={fresh}
+              freshUntil={freshUntil}
             />
           ) : section.id === "deployments" ? (
             <Deployments path={page} overview={overview} />

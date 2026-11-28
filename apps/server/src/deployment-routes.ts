@@ -1,32 +1,53 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   deploymentDetail,
   deploymentHistory,
   deploymentOverview,
+  scopedDeploymentRead,
   retryArmDeployment,
   type AccessActor,
+  type DeploymentReader,
 } from "@nsgfw/db";
-import type { AccessGrant } from "@nsgfw/model/access";
+import {
+  deploymentDetailSchema,
+  deploymentHistorySchema,
+  deploymentOverviewSchema,
+} from "@nsgfw/model/deployments";
 import type { SessionOptions } from "./session-routes.js";
 
 export function deploymentRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  actor: (
-    req: FastifyRequest,
-  ) => AccessActor & { name: string; grants: AccessGrant[] },
+  actor: (req: FastifyRequest) => AccessActor & { name: string },
 ) {
   if (!options) return;
   const { db, tenantId } = options;
-  app.get("/api/deployments/overview", async (req, reply) =>
-    reply
+  async function read(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    query: DeploymentReader<unknown>,
+  ) {
+    const result = await scopedDeploymentRead(db, tenantId, actor(req), query);
+    return reply
       .header("Cache-Control", "no-store")
-      .send(await deploymentOverview(db, tenantId, actor(req).grants)),
+      .code(result.status)
+      .send(result.body);
+  }
+  app.get(
+    "/api/deployments/overview",
+    { schema: { response: { 200: deploymentOverviewSchema.toJSONSchema() } } },
+    (req, reply) =>
+      read(req, reply, (trx, grants) =>
+        deploymentOverview(trx, tenantId, grants),
+      ),
   );
-  app.get("/api/deployments", async (req, reply) =>
-    reply
-      .header("Cache-Control", "no-store")
-      .send(await deploymentHistory(db, tenantId, actor(req).grants)),
+  app.get(
+    "/api/deployments",
+    { schema: { response: { 200: deploymentHistorySchema.toJSONSchema() } } },
+    (req, reply) =>
+      read(req, reply, (trx, grants) =>
+        deploymentHistory(trx, tenantId, grants),
+      ),
   );
   type Params = { environmentId: string; version: number };
   const url = "/api/deployments/:environmentId/:version";
@@ -40,22 +61,35 @@ export function deploymentRoutes(
       required: ["environmentId", "version"],
     },
   };
-  app.get<{ Params: Params }>(url, { schema }, async (req, reply) => {
-    const result = await deploymentDetail(
-      db,
-      tenantId,
-      actor(req).grants,
-      req.params,
-    );
-    return result
-      ? reply.header("Cache-Control", "no-store").send(result)
-      : reply.code(404).send();
-  });
+  app.get<{ Params: Params }>(
+    url,
+    {
+      schema: {
+        ...schema,
+        response: { 200: deploymentDetailSchema.toJSONSchema() },
+      },
+    },
+    (req, reply) =>
+      read(req, reply, (trx, grants) =>
+        deploymentDetail(trx, tenantId, grants, req.params),
+      ),
+  );
   app.post<{ Params: Params; Querystring: { writeId?: string } }>(
     url + "/retry",
     {
       schema: {
         ...schema,
+        response: {
+          202: { type: "null", description: "Retry queued" },
+          404: {
+            type: "null",
+            description: "Deployment absent or outside the granted Scope",
+          },
+          409: {
+            type: "null",
+            description: "Retry already queued or no eligible write",
+          },
+        },
         querystring: {
           type: "object",
           additionalProperties: false,

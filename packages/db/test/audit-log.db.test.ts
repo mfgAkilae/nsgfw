@@ -46,6 +46,7 @@ let app: Awaited<ReturnType<typeof buildAppServer>>;
 const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
   legacyToken = randomUUID(),
+  oldSessionCookie = randomBytes(32).toString("base64url"),
   legacyOwner = "principal-410";
 async function migrateThrough(name: string) {
   const legacy = new Migrator({
@@ -98,6 +99,10 @@ async function seedLegacyDraft() {
     .insertInto("user_preferences")
     .values({ tenant_id: tenantId, object_id: legacyOwner })
     .execute();
+  await sql`insert into auth_session(session_hash, tenant_id, object_id, display_name, instance_admin)
+    values (${createHash("sha256").update(oldSessionCookie).digest("base64url")}, ${tenantId}, ${legacyOwner}, 'Legacy admin', true)`.execute(
+    owner,
+  );
   await owner
     .insertInto("change_set")
     .values({
@@ -208,12 +213,26 @@ beforeAll(async () => {
     owner,
   );
   await migrateThrough("013-scope-assignments");
+  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
+    owner,
+  );
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("013b-audit-verification");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("015-rule-expiry");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("015c-bearer-refresh");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("016-retired-vnet-scopes");
+  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("016b-retired-scope-read");
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("017-tool-paths");
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("017a-deployment-reads");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("017b-deployment-recovery");
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("018-admin-settings");
   expect(await hasRequiredSchema(owner)).toBe(false);
@@ -242,7 +261,19 @@ beforeAll(async () => {
       owner,
     );
   expect(oldClaim.rows).toEqual([]);
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(trx);
+    const priorWorker = await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+      on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+      where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(trx);
+    expect(priorWorker.rows).toEqual([]);
+  });
   await sql`delete from environment where id=${leaseEnv}`.execute(owner);
+  // A pre-existing grant to the view survives the upgrade without granting
+  // the reader access to the Version facts behind it.
+  expect(
+    (await sql`select count(*) from access_scope`.execute(writer)).rows,
+  ).toHaveLength(1);
   const access = await sql<{
     can_dispatch: boolean;
     can_read_error: boolean;
@@ -287,16 +318,7 @@ beforeAll(async () => {
       can_onboard: true,
     },
   ]);
-  expect(
-    (
-      await owner
-        .selectFrom("kysely_migration")
-        .select("name")
-        .where("name", ">=", "011-audit-log")
-        .orderBy("name")
-        .execute()
-    ).map((row) => row.name),
-  ).toEqual([
+  const upgradedMigrations = [
     "011-audit-log",
     "012-history-zone-operations",
     "012b-history-retirement-guard",
@@ -305,6 +327,11 @@ beforeAll(async () => {
     "013c-arm-deployment",
     "014-rebase",
     "015-rule-expiry",
+    "015a-session-auth-time",
+    "015b-bearer-access",
+    "015c-bearer-refresh",
+    "016-retired-vnet-scopes",
+    "016b-retired-scope-read",
     "017-tool-paths",
     "017a-deployment-reads",
     "017b-deployment-recovery",
@@ -313,7 +340,31 @@ beforeAll(async () => {
     "020b-write-order-cycle",
     "022-deployment-prechecks",
     "022a-regional-write-attempts",
-  ]);
+  ];
+  const ledger = await owner
+    .selectFrom("kysely_migration")
+    .select("name")
+    .where("name", "in", upgradedMigrations)
+    .orderBy("name")
+    .execute();
+  expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);
+  const principal = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','user',${principal}::uuid,'viewer','upgrade-fixture')`.execute(
+    writer,
+  );
+  await sql`delete from scope_assignment where tenant_id=${tenantId} and principal_id=${principal}::uuid`.execute(
+    writer,
+  );
+  expect(
+    (
+      await sql<{
+        generation: string;
+      }>`select generation::text from scope_assignment_generation where tenant_id=${tenantId} and principal_id=${principal}::uuid`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ generation: "2" }]);
+
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );
@@ -323,6 +374,12 @@ beforeAll(async () => {
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
+  await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+  await sql`grant select,delete,insert,update(attempts) on bearer_denial to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,insert(tenant_id,object_id,refresh_until),update(groups,checked_at,refresh_until)
+    on bearer_membership to ${identifiers.role}`.execute(owner);
   await sql`grant update(anchor_hash) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
@@ -336,15 +393,11 @@ beforeAll(async () => {
       await sql<{
         ok: boolean;
       }>`select has_column_privilege(current_user,'instance_settings','bootstrap_seen','UPDATE') and
-    not has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as ok`.execute(
+      not has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as ok`.execute(
         writer,
       )
     ).rows[0]?.ok,
   ).toBe(true);
-  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
-  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
-    owner,
-  );
   expect(
     await writer
       .selectFrom("audit_entry")
@@ -391,6 +444,7 @@ async function session(n: number, admin = true) {
     display_name: "Operator " + String(n),
     tenant_id: tenantId,
     instance_admin: admin,
+    auth_time: new Date(),
   });
   return { "__Host-nsgfw-session": token };
 }
@@ -514,6 +568,13 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     await sql`grant ${indirect} to ${identifiers.role} with inherit false, set true`.execute(
       root,
     );
+    await sql`grant update(hour) on bearer_denial to ${indirect}`.execute(
+      owner,
+    );
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+    await sql`revoke update(hour) on bearer_denial from ${indirect}`.execute(
+      owner,
+    );
     await sql`grant update(reason) on audit_entry to ${indirect}`.execute(
       owner,
     );
@@ -524,7 +585,7 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     await sql`grant delete on audit_stdout to ${indirect}`.execute(owner);
     await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
   } finally {
-    await sql`revoke all on audit_entry, audit_stdout from ${indirect}`.execute(
+    await sql`revoke all on audit_entry, audit_stdout, bearer_denial from ${indirect}`.execute(
       owner,
     );
     await sql`drop role ${indirect}`.execute(root);
@@ -850,3 +911,37 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     },
   ]);
 }, 20000);
+
+it("keeps a pre-migration Session usable and requires fresh sign-in for critical mutations", async () => {
+  const cookies = { "__Host-nsgfw-session": oldSessionCookie };
+  expect(
+    (await app.inject({ url: "/api/session", cookies })).json(),
+  ).toMatchObject({ status: "signed-in", freshUntil: null });
+  expect(
+    (
+      await app.inject({
+        url: "/api/access/assignments",
+        method: "PUT",
+        headers: { origin },
+        cookies,
+        payload: {
+          scope: "instance",
+          kind: "user",
+          principalId: randomUUID(),
+          role: "viewer",
+        },
+      })
+    ).statusCode,
+  ).toBe(428);
+  expect(
+    (
+      await app.inject({
+        url: "/api/instance/approval",
+        method: "PUT",
+        headers: { origin },
+        cookies,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(428);
+});

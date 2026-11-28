@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { workerData, parentPort } from "node:worker_threads";
 import { openDatabase, runArmDeployment } from "@nsgfw/db";
 
-const { url, tenant, env } = workerData;
+const { url, tenant, env, leaseMs = 1200 } = workerData;
 const db = openDatabase(url);
 try {
   await runArmDeployment(
@@ -22,7 +22,7 @@ try {
       throw new Error("Unexpected final verification");
     },
     async () => null,
-    1200,
+    leaseMs,
   );
 } finally {
   await db.destroy();

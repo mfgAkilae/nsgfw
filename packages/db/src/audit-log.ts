@@ -161,10 +161,15 @@ function reportDeliveryDelay() {
   );
 }
 
-export async function requireAuditRuntime(db: Db, worker = false) {
+export async function requireAuditRuntime(
+  db: Db,
+  worker = false,
+  servesApi = !worker,
+) {
   const { rows } = await sql<{
     safe: boolean;
   }>`select audit_runtime_is_safe(current_user)
+    and audit_bearer_runtime_is_safe(current_user, ${servesApi}::boolean)
     and has_table_privilege(current_user, 'audit_verification', 'SELECT')
     and has_column_privilege(current_user, 'audit_verification', 'request_id', 'UPDATE')
     and not exists (select from pg_roles r where pg_has_role(current_user,r.oid,'SET') and (
@@ -182,14 +187,48 @@ export async function requireAuditRuntime(db: Db, worker = false) {
     )) as safe`.execute(db);
   if (!rows[0]?.safe)
     throw new Error(
-      "Audit writers require a non-owner database role with the audit and verification grants for its process role.",
+      "Audit writers require a non-owner database role with the audit, verification and bearer grants for its process role.",
     );
+}
+
+export function flushBearerDenials(db: Db) {
+  return auditTransaction(db, async (trx, record) => {
+    await sql`select pg_advisory_xact_lock(1314080582,87)`.execute(trx);
+    const { rows } = await sql<{
+      tenant_id: string;
+      object_id: string;
+      hour: Date;
+      attempts: string;
+    }>`
+      delete from bearer_denial where (hour,tenant_id,object_id) in
+      (select hour,tenant_id,object_id from bearer_denial where hour < date_trunc('hour',statement_timestamp(),'UTC')
+       order by hour,tenant_id,object_id limit 100)
+      returning tenant_id,object_id,hour,attempts`.execute(trx);
+    for (const row of rows)
+      record({
+        tenantId: row.tenant_id,
+        actorId: row.object_id,
+        actor: row.object_id,
+        kind: "denied",
+        action: "bearerNoRole",
+        subject: "REST API",
+        reason: `${row.attempts} denied requests during the UTC hour starting ${row.hour.toISOString()}`,
+        result: "noAccess",
+        scopes: ["instance"],
+      });
+  });
 }
 
 export function startAuditDelivery(db: Db) {
   let pending: Promise<void> | undefined;
   function tick() {
-    pending ??= flushAuditStdout(db)
+    pending ??= flushBearerDenials(db)
+      .catch(() => {
+        console.error(
+          "Bearer denial summaries delayed. Pending counts will be retried.",
+        );
+      })
+      .then(() => flushAuditStdout(db))
       .catch(reportDeliveryDelay)
       .finally(() => {
         pending = undefined;

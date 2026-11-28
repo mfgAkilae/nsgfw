@@ -2,8 +2,8 @@ import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
+import { sql, type Transaction, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
-import { sql, type Kysely, type Transaction } from "kysely";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { recordedEnvironment } from "@nsgfw/model/environments";
@@ -33,6 +33,8 @@ import type { Database } from "./index.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
   lockAccess,
+  freshAdmin,
+  type SessionActor,
   sessionGrants,
   missingEditorScopes,
   type AccessActor,
@@ -177,23 +179,74 @@ export interface VersionHeader {
   revision: number | null;
 }
 
+export interface ApprovalIntent {
+  level: ApprovalLevel;
+  previousLevel: ApprovalLevel;
+  policyVersion: string;
+}
+
 export function setApprovalLevel(
   db: Db,
   level: ApprovalLevel,
   tenant: string,
-  actor: AccessActor & { name: string },
+  actor: SessionActor & { name: string },
 ) {
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
-    if (
-      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
-    )
-      return 403;
-    const before = await approvalLevel(trx, true);
-    if (before === level && (await approvalChosen(trx, tenant))) return 204;
-    await sql`update instance_commit_policy set approval_level=${level} where singleton`.execute(
-      trx,
-    );
+    return applyApprovalLevel(trx, record, tenant, actor, level);
+  });
+}
+
+export async function applyApprovalLevel(
+  trx: Transaction<Database>,
+  record: (event: AuditEvent) => void,
+  tenant: string,
+  actor: SessionActor & { name: string },
+  level: ApprovalLevel,
+  expected?: ApprovalIntent,
+) {
+  // Lock first so a blocked request samples the Admin grant and auth_time at the write.
+  await trx
+    .selectFrom("auth_session")
+    .select("session_hash")
+    .where("session_hash", "=", actor.sessionHash)
+    .where("tenant_id", "=", tenant)
+    .where("object_id", "=", actor.id)
+    .forShare()
+    .executeTakeFirst();
+  // The row version also detects another administrator changing and restoring the level during sign-in.
+  const policy = await trx
+    .selectFrom("instance_commit_policy")
+    .select(["approval_level", sql<string>`xmin::text`.as("version")])
+    .where("singleton", "=", true)
+    .forUpdate()
+    .executeTakeFirstOrThrow();
+  const before = policy.approval_level;
+  const firstChoice = !(await approvalChosen(trx, tenant));
+  const matches =
+    !expected ||
+    (before === expected.previousLevel &&
+      policy.version === expected.policyVersion);
+  const {
+    rows: [result],
+  } = await sql<{
+    authorized: boolean;
+    fresh: boolean;
+    changed: boolean;
+  }>`with ${freshAdmin(tenant, actor, ["instance"])},
+    changed as (update instance_commit_policy set approval_level=${level} from fresh
+      where singleton and (approval_level<>${level} or ${firstChoice}) and ${matches} returning 1)
+    select exists(select from authorized) as authorized, exists(select from fresh) as fresh, exists(select from changed) as changed`.execute(
+    trx,
+  );
+  if (!result?.authorized) return { status: 403 } as const;
+  if (!matches) return { status: 409 } as const;
+  if (!result.fresh)
+    return {
+      status: 428,
+      intent: { previousLevel: before, policyVersion: policy.version, level },
+    } as const;
+  if (result.changed) {
     await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
       values(${tenant},${actor.id},${before},${level})`.execute(trx);
     record({
@@ -203,12 +256,12 @@ export function setApprovalLevel(
       kind: "settings",
       action: "setApprovalLevel",
       subject: "Instance Approval level",
-      reason: before + " Ã¢â€ â€™ " + level,
+      reason: before + " → " + level,
       result: "success",
       scopes: ["instance"],
     });
-    return 204;
-  });
+  }
+  return { status: 204 } as const;
 }
 
 export async function versionList(db: Db, tenant: string, number?: number) {
@@ -366,11 +419,13 @@ async function withPublicationLocks<T>(
     return await retryPublication(() =>
       auditTransaction(db, async (trx, record) => {
         await lockAccess(trx);
-        const grants = await sessionGrants(trx, tenantId, actor);
-        if (!hasRole(grants, "editor"))
+        if (!hasRole(await sessionGrants(trx, tenantId, actor), "editor"))
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
         await lockPublicationAuthors(trx, tenantId, actor.id);
+        const grants = await sessionGrants(trx, tenantId, actor);
+        if (!hasRole(grants, "editor"))
+          return { status: 403, body: { reason: "editorRequired" } } as const;
         const replay = await receipt(trx, tenantId, actor.id, request);
         if (replay) return replay;
         return publish(trx, level, grants, record);
@@ -441,6 +496,8 @@ export async function commitVersion(
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
+  const checkedIds = new Set<string>();
+  let precheckFailure: string | null = null;
   if (reviewed.status === "ready" && reviewed.plan.writes.length) {
     const grants = await sessionGrants(db, tenantId, actor);
     const missing = await missingEditorScopes(
@@ -456,7 +513,10 @@ export async function commitVersion(
         body: { reason: "editorRequired", scopes: missing },
       } as const;
     const zones = new Map(
-      [...reviewedDraft.baseline.zones, ...reviewedDraft.candidate.zones].flatMap((z) =>
+      [
+        ...reviewedDraft.baseline.zones,
+        ...reviewedDraft.candidate.zones,
+      ].flatMap((z) =>
         [z.subnetId, z.managedNsgId].map(
           (id) => [id.toLowerCase(), z] as const,
         ),
@@ -475,6 +535,7 @@ export async function commitVersion(
       const id = w.resourceId.toLowerCase(),
         zone = zones.get(id),
         prior = previous.get(id);
+      checkedIds.add(id);
       const baseline = deployedBaseline(
         prior?.arm_state ?? null,
         prior?.value ?? null,
@@ -493,17 +554,12 @@ export async function commitVersion(
             : null),
       };
     });
-    const failure = await check(resources, {
+    precheckFailure = await check(resources, {
       stage: "commit",
       setId: request.setId,
       revision: request.revision,
       baseVersion: source.baseVersion,
     });
-    if (failure)
-      return {
-        status: 409,
-        body: { reason: "precheckFailed", detail: failure },
-      } as const;
   }
   const publish = async (
     trx: Transaction<Database>,
@@ -564,11 +620,17 @@ export async function commitVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
       } as const;
+    if (precheckFailure)
+      return {
+        status: 409,
+        body: { reason: "precheckFailed", detail: precheckFailure },
+      } as const;
     const pins = await refreshOnboardingPins(
       trx,
       tenantId,
       request.setId,
       request.revision + 1,
+      head.number,
       source,
       settings.toolSubnetIds,
     );
@@ -582,6 +644,19 @@ export async function commitVersion(
       settings.paths ?? [],
     );
     if (
+      (changed &&
+        (reviewed.status !== "ready" ||
+          actual.status !== "ready" ||
+          !isDeepStrictEqual(reviewed.plan.writes, actual.plan.writes))) ||
+      (changed &&
+        !isDeepStrictEqual(
+          observed.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+          source.resources.filter((r) =>
+            checkedIds.has(r.resource_id.toLowerCase()),
+          ),
+        )) ||
       currentPaths.reviewKey !== source.toolPaths.reviewKey ||
       pins.length > 0 ||
       actual.status !== "ready" ||
@@ -729,9 +804,9 @@ export async function commitVersion(
         subject:
           "V" +
           String(number) +
-          " Â· Revision " +
+          " · Revision " +
           String(request.revision) +
-          " Â· " +
+          " · " +
           impact.reviewKey,
         reason: request.toolPathConfirmation.reason,
         ticket: request.ticket ?? null,
@@ -748,7 +823,7 @@ export async function commitVersion(
       kind: "commits",
       action: "commit",
       setId: request.setId,
-      subject: "V" + String(number) + " Â· " + request.setId,
+      subject: "V" + String(number) + " · " + request.setId,
       reason: request.description.trim(),
       ticket: request.ticket?.trim() || null,
       result: "success",

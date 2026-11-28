@@ -212,9 +212,11 @@ interface InstanceView {
   toolSubnetIds: string[];
 }
 export function InstancePanel({
+  fresh,
   alert,
   children,
 }: {
+  fresh: boolean;
   alert?: boolean;
   children?: ReactNode;
 }) {
@@ -313,7 +315,7 @@ export function InstancePanel({
               </>
             )}
           </SettingsForm>
-          <ApprovalSetting />
+          <ApprovalSetting fresh={fresh} />
           <p>{t("ingressInfo", { origin: view.publicOrigin })}</p>
           <dl>
             <dt>{t("internalPrefixes")}</dt>

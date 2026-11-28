@@ -1,7 +1,22 @@
-import { expressionBuilder, sql, type Generated, type Kysely } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Generated,
+  type Kysely,
+  type ColumnType,
+  type Insertable,
+} from "kysely";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
-import { sessionGrants } from "./access.js";
+import {
+  applyAssignment,
+  lockAccess,
+  sessionGrants,
+  type AssignmentIntent,
+} from "./access.js";
+
+import { applyApprovalLevel, type ApprovalIntent } from "./versions.js";
+export type StepUpIntent = AssignmentIntent | ApprovalIntent;
 
 export interface Preferences {
   language: "en" | "de";
@@ -14,6 +29,7 @@ export interface SessionTables {
     state_hash: string;
     nonce: string;
     code_verifier: string;
+    step_up_intent: ColumnType<StepUpIntent | null, string | undefined, never>;
     expires_at: Generated<Date>;
   };
   user_preferences: {
@@ -28,6 +44,7 @@ export interface SessionTables {
     object_id: string;
     display_name: string;
     instance_admin: boolean;
+    auth_time: Date | null;
     group_ids: string[] | null;
     group_checked_at: Date | null;
     expires_at: Generated<Date>;
@@ -37,7 +54,7 @@ export interface SessionTables {
 
 export async function startLogin(
   db: Kysely<Database>,
-  attempt: Omit<SessionTables["login_attempt"], "expires_at">,
+  attempt: Omit<Insertable<SessionTables["login_attempt"]>, "expires_at">,
 ) {
   await db.transaction().execute(async (trx) => {
     await trx
@@ -62,7 +79,7 @@ export function takeLogin(
     .where("browser_hash", "=", browserHash)
     .where("state_hash", "=", stateHash)
     .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-    .returning(["nonce", "code_verifier"])
+    .returning(["nonce", "code_verifier", "step_up_intent"])
     .executeTakeFirst();
 }
 
@@ -108,12 +125,34 @@ export async function replaceSession(
   previousHash: string | undefined,
   session: Omit<
     SessionTables["auth_session"],
-    "expires_at" | "idle_until" | "group_ids" | "group_checked_at"
-  >,
+    "expires_at" | "idle_until" | "group_ids" | "group_checked_at" | "auth_time"
+  > & { auth_time?: Date | null },
   groups?: string[] | null,
+  intent?: StepUpIntent,
 ) {
-  await auditTransaction(db, async (trx, record) => {
-    if (previousHash) await deleteSession(trx, previousHash);
+  return auditTransaction(db, async (trx, record) => {
+    if (intent) {
+      if (!previousHash) return { rotated: false } as const;
+      // Lock order matches the assignment transaction. A concurrent logout,
+      // account switch or sibling step-up consumes the old Session first.
+      await lockAccess(trx, true);
+      const active = await trx
+        .selectFrom("auth_session")
+        .where("session_hash", "=", previousHash)
+        .where("tenant_id", "=", session.tenant_id)
+        .where("object_id", "=", session.object_id)
+        .select("session_hash")
+        .forUpdate()
+        .executeTakeFirst();
+      if (!active) return { rotated: false } as const;
+      const ended = await trx
+        .deleteFrom("auth_session")
+        .where("session_hash", "=", previousHash)
+        .where(sql<boolean>`least(expires_at,idle_until)>statement_timestamp()`)
+        .returning("session_hash")
+        .executeTakeFirst();
+      if (!ended) return { rotated: false } as const;
+    } else if (previousHash) await deleteSession(trx, previousHash);
     await trx
       .insertInto("user_preferences")
       .values({ tenant_id: session.tenant_id, object_id: session.object_id })
@@ -125,6 +164,7 @@ export async function replaceSession(
       .insertInto("auth_session")
       .values({
         ...session,
+        auth_time: session.auth_time ?? null,
         group_ids: groups ?? null,
         group_checked_at:
           groups === undefined ? null : sql<Date>`clock_timestamp()`,
@@ -152,6 +192,31 @@ export async function replaceSession(
       result: grants.length ? "success" : "noAccess",
       scopes: ["instance"],
     });
+    const actor = {
+      id: session.object_id,
+      sessionHash: session.session_hash,
+      name: session.display_name,
+    };
+    const result =
+      intent &&
+      ("level" in intent
+        ? await applyApprovalLevel(
+            trx,
+            record,
+            session.tenant_id,
+            actor,
+            intent.level,
+            intent,
+          )
+        : await applyAssignment(
+            trx,
+            record,
+            session.tenant_id,
+            actor,
+            intent.change,
+            intent,
+          ));
+    return { rotated: true, status: result?.status ?? 204 } as const;
   });
 }
 
@@ -176,6 +241,7 @@ export function accessSession(
         "object_id",
         "display_name",
         "instance_admin",
+        sql<Date | null>`auth_time + interval '15 minutes'`.as("freshUntil"),
         sql<boolean>`group_checked_at is null or group_checked_at <= clock_timestamp() - case when group_ids is null then interval '30 seconds' else interval '15 minutes' end`.as(
           "refresh",
         ),
@@ -199,6 +265,7 @@ export function accessSession(
       return {
         displayName,
         objectId: session.object_id,
+        sessionHash,
         preferences: null,
         grants,
       };
@@ -223,6 +290,7 @@ export function accessSession(
         displayName,
         objectId: session.object_id,
         instanceAdmin: session.instance_admin,
+        freshUntil: session.freshUntil?.getTime() ?? null,
         sessionHash,
         grants,
         preferences: previous,
@@ -249,6 +317,7 @@ export function accessSession(
       objectId: session.object_id,
       sessionHash,
       instanceAdmin: session.instance_admin,
+      freshUntil: session.freshUntil?.getTime() ?? null,
       grants,
       preferences: saved,
     };

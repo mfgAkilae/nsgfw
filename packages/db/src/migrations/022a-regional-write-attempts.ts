@@ -1,6 +1,19 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // Workers from 020 can enforce Crossing waits but cannot enforce Stage 2.
+  // Drain their checkpoints and let capable lease holders reconcile their intents.
+  await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
+  await sql`create function require_regional_arm_worker() returns trigger language plpgsql as $$
+    begin
+      if current_setting('nsgfw.arm_regional_worker',true)='022a' then return new; end if;
+      return null;
+    end $$`.execute(db);
+  await sql`create trigger require_regional_arm_worker before insert on arm_environment_lease
+    for each row execute function require_regional_arm_worker()`.execute(db);
+  await sql`update arm_environment_lease set expires_at=clock_timestamp() where owner is not null and expires_at>clock_timestamp()`.execute(
+    db,
+  );
   await sql`alter table arm_deployment add column precheck_due_at timestamptz`.execute(
     db,
   );

@@ -15,6 +15,7 @@ for (const de of [false, true])
           .click();
       await page.getByRole("link", { name: "Objects", exact: true }).click();
       const create = de ? "Neues Object" : "New Object",
+        address = de ? "2001:db8::8" : "10.0.0.8",
         save = de ? "Object speichern" : "Save Object",
         remove = de ? "Object entfernen" : "Remove Object";
       await page.getByRole("button", { name: create }).click();
@@ -22,7 +23,7 @@ for (const de of [false, true])
       await dialog.getByLabel("Name", { exact: true }).fill("Resolver");
       await dialog
         .getByLabel(de ? "IP-Adresse" : "IP address", { exact: true })
-        .fill("10.0.0.8");
+        .fill(address);
       await dialog.getByRole("button", { name: save }).click();
       await expect(
         page.getByRole("button", { name: "Resolver" }),
@@ -87,7 +88,7 @@ for (const de of [false, true])
       await destinationCell.click();
       await destinationCell.press("F2");
       const inline = page.locator(".grid-picker");
-      await inline.getByRole("searchbox").fill("10.0.0.8");
+      await inline.getByRole("searchbox").fill(address);
       const choices = inline.getByRole("listbox", { name: "Destination" });
       await choices.selectOption({ label: "Core resolver" });
       await inline.getByRole("button", { name: "Core resolver" }).click();
@@ -141,7 +142,11 @@ test("changing between IP and CIDR preserves the visible VNet binding in the sav
     await kind.selectOption(type);
     await expect(binding).toHaveValue("spoke-1\nspoke-2");
   }
-  await dialog.getByLabel("CIDR-Präfix", { exact: true }).fill("10.0.0.0/24");
+  const prefix = dialog.getByLabel("CIDR-Präfix", { exact: true });
+  await prefix.fill("2001:db8:1::7/64");
+  await dialog.getByRole("button", { name: "Object speichern" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("prefix");
+  await prefix.fill("2001:db8:1::/64");
   await dialog.getByRole("button", { name: "Object speichern" }).click();
   await expect(dialog).toHaveCount(0);
   const response = await page.request.get("/api/rule-base");
@@ -151,7 +156,7 @@ test("changing between IP and CIDR preserves the visible VNet binding in the sav
     saved.objects.find((object) => object.name === "Bound address"),
   ).toMatchObject({
     kind: "cidr",
-    prefix: "10.0.0.0/24",
+    prefix: "2001:db8:1::/64",
     vnetBinding: ["spoke-1", "spoke-2"],
   });
 });

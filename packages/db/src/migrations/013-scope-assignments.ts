@@ -13,8 +13,15 @@ export async function up(db: Kysely<unknown>) {
   await sql`create index scope_assignment_principal on scope_assignment(tenant_id,kind,(principal_id::text))`.execute(
     db,
   );
+  await createAccessScope(db);
+}
+
+export function createAccessScope(
+  db: Kysely<unknown>,
+  additionalVnets = sql``,
+) {
   // Scope parents come only from the tenant's current catalog and committed Zone identities.
-  await sql`create view access_scope as
+  return sql`create or replace view access_scope as
     with subs as (
       select e.tenant_id,e.id as env_id,m.resource from environment e
       join environment_member m on e.id=m.environment_id
@@ -27,6 +34,7 @@ export async function up(db: Kysely<unknown>) {
       select o.environment_id as env_id,lower(v->>'id') as id,v->>'name' as name
       from network_observation o cross join lateral jsonb_array_elements(o.snapshot->'vnets') v
       union all select env_id,vnet,regexp_replace(vnet,'^.*/','') from zones
+      ${additionalVnets}
     ), vnets as (
       select distinct on (s.tenant_id,v.id) s.tenant_id,s.env_id,v.id,v.name,s.resource
       from vn v join subs s on v.env_id=s.env_id and split_part(v.id,'/',3)=split_part(s.resource,'/',3)

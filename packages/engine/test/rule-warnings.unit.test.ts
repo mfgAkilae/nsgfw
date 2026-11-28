@@ -1,14 +1,9 @@
-import {
-  anyAddress,
-  anyService,
-  ruleBaseSchema,
-  type RuleBase,
-} from "@nsgfw/model";
+import { anyAddress, anyService, ruleBaseSchema } from "@nsgfw/model";
 import { ruleWarnings, translateWithDiagnostics } from "@nsgfw/engine";
 import { expect, it } from "vitest";
 import { estate, inventory, rule, zone } from "./evaluation-estate.js";
 
-it("collects all five nonblocking warnings using actual Rule costs, nested groups and configured management ports", () => {
+it("collects nonblocking warnings using actual Rule costs, nested groups and configured management ports", () => {
   const base = estate([]);
   base.addresses.push(
     {
@@ -153,10 +148,11 @@ it("matches both catch-all CIDRs and Internet inside groups, and distinguishes p
   const base = estate([]);
   for (const [id, prefix] of [
     ["v4", "0.0.0.0/0"],
+    ["v6", "0:0:0:0:0:0:0:0/0"],
     ["private", "10.0.0.0/8"],
   ] as const)
     base.addresses.push({ id, name: id, kind: "cidr", prefix });
-  for (const id of ["v4", "private", "internet", "vnet"]) {
+  for (const id of ["v4", "v6", "private", "internet", "vnet"]) {
     base.addresses.push({
       id: "group-" + id,
       name: id,
@@ -168,17 +164,11 @@ it("matches both catch-all CIDRs and Internet inside groups, and distinguishes p
   base.rules.push(rule("deny", { source: [anyAddress.id], action: "deny" }));
   const valid = ruleBaseSchema.parse(base);
   const { ruleCosts } = translateWithDiagnostics(valid, inventory);
-  const managementRules = (b: RuleBase) =>
-    ruleWarnings(b, ruleCosts).flatMap((w) =>
+  expect(
+    ruleWarnings(valid, ruleCosts).flatMap((w) =>
       w.code === "internetManagementPort" ? [w.params.ruleId] : [],
-    );
-  expect(managementRules(valid)).toEqual(["v4-rule", "internet-rule"]);
-  // The current model validates IPv4 Address objects. Exercise the engine's
-  // documented IPv6 selector against the same costs without widening the model.
-  base.addresses = base.addresses.map((a) =>
-    a.id === "v4" && a.kind === "cidr" ? { ...a, prefix: "::/0" } : a,
-  );
-  expect(managementRules(base)).toEqual(["v4-rule", "internet-rule"]);
+    ),
+  ).toEqual(["v4-rule", "v6-rule", "internet-rule"]);
   expect(
     ruleWarnings(valid, ruleCosts, { managementPorts: [] }).some(
       (w) => w.code === "internetManagementPort",

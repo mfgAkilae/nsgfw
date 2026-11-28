@@ -9,14 +9,16 @@ export interface WarningSettings {
   fanOutThreshold?: number;
 }
 
-interface RuleCost {
+export interface RuleCost {
   ruleId: string;
   managedNsgCount: number;
   nsgRuleCount: number;
+  hasDualStackPlacement?: true;
 }
 
 type RuleWarningParams = {
   writesNothing: { ruleId: string };
+  icmpOnDualStack: { ruleId: string };
   allowsEverything: { ruleId: string };
   internetManagementPort: { ruleId: string; managementPorts: ManagementPort[] };
   manyManagedNsgs: {
@@ -81,14 +83,19 @@ export function ruleWarnings(
   }
   const allAddresses = reachable([anyAddress.id], parents);
   const allServices = reachable([anyService.id], parents);
+  const icmp = reachable(
+    base.services
+      .filter((service) => service.protocol === "icmp")
+      .map((service) => service.id),
+    parents,
+  );
   const internet = reachable(
     [
       anyAddress.id,
       ...base.addresses
         .filter(
           (object) =>
-            (object.kind === "cidr" &&
-              ["0.0.0.0/0", "::/0"].includes(object.prefix)) ||
+            (object.kind === "cidr" && object.prefix.endsWith("/0")) ||
             (object.kind === "serviceTag" &&
               object.tag.toLowerCase() === "internet"),
         )
@@ -120,6 +127,12 @@ export function ruleWarnings(
     for (const id of [...rule.source, ...rule.destination, ...rule.service])
       selected.add(id);
     const cost = costs.get(ruleId);
+    if (cost?.hasDualStackPlacement && rule.service.some((id) => icmp.has(id)))
+      warnings.push({
+        code: "icmpOnDualStack",
+        severity: "warning",
+        params: { ruleId },
+      });
     if (rule.enabled && cost?.nsgRuleCount === 0)
       warnings.push({
         code: "writesNothing",

@@ -1,6 +1,12 @@
+import {
+  StepUpDialog,
+  type StepUpChallenge,
+  type StepUpOutcome,
+} from "./StepUpDialog.js";
+import { LockClosed16Regular } from "@fluentui/react-icons";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { PathImpact } from "./ToolPaths.js";
 import type { PreviewSummary } from "@nsgfw/engine";
-import { useEffect, useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
@@ -16,13 +22,26 @@ const levelNames = {
   approver: "versionApprover",
   "four-eyes": "versionFourEyes",
 } as const;
-export function ApprovalSetting() {
+export function ApprovalSetting({ fresh }: { fresh: boolean }) {
   const t = useText(),
     [level, setLevel] = useState<Level | null>(null),
     [saved, setSaved] = useState<Level | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(false),
-    [done, setDone] = useState(false);
+    [done, setDone] = useState(false),
+    [revision, setRevision] = useState(0),
+    [challenge, setChallenge] = useState<StepUpChallenge>(),
+    [stepError, setStepError] = useState<
+      "stepUpFailed" | "stepUpClaimFailed"
+    >();
+  const finishStepUp = useCallback((outcome: StepUpOutcome) => {
+    setChallenge(undefined);
+    if (outcome === "cancelled") return;
+    if (outcome === "done") setDone(true);
+    else
+      setStepError(outcome === "claim" ? "stepUpClaimFailed" : "stepUpFailed");
+    setRevision((n) => n + 1);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void request("/api/instance/approval", { signal: controller.signal })
@@ -39,17 +58,31 @@ export function ApprovalSetting() {
     return () => {
       controller.abort();
     };
-  }, []);
+  }, [revision]);
   async function save() {
+    if (!level) return;
+    setStepError(undefined);
     setBusy(true);
     setError(false);
     setDone(false);
     try {
-      await request("/api/instance/approval", {
+      const response = await fetch("/api/instance/approval", {
         method: "PUT",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", prefer: "interactive" },
         body: JSON.stringify({ level }),
       });
+      if (response.status === 428) {
+        const pending = (await response.json()) as {
+          state: string;
+          location: string;
+        };
+        setChallenge({
+          ...pending,
+          description: t("versionPolicy") + " · " + t(levelNames[level]),
+        });
+        return;
+      }
+      if (!response.ok) throw new Error("Approval level update failed");
       setSaved(level);
       setDone(true);
     } catch {
@@ -60,6 +93,10 @@ export function ApprovalSetting() {
   }
   return (
     <section className="version-policy">
+      {challenge && (
+        <StepUpDialog challenge={challenge} finish={finishStepUp} />
+      )}
+      {stepError && <span role="alert">{t(stepError)}</span>}
       <label>
         {t("versionPolicy")}
         <select
@@ -83,6 +120,7 @@ export function ApprovalSetting() {
         disabled={!level || level === saved || busy}
         onClick={() => void save()}
       >
+        {!fresh && <LockClosed16Regular aria-hidden="true" />}{" "}
         {t("versionPolicyApply")}
       </button>
       {error && <span role="alert">{t("versionFailure")}</span>}

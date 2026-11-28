@@ -300,7 +300,8 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           !data.conflicts &&
           !data.restrictedConflicts &&
           !data.missingEditorScopes?.length &&
-          opened?.token === data.token
+          opened?.token === data.token &&
+          opened.reviewKey === data.reviewKey
             ? opened
             : null,
         );

@@ -1,3 +1,4 @@
+import { sameIpFamily } from "@nsgfw/model";
 import ipaddr from "ipaddr.js";
 import { azureLoadBalancerAddress, type Flow } from "./evaluate.js";
 import type { TranslationSnapshot } from "./incremental.js";
@@ -38,6 +39,9 @@ export function sourcePackets(
   before: TranslationSnapshot | null,
   after: TranslationSnapshot,
 ): Flow[] {
+  // Older settings may predate path validation. No packet can witness a flow
+  // between different families, even if both endpoints are unmanaged.
+  if (!sameIpFamily(path.source.address, path.destination.address)) return [];
   if (!path.source.address.includes("/")) return [path];
   const range = addressRange(path.source.address);
   const starts = new Set([range.first]);

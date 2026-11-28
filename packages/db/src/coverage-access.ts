@@ -1,5 +1,7 @@
 import { hasRole, type AccessRole } from "@nsgfw/model/access";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { auditTransaction, type AuditEvent } from "./audit-log.js";
+import { lockDraftAuthor } from "./draft-author.js";
 import type { Database } from "./index.js";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { lockDraftPublication } from "./effective-operations.js";
@@ -7,25 +9,32 @@ import { lockDraftPublication } from "./effective-operations.js";
 type Db = Kysely<Database>;
 type ZoneIdentity = { id: string; environmentId: string; vnetId: string };
 
-export async function coverageAccess(
-  db: Db,
+type CoverageMode = "read" | "existing" | "draft";
+async function coverageAccess(
+  db: Transaction<Database>,
   tenant: string,
   actor: AccessActor,
-  write = false,
+  mode: CoverageMode,
+  snapshot: boolean,
 ) {
-  await lockAccess(db);
-  const grants = await sessionGrants(db, tenant, actor);
-  // Follow the edit/Commit lock order. A response sees one personal revision,
-  // one committed hierarchy and the assignments that apply to both.
-  const preferences = db
-    .selectFrom("user_preferences")
-    .select("object_id")
-    .where("tenant_id", "=", tenant)
-    .where("object_id", "=", actor.id);
-  await (
-    write ? preferences.forUpdate() : preferences.forShare()
-  ).executeTakeFirst();
-  await lockDraftPublication(db);
+  if (!snapshot) await lockAccess(db);
+  let grants = await sessionGrants(db, tenant, actor);
+  if (!snapshot && hasRole(grants, mode === "read" ? "viewer" : "editor")) {
+    if (mode === "draft") {
+      await lockDraftAuthor(db, tenant, actor);
+    } else {
+      const preferences = db
+        .selectFrom("user_preferences")
+        .select("object_id")
+        .where("tenant_id", "=", tenant)
+        .where("object_id", "=", actor.id);
+      await (
+        mode === "read" ? preferences.forShare() : preferences.forUpdate()
+      ).executeTakeFirst();
+    }
+    await lockDraftPublication(db);
+    grants = await sessionGrants(db, tenant, actor);
+  }
   const instance = hasRole(grants, "viewer", ["instance"]);
   return {
     grants,
@@ -49,6 +58,40 @@ export async function coverageAccess(
 
 export type CoverageAccess = Awaited<ReturnType<typeof coverageAccess>>;
 
+export function withCoverage<T>(
+  { db, tenant, actor }: { db: Db; tenant: string; actor: AccessActor },
+  mode: CoverageMode,
+  work: (
+    trx: Transaction<Database>,
+    access: CoverageAccess,
+    record: (event: AuditEvent) => void,
+  ) => Promise<T>,
+) {
+  const snapshot = mode === "read" && !("sessionHash" in actor);
+  const run = (connection: Db) =>
+    auditTransaction(connection, async (trx, record) => {
+      if (snapshot)
+        await sql`set transaction isolation level repeatable read`.execute(trx);
+      const access = await coverageAccess(trx, tenant, actor, mode, snapshot);
+      return work(trx, access, record);
+    });
+  if (!snapshot) return run(db);
+  // A collector may have no preferences privileges or owner row. Take the grant
+  // lock on the pinned connection BEFORE starting its snapshot, so a revocation
+  // already holding the exclusive lock is visible, along with one complete draft.
+  return db.connection().execute(async (connection) => {
+    await sql`select pg_advisory_lock_shared(1314080582,66)`.execute(
+      connection,
+    );
+    try {
+      return await run(connection);
+    } finally {
+      await sql`select pg_advisory_unlock_shared(1314080582,66)`.execute(
+        connection,
+      );
+    }
+  });
+}
 export function scopedRead<T>(
   db: Db,
   tenant: string,
@@ -56,8 +99,8 @@ export function scopedRead<T>(
   required: AccessRole | "instance",
   read: (trx: Db, access: CoverageAccess) => Promise<T>,
 ) {
-  return db.transaction().execute(async (trx) => {
-    const access = await coverageAccess(trx, tenant, actor);
+  const scope = { db, tenant, actor };
+  return withCoverage(scope, "read", async (trx, access) => {
     if (
       required === "instance"
         ? !access.instance

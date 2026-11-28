@@ -159,6 +159,12 @@ function confirmedReadback(
           : step.target,
     };
 }
+class DispatchHeld extends Error {
+  constructor(readonly outcome: WriteResult) {
+    super("ARM dispatch held.");
+  }
+}
+
 async function deliver(
   arm: Adapter,
   step: ArmWrite,
@@ -233,35 +239,52 @@ async function deliver(
       typeof live?.location !== "string"
     )
       return { status: "failed", reason: "Missing pinned NSG location." };
-    const permit = await start(
-      step.region ??
-        (typeof live?.location === "string" ? live.location : null),
-    );
-    if (typeof permit === "object")
-      return { status: "retry", delay: permit.waitMs, deferred: true };
-    if (permit === "unknownRegion")
-      return {
-        status: "failed",
-        reason: "Missing regional write budget scope.",
-      };
-    if (permit === "superseded")
-      return step.status === "inflight"
-        ? retry("Waiting for target readback.")
-        : { status: "superseded" };
-    if (permit === "outsideEnvironment")
-      return { status: "failed", reason: "Environment membership changed." };
-    if (permit === "uncertain")
-      return {
-        status: "failed",
-        reason: "Conflicting ARM operation remains unresolved.",
-      };
-    if (permit === "busy")
-      return { status: "retry", delay: 600, deferred: true };
     const result = await arm.write(
       step.resource_id,
       live,
       step.target,
-      step.dispatchDeadline,
+      async () => {
+        const permit = await start(
+          step.region ??
+            (typeof live?.location === "string" ? live.location : null),
+        );
+        if (typeof permit === "object")
+          throw new DispatchHeld({
+            status: "retry",
+            delay: permit.waitMs,
+            deferred: true,
+          });
+        if (permit === "unknownRegion")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Missing regional write budget scope.",
+          });
+        if (permit === "superseded")
+          throw new DispatchHeld(
+            step.status === "inflight"
+              ? retry("Waiting for target readback.")
+              : { status: "superseded" },
+          );
+        if (permit === "outsideEnvironment")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Environment membership changed.",
+          });
+        if (permit === "uncertain")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Conflicting ARM operation remains unresolved.",
+          });
+        if (permit === "busy")
+          throw new DispatchHeld({
+            status: "retry",
+            delay: 600,
+            deferred: true,
+          });
+        if (step.dispatchDeadline === undefined)
+          throw new Error("Missing ARM dispatch deadline.");
+        return step.dispatchDeadline;
+      },
     );
     if (result.succeeded) await succeeded();
     return {
@@ -271,6 +294,7 @@ async function deliver(
       accepted: true,
     };
   } catch (error) {
+    if (error instanceof DispatchHeld) return error.outcome;
     if (error instanceof ArmFailure && error.retryMs === undefined)
       return {
         status: "failed",
@@ -279,7 +303,10 @@ async function deliver(
       };
     return {
       status: "retry",
-      delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
+      delay:
+        error instanceof ArmFailure || error instanceof AzureReadDeferred
+          ? (error.retryMs ?? 1000)
+          : 1000,
       ...(error instanceof ArmFailure &&
         error.writeCooldownMs !== undefined && {
           cooldownMs: error.writeCooldownMs,
@@ -323,7 +350,22 @@ export function armDeploymentJobs(
             reason: "Resource outside verified Environment.",
           };
         if (!checked.has(scope)) {
-          const roles = await checkScope(azure, scope, ["Reader", "Writer"]);
+          const roles = await checkScope(
+            azure,
+            scope,
+            ["Reader", "Writer"],
+            true,
+          ).catch((error: unknown) => {
+            if (error instanceof AzureReadDeferred) return error;
+            throw error;
+          });
+          if (roles instanceof AzureReadDeferred)
+            return {
+              status: "retry",
+              delay: roles.retryMs,
+              deferred: true,
+              reason: roles.message,
+            };
           checked.set(
             scope,
             roles.every((r) => !r.missing.length && !r.unverified.length),
@@ -357,7 +399,9 @@ export function armDeploymentJobs(
               return { status: "failed", reason: error.message };
             return retry(
               "Final resource readback unavailable.",
-              error instanceof ArmFailure ? error.retryMs : undefined,
+              error instanceof ArmFailure || error instanceof AzureReadDeferred
+                ? error.retryMs
+                : undefined,
             );
           }
         },
@@ -366,6 +410,11 @@ export function armDeploymentJobs(
           const eligible = [];
           for (const item of resources) {
             const failure = await access(item.resourceId);
+            if (failure?.status === "retry")
+              return {
+                retryMs: failure.delay,
+                reason: failure.reason ?? "Permission check deferred.",
+              };
             if (failure)
               denied.set(
                 item.resourceId,

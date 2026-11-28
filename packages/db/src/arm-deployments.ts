@@ -333,7 +333,21 @@ async function runWrites(
       // ownership again immediately before returning the network permit.
       if (permit === "ready") {
         step.dispatchDeadline = performance.now() + armWriteTimeoutMs;
-        await guard(db);
+        const barrier = await db.transaction().execute(async (trx) => {
+          await publicationLock.execute(trx);
+          await guard(trx);
+          const newer =
+            await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
+              trx,
+            );
+          if (newer.rows.length) return "superseded" as const;
+          if (
+            (await armWriteWaits(trx, tenant, env, step.version, [step.id]))
+              .length
+          )
+            return "busy" as const;
+        });
+        if (barrier) return barrier;
         if (step.recovering) step.expired = false;
       }
       return permit;

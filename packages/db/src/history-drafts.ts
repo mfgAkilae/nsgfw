@@ -14,9 +14,9 @@ import {
   valueChanges,
 } from "./history-operations.js";
 import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
-import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { zoneScopes } from "./audit-log.js";
 import type { AccessActor } from "./access.js";
-import { coverageAccess } from "./coverage-access.js";
+import { withCoverage } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
 import { hasRole } from "@nsgfw/model/access";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
@@ -289,13 +289,9 @@ export async function historyDraft(
   const report = { instance: false };
   try {
     const author = actor.id;
-    return await auditTransaction(db, async (trx, record) => {
-      const access = await coverageAccess(
-        trx,
-        tenant,
-        actor,
-        Boolean(selection),
-      );
+    const scope = { db, tenant, actor };
+    const mode = selection ? "draft" : "read";
+    return await withCoverage(scope, mode, async (trx, access, record) => {
       const { instance } = access;
       report.instance = instance;
       if (!hasRole(access.grants, "editor"))
@@ -368,7 +364,10 @@ export async function historyDraft(
       if (unavailable)
         return {
           status: 409,
-          body: { reason: "candidateUnavailable", id: unavailable.subnet },
+          body: {
+            reason: "candidateUnavailable",
+            ...(instance && { id: unavailable.subnet }),
+          },
         } as const;
       if (!selection) {
         const visibility = instance
@@ -494,12 +493,7 @@ export async function historyDraft(
           )
           .execute();
       }
-      await appendRuleOperations(
-        trx,
-        set,
-        { tenant, id: author, sessionHash: actor.sessionHash },
-        rules,
-      );
+      await appendRuleOperations(trx, set, { tenant, ...actor }, rules);
       for (const c of zoneOps) {
         await trx
           .insertInto("zone_operation")

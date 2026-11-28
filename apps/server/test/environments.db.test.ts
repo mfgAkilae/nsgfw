@@ -78,6 +78,7 @@ async function session(admin: boolean, objectId: string = randomUUID()) {
     tenant_id: tenantId,
     object_id: objectId,
     instance_admin: admin,
+    auth_time: new Date(),
     session_hash: createHash("sha256").update(token).digest("base64url"),
   });
   return { "__Host-nsgfw-session": token };

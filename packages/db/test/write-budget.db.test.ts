@@ -15,11 +15,19 @@ it("shares reservations between overlapping lease holders while other subscripti
   try {
     await root.schema.createSchema(schema).execute();
     await migrate(db);
+    const environmentId = randomUUID();
     const holders = [regionalWriteBudget(), regionalWriteBudget()] as const;
     const take = (worker: 0 | 1, subscription = "sub", region = "east") =>
       db.transaction().execute(async (trx) => {
         await publicationLock.execute(trx);
-        return holders[worker](trx, subscription, region);
+        const reservation = await holders[worker](trx, subscription, region, {
+          environment: environmentId,
+          id: randomUUID(),
+          version: 1,
+        });
+        if (reservation.waitMs !== undefined) return reservation.waitMs;
+        await reservation.close(trx, 0);
+        return 0;
       });
     const budget = db.$extendTables<{
       arm_write_budget: { subscription: string; available_at: Date };

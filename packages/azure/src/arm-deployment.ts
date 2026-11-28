@@ -207,7 +207,7 @@ export function deploymentArm(
     body?: object,
     etag?: string,
     create = false,
-    dispatchDeadline?: number,
+    dispatchDeadline?: number | (() => Promise<number>),
   ) {
     if (url.origin !== arm || url.username || url.password || url.hash)
       throw new Error("Invalid ARM operation URL.");
@@ -222,13 +222,12 @@ export function deploymentArm(
     async function send() {
       req.abortSignal = AbortSignal.timeout(15000);
       let dispatched = false;
-      const deadline =
-        dispatchDeadline ?? performance.now() + armWriteTimeoutMs;
+      const permit = dispatchDeadline ?? performance.now() + armWriteTimeoutMs;
       const response = await pipeline.sendRequest(
         method === "GET"
           ? transport
           : {
-              sendRequest(request) {
+              async sendRequest(request) {
                 // A credential challenge can ask the SDK to send again.
                 if (dispatched)
                   throw new ArmFailure(
@@ -237,6 +236,8 @@ export function deploymentArm(
                   );
                 // Authentication may block after the lease check. A paused holder
                 // cannot dispatch an old permit after takeover's timeout allowance.
+                const deadline =
+                  typeof permit === "function" ? await permit() : permit;
                 const remaining = Math.ceil(deadline - performance.now());
                 if (remaining <= 0)
                   throw new ArmFailure(
@@ -362,7 +363,7 @@ export function deploymentArm(
       id: string,
       live: Document | null,
       target: ArmTarget | null,
-      dispatchDeadline?: number,
+      dispatchDeadline?: number | (() => Promise<number>),
     ) {
       if (live && !usableEtag(live.etag))
         throw new ArmFailure("Missing or invalid ARM resource ETag.");
