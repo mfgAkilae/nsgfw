@@ -15,20 +15,28 @@ import {
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import { onboardingFixture, vnetId, group } from "./onboarding-fixture.ts";
 
+import { seedDeploymentView } from "../packages/db/test/deployment-view-fixture.ts";
+
+const deploymentFixture = process.argv.includes("--deployments");
+const adminSetup = process.argv.includes("--admin-setup");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const coverage = process.argv.includes("--coverage");
-const appPort = coverage
-  ? Number(process.env.COVERAGE_PORT ?? "18088")
-  : onboarding
-    ? Number(process.env.ONBOARDING_PORT ?? 18086)
-    : versionFixture
-      ? 18084
-      : Number(
-          process.env.NSGFW_ACCESS_TEST_PORT ??
-            process.env.IDENTITY_FIXTURE_PORT ??
-            18082,
-        );
+const appPort = deploymentFixture
+  ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+  : adminSetup
+    ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+    : coverage
+      ? Number(process.env.COVERAGE_PORT ?? 18090)
+      : onboarding
+        ? Number(process.env.ONBOARDING_PORT ?? 18086)
+        : versionFixture
+          ? 18084
+          : Number(
+              process.env.NSGFW_ACCESS_TEST_PORT ??
+                process.env.IDENTITY_FIXTURE_PORT ??
+                18082,
+            );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -99,7 +107,7 @@ const provider = createServer((req, res) => {
 // publication browser flow its own Instance so other suites can run concurrently.
 const runtimeUrl = process.env.NSGFW_FIXTURE_API_URL;
 const isolated =
-  !runtimeUrl && (versionFixture || onboarding || coverage)
+  !runtimeUrl && (versionFixture || onboarding || adminSetup || coverage || deploymentFixture)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -111,27 +119,26 @@ if (isolated) {
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
-await db
-  .insertInto("service_tag_catalog")
-  .values({
-    region: "eastus",
-    refreshed_at: new Date(),
-    names: ["Storage.EastUS"],
-    tags: JSON.stringify([
-      { name: "Storage.EastUS", prefixes: ["192.0.2.0/24"] },
-    ]),
-  })
-  .onConflict((oc) => oc.column("region").doNothing())
-  .execute();
+const subscription = "aaa00000-0000-4000-8000-000000000002";
+const network =
+  "/subscriptions/" +
+  subscription +
+  "/resourceGroups/net/providers/Microsoft.Network/";
 const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: coverage ? homeVnet : onboarding ? vnetId : "vnet-a",
-  subnetId: onboarding ? vnetId + "/subnets/subnet-a" : "subnet-a",
-  managedNsgId: onboarding
-    ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
-    : "nsg-a",
+  vnetId: deploymentFixture
+    ? network + "virtualNetworks/fixture"
+    : coverage
+      ? homeVnet
+      : onboarding ? vnetId : "vnet-a",
+  subnetId: deploymentFixture
+    ? network + "virtualNetworks/fixture/subnets/app-subnet"
+    : onboarding ? vnetId + "/subnets/subnet-a" : "subnet-a",
+  managedNsgId: deploymentFixture
+    ? network + "networkSecurityGroups/app-nsg"
+    : onboarding ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a" : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -143,79 +150,94 @@ const zone: Zone = {
     },
   },
 };
-await db
-  .insertInto("environment")
-  .values({
-    id: zone.environmentId,
-    tenant_id: tenantId,
-    name: "App networks",
-    scope: JSON.stringify({
-      kind: "subscriptions",
-      subscriptionIds: ["aaa00000-0000-4000-8000-000000000002"],
-    }),
-    deployment_mode: "ARM",
-    nsg_pattern: "nsg-{subnet}",
-    resource_group_pattern: "{vnetResourceGroup}",
-    inventory: "verified",
-    checked_at: new Date(),
-    next_check_at: new Date(),
-  })
-  .onConflict((oc) => oc.column("id").doUpdateSet({ tenant_id: tenantId }))
-  .execute();
-await db
-  .insertInto("deployed_state")
-  .values({
-    environment_id: zone.environmentId,
-    resource_id: zone.subnetId,
-    kind: "subnet",
-    value: JSON.stringify({
-      subnetId: zone.subnetId,
-      zoneId: zone.id,
-      vnetId: zone.vnetId,
-      prefixes: zone.prefixes,
-      nsgId: onboarding ? zone.managedNsgId : null,
-    }),
-  })
-  .onConflict((oc) =>
-    oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
-  )
-  .execute();
-await db
-  .insertInto("rule_base_value")
-  .values({
-    kind: "zone",
-    id: zone.id,
-    first_version: 0,
-    end_version: null,
-    value: JSON.stringify(zone),
-  })
-  .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
-  .execute();
-if (coverage) await seedCoverage(db, zone);
-else if (versionFixture || onboarding) {
-  const base = ruleBaseSchema.parse({
-    zones: [zone],
-    addresses: [],
-    services: [],
-    serviceGroups: [],
-    rules: [],
-  });
-  const snapshot = createTranslationSnapshot(base, {
-    applicationGatewayV2SubnetIds: [],
-    outsideZonePrefixes: [],
-    privateEndpointSubnetIds: [],
-  });
+if (!adminSetup) {
   await db
-    .insertInto("legacy_version_translation")
+    .insertInto("service_tag_catalog")
     .values({
-      version: 0,
-      inventory: JSON.stringify(snapshot.inventory),
-      nsgs: JSON.stringify(snapshot.nsgs),
-      usage: JSON.stringify(snapshot.usage),
+      region: "eastus",
+      refreshed_at: new Date(),
+      names: ["Storage.EastUS"],
+      tags: JSON.stringify([
+        { name: "Storage.EastUS", prefixes: ["192.0.2.0/24"] },
+      ]),
     })
+    .onConflict((oc) => oc.column("region").doNothing())
     .execute();
-}
-if (onboarding) {
+
+  await db
+    .insertInto("environment")
+    .values({
+      id: zone.environmentId,
+      tenant_id: tenantId,
+      name: "App networks",
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: ["aaa00000-0000-4000-8000-000000000002"],
+      }),
+      deployment_mode: "ARM",
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .onConflict((oc) => oc.column("id").doUpdateSet({ tenant_id: tenantId }))
+    .execute();
+  await db
+    .insertInto("deployed_state")
+    .values({
+      environment_id: zone.environmentId,
+      resource_id: zone.subnetId,
+      kind: "subnet",
+      value: JSON.stringify({
+        subnetId: zone.subnetId,
+        zoneId: zone.id,
+        vnetId: zone.vnetId,
+        prefixes: zone.prefixes,
+        nsgId: onboarding ? zone.managedNsgId : null,
+      }),
+    })
+    .onConflict((oc) =>
+      oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+    )
+    .execute();
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(zone),
+    })
+    .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
+    .execute();
+  if (isolated && !coverage) {
+    const base = ruleBaseSchema.parse({
+      zones: [zone],
+      addresses: [],
+      services: [],
+      serviceGroups: [],
+      rules: [],
+    });
+    const snapshot = createTranslationSnapshot(base, {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes: [],
+      privateEndpointSubnetIds: [],
+    });
+    await db
+      .insertInto("legacy_version_translation")
+      .values({
+        version: 0,
+        inventory: JSON.stringify(snapshot.inventory),
+        nsgs: JSON.stringify(snapshot.nsgs),
+        usage: JSON.stringify(snapshot.usage),
+      })
+      .execute();
+  }
+
+  if (coverage) await seedCoverage(db, zone);
+  if (onboarding) {
   const rule = {
     id: "app-local",
     name: "App subnet health check",
@@ -265,15 +287,22 @@ if (onboarding) {
       resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
     })
     .execute();
-  const snapshot = onboardingFixture();
-  for (const subnet of snapshot.subnets) {
-    if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
-    if (subnet.name === "green") {
-      subnet.privateEndpointNetworkPolicies = "Disabled";
-      subnet.privateEndpointIps = ["10.26.3.4"];
-      snapshot.privateEndpointSubnetIds.push(subnet.id);
+    await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: zone.environmentId,
+        resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
+      })
+      .execute();
+    const snapshot = onboardingFixture();
+    for (const subnet of snapshot.subnets) {
+      if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
+      if (subnet.name === "green") {
+        subnet.privateEndpointNetworkPolicies = "Disabled";
+        subnet.privateEndpointIps = ["10.26.3.4"];
+        snapshot.privateEndpointSubnetIds.push(subnet.id);
+      }
     }
-  }
   // A stale observation still reports the protected subnet as unassociated.
   const template = snapshot.subnets[0];
   if (!template) throw new Error("Missing subnet fixture");
@@ -284,11 +313,48 @@ if (onboarding) {
     prefixes: zone.prefixes,
     applicationGatewayV2: false,
   });
-  await saveNetworkRead(db, zone.environmentId, 1, snapshot);
-  await db
-    .updateTable("instance_commit_policy")
-    .set({ approval_level: "none" })
-    .execute();
+    await saveNetworkRead(db, zone.environmentId, 1, snapshot);
+    await db
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "none" })
+      .execute();
+  }
+}
+const offlineAccess = {
+  verifySubscription: () => Promise.resolve(),
+  groupInventory: () => Promise.reject(new Error("No group fixture")),
+  permissions: () =>
+    Promise.resolve([
+      {
+        actions: ["*"],
+        notActions: [],
+        dataActions: [],
+        notDataActions: [],
+        conditional: false,
+        flowTableCondition: false,
+      },
+    ]),
+};
+let stopRecovery: (() => Promise<void>) | undefined;
+if (deploymentFixture) {
+  const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
+  await seedDeploymentView(
+    db,
+    tenantId,
+    zone.environmentId,
+    zone.id,
+    zone.vnetId,
+    resources,
+  );
+  const { startBrowserRecovery } =
+    await import("./deployment-retry-fixture.ts");
+  stopRecovery = await startBrowserRecovery(
+    db,
+    tenantId,
+    zone,
+    subscription,
+    offlineAccess,
+  );
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
@@ -303,21 +369,7 @@ const app = await buildAppServer(undefined, {
   db: runtime,
   origin,
   tenantId,
-  azure: {
-    verifySubscription: () => Promise.resolve(),
-    groupInventory: () => Promise.reject(new Error("No group fixture")),
-    permissions: () =>
-      Promise.resolve([
-        {
-          actions: ["*"],
-          notActions: [],
-          dataActions: [],
-          notDataActions: [],
-          conditional: false,
-          flowTableCondition: false,
-        },
-      ]),
-  },
+  azure: offlineAccess,
   accessContact: "access@example.test",
   identityProvider: {
     directory: {
@@ -395,6 +447,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await stopRecovery?.();
   await app.close();
   if (runtime !== db) await runtime.destroy();
   await db.destroy();

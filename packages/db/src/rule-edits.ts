@@ -46,6 +46,10 @@ import { withCoverage, authoredRules } from "./coverage-access.js";
 import { readableRules } from "@nsgfw/engine";
 import { changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
+import {
+  readEditorWarningInputs,
+  editorRuleWarnings,
+} from "./editor-rule-warnings.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
@@ -57,7 +61,8 @@ type Edit =
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
   | { verb: "inspectRemoval"; id: string }
-  | { verb: "proposeZone"; environmentId: string; subnetId: string };
+  | { verb: "proposeZone"; environmentId: string; subnetId: string }
+  | { verb: "warnings"; token: string; id: string; accessContact: string };
 
 export async function baseline(
   db: Kysely<Database>,
@@ -155,7 +160,7 @@ export async function setCurrentRevision(
     .executeTakeFirstOrThrow();
 }
 
-export function ruleWorkspace(
+export async function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
@@ -163,10 +168,10 @@ export function ruleWorkspace(
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const mode =
-    !edit || edit.verb === "proposeZone" || edit.verb === "inspectRemoval"
+    !edit || edit.verb === "proposeZone" || edit.verb === "inspectRemoval" || edit.verb === "warnings"
       ? "read"
       : "draft";
-  return withCoverage(scope, mode, async (trx, access, record) => {
+  const result = await withCoverage(scope, mode, async (trx, access, record) => {
     const identity = {
       tenantId: author.tenant,
       actorId: author.id,
@@ -174,7 +179,8 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
-    if (!hasRole(access.grants, edit ? "editor" : "viewer"))
+    const needsEditor = !!edit && edit.verb !== "warnings";
+    if (!hasRole(access.grants, needsEditor ? "editor" : "viewer"))
       return { status: 403 } as const;
     const owner = { tenant_id: author.tenant, owner_id: author.id };
     const current = await trx
@@ -220,7 +226,7 @@ export function ruleWorkspace(
         .where("version", "=", set?.base_version ?? head)
         .executeTakeFirst();
     const spaceEdit =
-      !access.instance &&
+      (!access.instance || edit?.verb === "warnings") &&
       set &&
       (await trx
         .selectFrom("internal_space_operation")
@@ -282,13 +288,6 @@ export function ruleWorkspace(
       });
       return { status: 204 } as const;
     }
-    const catalog = await trx
-      .selectFrom("service_tag_catalog")
-      .select("names")
-      .execute();
-    const serviceTags = [
-      ...new Set(catalog.flatMap((row) => row.names)),
-    ].sort();
     const publishedAuthors = access.instance
       ? new Set<string>()
       : await authoredRules(
@@ -317,6 +316,45 @@ export function ruleWorkspace(
         ownEdits,
       );
     }
+    if (edit?.verb === "warnings") {
+      const rule = rules.find((row) => row.id === edit.id);
+      if (!rule || !(await visibility()).visible.has(rule.id))
+        return { status: 404 } as const;
+      const stored = await storedFacts();
+      const onboarded = zoneOps.filter((op) => op.verb === "onboard");
+      return readEditorWarningInputs(
+        trx,
+        author.tenant,
+        access,
+        edit.accessContact,
+        rule,
+        {
+          ...base,
+          rules,
+          internalAddressSpace:
+            (spaceEdit && spaceEdit.prefixes) ||
+            stored?.internal_address_space ||
+            undefined,
+        },
+        onboarded.length
+          ? pinnedInventory(
+              stored?.inventory,
+              committedZones,
+              onboarded.map((op) => op.pins),
+            )
+          : (stored?.inventory ?? {
+              applicationGatewayV2SubnetIds: [],
+              outsideZonePrefixes: [],
+            }),
+      );
+    }
+    const catalog = await trx
+      .selectFrom("service_tag_catalog")
+      .select("names")
+      .execute();
+    const serviceTags = [
+      ...new Set(catalog.flatMap((row) => row.names)),
+    ].sort();
     async function workspace() {
       const { visible, throughChangeSet } = await visibility();
       const option = ({ id, name }: { id: string; name: string }) => ({
@@ -737,4 +775,8 @@ export function ruleWorkspace(
     rules = replayRules(rules, pending);
     return workspace();
   });
+  // Compile the read snapshot after releasing the author's edit and access locks.
+  if ("warningInputs" in result)
+    return editorRuleWarnings(result.warningInputs);
+  return result;
 }

@@ -12,10 +12,28 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/identity-server.ts --admin-setup",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.ADMIN_SETUP_PORT ?? "18088") +
+        "/api/session",
+      reuseExistingServer: false,
+      timeout: 60000,
+    },
+    {
       command: "node e2e/identity-server.ts --coverage",
       url:
         "http://127.0.0.1:" +
-        (process.env.COVERAGE_PORT ?? "18088") +
+        (process.env.COVERAGE_PORT ?? "18090") +
+        "/api/session",
+      reuseExistingServer: false,
+      timeout: 60000,
+    },
+    {
+      command: "node e2e/identity-server.ts --deployments",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.DEPLOYMENT_FIXTURE_PORT ?? "18092") +
         "/api/session",
       reuseExistingServer: false,
       stderr: "pipe",
