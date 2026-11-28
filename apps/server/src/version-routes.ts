@@ -94,7 +94,13 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      await setApprovalLevel(db, req.body.level, tenantId, actor(req).id);
+      await setApprovalLevel(
+        db,
+        req.body.level,
+        tenantId,
+        actor(req).id,
+        actor(req).name,
+      );
       return reply.code(204).send();
     },
   );

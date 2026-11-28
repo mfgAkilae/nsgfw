@@ -1,0 +1,14 @@
+-- Run after migrate with the owner connection and -v runtime_role=<serving role>.
+\set ON_ERROR_STOP on
+begin;
+revoke all on audit_entry, audit_stdout from public, :"runtime_role";
+grant select, insert on audit_entry to :"runtime_role";
+grant select, update(delivered) on audit_stdout to :"runtime_role";
+grant execute on function audit_runtime_is_safe(name) to :"runtime_role";
+select audit_runtime_is_safe(:'runtime_role')
+  as least_privilege \gset
+\if :least_privilege
+commit;
+\else
+do $$ begin raise exception 'Runtime role has schema/table ownership or conflicting audit privileges'; end $$;
+\endif

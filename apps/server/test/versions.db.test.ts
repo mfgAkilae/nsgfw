@@ -4,6 +4,7 @@ import {
   openDatabase,
   migrate,
   replaceSession,
+  type AuditEntry,
   saveNetworkRead,
   type CommitRequest,
   type VersionHeader,
@@ -576,11 +577,67 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     (await propose(blue)).json<ZoneProposal>(),
     "Workload",
   );
+  async function withoutAudit(work: () => Promise<unknown>) {
+    await db.schema
+      .alterTable("audit_entry")
+      .renameTo("audit_fixture_unavailable")
+      .execute();
+    try {
+      await work();
+    } finally {
+      await db.schema
+        .alterTable("audit_fixture_unavailable")
+        .renameTo("audit_entry")
+        .execute();
+    }
+  }
+  await withoutAudit(async () => {
+    expect((await send(input)).statusCode).toBe(500);
+    expect(
+      await db.selectFrom("zone_operation").select("zone_id").execute(),
+    ).toEqual([]);
+    expect(await db.selectFrom("change_set").select("id").execute()).toEqual(
+      [],
+    );
+  });
   const pair = await Promise.all([send(input), send(input)]);
   expect(pair.map((r) => r.statusCode).sort()).toEqual([200, 409]);
   const draft = pair.find((r) => r.statusCode === 200)?.json<RuleWorkspace>();
   const added = draft?.zones.find((z) => z.name === "Workload");
   if (!draft || !added) throw new Error("Missing onboarded Zone");
+  const scoped = [
+    "environment:" + envId,
+    "vnet:" + added.vnetId,
+    "zone:" + added.id,
+  ].sort();
+  const events = async (kind: string) =>
+    (
+      await app.inject({
+        url: "/api/audit-log?kind=" + kind,
+        cookies: owner,
+      })
+    ).json<{ entries: AuditEntry[] }>().entries;
+  const edits = (await events("changeSets")).filter(
+    (e) => e.action === "onboardZone",
+  );
+  expect(edits).toMatchObject([
+    {
+      actorId: "zone-author",
+      actor: "Editor zone-author",
+      setId: draft.changeSet?.id,
+      scopes: scoped,
+      result: "success",
+    },
+  ]);
+  expect(
+    (await events("failed")).find((e) => e.reason === "staleZoneProposal"),
+  ).toMatchObject({
+    action: "onboardZone",
+    actorId: "zone-author",
+    setId: null,
+    scopes: ["environment:" + envId, "vnet:" + added.vnetId],
+    result: "HTTP 409",
+  });
   expect(added).toMatchObject({
     subnetId: blue,
     prefixes: ["10.26.9.0/24"],
@@ -672,8 +729,38 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   blueSubnet.nsgId = null;
   blueSubnet.prefixes = ["10.26.10.0/24"];
   await observe();
+  await withoutAudit(async () => {
+    expect((await publish(first)).statusCode).toBe(500);
+    expect(
+      await db.selectFrom("zone_pin_revision").select("zone_id").execute(),
+    ).toEqual([]);
+    expect((await current()).revision).toBe(first.revision);
+  });
   expect((await publish(first)).json()).toEqual({ reason: "previewChanged" });
   const revised = await ready();
+  expect(
+    (await events("changeSets")).filter(
+      (e) => e.action === "refreshOnboardingPins",
+    ),
+  ).toMatchObject([
+    {
+      actorId: "zone-author",
+      actor: "Editor zone-author",
+      setId: first.setId,
+      scopes: scoped,
+      result: "newRevision",
+    },
+  ]);
+  expect(
+    (await events("failed")).find(
+      (e) => e.reason === "candidateUnavailable" && e.action === "commit",
+    ),
+  ).toMatchObject({
+    actorId: "zone-author",
+    setId: first.setId,
+    scopes: scoped,
+    result: "HTTP 409",
+  });
   expect(revised.revision).toBeGreaterThan(first.revision);
   expect(
     (await readArtifact(revised)).edits.find((e) => e.kind === "zone")?.pins
@@ -961,6 +1048,30 @@ it("publishes one Version across two replicas, preserves a stale private draft a
       await app.inject({ url: "/api/rule-base", cookies: owner })
     ).json<RuleWorkspace>().changeSet,
   ).toBeNull();
+  const audit = (
+    await app.inject({ url: "/api/audit-log?kind=commits", cookies: owner })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toMatchObject([
+    {
+      action: "commit",
+      setId: first.setId,
+      actor: "Editor alpha",
+      actorId: "alpha",
+      reason: first.description,
+      ticket: first.ticket,
+      result: "success",
+      scopes: ["environment:" + envId, "vnet:vnet-a", "zone:edge"],
+    },
+  ]);
+  const edits = (
+    await app.inject({
+      url: "/api/audit-log?kind=changeSets&scope=zone:edge&q=r-a",
+      cookies: owner,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(edits.entries).toMatchObject([
+    { action: "createRule", setId: first.setId },
+  ]);
   const third = await edit(owner, "r-a", "Renamed policy", "edit");
   const firstContact =
     pair[0].statusCode === 201 ? "contact-one" : "contact-two";

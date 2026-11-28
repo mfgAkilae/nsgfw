@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql, type Generated, type Kysely, type JSONColumnType } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
 import type {
@@ -6,6 +7,7 @@ import type {
   PermissionCheck,
   RoleCheck,
 } from "@nsgfw/model/environments";
+import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
 
 export interface EnvironmentTables {
@@ -93,8 +95,9 @@ export async function saveObservations(
   tenantId: string,
   previous: Awaited<ReturnType<typeof environmentCatalog>>,
   updates: EnvironmentObservation[],
+  actor?: { id: string; name: string },
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
     await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(trx);
     const current = await trx
       .selectFrom("environment")
@@ -122,13 +125,49 @@ export async function saveObservations(
     for (const { environment: env, members } of updates) {
       const prior = previous.find((row) => row.environment.id === env.id);
       const oldMembers = new Set(prior?.members);
-      if (
+      const scopes = ["environment:" + env.id];
+      if (!prior && actor)
+        record({
+          tenantId,
+          actorId: actor.id,
+          actor: actor.name,
+          kind: "settings",
+          action: "onboardEnvironment",
+          subject: env.name + " [" + env.id + "]",
+          reason: "Added an Environment to the Instance",
+          result: "success",
+          scopes,
+        });
+      const inventoryChanged =
         prior &&
         ((members &&
           (members.length !== oldMembers.size ||
             members.some((m) => !oldMembers.has(m)))) ||
-          prior.environment.check.inventory !== env.check.inventory)
-      )
+          env.check.inventory !== prior.environment.check.inventory);
+      if (
+        prior &&
+        (inventoryChanged ||
+          !isDeepStrictEqual(
+            prior.environment.check.roles,
+            [...env.check.roles].sort(
+              (a, b) =>
+                a.scope.localeCompare(b.scope) || a.role.localeCompare(b.role),
+            ),
+          ))
+      ) {
+        record({
+          tenantId,
+          actorId: "nsgfw",
+          actor: "nsgfw",
+          kind: "automatic",
+          action: "environmentCheck",
+          subject: env.name + " [" + env.id + "]",
+          reason: "Scheduled Environment membership and permission check",
+          result: env.check.inventory,
+          scopes,
+        });
+      }
+      if (inventoryChanged)
         await trx
           .updateTable("network_observation")
           .set({ complete: false, next_read_at: sql<Date>`now()` })

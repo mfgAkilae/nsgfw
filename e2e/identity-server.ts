@@ -14,7 +14,7 @@ const appPort = onboarding
   ? Number(process.env.ONBOARDING_PORT ?? 18086)
   : versionFixture
     ? 18084
-    : 18082;
+    : Number(process.env.IDENTITY_FIXTURE_PORT ?? 18082);
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
