@@ -520,7 +520,12 @@ export async function commitVersion(
       db,
       tenantId,
       grants,
-      reviewedTranslation.preview.affectedZoneIds,
+      [
+        ...new Set([
+          ...reviewedTranslation.preview.affectedZoneIds,
+          ...source.imports.map((entry) => entry.zoneId),
+        ]),
+      ],
       reviewedDraft.candidate.zones,
     );
     if (missing.length)
@@ -558,6 +563,8 @@ export async function commitVersion(
       const entry = zone && imports.get(zone.id);
       const adoption = entry && entry.nsgId.toLowerCase() === id;
       const swap = entry && w.kind === "associateSubnet";
+      if (adoption && zone) checkedIds.add(zone.subnetId.toLowerCase());
+      if (swap) checkedIds.add(entry.nsgId.toLowerCase());
       const baseline = adoption
         ? importedBaseline(entry.snapshot)
         : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);

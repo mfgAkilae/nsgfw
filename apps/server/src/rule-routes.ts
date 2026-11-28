@@ -261,6 +261,48 @@ export function ruleRoutes(
         options.toolSubnetIds,
       );
     }
+    for (const path of [
+      "/api/zones/:id/settings",
+      "/api/instance/internal-address-space",
+    ]) {
+      const value = path.includes(":id")
+        ? {
+            type: "object",
+            required: ["egressPosture", "extraPrefixes", "inheritedDefaults"],
+          }
+        : { type: "array", items: { type: "string" } };
+      const settingsBody = {
+        type: "object",
+        additionalProperties: false,
+        required: ["token", "value"],
+        properties: { token: { type: "string" }, value },
+      };
+      const target = (params: { id?: string }) =>
+        params.id !== undefined
+          ? { verb: "zoneSettings" as const, id: params.id }
+          : { verb: "internalSpace" as const };
+      scope.get<{ Params: { id?: string } }>(path, async (req, reply) => {
+        const result = await workspace(req, target(req.params));
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      });
+      scope.put<{
+        Params: { id?: string };
+        Body: { token: string; value: unknown };
+      }>(path, { schema: { body: settingsBody } }, async (req, reply) => {
+        const result = await workspace(req, {
+          ...target(req.params),
+          token: req.body.token,
+          value: req.body.value,
+        });
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      });
+    }
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/removal",
       async (req, reply) => {

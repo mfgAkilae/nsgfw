@@ -171,7 +171,6 @@ async function deliver(
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
-  beforeImportSend: () => Promise<boolean>,
 ): Promise<WriteResult> {
   try {
     let operationReason: string | undefined;
@@ -342,7 +341,7 @@ async function deliver(
             delay: 600,
             deferred: true,
           });
-        if (imported && !(await beforeImportSend()))
+        if (permit === "inventoryChanged")
           throw new DispatchHeld({
             status: "retry",
             delay: 250,
@@ -449,7 +448,7 @@ export function armDeploymentJobs(
         db,
         tenant,
         env,
-        async (step, start, succeeded, beforeImportSend) => {
+        async (step, start, succeeded) => {
           for (const id of [
             step.resource_id,
             step.onboarding?.subnetId,
@@ -459,7 +458,7 @@ export function armDeploymentJobs(
             const denied = await access(id);
             if (denied) return denied;
           }
-          return deliver(arm, step, start, succeeded, beforeImportSend);
+          return deliver(arm, step, start, succeeded);
         },
         async (id, target) => {
           try {

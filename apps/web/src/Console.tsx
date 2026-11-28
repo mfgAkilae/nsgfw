@@ -261,7 +261,12 @@ export function ConsoleShell({
             </Suspense>
           ) : section.id === "zones" ? (
             zoneId ? (
-              <ZoneRules key={zoneId} encodedId={zoneId} />
+              <ZoneRules
+                key={zoneId + String(reset)}
+                encodedId={zoneId}
+                settings={page.endsWith("/settings")}
+                canEdit={canEdit}
+              />
             ) : (
               <Zones key={String(canEdit)} canEdit={canEdit} />
             )
@@ -272,6 +277,7 @@ export function ConsoleShell({
               grants={session.grants}
               fresh={fresh}
               freshUntil={freshUntil}
+              reset={reset}
             />
           ) : section.id === "deployments" ? (
             <Deployments path={page} overview={overview} />

@@ -73,6 +73,7 @@ export type WriteResult =
     };
 export type WritePermit =
   | { waitMs: number }
+  | "inventoryChanged"
   | "unknownRegion"
   | "ready"
   | "superseded"
@@ -95,7 +96,6 @@ type Execute = (
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
-  beforeImportSend: () => Promise<boolean>,
 ) => Promise<WriteResult>;
 export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
@@ -295,28 +295,41 @@ async function runWrites(
     // Persist intent BEFORE sending. A process may die after Azure accepts it.
     let attempt:
       { close: (trx: Db, cooldown: number) => Promise<void> } | undefined;
+    // Revalidate at intent reservation and after audit delivery, at wire dispatch.
+    const sendBarrier = async (trx: Db) => {
+      await publicationLock.execute(trx);
+      await guard(trx);
+      const newer =
+        await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
+          trx,
+        );
+      if (newer.rows.length) return "superseded" as const;
+      const membership =
+        await sql`select from environment_member m join environment e on m.environment_id=e.id where e.id=${env} and e.tenant_id=${tenant}
+          and e.inventory='verified' and m.resource=${step.resource_id.split("/").slice(0, 3).join("/").toLowerCase()}`.execute(
+          trx,
+        );
+      if (!membership.rows.length) return "outsideEnvironment" as const;
+      // Reconciliation may GET an inflight write at any time. Resending it
+      // against the old baseline still requires a fresh send permit.
+      if (
+        (await armWriteWaits(trx, tenant, env, step.version, [step.id])).length
+      )
+        return "busy" as const;
+      if (step.imported_nsg || step.imported_subnet) {
+        const fresh =
+          await sql`select from network_observation where environment_id=${env}
+          and complete and observed_at::text=${step.observationStamp ?? null}
+          and next_read_at>clock_timestamp() and observed_at>clock_timestamp()-interval '24 hours'`.execute(
+            trx,
+          );
+        if (!fresh.rows.length) return "inventoryChanged" as const;
+      }
+    };
     const start = async (region = step.region) => {
       const permit = await auditTransaction(db, async (trx, record) => {
-        await publicationLock.execute(trx);
-        await guard(trx);
-        const newer =
-          await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
-            trx,
-          );
-        if (newer.rows.length) return "superseded" as const;
-        const membership =
-          await sql`select from environment_member m join environment e on m.environment_id=e.id where e.id=${env} and e.tenant_id=${tenant}
-          and e.inventory='verified' and m.resource=${step.resource_id.split("/").slice(0, 3).join("/").toLowerCase()}`.execute(
-            trx,
-          );
-        if (!membership.rows.length) return "outsideEnvironment" as const;
-        // Reconciliation may GET an inflight write at any time. Resending it
-        // against the old baseline still requires a fresh send permit.
-        if (
-          (await armWriteWaits(trx, tenant, env, step.version, [step.id]))
-            .length
-        )
-          return "busy" as const;
+        const held = await sendBarrier(trx);
+        if (held) return held;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
@@ -350,20 +363,7 @@ async function runWrites(
       // ownership again immediately before returning the network permit.
       if (permit === "ready") {
         step.dispatchDeadline = performance.now() + armWriteTimeoutMs;
-        const barrier = await db.transaction().execute(async (trx) => {
-          await publicationLock.execute(trx);
-          await guard(trx);
-          const newer =
-            await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
-              trx,
-            );
-          if (newer.rows.length) return "superseded" as const;
-          if (
-            (await armWriteWaits(trx, tenant, env, step.version, [step.id]))
-              .length
-          )
-            return "busy" as const;
-        });
+        const barrier = await db.transaction().execute(sendBarrier);
         if (barrier) return barrier;
         if (step.recovering) step.expired = false;
       }
@@ -471,28 +471,10 @@ async function runWrites(
       (step.imported_nsg && !adoptionSubnet) ||
       (step.has_prior && !step.previous)
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
-        : await execute(
-            step,
-            start,
-            async () => {
-              await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
+        : await execute(step, start, async () => {
+            await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
               where ${where} and status='inflight' and succeeded_at is null`);
-            },
-            async () => {
-              // Cross-resource GETs cannot share the target PUT's If-Match. Recheck
-              // the inventory generation and fence the sender after those GETs.
-              return db.transaction().execute(async (trx) => {
-                await guard(trx);
-                const fresh =
-                  await sql`select from network_observation where environment_id=${env}
-              and complete and observed_at::text=${step.observationStamp ?? null}
-              and next_read_at>clock_timestamp() and observed_at>clock_timestamp()-interval '24 hours'`.execute(
-                    trx,
-                  );
-                return !!fresh.rows.length;
-              });
-            },
-          );
+          });
     await auditTransaction(db, async (trx, record) => {
       await publicationLock.execute(trx);
       await guard(trx);

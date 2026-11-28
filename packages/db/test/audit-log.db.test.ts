@@ -234,7 +234,15 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("017b-deployment-recovery");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant insert on instance_approval_event to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant delete on zone_operation to ${identifiers.role}`.execute(
+    owner,
+  );
   await migrateThrough("018-admin-settings");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("019-policy-settings");
   expect(await hasRequiredSchema(owner)).toBe(false);
   const leaseEnv = randomUUID(),
     oldLease = randomUUID();
@@ -301,6 +309,7 @@ beforeAll(async () => {
     can_complete: boolean;
     can_confirm: boolean;
     can_onboard: boolean;
+    can_resolve_space: boolean;
   }>`select
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
     has_column_privilege(current_user,'arm_resource_write','error','SELECT') as can_read_error,
@@ -313,6 +322,7 @@ beforeAll(async () => {
     has_column_privilege(current_user,'arm_resource_write','operation','SELECT') as can_read_operation,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
     has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
+    has_table_privilege(current_user,'internal_space_operation','DELETE') as can_resolve_space,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
     writer,
   );
@@ -330,6 +340,7 @@ beforeAll(async () => {
       can_complete: false,
       can_confirm: false,
       can_onboard: true,
+      can_resolve_space: true,
     },
   ]);
   const upgradedMigrations = [
@@ -350,6 +361,7 @@ beforeAll(async () => {
     "017a-deployment-reads",
     "017b-deployment-recovery",
     "018-admin-settings",
+    "019-policy-settings",
     "020-write-order",
     "020b-write-order-cycle",
     "021-zone-import",

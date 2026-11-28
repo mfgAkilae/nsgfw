@@ -17,7 +17,9 @@ test("publishes a described Change set, reopens its Version and compares the sto
   await expect(
     page.getByText("Approval level saved.", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Tool paths" }).click();
+  await page
+    .getByRole("link", { name: "Manage Tool paths", exact: true })
+    .click();
   await expect(
     page.getByText("192.0.2.4 → 198.51.100.53 · UDP/53"),
   ).toBeVisible();
