@@ -1,6 +1,11 @@
 import { sql, type Kysely } from "kysely";
-import { armSecurityRules, type PlanPolicy } from "@nsgfw/engine";
+import {
+  armSecurityRules,
+  type InventorySubnet,
+  type PlanPolicy,
+} from "@nsgfw/engine";
 import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
+import type { ObservedSubnet } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
 
@@ -15,13 +20,20 @@ export interface ArmWrite {
   accepted: boolean;
   operation: string | null;
   attempts: number;
-  readbacks: number;
   previous: ArmBaseline | null;
   superseded: boolean;
+  expired: boolean;
+  onboarding?: {
+    pin?: InventorySubnet;
+    observed?: ObservedSubnet;
+    gateway: boolean;
+    endpointIds: string[];
+  };
 }
 export type WriteResult =
   | {
       status: "confirmed" | "failed" | "superseded";
+      resolved?: boolean;
       reason?: string;
       observed?: ArmTarget | null;
     }
@@ -30,13 +42,17 @@ export type WriteResult =
       delay: number;
       accepted?: boolean;
       operation?: string | null;
+      resolved?: boolean;
       reason?: string;
       rejected?: boolean;
       deferred?: boolean;
-      staleReadback?: boolean;
     };
 export type WritePermit =
-  "ready" | "superseded" | "busy" | "outsideEnvironment";
+  "ready" | "superseded" | "busy" | "outsideEnvironment" | "uncertain";
+type Verify = (
+  resource: string,
+  target: ArmBaseline | null,
+) => Promise<WriteResult>;
 type Execute = (
   step: ArmWrite,
   start: () => Promise<WritePermit>,
@@ -57,6 +73,7 @@ async function runWrites(
   tenant: string,
   env: string,
   execute: Execute,
+  verify: Verify,
 ) {
   await prepareDeployment(db, tenant, env);
   const { rows } = await sql<
@@ -66,7 +83,7 @@ async function runWrites(
       has_prior: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select w.*, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+  >`select w.*,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     case when s.kind='nsg' and s.arm_state is null then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
@@ -100,11 +117,17 @@ async function runWrites(
             trx,
           );
         if (!membership.rows.length) return "outsideEnvironment" as const;
-        // One unresolved ARM operation per Environment also serializes subnet writes within its VNets.
-        const active =
-          await sql`select from arm_resource_write where environment_id=${env} and status='inflight' and (version,id)<>(${step.version},${step.id}) limit 1`.execute(
-            trx,
-          );
+        // An expired operation still owns the resource and, for subnet PUTs,
+        // its VNet. Other writes with satisfied dependencies can finish.
+        const active = await sql<{
+          status: string;
+        }>`select status from arm_resource_write where (version,id)<>(${step.version},${step.id})
+          and status in ('inflight','uncertain') and (
+            (status='inflight' and environment_id=${env}) or lower(resource_id)=lower(${step.resource_id})
+            or (kind='associateSubnet' and ${step.kind}='associateSubnet'
+            and split_part(lower(resource_id),'/subnets/',1)=split_part(lower(${step.resource_id}),'/subnets/',1)))
+          order by status desc limit 1`.execute(trx);
+        if (active.rows[0]?.status === "uncertain") return "uncertain" as const;
         if (active.rows.length) return "busy" as const;
         // Pace the documented 500 writes / 5 minutes across all regions of a subscription.
         const permit =
@@ -113,7 +136,7 @@ async function runWrites(
             trx,
           );
         if (!permit.rows.length) return "busy" as const;
-        await sql`update arm_resource_write set status='inflight',accepted=false,operation=null,readbacks=0 where ${where}`.execute(
+        await sql`update arm_resource_write set status='inflight',retry_started_at=coalesce(retry_started_at,clock_timestamp()),accepted=false,operation=null where ${where}`.execute(
           trx,
         );
         return "ready" as const;
@@ -129,24 +152,82 @@ async function runWrites(
         step.previous = null;
       }
     }
-    const outcome =
+    if (
+      step.target?.kind === "subnet" &&
+      step.previous?.kind === "subnet" &&
+      step.previous.nsgId === null
+    ) {
+      const { inventory } = await db
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", step.version)
+        .executeTakeFirstOrThrow();
+      const facts = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", env)
+        .where("complete", "=", true)
+        .where(
+          "observed_at",
+          ">",
+          sql<Date>`clock_timestamp()-interval '24 hours'`,
+        )
+        .where("next_read_at", ">", sql<Date>`clock_timestamp()`)
+        .executeTakeFirst();
+      const id = step.resource_id.toLowerCase();
+      const pin = inventory.subnets?.find((s) => s.id.toLowerCase() === id);
+      const observed = facts?.snapshot?.subnets.find(
+        (s) => s.id.toLowerCase() === id,
+      );
+      step.onboarding = {
+        ...(pin && { pin }),
+        ...(observed && { observed }),
+        gateway: inventory.applicationGatewayV2SubnetIds.some(
+          (s) => s.toLowerCase() === id,
+        ),
+        endpointIds:
+          facts?.snapshot?.privateEndpoints
+            .filter((e) => e.subnetId.toLowerCase() === id)
+            .map((e) => e.id) ?? [],
+      };
+    }
+    const outcome: WriteResult =
       step.has_prior && !step.previous
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
         : await execute(step, start);
     await db.transaction().execute(async (trx) => {
+      await publicationLock.execute(trx);
       if (outcome.status === "retry") {
         const attempts = step.attempts + (outcome.deferred ? 0 : 1);
-        if (attempts < 60 || outcome.accepted || outcome.deferred) {
-          await sql`update arm_resource_write set attempts=${attempts},readbacks=readbacks+${outcome.staleReadback ? 1 : 0},error=${outcome.reason ?? null},
+        const busy = outcome.deferred && step.status === "pending";
+        if (busy || !step.expired) {
+          const backoff =
+            outcome.accepted || outcome.deferred
+              ? 0
+              : Math.min(30_000, 250 * 2 ** Math.min(step.attempts, 7));
+          await sql`update arm_resource_write set attempts=${attempts},retry_started_at=case when ${busy === true} then retry_started_at else coalesce(retry_started_at,clock_timestamp()) end,error=${outcome.reason ?? null},
             status=case when ${outcome.rejected ?? false} then 'pending' else status end,
             accepted=coalesce(${outcome.accepted ?? null},accepted),operation=coalesce(${outcome.operation ?? null},operation),
-            due_at=clock_timestamp()+${Math.max(0, outcome.delay)}::float8*interval '1 millisecond' where ${where}`.execute(
+            due_at=least(clock_timestamp()+${Math.max(backoff, outcome.delay)}::float8*interval '1 millisecond',coalesce(retry_started_at,clock_timestamp())+interval '30 minutes') where ${where}`.execute(
             trx,
           );
           return;
         }
       }
-      const status = outcome.status === "retry" ? "failed" : outcome.status;
+      // An expired or unreadable accepted operation can still change Azure.
+      // Keep its resource fenced even after the deployment reports failure.
+      const status =
+        (outcome.status === "retry" || outcome.status === "failed") &&
+        step.status === "inflight" &&
+        !outcome.resolved
+          ? "uncertain"
+          : outcome.status === "retry"
+            ? "failed"
+            : outcome.status;
+      const reason =
+        outcome.status === "retry"
+          ? ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
+          : outcome.reason;
       if (outcome.status === "confirmed") {
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
         if (step.target)
@@ -161,12 +242,12 @@ async function runWrites(
           );
       }
       await sql`update arm_resource_write set status=${status},confirmed_at=case when ${status}='confirmed' then clock_timestamp() end,
-        error=${outcome.reason ?? null} where ${where}`.execute(trx);
+        error=${reason ?? null} where ${where}`.execute(trx);
     });
   }
   // Fail local descendants, while cross-Environment dependencies remain waiting.
   await sql`with recursive blocked(version,id) as (
-    select version,id from arm_resource_write where environment_id=${env} and status='failed'
+    select version,id from arm_resource_write where environment_id=${env} and status in ('failed','uncertain')
     union select w.version,w.id from arm_resource_write w join blocked b on b.version=w.version
       and w.dependencies @> jsonb_build_array(jsonb_build_object('id',b.id))
       where w.environment_id=${env} and w.status='pending'
@@ -174,15 +255,70 @@ async function runWrites(
     from blocked b where (w.version,w.id)=(b.version,b.id) and w.status='pending'`.execute(
     db,
   );
-  await sql`update arm_deployment d set status=case when exists(select from arm_deployment n where n.environment_id=d.environment_id and n.version>d.version) then 'superseded' when exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status='failed') then 'failed' else 'deployed' end
-    where environment_id=${env} and status='running' and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+  const { rows: ready } = await sql<{
+    version: number;
+    failure: string | null;
+    expired: boolean;
+  }>`select version,
+    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('failed','uncertain') order by w.position limit 1) failure,
+    verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
+    where environment_id=${env} and status='running' and coalesce(verify_due_at,now())<=clock_timestamp()
+    and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
     and w.status in ('inflight','pending'))`.execute(db);
+  for (const job of ready) {
+    let result: WriteResult = job.failure
+      ? { status: "failed", reason: job.failure }
+      : { status: "confirmed" };
+    if (!job.failure) {
+      // Check the entire Environment in one pass. A retry repeats every GET.
+      const { rows: targets } = await sql<{
+        resource_id: string;
+        target: ArmBaseline | null;
+        policy: PlanPolicy | null;
+      }>`
+        select resource_id, coalesce(arm_state, case when kind='subnet' then jsonb_build_object('kind','subnet','nsgId',value->'nsgId') end) target,
+          case when kind='nsg' and arm_state is null then value end policy from deployed_state where environment_id=${env} and coalesce(value->>'managed','true')<>'false'
+        union all select resource_id,null,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
+        db,
+      );
+      for (const item of targets) {
+        const target = item.policy
+          ? {
+              kind: "adoptedNsg" as const,
+              rules: armSecurityRules(item.policy),
+            }
+          : item.target;
+        result = await verify(item.resource_id, target);
+        if (result.status !== "confirmed") {
+          result.reason =
+            item.resource_id +
+            ": " +
+            (result.reason ?? "Readback unavailable.");
+          break;
+        }
+      }
+    }
+    if (result.status === "retry" && !job.expired) {
+      await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
+        verify_due_at=clock_timestamp()+${Math.min(1800000, Math.max(250, result.delay))}::float8*interval '1 millisecond',
+        error=${result.reason ?? null} where environment_id=${env} and version=${job.version} and status='running'`.execute(
+        db,
+      );
+    } else {
+      await sql`update arm_deployment d set status=case when exists(select from arm_deployment n where n.environment_id=d.environment_id and n.version>d.version) then 'superseded'
+        else ${result.status === "confirmed" ? "deployed" : "failed"} end,error=${result.reason ?? null}
+        where environment_id=${env} and version=${job.version} and status='running'`.execute(
+        db,
+      );
+    }
+  }
 }
 export async function runArmDeployment(
   db: Db,
   tenant: string,
   env: string,
   execute: Execute,
+  verify: Verify,
 ) {
   // Session leases release automatically if the worker loses its connection.
   return db.connection().execute(async (conn) => {
@@ -195,7 +331,7 @@ export async function runArmDeployment(
     );
     if (!lock?.locked) return;
     try {
-      await runWrites(conn, tenant, env, execute);
+      await runWrites(conn, tenant, env, execute, verify);
     } finally {
       await sql`select pg_advisory_unlock(69,hashtext(${env}::uuid::text))`.execute(
         conn,

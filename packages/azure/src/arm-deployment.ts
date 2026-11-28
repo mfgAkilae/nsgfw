@@ -58,7 +58,7 @@ export function armMatches(
     ]),
   );
   const rulesMatch = isDeepStrictEqual(
-    normalizeRules(props.securityRules ?? []),
+    normalizeRules(props.securityRules),
     normalizeRules(target.rules),
   );
   if (target.kind === "adoptedNsg")
@@ -129,6 +129,10 @@ export class ArmFailure extends Error {
   }
 }
 
+export function usableEtag(token: unknown): token is string {
+  return typeof token === "string" && /^(?:W\/)?"[!#-~]+"$/.test(token);
+}
+
 export function deploymentArm(
   credential: TokenCredential,
   budget: AzureReadBudget,
@@ -192,7 +196,9 @@ export function deploymentArm(
         "ARM HTTP " + String(response.status),
         transient ? delay : undefined,
         method !== "GET" &&
-          (response.status === 429 || response.status === 409),
+          response.status >= 400 &&
+          response.status < 500 &&
+          response.status !== 408,
       );
     }
     return { response, delay };
@@ -201,11 +207,20 @@ export function deploymentArm(
     async get(id: string) {
       const { response } = await request(resourceUrl(id), "GET");
       if (response.status === 404) return null;
+      if (response.status !== 200)
+        throw new ArmFailure("Incomplete ARM resource read.", 1000);
       const doc = record(JSON.parse(response.bodyAsText ?? "null"));
       if (key(doc.id) !== key(id)) throw new Error("Unexpected ARM resource.");
-      return doc;
+      return {
+        ...doc,
+        etag: response.headers.get("etag") ?? doc.etag,
+      } as Document;
     },
     async write(id: string, live: Document | null, target: ArmTarget | null) {
+      if (live && !usableEtag(live.etag))
+        throw new ArmFailure("Missing or invalid ARM resource ETag.");
+      if (!live && target?.kind !== "nsg")
+        throw new ArmFailure("Missing ARM resource for conditional write.");
       const { response, delay } = await request(
         resourceUrl(id),
         target ? "PUT" : "DELETE",
@@ -214,7 +229,7 @@ export function deploymentArm(
         !live && !!target,
       );
       if (response.status === 404 && target)
-        throw new ArmFailure("ARM resource missing.");
+        throw new ArmFailure("ARM resource missing.", undefined, true);
       const operation =
         response.headers.get("azure-asyncoperation") ??
         response.headers.get("location");
@@ -234,9 +249,10 @@ export function deploymentArm(
           (doc.properties && record(doc.properties).provisioningState),
       );
       if (status === "failed" || status === "canceled")
-        return { done: true, failed: true, delay: 0 };
+        return { done: true, terminal: true, failed: true, delay: 0 };
       return {
         done: status === "succeeded" || (!status && response.status !== 202),
+        terminal: status === "succeeded",
         delay,
       };
     },

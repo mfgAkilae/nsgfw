@@ -37,12 +37,28 @@ export async function prepareDeployment(
       trx,
     );
     if (job.status !== "queued") return;
-    // Resolve uncertain writes of earlier Versions before planning crossings.
-    const { rows: older } =
-      await sql`select from arm_resource_write w join environment e on e.id=w.environment_id where e.tenant_id=${tenant} and w.version<${job.version} and w.status='inflight' limit 1`.execute(
-        trx,
-      );
-    if (older.length) return;
+    // A later Version gets one read-only reconciliation of an expired intent.
+    // Keep the original deadline so a nonterminal monitor cannot start another retry window.
+    await sql`update arm_resource_write set status='inflight',due_at=clock_timestamp(),rechecked_for=${job.version}
+      where environment_id=${env} and version<${job.version} and status='uncertain'
+      and rechecked_for is distinct from ${job.version}`.execute(trx);
+    const { rows: unresolved } = await sql<{
+      status: "inflight" | "uncertain";
+      environment_id: string;
+      resource_id: string;
+      engine_value:
+        WriteState["nsgs"][number] | WriteState["subnets"][number] | null;
+    }>`select w.environment_id,w.resource_id,w.engine_value,w.status from arm_resource_write w join environment e on e.id=w.environment_id
+      where e.tenant_id=${tenant} and w.version<${job.version} and w.status in ('inflight','uncertain')`.execute(
+      trx,
+    );
+    const own = unresolved.find((w) => w.environment_id === env);
+    if (own) {
+      if (own.status === "uncertain")
+        await sql`update arm_deployment set status='failed',error=${"Previous ARM operation remains unresolved: " + own.resource_id}
+          where environment_id=${env} and version=${job.version}`.execute(trx);
+      return;
+    }
     const version = job.version;
     const stored = await trx
       .selectFrom("version_translation")
@@ -100,7 +116,7 @@ export async function prepareDeployment(
         error instanceof WriteOrderError
           ? "Write order cycle."
           : "Incomplete write plan inputs.";
-      await sql`update arm_deployment set status='failed',error=${reason} where version=${version} and status='queued'`.execute(
+      await sql`update arm_deployment set status='failed',error=${reason} where version=${version} and environment_id=${env} and status='queued'`.execute(
         trx,
       );
       return;
@@ -133,7 +149,7 @@ export async function prepareDeployment(
       privateSettle = seconds.get("privateEndpointSettleSeconds") ?? 30;
     const recent =
       await sql<RecentWrite>`select w.id,w.previous_value as previous,w.confirmed_at as "confirmedAt" from arm_resource_write w join environment e on e.id=w.environment_id
-      where e.tenant_id=${tenant} and w.version<${version} and w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'`.execute(
+      where e.tenant_id=${tenant} and w.version<=${version} and w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'`.execute(
         trx,
       );
     const deadlines = remainingSettleTimes(
@@ -193,21 +209,93 @@ export async function prepareDeployment(
         dependencies: dependencies.get(write.id) ?? [],
       };
     });
-    // A write in flight at Commit can change the set of affected Environments.
+    // Check both possible outcomes of each unresolved operation. Crossings
+    // depend on pairs of Zones, so each ambiguous peer can be examined separately.
+    const ownerOf = (resource: string) =>
+      byNsg.get(resource)?.environmentId ??
+      bySubnet.get(resource)?.environmentId ??
+      owners.get(resource)?.environment_id;
+    for (const pending of unresolved) {
+      const id = pending.resource_id.toLowerCase();
+      if (ownerOf(id) === env) return;
+      const projected: WriteState = {
+        nsgs: deployed.nsgs
+          .filter((n) => n.managedNsgId.toLowerCase() !== id)
+          .concat(
+            pending.engine_value && "managedNsgId" in pending.engine_value
+              ? [pending.engine_value]
+              : [],
+          ),
+        subnets: deployed.subnets
+          .filter((n) => n.subnetId.toLowerCase() !== id)
+          .concat(
+            pending.engine_value && "subnetId" in pending.engine_value
+              ? [pending.engine_value]
+              : [],
+          ),
+      };
+      // During the old operation this peer can move only to its in-flight target.
+      const during: WriteState = {
+        nsgs: [
+          ...target.nsgs.filter(
+            (n) =>
+              ownerOf(n.managedNsgId.toLowerCase()) !== pending.environment_id,
+          ),
+          ...projected.nsgs.filter(
+            (n) =>
+              ownerOf(n.managedNsgId.toLowerCase()) === pending.environment_id,
+          ),
+        ],
+        subnets: [
+          ...target.subnets.filter(
+            (n) => ownerOf(n.subnetId.toLowerCase()) !== pending.environment_id,
+          ),
+          ...projected.subnets.filter(
+            (n) => ownerOf(n.subnetId.toLowerCase()) === pending.environment_id,
+          ),
+        ],
+      };
+      try {
+        const edges = [
+          ...plan.edges,
+          ...planWrites(deployed, during, facts).edges,
+          ...planWrites(projected, target, facts).edges,
+        ];
+        if (
+          edges.some((edge) => {
+            const before = ownerOf(
+              edge.before.slice(edge.before.indexOf(":") + 1),
+            );
+            const after = ownerOf(
+              edge.after.slice(edge.after.indexOf(":") + 1),
+            );
+            return (
+              (before === pending.environment_id && after === env) ||
+              (after === pending.environment_id && before === env)
+            );
+          })
+        )
+          return;
+      } catch {
+        // A hypothetical state cannot establish independence.
+        return;
+      }
+    }
     const affected = [...new Set(writes.map((w) => w.environment_id))];
     if (affected.length)
       await sql`insert into arm_deployment(environment_id,version) select unnest(${affected}::uuid[]),${version} on conflict do nothing`.execute(
         trx,
       );
-    for (let offset = 0; offset < writes.length; offset += 100) {
+    const local = writes.filter((w) => w.environment_id === env);
+    for (let offset = 0; offset < local.length; offset += 100) {
       await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at)
         select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp())
-        from jsonb_to_recordset(${JSON.stringify(writes.slice(offset, offset + 100))}::jsonb)
+        from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
           as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz)`.execute(
         trx,
       );
     }
-    await sql`update arm_deployment d set status=case when exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)) then 'running' else 'deployed' end where version=${version} and status='queued'`.execute(
+    await sql`update arm_deployment set status='running' where environment_id=${env} and version=${version} and status='queued'`.execute(
       trx,
     );
   });

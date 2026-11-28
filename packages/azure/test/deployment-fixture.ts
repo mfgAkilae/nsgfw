@@ -12,11 +12,11 @@ export function deploymentFixture(subnet: string) {
       subnet,
       {
         id: subnet,
+        etag: '"subnet"',
         properties: {
           addressPrefix: "10.26.2.0/24",
           privateEndpointNetworkPolicies: "Enabled",
           routeTable: { id: "routing" },
-          applicationGatewayIPConfigurations: [{ id: "gateway-config" }],
           provisioningState: "Succeeded",
         },
       },
@@ -29,6 +29,7 @@ export function deploymentFixture(subnet: string) {
     retryAfter: 0,
     visible: false,
     loseResponse: false,
+    concurrentRouteChange: false,
     completed: false,
   };
   const transport: HttpClient = {
@@ -60,6 +61,17 @@ export function deploymentFixture(subnet: string) {
             bodyAsText: "{}",
           });
         }
+        const current = resources.get(id);
+        if (control.concurrentRouteChange && id === subnet && current) {
+          current.properties.routeTable = { id: "concurrent-route" };
+          current.etag = '"newer"';
+        }
+        if (
+          current
+            ? !current.etag || request.headers.get("if-match") !== current.etag
+            : request.headers.get("if-none-match") !== "*"
+        )
+          return Promise.resolve({ request, headers, status: 412 });
         writes.push(id);
         const target = JSON.parse(request.body) as Resource;
         target.id = id;
