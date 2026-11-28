@@ -38,6 +38,7 @@ export {
 } from "./evaluate.js";
 export {
   ruleWarnings,
+  defaultWarningSettings,
   type ManagementPort,
   type RuleWarning,
   type WarningSettings,

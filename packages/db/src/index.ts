@@ -7,6 +7,7 @@ import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
+import * as versions from "./migrations/009-versions.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -22,6 +23,7 @@ import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export * from "./versions.js";
 export {
   accessSession,
   endSession,
@@ -39,6 +41,11 @@ export interface Database
     ObjectTables,
     InventoryTables,
     PreviewTables {
+  legacy_version_translation: PreviewTables["version_translation"];
+  instance_commit_policy: {
+    singleton: boolean;
+    approval_level: import("./versions.js").ApprovalLevel;
+  };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -52,6 +59,7 @@ const migrations = {
   "006-rule-table": ruleTable,
   "007-network-inventory": inventory,
   "008-draft-preview": preview,
+  "009-versions": versions,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

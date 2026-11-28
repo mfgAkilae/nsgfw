@@ -66,6 +66,18 @@ Each Rule or Object edit updates its author's Preview request in the same Postgr
 
 Migration 008 adds the Preview cache, Version translation snapshots and resource-level Deployed state. Before accepting edits after migration, grant the API database roles SELECT, INSERT, UPDATE and DELETE on `preview_request`, SELECT and INSERT on `change_set_preview`, and SELECT on `version_translation` and `deployed_state`, alongside their existing access to Change sets, Versions, Environments and network observations. A PostgreSQL trigger schedules edits from older API replicas during a rolling upgrade. The write plan uses the stored Deployed state. Missing subnet or attached NSG state blocks the Preview and identifies the missing resource in Review.
 
+#### Commits and Versions
+
+An InstanceAdmin can change the Instance Approval level under Admin. It starts at **Four-eyes**. Select **None** to enable direct Commit for the bootstrap InstanceAdmin, who holds the editor Role across the Instance. The Approver and Four-eyes levels require the Approval workflow.
+
+Once a draft has a ready Preview, choose **Commit**, enter a description and optionally a ticket. **Versions** records the author, time, reason and engine version. Select two Versions to compare their Rule base, generated NSG rules, pinned inventory and non-secret Instance settings. A stale Change set stays private and requires a Rebase. Repeating the same successful request returns the published Version. The Version records the target policy. Deployed state advances after resource writes.
+
+Migration 009 stores changed values in half-open intervals and retains the committed Change set operations. Schema 008 readers can read the compiled policy through the compatibility view. Alongside existing edit and Preview access, API and combined database roles need:
+
+- SELECT on `version_commit`, `version_fact`, `legacy_version_translation`, `version_translation`, `rule_base_version` and `instance_commit_policy`.
+- INSERT on `version_commit`, `version_fact`, `rule_base_value`, `rule_base_version` and `instance_approval_event`.
+- UPDATE on `end_version` in both interval tables and on `approval_level` in `instance_commit_policy`.
+
 ## Checks
 
 ```sh

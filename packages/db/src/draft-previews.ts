@@ -90,9 +90,13 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     revision: number;
     token: string;
     base: number;
+    editCount: number;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary from current_change_set c
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,
+      coalesce((p.summary->>'edits')::integer,(
+        (select count(*) from rule_operation where set_id=s.id)+
+        (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
     join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
     where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded`.execute(
     db,
@@ -102,6 +106,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     ? {
         setId: row.setId,
         revision: row.revision,
+        editCount: row.editCount,
         summary: row.summary,
         token: JSON.stringify([row.token, row.base]),
       }
@@ -128,7 +133,10 @@ export async function readDraftPreview(
   return rows[0];
 }
 
-export function loadPreview(db: Db, claim: PreviewClaim) {
+export function loadPreview(
+  db: Db,
+  claim: Pick<PreviewClaim, "set_id" | "revision">,
+) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")

@@ -74,6 +74,10 @@ async function main(): Promise<void> {
         origin: entra.origin,
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
+        toolClientId: entra.clientId,
+        toolSubnetIds: (await import("./network-inventory.js")).toolSubnets(
+          process.env.NSGFW_TOOL_SUBNET_IDS,
+        ),
         ...(azure && { azure }),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,

@@ -1,0 +1,468 @@
+import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
+import {
+  openDatabase,
+  migrate,
+  replaceSession,
+  type CommitRequest,
+  type VersionHeader,
+} from "@nsgfw/db";
+import {
+  ruleBaseSchema,
+  zoneSchema,
+  anyAddress,
+  anyService,
+} from "@nsgfw/model";
+import {
+  createTranslationSnapshot,
+  versionWriteState,
+  engineVersion,
+} from "@nsgfw/engine";
+import { buildAppServer } from "../src/http.js";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
+
+const url = process.env.DATABASE_URL;
+if (!url)
+  throw new Error("DATABASE_URL required for the Version integration test");
+const root = openDatabase(url, "migrate"),
+  schema = "versions_" + randomUUID().replaceAll("-", "");
+const address = new URL(url);
+address.searchParams.set("options", "-c search_path=" + schema);
+const db = openDatabase(address.href);
+const tenantId = randomUUID(),
+  origin = "https://versions.example.test",
+  envId = randomUUID();
+const options = {
+  db,
+  tenantId,
+  origin,
+  accessContact: "contact-one",
+  identityProvider: {
+    authorizationUrl() {
+      throw new Error("Unused");
+    },
+    redeem() {
+      throw new Error("Unused");
+    },
+  },
+};
+const zone = zoneSchema.parse({
+  id: "edge",
+  name: "Edge",
+  environmentId: envId,
+  vnetId: "vnet-a",
+  subnetId: "subnet-a",
+  managedNsgId: "nsg-a",
+  prefixes: ["10.0.0.0/24"],
+  settings: {
+    egressPosture: "strict",
+    extraPrefixes: [],
+    inheritedDefaults: {
+      inboundFromVirtualNetwork: false,
+      outboundToVirtualNetwork: false,
+      outboundToInternet: false,
+    },
+  },
+});
+const base = ruleBaseSchema.parse({
+  zones: [zone],
+  rules: [],
+  addresses: [],
+  services: [],
+  serviceGroups: [],
+});
+const inventory = {
+  applicationGatewayV2SubnetIds: [],
+  outsideZonePrefixes: [],
+  subnets: [
+    { id: zone.subnetId, vnetId: zone.vnetId, prefixes: zone.prefixes },
+  ],
+  vnets: [{ id: zone.vnetId, addressSpaces: ["10.0.0.0/16"], peerings: [] }],
+  privateEndpointSubnetIds: [],
+};
+let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
+beforeEach(async () => {
+  await root.schema.createSchema(schema).execute();
+  await migrate(db);
+  await db
+    .insertInto("environment")
+    .values({
+      id: envId,
+      name: "Versions",
+      tenant_id: tenantId,
+      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+      deployment_mode: "ARM",
+      nsg_pattern: "safe",
+      resource_group_pattern: "test",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      value: JSON.stringify(zone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const initial = createTranslationSnapshot(base, inventory);
+  await db
+    .insertInto("legacy_version_translation")
+    .values({
+      version: 0,
+      inventory: JSON.stringify(inventory),
+      nsgs: JSON.stringify(initial.nsgs),
+      usage: JSON.stringify(initial.usage),
+    })
+    .execute();
+  const actual = versionWriteState(initial);
+  for (const value of actual.nsgs)
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "nsg",
+        resource_id: value.managedNsgId,
+        value: JSON.stringify(value),
+      })
+      .execute();
+  for (const value of actual.subnets)
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "subnet",
+        resource_id: value.subnetId,
+        value: JSON.stringify(value),
+      })
+      .execute();
+  app = await buildAppServer(undefined, options);
+  replica = await buildAppServer(undefined, {
+    ...options,
+    accessContact: "contact-two",
+  });
+  await Promise.all([app.ready(), replica.ready()]);
+});
+afterEach(async () => {
+  await Promise.all([app.close(), replica.close()]);
+  await root.schema.dropSchema(schema).cascade().execute();
+});
+afterAll(async () => {
+  await db.destroy();
+  await root.destroy();
+});
+async function session(id: string, admin = true) {
+  const token = randomBytes(32).toString("base64url");
+  await replaceSession(db, undefined, {
+    session_hash: createHash("sha256").update(token).digest("base64url"),
+    tenant_id: tenantId,
+    object_id: id,
+    display_name: "Editor " + id,
+    instance_admin: admin,
+  });
+  return { "__Host-nsgfw-session": token };
+}
+type Cookies = Awaited<ReturnType<typeof session>>;
+async function edit(
+  cookies: Cookies,
+  id: string,
+  name: string,
+  verb: "create" | "edit",
+) {
+  const workspace = (
+    await app.inject({ url: "/api/rule-base", cookies })
+  ).json<RuleWorkspace>();
+  const response = await app.inject({
+    url: "/api/rules/" + id,
+    method: "PUT",
+    cookies,
+    headers: { origin },
+    payload: {
+      verb,
+      token: workspace.token,
+      rule: {
+        id,
+        name,
+        action: "deny",
+        source: [zone.id],
+        destination: [anyAddress.id],
+        service: [anyService.id],
+        owner: { kind: "group", id: "net" },
+        enabled: true,
+        ticketReference: "",
+        comment: "",
+      },
+    },
+  });
+  expect(response.statusCode).toBe(200);
+  const result = response.json<RuleWorkspace>();
+  if (!result.changeSet) throw new Error("Missing draft");
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({ url: "/api/change-sets/current/preview", cookies })
+        ).json<{ summary: { status: string } | null }>().summary?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+  return {
+    setId: result.changeSet.id,
+    revision: result.changeSet.revision,
+    token: result.token,
+    description: name + " publication",
+    ticket: "NET-4",
+  };
+}
+const post = (
+  server: typeof app,
+  cookies: Cookies,
+  payload: CommitRequest,
+  requestOrigin = origin,
+) =>
+  server.inject({
+    url: "/api/versions",
+    method: "POST",
+    cookies,
+    headers: { origin: requestOrigin },
+    payload,
+  });
+it("publishes one Version across two replicas, preserves a stale private draft and reconstructs historical data", async () => {
+  const owner = await session("alpha"),
+    other = await session("beta"),
+    guest = await session("guest", false);
+  const first = await edit(owner, "r-a", "First policy", "create"),
+    second = await edit(other, "r-b", "Other policy", "create");
+  expect((await app.inject({ url: "/api/versions" })).statusCode).toBe(401);
+  expect((await post(app, guest, first)).statusCode).toBe(403);
+  expect(
+    (await post(app, owner, first, "https://different.example.test"))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (await post(app, owner, { ...first, description: "   " })).statusCode,
+  ).toBe(400);
+  expect((await post(app, owner, first)).json()).toEqual({
+    reason: "approvalRequired",
+  });
+  expect(
+    (
+      await app.inject({
+        url: "/api/instance/approval",
+        method: "PUT",
+        headers: { origin },
+        cookies: owner,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await post(app, other, first)).statusCode).toBe(404);
+  const pair = await Promise.all([
+    post(app, owner, first),
+    post(replica, owner, first),
+  ]);
+  expect(pair.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  expect(pair.map((r) => r.json<unknown>())).toEqual([
+    { number: 1 },
+    { number: 1 },
+  ]);
+  expect(
+    (await post(app, owner, { ...first, ticket: "changed" })).statusCode,
+  ).toBe(409);
+  expect((await post(app, other, second)).json()).toEqual({
+    reason: "rebaseRequired",
+  });
+  expect(
+    (
+      await app.inject({ url: "/api/rule-base", cookies: other })
+    ).json<RuleWorkspace>().changeSet?.id,
+  ).toBe(second.setId);
+  expect(
+    (
+      await app.inject({ url: "/api/rule-base", cookies: owner })
+    ).json<RuleWorkspace>().changeSet,
+  ).toBeNull();
+  const third = await edit(owner, "r-a", "Renamed policy", "edit");
+  const firstContact =
+    pair[0].statusCode === 201 ? "contact-one" : "contact-two";
+  const nextApi = firstContact === "contact-one" ? replica : app;
+  expect(
+    (await post(nextApi, owner, { ...third, ticket: "" })).statusCode,
+  ).toBe(201);
+  const versions = (
+    await app.inject({ url: "/api/versions", cookies: owner })
+  ).json<VersionHeader[]>();
+  expect(versions.map((v) => v.number)).toEqual([2, 1, 0]);
+  expect(versions[0]).toMatchObject({
+    actor: "Editor alpha",
+    description: "Renamed policy publication",
+    engineVersion,
+    ticket: "",
+    setId: third.setId,
+  });
+  const captured = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  expect(captured.inventory).toEqual(inventory);
+  const compiled = captured.nsgs[0]?.outbound.find(
+    (r) => r.origin.kind === "rule" && r.origin.ruleId === "r-a",
+  );
+  expect(compiled?.name).toMatch(/^nsgfw-/);
+  expect(compiled?.priority).toBeGreaterThan(0);
+  expect(
+    await db
+      .selectFrom("legacy_version_translation")
+      .select("version")
+      .execute(),
+  ).toEqual([{ version: 0 }]);
+  expect(
+    await db
+      .selectFrom("rule_operation")
+      .select("rule_id")
+      .where("set_id", "=", first.setId)
+      .execute(),
+  ).toEqual([{ rule_id: "r-a" }]);
+  const differences = (
+    await app.inject({
+      url: "/api/versions/compare?from=1&to=2",
+      cookies: owner,
+    })
+  ).json<{
+    changes: { kind: string; id: string; before: unknown; after: unknown }[];
+  }>();
+  expect(
+    differences.changes.find((c) => c.kind === "rule" && c.id === "r-a"),
+  ).toMatchObject({
+    before: { name: "First policy" },
+    after: { name: "Renamed policy" },
+  });
+  expect(differences.changes.some((c) => c.kind === "nsgRule")).toBe(true);
+  expect(differences.changes.some((c) => c.kind === "inventory")).toBe(false);
+  expect(differences.changes).toContainEqual(
+    expect.objectContaining({
+      kind: "setting",
+      id: "accessContact",
+      before: firstContact,
+      after: firstContact === "contact-one" ? "contact-two" : "contact-one",
+    }),
+  );
+  expect(
+    (
+      await app.inject({
+        url: "/api/versions/compare?from=1&to=999",
+        cookies: owner,
+      })
+    ).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await app.inject({
+        url: "/api/versions/compare?from=2&to=2",
+        cookies: owner,
+      })
+    ).json(),
+  ).toEqual({ from: 2, to: 2, changes: [] });
+  expect(
+    await db
+      .selectFrom("rule_base_value")
+      .select(["first_version", "end_version"])
+      .where("kind", "=", "zone")
+      .execute(),
+  ).toEqual([{ first_version: 0, end_version: null }]);
+  expect(
+    await db
+      .selectFrom("rule_base_value")
+      .select(["first_version", "end_version"])
+      .where("kind", "=", "rule")
+      .orderBy("first_version")
+      .execute(),
+  ).toEqual([
+    { first_version: 1, end_version: 2 },
+    { first_version: 2, end_version: null },
+  ]);
+}, 30000);
+
+it("gives one winner to two authors publishing on the same head", async () => {
+  const left = await session("left"),
+    right = await session("right");
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: left,
+    payload: { level: "none" },
+  });
+  const [a, b] = await Promise.all([
+    edit(left, "left", "Left", "create"),
+    edit(right, "right", "Right", "create"),
+  ]);
+  const outcomes = await Promise.all([
+    post(app, left, a),
+    post(replica, right, b),
+  ]);
+  expect(outcomes.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+  expect(outcomes.map((r) => r.json<unknown>())).toContainEqual({
+    reason: "rebaseRequired",
+  });
+  const history = (
+    await app.inject({ url: "/api/versions", cookies: left })
+  ).json<VersionHeader[]>();
+  expect(history.map((r) => r.number)).toEqual([1, 0]);
+}, 20000);
+
+it("keeps the reviewed artifact and requests a fresh Preview if the Deployed state changes before Commit", async () => {
+  const owner = await session("recheck");
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  const first = await edit(owner, "fresh", "Fresh", "create");
+  await db.deleteFrom("deployed_state").where("kind", "=", "subnet").execute();
+  expect((await post(app, owner, first)).json<unknown>()).toEqual({
+    reason: "previewChanged",
+  });
+  await expect
+    .poll(
+      async () =>
+        (
+          await replica.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: owner,
+          })
+        ).json<{ summary: { reason: string } | null }>().summary?.reason,
+      { timeout: 10000 },
+    )
+    .toBe("missingDeployedState");
+  const current = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: owner,
+    })
+  ).json<{ revision: number; editCount: number; token: string }>();
+  expect(current).toMatchObject({ revision: first.revision + 1, editCount: 1 });
+  expect(current.token).not.toBe(first.token);
+  const stored = (
+    await app.inject({
+      url:
+        "/api/change-sets/" +
+        first.setId +
+        "/previews/" +
+        String(first.revision),
+      cookies: owner,
+    })
+  ).json<{ artifact: { status: string } }>();
+  expect(stored.artifact.status).toBe("ready");
+  const versions = (
+    await app.inject({ url: "/api/versions", cookies: owner })
+  ).json<VersionHeader[]>();
+  expect(versions.map((v) => v.number)).toEqual([0]);
+}, 20000);

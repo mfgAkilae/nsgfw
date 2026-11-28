@@ -1,0 +1,139 @@
+import { Worker } from "node:worker_threads";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import {
+  approvalLevel,
+  setApprovalLevel,
+  versionList,
+  compareVersions,
+  databaseUrlForWorker,
+  type ApprovalLevel,
+  type CommitRequest,
+  type commitVersion,
+  type CommitSettings,
+} from "@nsgfw/db";
+import type { SessionOptions } from "./session-routes.js";
+
+export interface CommitJob {
+  url: string;
+  actor: { id: string; name: string };
+  settings: CommitSettings;
+  request: CommitRequest;
+}
+type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
+
+export function versionRoutes(
+  app: FastifyInstance,
+  options: SessionOptions | undefined,
+  actor: (req: FastifyRequest) => CommitJob["actor"],
+) {
+  if (!options) return;
+  const { db, tenantId } = options;
+  const running = new Set<Worker>();
+  app.addHook("onClose", async () => {
+    await Promise.all([...running].map((worker) => worker.terminate()));
+  });
+  const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
+  app.get("/api/versions", async () => versionList(db, tenantId));
+  app.get<{ Querystring: { from: number; to: number } }>(
+    "/api/versions/compare",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          required: ["from", "to"],
+          properties: { from: integer, to: integer },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await compareVersions(
+        db,
+        tenantId,
+        req.query.from,
+        req.query.to,
+      );
+      return result ? result : reply.code(404).send();
+    },
+  );
+  app.get("/api/instance/approval", async () => ({
+    level: await approvalLevel(db),
+  }));
+  app.put<{ Body: { level: ApprovalLevel } }>(
+    "/api/instance/approval",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["level"],
+          additionalProperties: false,
+          properties: { level: { enum: ["four-eyes", "approver", "none"] } },
+        },
+      },
+    },
+    async (req, reply) => {
+      await setApprovalLevel(db, req.body.level, tenantId, actor(req).id);
+      return reply.code(204).send();
+    },
+  );
+  app.post<{ Body: CommitRequest }>(
+    "/api/versions",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["setId", "token", "revision", "description"],
+          properties: {
+            setId: { type: "string", format: "uuid" },
+            token: { type: "string", minLength: 1, maxLength: 512 },
+            revision: { ...integer, minimum: 1 },
+            description: {
+              type: "string",
+              minLength: 1,
+              maxLength: 2000,
+              pattern: "\\S",
+            },
+            ticket: { type: "string", maxLength: 256 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      if (running.size >= 2)
+        return reply
+          .header("Retry-After", "1")
+          .code(503)
+          .send({ reason: "busy" });
+      const job: CommitJob = {
+        url: databaseUrlForWorker(db),
+        actor: actor(req),
+        request: req.body,
+        settings: {
+          tenantId,
+          accessContact: options.accessContact,
+          publicOrigin: options.origin,
+          ...(options.toolClientId && { toolClientId: options.toolClientId }),
+          ...(options.toolSubnetIds && {
+            toolSubnetIds: options.toolSubnetIds,
+          }),
+        },
+      };
+      const worker = new Worker(
+        new URL("../dist/commit-worker.js", import.meta.url),
+        { execArgv: [], workerData: job },
+      );
+      running.add(worker);
+      worker.once("exit", () => running.delete(worker));
+      const result = await new Promise<CommitResult>((resolve, reject) => {
+        worker.once("message", resolve);
+        worker.once("error", reject);
+        worker.once("exit", () => {
+          reject(
+            new Error("Commit worker stopped before returning a Version."),
+          );
+        });
+      });
+      return reply.code(result.status).send(result.body);
+    },
+  );
+}

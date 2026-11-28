@@ -32,23 +32,29 @@ export interface DraftInput {
   edits: PreviewEdit[];
 }
 
-export function computeDraftPreview(input: DraftInput) {
-  const { baseline, candidate, edits, deployed, observedVnets } = input;
+/** Persist this identifier with the generated Rules. Change it when translation semantics change. */
+export const engineVersion = "1.0.0";
+
+export function translateDraft(input: DraftInput) {
+  const { baseline, candidate, edits } = input;
+  // Installations predating persisted translations contain the genesis Version.
+  const previous = input.stored
+    ? { base: baseline, ...input.stored }
+    : createTranslationSnapshot(baseline, {
+        applicationGatewayV2SubnetIds: [],
+        outsideZonePrefixes: [],
+      });
+  const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
+  return translateIncremental(previous, candidate, previous.inventory, moved);
+}
+
+export function computeDraftPreview(
+  input: DraftInput,
+  translated?: ReturnType<typeof translateDraft>,
+) {
+  const { edits, deployed, observedVnets } = input;
   try {
-    // Installations predating persisted translations contain the genesis Version.
-    const previous = input.stored
-      ? { base: baseline, ...input.stored }
-      : createTranslationSnapshot(baseline, {
-          applicationGatewayV2SubnetIds: [],
-          outsideZonePrefixes: [],
-        });
-    const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
-    const { snapshot, preview } = translateIncremental(
-      previous,
-      candidate,
-      previous.inventory,
-      moved,
-    );
+    const { snapshot, preview } = translated ?? translateDraft(input);
     const target = versionWriteState(snapshot);
     const subnets = new Map(
       deployed.subnets.map((s) => [s.subnetId.toLowerCase(), s]),
@@ -73,7 +79,7 @@ export function computeDraftPreview(input: DraftInput) {
       } as const;
     try {
       const plan = planWrites(deployed, target, {
-        pinnedVnets: previous.inventory.vnets ?? [],
+        pinnedVnets: snapshot.inventory.vnets ?? [],
         observedVnets,
       });
       return { status: "ready", edits, preview, plan } as const;

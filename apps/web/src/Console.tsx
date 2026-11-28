@@ -18,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { DraftBar } from "./DraftBar.js";
+import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
@@ -62,6 +63,7 @@ const sections = [
     Icon: Branch24Regular,
   },
   { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
+  { id: "versions", title: "versions", Icon: Branch24Regular },
   {
     id: "adminArea",
     title: "adminArea",
@@ -209,7 +211,12 @@ export function ConsoleShell({
           ) : section.id === "zones" ? (
             <Zones />
           ) : section.id === "adminArea" ? (
-            <Environments />
+            <>
+              <Environments />
+              <ApprovalSetting />
+            </>
+          ) : section.id === "versions" ? (
+            <Versions key={reset} />
           ) : (
             <section className="sheet" aria-label={t(section.title)}>
               <div className="empty-state">

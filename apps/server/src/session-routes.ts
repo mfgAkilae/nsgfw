@@ -17,6 +17,8 @@ import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
 export interface SessionOptions {
+  toolClientId?: string;
+  toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;
   db: ReturnType<typeof openDatabase>;
   origin: string;
