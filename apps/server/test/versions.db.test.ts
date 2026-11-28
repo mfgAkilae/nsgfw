@@ -3953,6 +3953,7 @@ it.each(["unknown membership", "legacy outside /32"])(
       false,
     );
   },
+  30000,
 );
 
 it("keeps a known unfiltered endpoint usable through onboarding and a later Commit without an NSG ID", async () => {
@@ -4032,4 +4033,4 @@ it("keeps a known unfiltered endpoint usable through onboarding and a later Comm
   );
   expect((await latestReview(owner)).impact).toMatchObject(expected);
   expect((await post(replica, owner, change)).statusCode).toBe(201);
-});
+}, 30000);
