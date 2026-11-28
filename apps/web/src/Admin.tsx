@@ -95,7 +95,7 @@ function Health({
     readiness = useReadiness(grants);
   return (
     <section className="sheet">
-      <h2>{t("auditHealth")}</h2>
+      <h2>{t("stepUpHealth")}</h2>
       {chain && <AuditChain />}
       {readiness.data?.alertConfigured === false && (
         <p>{t("alertUnconfigured")}</p>
@@ -182,7 +182,7 @@ export function Admin({
     ["setup", "setup", showSetup],
     ["access", "accessView", canAdmin],
     ["audit-log", "auditLog", true],
-    ["health", "auditHealth", true],
+    ["health", "stepUpHealth", true],
     ["environments", "environments", environment],
     ["instance", "instance", instance],
     ["alert-channel", "alertChannel", instance],

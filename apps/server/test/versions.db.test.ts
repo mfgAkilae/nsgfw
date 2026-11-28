@@ -6007,7 +6007,12 @@ it.each(["target", "previous", "drift"] as const)(
       new URL("./interrupted-deployment.mjs", import.meta.url),
       {
         execArgv: [],
-        workerData: { url: address.href, tenant: tenantId, env: id },
+        workerData: {
+          url: address.href,
+          tenant: tenantId,
+          env: id,
+          leaseMs: 6000,
+        },
       },
     );
     try {
@@ -6017,7 +6022,14 @@ it.each(["target", "previous", "drift"] as const)(
       await worker.deploy(tenantId, id);
       expect(fake.history).toEqual([]);
       await expect
-        .poll(async () => (await held()).expires_at.getTime())
+        .poll(
+          async () => {
+            const current = await held();
+            expect(current.owner).toBe(original.owner);
+            return current.expires_at.getTime();
+          },
+          { timeout: 5000 },
+        )
         .toBeGreaterThan(original.expires_at.getTime());
       const target = step.target;
       if (target?.kind !== "nsg") throw new Error("Expected create NSG");
@@ -6040,18 +6052,26 @@ it.each(["target", "previous", "drift"] as const)(
           },
         });
       }
-      if (outcome === "drift") {
-        // A stalled replica can still return after a takeover. Its result must be discarded.
+      // Keep the Drift worker alive to test that its result is fenced after takeover.
+      if (outcome !== "drift") {
+        await interrupted.terminate();
+        expect((await held()).owner).toBe(original.owner);
         await lease
           .updateTable("arm_environment_lease")
-          .set({ expires_at: new Date(0) })
+          .set({
+            expires_at: sql<Date>`clock_timestamp() + interval '1 minute'`,
+          })
           .where("environment_id", "=", id)
           .execute();
-      } else {
-        await interrupted.terminate();
         await worker.deploy(tenantId, id);
         expect(fake.history).toEqual([]);
       }
+      // Control when the lease expires independently of worker shutdown latency.
+      await lease
+        .updateTable("arm_environment_lease")
+        .set({ expires_at: new Date(0) })
+        .where("environment_id", "=", id)
+        .execute();
       await expect
         .poll(
           async () => {

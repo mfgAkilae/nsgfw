@@ -56,6 +56,7 @@ async function session(object_id: string, instance_admin = true) {
     object_id,
     display_name: object_id,
     instance_admin,
+    auth_time: new Date(),
   });
   return { "__Host-nsgfw-session": token };
 }

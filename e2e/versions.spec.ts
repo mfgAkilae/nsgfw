@@ -176,7 +176,7 @@ test("resumes the selected Approval level after interactive sign-in and saves di
 }) => {
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Access administrator" }).click();
-  await page.goto("/#/admin/environments");
+  await page.goto("/#/admin/instance");
   const setting = page.getByLabel("Instance Approval level");
   await expect(setting).toBeEnabled();
   const original = await setting.inputValue();

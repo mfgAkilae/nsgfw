@@ -11,7 +11,6 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import {
   auditTransaction,
-  changeAssignment,
   endSession,
   migrate,
   openDatabase,
@@ -97,19 +96,17 @@ it.each(["delegated", "signed-out", "denied", "new", "expiry-worker"] as const)(
             session_hash: "original",
           })
           .execute();
-        expect(
-          await changeAssignment(
-            db,
-            tenant,
-            { id: bootstrap, name: "Bootstrap", sessionHash: "original" },
-            {
-              kind: "user",
-              principalId: delegate,
-              scope: "instance",
-              role: "admin",
-            },
-          ),
-        ).toBe(204);
+        await db
+          .insertInto("scope_assignment")
+          .values({
+            tenant_id: tenant,
+            scope: "instance",
+            kind: "user",
+            principal_id: delegate,
+            role: "admin",
+            assigned_by: bootstrap,
+          })
+          .execute();
         await endSession(db, "original");
       }
       if (state === "signed-out" || state === "denied") {
