@@ -225,7 +225,11 @@ if (!adminSetup) {
     })
     .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
     .execute();
-  if (isolated && !coverage && !settings) {
+  if (
+    (versionFixture || onboarding || deploymentFixture) &&
+    !coverage &&
+    !settings
+  ) {
     const base = ruleBaseSchema.parse({
       zones: [zone],
       addresses: [],
