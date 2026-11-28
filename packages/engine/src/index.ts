@@ -104,3 +104,5 @@ export function translateWithDiagnostics(
   });
   return translationResult(base.rules, targets, inventory, previous);
 }
+
+export * from "./import/index.js";

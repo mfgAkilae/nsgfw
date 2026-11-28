@@ -217,5 +217,12 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     outsideZonePrefixes,
     candidates,
     coveredZoneIds,
+    match(rule: Rule) {
+      return {
+        source: addressSide(flatten(rule.source)),
+        destination: addressSide(flatten(rule.destination)),
+        services: selectedServices(rule.service),
+      };
+    },
   };
 }
