@@ -139,12 +139,12 @@ async function checkDeploymentStart(
   if (!job) return;
 
   const { rows: writes } = await sql<
-    Pick<ArmWrite, "resource_id" | "region" | "kind"> & {
+    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target"> & {
       related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,s.arm_state,s.value,
+  >`select w.resource_id,${writeRegion} region,w.kind,w.target,s.arm_state,s.value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
     when s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg' then
@@ -166,6 +166,7 @@ async function checkDeploymentStart(
             resourceId: w.resource_id,
             region: w.region,
             kind: w.kind,
+            target: w.target,
             previous: deployedBaseline(w.arm_state, w.value),
             ...(w.related && { related: w.related }),
           })),

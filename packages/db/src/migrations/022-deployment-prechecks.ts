@@ -7,6 +7,15 @@ export async function up(db: Kysely<unknown>) {
   await sql`alter table arm_deployment add column prechecked boolean not null default false`.execute(
     db,
   );
+  // Existing publishers now project the same ownership tag as the worker.
+  await sql`do $$ declare publisher name; begin
+    for publisher in select distinct r.rolname from pg_class c,
+      lateral aclexplode(c.relacl) a join pg_roles r on r.oid=a.grantee
+      where c.oid='rule_base_version'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
+    loop
+      execute format('grant select(id) on nsgfw_instance to %I',publisher);
+    end loop;
+  end $$`.execute(db);
   // The holder resolves historical rows lazily. A migration cannot mutate
   // an in-flight write or Deployment fenced by another process's live lease.
   await sql`alter table arm_resource_write add column region text`.execute(db);

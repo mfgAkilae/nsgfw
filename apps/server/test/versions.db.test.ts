@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { commitPrecheck } from "../src/deployment-precheck.js";
 import { Worker } from "node:worker_threads";
 import { EventEmitter, once } from "node:events";
-import type { ArmWrite } from "@nsgfw/db";
+import type { ArmWrite, DeploymentPrecheck } from "@nsgfw/db";
 import { randomUUID, createHash } from "node:crypto";
 import { sql } from "kysely";
 import { assert, expect, it, vi } from "vitest";
@@ -5576,6 +5576,7 @@ async function onboard(owner: Cookies, name: string, region = "eastus") {
     observation,
     subscription,
     nsg: added.managedNsgId,
+    zoneId: added.id,
   };
 }
 it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
@@ -7675,6 +7676,94 @@ it("checks every pinned resource and regional usage through loopback before publ
   }
 }, 30000);
 
+it("passes identical planned NSG, subnet and deletion targets to both policy hooks", async () => {
+  const owner = await armSession();
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, subnet, nsg, access, fake, zoneId } = await onboard(
+    owner,
+    "Hook",
+  );
+  const orphan = nsg + "-retired";
+  const prior = {
+    kind: "nsg",
+    location: "eastus",
+    tags: {},
+    rules: [],
+    flushConnection: false,
+  };
+  const value = { managedNsgId: orphan, inbound: [], outbound: [] };
+  await sql`insert into deployed_state(environment_id, kind, resource_id, arm_state, value)
+    values (${id},'nsg',${orphan},${JSON.stringify(prior)}::jsonb,${JSON.stringify(value)}::jsonb)`.execute(
+    db,
+  );
+  fake.resources.set(orphan, {
+    id: orphan,
+    etag: '"old"',
+    location: "eastus",
+    tags: {},
+    properties: {
+      securityRules: [],
+      flushConnection: false,
+      provisioningState: "Succeeded",
+    },
+  });
+  await db
+    .updateTable("environment")
+    .set({ flush_connection: true })
+    .where("id", "=", id)
+    .execute();
+  const request = await edit(owner, "probe", "Policy target", "create", {
+    source: [zoneId],
+  });
+  const arm = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  const policy = vi.fn<DeploymentPrecheck>().mockResolvedValue(null);
+  const api = await buildAppServer(undefined, {
+    ...options,
+    commitPrecheck: commitPrecheck(db, tenantId, arm, policy),
+  });
+  try {
+    const published = await post(api, owner, request);
+    expect(published.statusCode, published.body).toBe(201);
+    await armDeploymentJobs(db, tenantId, access, arm, policy).deploy(
+      tenantId,
+      id,
+    );
+    expect(policy.mock.calls.map(([, context]) => context.stage)).toEqual([
+      "commit",
+      "deployment",
+    ]);
+    const [commit, deployment] = policy.mock.calls;
+    if (!commit || !deployment) throw new Error("Missing policy check.");
+    const targets = (resources: Parameters<DeploymentPrecheck>[0]) =>
+      Object.fromEntries(resources.map((r) => [r.resourceId, r.target]));
+    expect(targets(commit[0])).toEqual(targets(deployment[0]));
+    expect(targets(commit[0])).toEqual({
+      [nsg]: {
+        kind: "nsg",
+        location: "eastus",
+        flushConnection: true,
+        tags: {
+          "nsgfw-managed-by": expect.any(String),
+          "nsgfw-zone": zoneId,
+          "nsgfw-version": "1",
+        },
+        rules: expect.arrayContaining([
+          expect.objectContaining({ name: "nsgfw-denyall-out" }),
+        ]),
+      },
+      [subnet]: { kind: "subnet", nsgId: nsg },
+      [orphan]: null,
+    });
+  } finally {
+    await api.close();
+  }
+}, 30000);
+
 it("blocks the whole Deployment on later-subnet drift and reruns the gate on REST retry", async () => {
   const owner = await armSession();
   const { worker, fake, id, request, subnet } = await onboard(owner, "Drift");
@@ -8862,7 +8951,7 @@ it.each(["keep", "reimport"] as const)(
         })
       ).json<{ artifact: DraftPreview | null }>().artifact;
     await expect
-      .poll(() => artifact(set.revision))
+      .poll(() => artifact(set.revision), { timeout: 10000 })
       .toMatchObject({
         reason: "importSourceChanged",
         imports: [

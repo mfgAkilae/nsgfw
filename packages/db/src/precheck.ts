@@ -10,6 +10,7 @@ export interface PrecheckResource {
   region: string | null;
   kind: string;
   previous: ArmBaseline | null;
+  target: ArmTarget | null;
   related?: { resourceId: string; previous: ArmBaseline | null };
 }
 

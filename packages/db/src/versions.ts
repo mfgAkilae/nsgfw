@@ -18,6 +18,7 @@ import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
+  versionWriteState,
   type DraftPreview,
   type Flow,
   type TranslationSnapshot,
@@ -46,7 +47,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
-import { publicationLock } from "./deployment-plan.js";
+import { plannedArmTarget, publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
 import { scopedRead } from "./coverage-access.js";
@@ -513,6 +514,7 @@ export async function commitVersion(
   const reviewedTranslation = translateDraft(reviewedDraft);
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
   const checkedIds = new Set<string>();
+  const checkedFlush = new Map<string, boolean>();
   let precheckFailure: string | null = null;
   if (reviewed.status === "ready" && reviewed.plan.writes.length) {
     const grants = await sessionGrants(db, tenantId, actor);
@@ -555,6 +557,26 @@ export async function commitVersion(
     const imports = new Map(
       source.imports.map((entry) => [entry.zoneId, entry]),
     );
+    const snapshot = reviewedTranslation.snapshot;
+    const policies = new Map(
+      snapshot.nsgs.map((n) => [n.managedNsgId.toLowerCase(), n]),
+    );
+    const associations = new Map(
+      versionWriteState(snapshot).subnets.map((s) => [
+        s.subnetId.toLowerCase(),
+        s,
+      ]),
+    );
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const catalog = await db
+      .selectFrom("environment")
+      .select(["id", "flush_connection"])
+      .where("tenant_id", "=", tenantId)
+      .execute();
+    const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
     const resources = reviewed.plan.writes.map((w) => {
       const id = w.resourceId.toLowerCase(),
         zone = zones.get(id),
@@ -568,13 +590,27 @@ export async function commitVersion(
       const baseline = adoption
         ? importedBaseline(entry.snapshot)
         : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
+      const environmentId = zone?.environmentId ?? prior?.environment_id ?? "";
+      const region =
+        pins.get(zone?.subnetId.toLowerCase() ?? id) ??
+        (baseline?.kind === "nsg" ? baseline.location : null);
+      const value =
+        w.kind === "associateSubnet" ? associations.get(id) : policies.get(id);
+      const flushConnection = flush.get(environmentId) ?? false;
+      if (value && "managedNsgId" in value && environmentId)
+        checkedFlush.set(environmentId, flushConnection);
       return {
         resourceId: w.resourceId,
         kind: w.kind,
-        environmentId: zone?.environmentId ?? prior?.environment_id ?? "",
-        region:
-          pins.get(zone?.subnetId.toLowerCase() ?? id) ??
-          (baseline?.kind === "nsg" ? baseline.location : null),
+        environmentId,
+        region,
+        target: plannedArmTarget(
+          value,
+          region,
+          instance.id,
+          source.baseVersion + 1,
+          flushConnection,
+        ),
         ...(adoption && {
           related: {
             resourceId: zone.subnetId,
@@ -640,6 +676,16 @@ export async function commitVersion(
     // Operations and the base are fixed by the locked revision. Deployment
     // and peering observations can change while the worker waits to publish.
     const observed = await observedPreviewState(trx, tenantId);
+    const currentFlush = checkedFlush.size
+      ? await trx
+          .selectFrom("environment")
+          .select(["id", "flush_connection"])
+          .where("tenant_id", "=", tenantId)
+          .where("id", "in", [...checkedFlush.keys()])
+          .orderBy("id")
+          .forShare()
+          .execute()
+      : [];
     const changed =
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
@@ -702,6 +748,8 @@ export async function commitVersion(
             checkedIds.has(r.resource_id.toLowerCase()),
           ),
         )) ||
+      currentFlush.length !== checkedFlush.size ||
+      currentFlush.some((e) => checkedFlush.get(e.id) !== e.flush_connection) ||
       currentPaths.reviewKey !== source.toolPaths.reviewKey ||
       pins.length > 0 ||
       actual.status !== "ready" ||

@@ -8,6 +8,7 @@ import {
   WriteOrderError,
   versionWriteState,
   type WriteState,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
@@ -21,6 +22,31 @@ import { versionEntities } from "./version-values.js";
 import type { LeaseGuard } from "./deployment-lease.js";
 
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
+export function plannedArmTarget(
+  value:
+    | TranslationSnapshot["nsgs"][number]
+    | WriteState["subnets"][number]
+    | undefined,
+  region: string | null,
+  instanceId: string,
+  version: number,
+  flushConnection: boolean,
+): ArmTarget | null {
+  if (!value) return null;
+  if ("subnetId" in value) return { kind: "subnet", nsgId: value.nsgId };
+  return {
+    kind: "nsg",
+    rules: armSecurityRules(value),
+    location: region,
+    tags: {
+      "nsgfw-managed-by": instanceId,
+      "nsgfw-zone": value.zoneId,
+      "nsgfw-version": String(version),
+    },
+    flushConnection,
+  };
+}
+
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,
@@ -358,20 +384,13 @@ export async function prepareDeployment(
         (baseline?.kind === "nsg" ? baseline.location : null);
       if (!owner) throw new Error("Deployment resource without Environment.");
       const value = subnet ? associations.get(id) : policies.get(id);
-      let arm: ArmTarget | null = null;
-      if (value && "managedNsgId" in value) {
-        arm = {
-          kind: "nsg",
-          rules: armSecurityRules(value),
-          location: region ?? null,
-          tags: {
-            "nsgfw-managed-by": instance.id,
-            "nsgfw-zone": value.zoneId,
-            "nsgfw-version": String(version),
-          },
-          flushConnection: envs.get(owner) ?? false,
-        };
-      } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
+      const arm = plannedArmTarget(
+        value,
+        region,
+        instance.id,
+        version,
+        envs.get(owner) ?? false,
+      );
       return {
         region,
         previous_value: previous?.value ?? null,
