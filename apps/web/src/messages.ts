@@ -25,7 +25,8 @@ const en = {
     "Allows management traffic from the Internet on {ports}.",
   manyManagedNsgs:
     "Lands on {managedNsgCount} Managed NSGs, above the threshold of {threshold}.",
-  icmpOnDualStack: "Azure ICMPv6 matching is unconfirmed for this dual-stack Zone.",
+  icmpOnDualStack:
+    "Azure ICMPv6 matching is unconfirmed for this dual-stack Zone.",
   writesNothing: "This enabled Rule writes no NSG rules.",
   allowsEverything: "This Rule allows everything.",
   ...environmentMessages.en,
@@ -211,7 +212,8 @@ const de: Record<keyof typeof en, string> = {
     "Erlaubt Managementzugriffe aus dem Internet über {ports}.",
   manyManagedNsgs:
     "Betrifft {managedNsgCount} Managed NSGs und überschreitet die Schwelle von {threshold}.",
-  icmpOnDualStack: "Für diese Dual-Stack-Zone ist die ICMPv6-Auswertung durch Azure nicht bestätigt.",
+  icmpOnDualStack:
+    "Für diese Dual-Stack-Zone ist die ICMPv6-Auswertung durch Azure nicht bestätigt.",
   writesNothing: "Diese aktivierte Rule schreibt keine NSG-Regeln.",
   allowsEverything: "Diese Rule erlaubt alles.",
   ...environmentMessages.de,

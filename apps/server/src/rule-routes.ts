@@ -85,6 +85,7 @@ export function ruleRoutes(
         (req) => actor(req).grants,
       );
     versionRoutes(scope, options, actor, prepareStepUp);
+    deploymentRoutes(scope, options, actor);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {
@@ -103,7 +104,6 @@ export function ruleRoutes(
           .send(result.body);
       },
     );
-    if (options) deploymentRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       if (!options) throw new Error("Missing Preview configuration");
       return [options.db, options.tenantId, actor(req)] as const;

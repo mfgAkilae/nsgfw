@@ -80,7 +80,17 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
     />
   ) : null;
 }
-function Health({ grants, chain, fresh, freshUntil }: { grants: AccessGrant[]; chain: boolean; fresh: boolean; freshUntil: number | null }) {
+function Health({
+  grants,
+  chain,
+  fresh,
+  freshUntil,
+}: {
+  grants: AccessGrant[];
+  chain: boolean;
+  fresh: boolean;
+  freshUntil: number | null;
+}) {
   const t = useText(),
     readiness = useReadiness(grants);
   return (
@@ -90,7 +100,15 @@ function Health({ grants, chain, fresh, freshUntil }: { grants: AccessGrant[]; c
       {readiness.data?.alertConfigured === false && (
         <p>{t("alertUnconfigured")}</p>
       )}
-      <p role="status">{t(freshUntil === null ? "stepUpUnavailable" : fresh ? "stepUpHealthy" : "stepUpExpired")}</p>
+      <p role="status">
+        {t(
+          freshUntil === null
+            ? "stepUpUnavailable"
+            : fresh
+              ? "stepUpHealthy"
+              : "stepUpExpired",
+        )}
+      </p>
       <h3>{t("permissionHealth")}</h3>
       {readiness.isError ? (
         <p role="alert">{t("failure")}</p>
@@ -248,7 +266,12 @@ export function Admin({
       ) : current === "audit-log" ? (
         <AuditLog showChain={instanceViewer} />
       ) : current === "health" ? (
-        <Health chain={instanceViewer} grants={grants} fresh={fresh} freshUntil={freshUntil} />
+        <Health
+          chain={instanceViewer}
+          grants={grants}
+          fresh={fresh}
+          freshUntil={freshUntil}
+        />
       ) : current === "environments" ? (
         <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
       ) : current === "tool-paths" ? (

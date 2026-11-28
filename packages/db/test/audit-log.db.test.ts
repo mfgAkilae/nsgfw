@@ -232,6 +232,8 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("017a-deployment-reads");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("017b-deployment-recovery");
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   // A pre-existing grant to the view survives the upgrade without granting
@@ -345,7 +347,15 @@ beforeAll(async () => {
   // The existing non-owner sign-in role keeps just its required new privileges.
   expect(
     (
-      expect(
+      await sql<{
+        ok: boolean;
+      }>`select has_column_privilege(current_user,'instance_settings','bootstrap_seen','UPDATE') and
+      not has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as ok`.execute(
+        writer,
+      )
+    ).rows[0]?.ok,
+  ).toBe(true);
+  expect(
     await writer
       .selectFrom("audit_entry")
       .selectAll()

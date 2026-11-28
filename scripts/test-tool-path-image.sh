@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PRE_017_IMAGE]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE]}
 previous=${2:-}
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
@@ -43,14 +43,15 @@ if [[ -n "$previous" ]]; then
   migrate_image "$previous"
   before=$(ledger)
   case "${before##*$'\n'}" in
-    015c-bearer-refresh) expected="$before"$'\n016-retired-vnet-scopes\n016b-retired-scope-read' ;;
-    016b-retired-scope-read) expected="$before" ;;
-    *) echo "Unexpected pre-017 migration ledger" >&2; exit 1 ;;
+    015c-bearer-refresh) expected="$before"$'\n016-retired-vnet-scopes\n016b-retired-scope-read\n017-tool-paths' ;;
+    016b-retired-scope-read) expected="$before"$'\n017-tool-paths' ;;
+    017-tool-paths) expected="$before" ;;
+    *) echo "Unexpected prior migration ledger" >&2; exit 1 ;;
   esac
 fi
 migrate_image "$image"
 if [[ -n "$previous" ]]; then
-  [[ $(ledger) == "$expected"$'\n017-tool-paths' ]]
+  [[ $(ledger) == "$expected"$'\n017a-deployment-reads\n017b-deployment-recovery' ]]
 fi
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image-roles.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql

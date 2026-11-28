@@ -700,9 +700,9 @@ export async function commitVersion(
         subject:
           "V" +
           String(number) +
-          " Â· Revision " +
+          " · Revision " +
           String(request.revision) +
-          " Â· " +
+          " · " +
           impact.reviewKey,
         reason: request.toolPathConfirmation.reason,
         ticket: request.ticket ?? null,
@@ -719,7 +719,7 @@ export async function commitVersion(
       kind: "commits",
       action: "commit",
       setId: request.setId,
-      subject: "V" + String(number) + " Â· " + request.setId,
+      subject: "V" + String(number) + " · " + request.setId,
       reason: request.description.trim(),
       ticket: request.ticket?.trim() || null,
       result: "success",
