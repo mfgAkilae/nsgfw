@@ -8,6 +8,7 @@ import {
 const permissionQueue = "environment-permissions";
 const expiryQueue = "rule-expiry";
 const tagQueue = "regional-service-tags";
+const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
     connectionString,
@@ -34,7 +35,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    for (const name of [permissionQueue, tagQueue, expiryQueue]) {
+    for (const name of [permissionQueue, tagQueue, auditQueue, expiryQueue]) {
       await boss.createQueue(name, {
         policy: "exclusive",
         retryLimit: 3,
@@ -43,6 +44,8 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       });
     }
     await boss.schedule(permissionQueue, "* * * * *");
+    // Check the durable admin request and UTC daily deadline together.
+    await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateInventoryJobs(boss);
@@ -63,6 +66,7 @@ export async function startInstanceWorker(
   url: string,
   jobs: {
     permissions: () => Promise<void>;
+    auditVerification?: () => Promise<void>;
     expiry?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
@@ -77,6 +81,8 @@ export async function startInstanceWorker(
     ];
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
+    if (jobs.auditVerification)
+      handlers.push([auditQueue, jobs.auditVerification]);
     for (const [name, run] of handlers) {
       await boss.work(name, run);
       await boss.send(name); // Catch up after downtime, including a missed daily tick.

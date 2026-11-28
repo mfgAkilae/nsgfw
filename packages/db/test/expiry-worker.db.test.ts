@@ -85,6 +85,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       "insert on superseded_operation",
       "insert,delete on rule_operation,object_operation",
       "delete on zone_operation,zone_pin_revision",
+      "select,update(request_id,checked_at,through_id,checked,broken_id,recovery_id,anchor_id,anchor_hash) on audit_verification",
       "update(delivered) on audit_stdout",
       "update(end_version) on version_fact,rule_base_value",
       "update(approval_level) on instance_commit_policy",
@@ -94,7 +95,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     ]) {
       await sql`grant ${sql.raw(grant)} to ${sql.id(role)}`.execute(owner);
     }
-    await requireAuditRuntime(writer);
+    await requireAuditRuntime(writer, true);
     await replaceSession(owner, undefined, {
       session_hash: createHash("sha256").update(cookie).digest("base64url"),
       tenant_id: tenant,

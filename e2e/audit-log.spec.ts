@@ -1,10 +1,41 @@
 import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import {
+  migrateJobQueue,
+  openDatabase,
+  startInstanceWorker,
+  verifyAuditIfDue,
+} from "../packages/db/dist/index.js";
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.IDENTITY_FIXTURE_PORT ?? "18082"),
 });
-test("opens the signed-in administrator's Audit log, filters an edit and inspects its hashes", async ({
+const jobs = "browser_audit_" + randomUUID().replaceAll("-", "");
+let db: ReturnType<typeof openDatabase>,
+  stop: (() => Promise<void>) | undefined;
+test.beforeAll(async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url)
+    throw new Error("DATABASE_URL is required for the audit browser test.");
+  db = openDatabase(url);
+  await migrateJobQueue(url, jobs);
+  stop = await startInstanceWorker(
+    url,
+    {
+      permissions: () => Promise.resolve(),
+      auditVerification: () => verifyAuditIfDue(db),
+    },
+    jobs,
+  );
+});
+test.afterAll(async () => {
+  await stop?.();
+  await db.schema.dropSchema(jobs).ifExists().cascade().execute();
+  await db.destroy();
+});
+test("opens the signed-in administrator's Audit log, verifies the chain and inspects an edit", async ({
   page,
 }) => {
+  test.setTimeout(150000);
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Test Rule editor" }).click();
@@ -20,6 +51,21 @@ test("opens the signed-in administrator's Audit log, filters an edit and inspect
   await panel.getByRole("button", { name: "Add Rule" }).click();
   await expect(panel).toBeHidden();
   await page.getByRole("link", { name: "Admin", exact: true }).click();
+  await page.getByRole("link", { name: "Audit log" }).click();
+  const chain = page.getByRole("region", { name: "Audit chain" });
+  const requested = page.waitForResponse((response) =>
+    response.url().endsWith("/api/audit-log/verify"),
+  );
+  await chain.getByRole("button", { name: "Verify now" }).click();
+  expect((await requested).status()).toBe(202);
+  await page.getByRole("link", { name: "Health", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Health" })).toBeVisible();
+  await expect(chain.getByRole("status")).toContainText("Chain intact", {
+    timeout: 100000,
+  });
+  await expect(chain.getByRole("button", { name: "Verify now" })).toBeEnabled({
+    timeout: 100000,
+  });
   await page.getByRole("link", { name: "Audit log" }).click();
   await page
     .getByLabel("Search person, subject, ticket or text")

@@ -19,3 +19,13 @@ export interface AuditEntry extends AuditEvent {
   previousHash: string | null;
   hash: string;
 }
+
+export interface AuditChainHealth {
+  status: "unverified" | "intact" | "broken";
+  pending: boolean;
+  checkedAt: string | null;
+  through: string;
+  checked: string;
+  brokenId: string | null;
+  recoveryId: string | null;
+}

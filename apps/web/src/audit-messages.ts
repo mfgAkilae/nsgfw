@@ -1,6 +1,18 @@
 export const auditMessages = {
   en: {
     auditLog: "Audit log",
+    auditHealth: "Health",
+    auditChain: "Audit chain",
+    auditVerify: "Verify now",
+    auditUnchecked: "Awaiting first verification",
+    auditIntact: "Chain intact",
+    auditBroken: "Broken chain at entry {id}",
+    auditLastCheck:
+      "Last checked {time}. Inspected {count} entries. Snapshot ends at {through}.",
+    auditPending:
+      "Verification queued. The worker checks for requests every minute.",
+    auditRecovery: "Last linked recovery entry: {id}",
+    auditChainError: "Could not read or request audit verification.",
     auditKinds: "Kinds of action",
     auditAll: "All",
     auditSearch: "Search person, subject, ticket or text",
@@ -64,6 +76,18 @@ export const auditMessages = {
   },
   de: {
     auditLog: "Audit Log",
+    auditHealth: "Health",
+    auditChain: "Audit Chain",
+    auditVerify: "Jetzt prüfen",
+    auditUnchecked: "Erste Prüfung steht aus",
+    auditIntact: "Audit Chain intakt",
+    auditBroken: "Audit Chain bei Entry {id} beschädigt",
+    auditLastCheck: "{time} · {count} Entries geprüft, Snapshot bis {through}.",
+    auditPending:
+      "Prüfung vorgemerkt. Der Worker prüft jede Minute auf neue Requests.",
+    auditRecovery: "Letzter verknüpfter Recovery Entry: {id}",
+    auditChainError:
+      "Audit Verification konnte nicht geladen oder angefordert werden.",
     auditKinds: "Action-Kategorien",
     auditAll: "Alle",
     auditSearch: "Person, Subject, Ticket oder Text suchen",

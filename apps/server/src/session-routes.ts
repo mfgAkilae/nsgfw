@@ -20,6 +20,7 @@ import { inventoryRoutes } from "./inventory-routes.js";
 import { accessRoutes } from "./access-routes.js";
 import { accessRoles, hasRole } from "@nsgfw/model/access";
 import { recordFailedRequest } from "./audit-routes.js";
+import { auditCollectionRoutes } from "./audit-collection-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
@@ -193,6 +194,7 @@ export async function sessionRoutes(
   });
 
   ruleRoutes(app, options, session);
+  auditCollectionRoutes(app, options, session);
   inventoryRoutes(app, options, session);
 
   environmentRoutes(
