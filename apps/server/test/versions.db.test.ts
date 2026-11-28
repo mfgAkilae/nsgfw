@@ -5390,18 +5390,25 @@ it.each(["target", "previous", "drift"] as const)(
         .toBeGreaterThan(original.expires_at.getTime());
       const target = step.target;
       if (target?.kind !== "nsg") throw new Error("Expected create NSG");
-      if (outcome !== "previous")
+      if (outcome !== "previous") {
+        const tags: Record<string, string> = {};
+        for (const [key, value] of Object.entries(target.tags)) {
+          if (typeof value !== "string")
+            throw new TypeError("Expected a string ARM tag");
+          tags[key] = value;
+        }
         fake.resources.set(step.resource_id, {
           id: step.resource_id,
           etag: '"written"',
           location: target.location ?? "eastus",
-          tags: target.tags,
+          tags,
           properties: {
             provisioningState: "Succeeded",
             flushConnection: target.flushConnection,
             securityRules: outcome === "target" ? target.rules : [],
           },
         });
+      }
       if (outcome === "drift") {
         // A stalled replica can still return after a takeover. Its result must be discarded.
         await lease
