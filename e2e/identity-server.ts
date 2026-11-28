@@ -19,22 +19,25 @@ const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
+const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = deploymentFixture
-  ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-  : adminSetup
-    ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-    : coverage
-      ? Number(process.env.COVERAGE_PORT ?? 18090)
-      : onboarding
-        ? Number(process.env.ONBOARDING_PORT ?? 18086)
-        : versionFixture
-          ? 18084
-          : Number(
-              process.env.NSGFW_ACCESS_TEST_PORT ??
-                process.env.IDENTITY_FIXTURE_PORT ??
-                18082,
-            );
+const appPort = settings
+  ? Number(process.env.SETTINGS_PORT ?? 18102)
+  : deploymentFixture
+    ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+    : adminSetup
+      ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+      : coverage
+        ? Number(process.env.COVERAGE_PORT ?? 18090)
+        : onboarding
+          ? Number(process.env.ONBOARDING_PORT ?? 18086)
+          : versionFixture
+            ? 18084
+            : Number(
+                process.env.NSGFW_ACCESS_TEST_PORT ??
+                  process.env.IDENTITY_FIXTURE_PORT ??
+                  18082,
+              );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -106,7 +109,12 @@ const provider = createServer((req, res) => {
 const runtimeUrl = process.env.NSGFW_FIXTURE_API_URL;
 const isolated =
   !runtimeUrl &&
-  (versionFixture || onboarding || adminSetup || coverage || deploymentFixture)
+  (versionFixture ||
+    onboarding ||
+    adminSetup ||
+    coverage ||
+    deploymentFixture ||
+    settings)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -129,7 +137,7 @@ const zone: Zone = {
   environmentId: "aaa00000-0000-4000-8000-000000000001",
   vnetId: deploymentFixture
     ? network + "virtualNetworks/fixture"
-    : coverage
+    : coverage || settings
       ? homeVnet
       : onboarding
         ? vnetId
@@ -217,7 +225,11 @@ if (!adminSetup) {
     })
     .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
     .execute();
-  if (isolated && !coverage) {
+  if (
+    (versionFixture || onboarding || deploymentFixture) &&
+    !coverage &&
+    !settings
+  ) {
     const base = ruleBaseSchema.parse({
       zones: [zone],
       addresses: [],
@@ -241,7 +253,12 @@ if (!adminSetup) {
       .execute();
   }
 
-  if (coverage) await seedCoverage(db, zone);
+  if (coverage || settings) await seedCoverage(db, zone);
+  if (settings)
+    await db
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "none" })
+      .execute();
   if (onboarding) {
     const rule = {
       id: "app-local",
