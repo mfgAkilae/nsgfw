@@ -4,7 +4,7 @@ import { ruleBaseSchema, type Rule } from "@nsgfw/model";
 import {
   expiryPathHold,
   resolveCoverage,
-  translateIncremental,
+  translateDraft,
   type Flow,
 } from "@nsgfw/engine";
 import { baseline } from "./rule-edits.js";
@@ -199,7 +199,7 @@ async function processRule(
   };
   const translation =
     snapshot &&
-    translateIncremental(snapshot, candidate, snapshot.inventory, []);
+    translateDraft({ baseline: base, candidate, stored: snapshot, edits: [] });
   const next = translation?.snapshot;
   const hold =
     snapshot && next

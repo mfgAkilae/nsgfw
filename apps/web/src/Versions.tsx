@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useIntl } from "react-intl";
-import { useText } from "./messages.js";
+import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
 import "./versions.css";
+import { HistoryDialog, type HistoryTarget } from "./HistoryDialog.js";
 
 type Level = "none" | "approver" | "four-eyes";
 const levelNames = {
@@ -84,6 +85,14 @@ export function ApprovalSetting() {
     </section>
   );
 }
+const commitErrors: Partial<Record<string, MessageId>> = {
+  approvalRequired: "commitApproval",
+  pastExpiry: "pastExpiry",
+  candidateUnavailable: "candidateUnavailable",
+  rebaseRequired: "commitRebase",
+  busy: "commitBusy",
+  unknown: "versionFailure",
+};
 export function CommitDialog({
   draft,
   close,
@@ -178,19 +187,7 @@ export function CommitDialog({
           <p role="alert">
             {reason === "editorRequired"
               ? t("accessEditorMissing", { scopes: scopes.join(", ") })
-              : t(
-                  reason === "approvalRequired"
-                    ? "commitApproval"
-                    : reason === "candidateUnavailable"
-                      ? "candidateUnavailable"
-                      : reason === "rebaseRequired"
-                        ? "commitRebase"
-                        : reason === "busy"
-                          ? "commitBusy"
-                          : reason === "unknown"
-                            ? "versionFailure"
-                            : "commitStale",
-                )}
+              : t(commitErrors[reason] ?? "commitStale")}
           </p>
         )}
         <footer>
@@ -217,6 +214,8 @@ export function CommitDialog({
 interface Header {
   number: number;
   committedAt: string | null;
+  historyAction: HistoryTarget["action"] | null;
+  historyVersion: number | null;
   actor: string | null;
   description: string | null;
   engineVersion: string | null;
@@ -248,9 +247,16 @@ function differenceName(row: Difference) {
   }
   return row.id;
 }
-export function Versions({ canExport }: { canExport: boolean }) {
+export function Versions({
+  canExport,
+  canEdit,
+}: {
+  canExport: boolean;
+  canEdit: boolean;
+}) {
   const t = useText(),
     intl = useIntl(),
+    [target, setTarget] = useState<HistoryTarget | null>(null),
     [versions, setVersions] = useState<Header[]>([]),
     [from, setFrom] = useState<number | null>(null),
     [to, setTo] = useState<number | null>(null),
@@ -300,6 +306,14 @@ export function Versions({ canExport }: { canExport: boolean }) {
   ));
   return (
     <section className="version-history">
+      {target && canEdit && (
+        <HistoryDialog
+          target={target}
+          close={() => {
+            setTarget(null);
+          }}
+        />
+      )}
       {error && <p role="alert">{t("versionFailure")}</p>}
       <div className="version-table">
         <table>
@@ -311,6 +325,7 @@ export function Versions({ canExport }: { canExport: boolean }) {
               <th>{t("versionTime")}</th>
               <th>{t("versionEngine")}</th>
               {canExport && <th>{t("versionExport")}</th>}
+              {canEdit && <th>{t("historyActions")}</th>}
             </tr>
           </thead>
           <tbody>
@@ -321,6 +336,16 @@ export function Versions({ canExport }: { canExport: boolean }) {
                   {v.description ??
                     t(v.number === 0 ? "versionGenesis" : "versionLegacy")}
                   {v.ticket && <small>{v.ticket}</small>}
+                  {v.historyAction && v.historyVersion !== null && (
+                    <small>
+                      {t(
+                        v.historyAction === "restore"
+                          ? "historyRestore"
+                          : "historyRevert",
+                        { version: v.historyVersion },
+                      )}
+                    </small>
+                  )}
                 </td>
                 <td>{v.actor ?? "—"}</td>
                 <td>
@@ -343,6 +368,31 @@ export function Versions({ canExport }: { canExport: boolean }) {
                     >
                       JSON
                     </a>
+                  </td>
+                )}
+                {canEdit && (
+                  <td>
+                    {(["restore", "revert"] as const).map(
+                      (action) =>
+                        (action === "restore"
+                          ? v.number !== versions[0]?.number
+                          : v.committedAt !== null) && (
+                          <button
+                            key={action}
+                            className="basic-button"
+                            onClick={() => {
+                              setTarget({ action, version: v.number });
+                            }}
+                          >
+                            {t(
+                              action === "restore"
+                                ? "historyRestore"
+                                : "historyRevert",
+                              { version: v.number },
+                            )}
+                          </button>
+                        ),
+                    )}
                   </td>
                 )}
               </tr>

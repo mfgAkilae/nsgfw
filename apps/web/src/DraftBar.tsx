@@ -7,8 +7,11 @@ import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
 
+import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
+
 interface Summary {
   missingEditorScopes?: string[];
+  history?: HistoryTarget;
   editCount: number;
   setId: string;
   revision: number;
@@ -50,7 +53,9 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
               ? "previewCycle"
               : summary.reason === "missingDeployedState"
                 ? "previewMissing"
-                : "previewInvalid",
+                : summary.reason === "handoverRequired"
+                  ? "historyHandover"
+                  : "previewInvalid",
           )}
     </div>
   );
@@ -120,6 +125,16 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
           {t("closeReview")}
         </button>
       </header>
+      {set.history && (
+        <p>
+          {t(
+            set.history.action === "restore"
+              ? "historyRestore"
+              : "historyRevert",
+            { version: set.history.version },
+          )}
+        </p>
+      )}
       {set.summary?.status === "blocked" && <Blocker summary={set.summary} />}
       {error ? (
         <p role="alert">{t("workspaceFailure")}</p>
@@ -199,7 +214,8 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
             </>
           )}
           {artifact.status === "blocked" &&
-            artifact.reason === "missingDeployedState" && (
+            (artifact.reason === "missingDeployedState" ||
+              artifact.reason === "handoverRequired") && (
               <ul>
                 {artifact.resources.map((s) => (
                   <li key={s}>{s}</li>
@@ -295,8 +311,13 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       void load();
     };
     void load();
+    const openHistory = () => {
+      setReview(true);
+    };
+    window.addEventListener(historyReviewEvent, openHistory);
     window.addEventListener(draftChanged, refresh);
     return () => {
+      window.removeEventListener(historyReviewEvent, openHistory);
       window.removeEventListener(draftChanged, refresh);
       clearTimeout(timer);
       controller?.abort();
