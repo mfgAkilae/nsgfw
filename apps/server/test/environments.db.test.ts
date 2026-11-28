@@ -326,6 +326,46 @@ it("checks group Reader at the root and permits Writer granted at a member subsc
   ]);
 });
 
+it("keeps verified static scopes healthy and freezes membership changes during a partial daily observation", async () => {
+  const unavailable = randomUUID(),
+    healthy = randomUUID(),
+    previousMember = randomUUID(),
+    newMember = randomUUID();
+  const fleet = (id: string) => ({ groups: ["fleet"], subscriptions: [id] });
+  azure.groupInventory.mockResolvedValue(fleet(previousMember));
+  for (const scope of [input(unavailable), input(healthy), groupInput("fleet")])
+    expect((await create(scope)).statusCode).toBe(201);
+  azure.groupInventory.mockResolvedValue(fleet(newMember));
+  azure.verifySubscription.mockImplementation((id) =>
+    id === unavailable
+      ? Promise.reject(new Error("unavailable"))
+      : Promise.resolve(),
+  );
+  await db
+    .updateTable("environment")
+    .set({ next_check_at: new Date(0) })
+    .execute();
+  await refreshDuePermissions(ctx);
+  const environments = await list();
+  const verified = environments.find((e) =>
+    e.subscriptionIds.includes(healthy),
+  );
+  expect(verified?.check.inventory).toBe("verified");
+  expect(verified?.check.roles).toHaveLength(2);
+  expect(
+    verified?.check.roles.every(
+      (role) => !role.missing.length && !role.unverified.length,
+    ),
+  ).toBe(true);
+  expect(
+    environments.find((e) => e.subscriptionIds.includes(unavailable))?.check
+      .inventory,
+  ).toBe("unreadable");
+  const held = environments.find((e) => e.scope.kind === "managementGroup");
+  expect(held?.subscriptionIds).toEqual([previousMember]);
+  expect(held?.check.inventory).toBe("unreadable");
+});
+
 it("refreshes through two pg-boss workers, preserves claims on failure, and catches up once after restart", async () => {
   const first = randomUUID(),
     second = randomUUID();
@@ -356,9 +396,13 @@ it("refreshes through two pg-boss workers, preserves claims on failure, and catc
   try {
     await vi.waitFor(
       async () => {
+        const rows = await list();
         expect(
-          (await list()).every((e) => e.check.inventory === "unreadable"),
-        ).toBe(true);
+          rows.find((e) => e.scope.kind === "managementGroup")?.check.inventory,
+        ).toBe("unreadable");
+        expect(
+          rows.find((e) => e.scope.kind === "subscriptions")?.check.inventory,
+        ).toBe("verified");
       },
       { timeout: 15000, interval: 200 },
     );

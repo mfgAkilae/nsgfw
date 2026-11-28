@@ -407,13 +407,15 @@ Rule 2 lands only outbound on db, because a service tag covers no Zone. Rule 1 a
 
 An NSG rule from a Rule is named `nsgfw-r<Rule ID>-<in|out>-<hash>` ([ADR 0005](../adr/0005-stable-nsg-rule-identity.md)). The hash has 8 hex characters and covers only the split key: the protocol, and the kind and identity of the partition on each side (IPv4 or IPv6 prefix list, the IP-fallback list of one ASG object, service tag name, ASG chunk). It does not cover prefixes, ports or the Rule's name. The description is `Rule <Rule ID>: <Rule name>`, cut to 140 characters. Posture NSG rules have the fixed names of Step 6.
 
+The Rule ID component represents the case-sensitive ID in an Azure resource name. Encode each uppercase ASCII letter as an underscore followed by its lowercase equivalent, and encode a literal underscore as two underscores. Thus `PolicyA`, `policya` and `policy_a` yield `_policy_a`, `policya` and `policy__a`. This keeps their resource identities distinct across Versions. The description and provenance carry the original ID.
+
 The examples rely on three rules for the identity of a partition:
 
 - `*` is a partition kind of its own, without an address family. A side that is `*` and a side that is an IPv4 list give different names.
 - An ASG chunk is identified by its index among the chunks of its side, not by the ASGs in it.
 - An IP-fallback list is identified by the ID of its ASG object or External ASG object, and by its address family.
 
-The hash values in the tables of this document are illustrative. They come from the prototype, and neither the hash function nor the encoding of the split key is decided ([Open points](#open-points)), so they are no reference for tests of the engine.
+Version 1 takes the first eight lowercase hex digits of SHA-256 over the UTF-8 bytes of compact JSON `[protocol,sourceKey,destinationKey]`. The protocol uses its Azure spelling. The partition keys are `["any"]`, `["prefix",4|6]`, `["fallback",objectId,4|6]`, `["tag",lowercaseTag]` and `["asg",zeroBasedChunkIndex]`. For example, `["Tcp",["prefix",4],["prefix",4]]` gives `5a053af7`. The hashes in the worked tables are illustrative prototype values.
 
 The hash function is part of the engine. Changing it renames every NSG rule, so it is fixed with the first engine version. If two split keys of one Rule get the same hash, two NSG rules in one NSG would share a name, which Azure rejects. The engine reports that as a validation error that names the Rule.
 
@@ -434,14 +436,14 @@ A new protocol or a new partition adds NSG rules with new names. They take the f
 
 Priorities are assigned per Managed NSG and per direction, against the NSG rules stored with the last committed Version ([ADR 0005](../adr/0005-stable-nsg-rule-identity.md), [Grilling: Priority assignment and rule packing][t13], points 1 to 6).
 
-1. **Order.** The NSG rules of the direction are listed in Rule base order. The NSG rules of one Rule stay together, in a fixed order. They share the action, so their order changes no verdict. The examples use the prototype's order: by protocol group, then by source partition, then by destination partition, and on one side prefix lists first (IPv4 before IPv6), then IP-fallback lists, service tags and ASG chunks. Which order the engine fixes is open ([Open points](#open-points)).
-2. **Keep.** An NSG rule keeps its stored priority while its order relative to its neighbours holds. The prototype keeps the largest set of NSG rules whose stored priorities are still ascending in the new order, so moving one Rule renumbers only that Rule's NSG rules. Which set it keeps when several are equally large is open.
+1. **Order.** The NSG rules of the direction are listed in Rule base order. The NSG rules of one Rule stay together, in a fixed order. They share the action, so their order changes no verdict. Version 1 orders protocol groups as Tcp, Udp, Icmp, Esp, Ah (or the single wildcard group), then source partition, then destination partition. For each side it orders prefix lists by family (IPv4 first), then fallback lists by exact object ID and family, then tags by lowercase name, then ASG chunks by index. ASG references are deduplicated and sorted by lowercase ARM ID before chunking. All string sorts use UTF-16 code unit order.
+2. **Keep.** Keep a longest ascending subsequence of stored priorities in the new order. For each length the engine retains the candidate ending at the lowest stored priority, with its predecessor at the time of selection.
 3. **Fill gaps.** A run of new or moved NSG rules goes into the gap between its kept neighbours, or between a neighbour and the edge of the band:
    - NSG rules of a Rule that already has NSG rules next to the gap take the free numbers right next to them.
    - The others are spread evenly: with `n` Rules in a gap between the priorities `lo` and `hi`, Rule `j` sits at `lo + j × (hi − lo) / (n + 1)`, rounded, with its block of NSG rules centred there. The edges of the band count as 119 and 4080, so one Rule in an empty band lands at 2100. On the first Commit this spreads the whole direction.
 4. **Window rebalance.** When the gap has too few free numbers, the engine grows a priority range around the spot, doubling its radius, until the NSG rules inside fill at most half of it. It spreads only these NSG rules evenly over the range. The fill threshold is an engine parameter. This rule was settled in the prototype without a decision of its own ([Prototype: Translation engine worked examples][t22], resolution).
 
-The Rules band cannot run full before the NSG rule limit of Step 9 is reached: it has 3,960 values per direction, against 1,994 NSG rules per NSG. It can be more than half full, though: above 1,980 NSG rules in one direction, a range can grow to the whole band and still miss the stop condition of the window rebalance. What the engine does then is open ([Open points](#open-points)).
+The Rules band cannot run full before the NSG rule limit of Step 9 is reached: it has 3,960 values per direction, against 1,994 NSG rules per NSG. It can be more than half full, though: above 1,980 NSG rules in one direction, a range can grow to the whole band and still miss the stop condition of the window rebalance. In that case version 1 spreads the direction over the full band. At either band edge the neighbours outside the Rules band stay fixed.
 
 #### Example 8: Insert, move, disable and a window rebalance
 
@@ -487,6 +489,8 @@ The engine counts per Managed NSG, fixed NSG rules included, and compares with t
 A breach is a validation error that blocks the whole Change set. The message names the NSG, the limit, the count and the Rules with the most NSG rules there. From 90 % of a limit the Change set and the Zone overview show a warning.
 
 More than 10 ASGs on one side is no breach: Step 3 chunks them. The chunk size is 10, the number of ASGs per NSG rule on Microsoft's limits page. Microsoft's pages disagree here: the NSG overview says that one NSG rule cannot specify multiple application security groups ([NSG and ASG rule semantics and limits](../research/nsg-asg-semantics-and-limits.md), U8). The chunk size is therefore a value in the limits data file, and the fallback, if the nightly test shows that Azure takes only one ASG per side, is a chunk size of 1.
+
+For the private endpoint product, version 1 counts a wildcard, a service tag and a single host or prefix as one each. An augmented address list contributes its entry count. Wildcard ports contribute one and each merged destination port range contributes one. These factors apply to each emitted rule separately, including posture rules on the subnet. For the separate 6,000-prefix quota, count each concrete prefix and each wildcard occurrence. Tags and ASG references have separate partition kinds and contribute zero prefixes.
 
 Ports are not counted on their own. Microsoft publishes no limit for ports or port ranges per NSG rule, so the engine has nothing to count against. Port ranges count only as a factor of the product above.
 
@@ -939,7 +943,6 @@ The prototype is a reference for behaviour, with these known shortcuts:
 
 - Deferred checks that can change engine output, each with a nightly integration test and the conservative default described here ([Task: Empirical checks of undocumented Azure behaviour][t24]): a service tag inside a prefix list, an ASG on one side with prefixes on the other, several ASGs on one side (default: chunks of 10, fallback: a chunk size of 1, [Step 9](#step-9-limits)), the count of prefixes per NSG rule or per NSG, whether the Azure default rules count against 2,000, and whether an NSG rule with the protocol `Icmp` matches ICMPv6 (default: the engine writes it and warns, [Step 6](#step-6-the-posture-of-every-managed-nsg)). Whether an IPv6 leave takes effect on the data plane is a nightly integration test too; it matters only for the Overwrite of a Managed ASG found on an IPv6 IP configuration, because the tool writes no other IPv6 membership ([Grilling: ASG membership on IPv6 IP configurations][t42]).
 - The nightly test also covers what the write plan rests on ([Plan](#plan-the-write-order)): T2, T3 and T7 without a fallback, T10 cases 1 and 4 with the IP fallback for dual-stack members as fallback, and from now on a private endpoint target with network policies enabled and a second region, which can change the default of the Settle time for private endpoint Zones.
-- To be fixed with the first engine version, because a later change renames or renumbers NSG rules: the hash function and the encoding of the split key ([Step 7](#step-7-nsg-rule-names)); which ASG goes into which chunk and the order of the chunks ([Step 3](#step-3-the-two-sides-of-an-nsg-rule)); the order of one Rule's NSG rules and the tie-break of the keep set ([Step 8](#step-8-priorities)); and what the window rebalance does when a range has grown to the whole Rules band and is still more than half full. The prototype's `engine.js` then spreads all NSG rules of the direction over the whole band; no ticket decided that.
 - The field names of the Data contract and the data contract version 1: with the Terraform stage of the increment plan.
 
 [t11]: https://github.com/mfgAkilae/nsgfw/issues/11
