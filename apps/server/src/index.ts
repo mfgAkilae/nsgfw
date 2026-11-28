@@ -2,6 +2,7 @@ import {
   hasRequiredSchema,
   requireAuditRuntime,
   startAuditDelivery,
+  verifyAuditIfDue,
   migrate,
   migrateJobQueue,
   startInstanceWorker,
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
     // An unconfigured API serves only sign-in setup and health; it cannot write.
     if (entra || config.role !== "api") {
       try {
-        await requireAuditRuntime(db);
+        await requireAuditRuntime(db, config.role !== "api");
       } catch {
         throw new StartupError(
           "Audit writers require a non-owner runtime role. Apply the audit grants after migration.",
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
         await import("./network-inventory.js");
       const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        auditVerification: () => verifyAuditIfDue(db),
         inventory: inventoryJobs(
           db,
           identity && azure

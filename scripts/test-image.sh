@@ -112,12 +112,17 @@ insert into environment(id, tenant_id, name, scope, deployment_mode, nsg_pattern
 values(gen_random_uuid(), gen_random_uuid()::text, 'Fixture', jsonb_build_object('kind','subscriptions','subscriptionIds',jsonb_build_array(gen_random_uuid())), 'ARM','nsg-{subnet}','{vnetResourceGroup}',now(),now(),'verified');
 SQL
 for audit_role in nsgfw_api nsgfw_runtime; do
-  docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" < "$script_dir/grant-audit-runtime.sql"
+  audit_worker=false
+  if [[ "$audit_role" == nsgfw_runtime ]]; then audit_worker=true; fi
+  docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" -v audit_worker="$audit_worker" < "$script_dir/grant-audit-runtime.sql"
 done
 apply_queue_grants() {
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_runtime < "$script_dir/grant-pgboss-runtime.sql"
 }
 apply_queue_grants
+[[ $(sql "select has_column_privilege('nsgfw_api','audit_verification','request_id','update')
+  and not has_any_column_privilege('nsgfw_api','audit_entry','update')
+  and not has_column_privilege('nsgfw_api','audit_verification','checked_at','update')") == t ]]
 echo "Checking that an added dedicated partition requires a grant review"
 sql "select pgboss.create_queue('partition-fixture','{\"policy\":\"standard\",\"partition\":true}')"
 if partition_error=$(apply_queue_grants 2>&1); then exit 1; fi
@@ -152,6 +157,7 @@ for role in all api worker; do
     }
   ' "$role"
   if [[ "$role" != api ]]; then
+    await_sql "select count(*) from audit_verification where checked_at is not null and broken_id is null" 1 30
     # With no Tool credential configured, real worker dispatch persists unknown actions without contacting Azure.
     check="select count(*) from permission_check c join environment e on e.id=c.environment_id where e.inventory='unreadable' and next_check_at>now() and cardinality(c.missing)=0 and cardinality(c.unverified)>0"
     await_sql "$check" 2 20

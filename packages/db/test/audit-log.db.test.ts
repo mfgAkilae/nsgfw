@@ -174,7 +174,13 @@ beforeAll(async () => {
   await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
     owner,
   );
-  await requireAuditRuntime(writer);
+  expect(
+    (
+      await sql<{
+        safe: boolean;
+      }>`select audit_runtime_is_safe(current_user) as safe`.execute(writer)
+    ).rows[0]?.safe,
+  ).toBe(true);
   // Emit an entry using only the Audit writer contract available on schema 011.
   await auditTransaction(writer, (_trx, record) => {
     record({
@@ -195,6 +201,8 @@ beforeAll(async () => {
     .executeTakeFirstOrThrow();
   await migrateThrough("012-history-zone-operations");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("013-scope-assignments");
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   expect(
@@ -211,12 +219,23 @@ beforeAll(async () => {
     "012-history-zone-operations",
     "012b-history-retirement-guard",
     "013-scope-assignments",
+    "013b-audit-verification",
     "014-rebase",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );
   await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant update(anchor_hash) on audit_verification to ${identifiers.role}`.execute(
+    owner,
+  );
+  await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+  await sql`revoke update(anchor_hash) on audit_verification from ${identifiers.role}`.execute(
     owner,
   );
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
