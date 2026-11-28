@@ -6,6 +6,7 @@ import {
   resolveConflict,
   editingElsewhere,
   type Resolution,
+  zoneRules,
 } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
@@ -72,6 +73,20 @@ export function ruleRoutes(
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
     versionRoutes(scope, options, actor);
+    scope.get<{ Params: { id: string } }>(
+      "/api/zones/:id/rules",
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        const detail = await zoneRules(
+          options.db,
+          options.tenantId,
+          actor(req),
+          req.params.id,
+        );
+        reply.header("Cache-Control", "no-store");
+        return detail ?? reply.code(404).send();
+      },
+    );
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");

@@ -1,5 +1,22 @@
 export const zoneMessages = {
   en: {
+    zoneTabs: "Zone detail",
+    zoneDirection: "Traffic direction",
+    zoneInbound: "Inbound",
+    zoneOutbound: "Outbound",
+    zoneRuleError: "This Zone could not be opened.",
+    zoneNoTranslation:
+      "This Version has no recorded translation for this Zone.",
+    zonePlatform: "Platform exceptions",
+    zoneIntra: "Intra-zone default",
+    zoneInherited: "Inherited defaults",
+    zoneDenyAll: "Deny-all rules",
+    zoneAzure: "Azure default rules",
+    zoneNoRows: "No NSG rules in this direction.",
+    zoneNsgRule: "NSG rule",
+    zonePriority: "Priority",
+    zonePorts: "Destination ports",
+    zoneVersion: "Committed Version {version}",
     gatewayEgress:
       "Outbound access stays open as required by Application Gateway v2.",
     unknownGatewaySku: "The Application Gateway SKU could not be verified.",
@@ -51,6 +68,23 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    zoneTabs: "Zone-Details",
+    zoneDirection: "Traffic-Richtung",
+    zoneInbound: "Inbound",
+    zoneOutbound: "Outbound",
+    zoneRuleError: "Diese Zone konnte nicht geöffnet werden.",
+    zoneNoTranslation:
+      "Für diese Zone ist in dieser Version keine Translation gespeichert.",
+    zonePlatform: "Platform Exceptions",
+    zoneIntra: "Intra-Zone Default",
+    zoneInherited: "Geerbte Defaults",
+    zoneDenyAll: "Deny-all Rules",
+    zoneAzure: "Azure Default Rules",
+    zoneNoRows: "Keine NSG Rules in dieser Richtung.",
+    zoneNsgRule: "NSG Rule",
+    zonePriority: "Priority",
+    zonePorts: "Destination Ports",
+    zoneVersion: "Stand nach Commit · Version {version}",
     gatewayEgress: "Outbound Access bleibt für Application Gateway v2 offen.",
     unknownGatewaySku:
       "Die Application Gateway SKU konnte nicht verifiziert werden.",

@@ -18,6 +18,8 @@ import {
   createTranslationSnapshot,
   versionWriteState,
   engineVersion,
+  azureDefaults,
+  type EvaluationRow,
   type ManagedNsg,
   type DraftPreview,
 } from "@nsgfw/engine";
@@ -69,6 +71,161 @@ import {
 } from "./publication-fixture.js";
 const ownerGroup = randomUUID(),
   editorId = randomUUID();
+
+it("reads only the selected Zone's committed NSG rules and global Rule numbers as a scoped Viewer", async () => {
+  const owner = await session("publisher"),
+    readerId = randomUUID(),
+    viewer = await session(readerId, false);
+  const get = (id: string, cookies?: Cookies) =>
+    app.inject({
+      url: "/api/zones/" + id + "/rules",
+      ...(cookies && { cookies }),
+    });
+  expect((await get(zone.id, undefined)).statusCode).toBe(401);
+  expect((await get(zone.id, viewer)).statusCode).toBe(403);
+  const grant = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      scope: "zone:" + zone.id,
+      principalId: readerId,
+      kind: "user",
+      role: "viewer",
+    },
+  });
+  expect(grant.statusCode).toBe(204);
+  const legacy = (await get(zone.id, viewer)).json<{
+    version: number;
+    directions: { inbound: EvaluationRow[] };
+  }>();
+  expect(legacy.version).toBe(0);
+  expect(legacy.directions.inbound.map((row) => row.name)).toContain(
+    "nsgfw-platform-lb",
+  );
+  await allowCommit(owner);
+  const peer = await onboard(owner, "Peer");
+  const staged = await workspace(owner);
+  const peerZone = staged.zones.find((z) => z.subnetId === peer.subnet);
+  if (!peerZone) throw new Error("Missing peer Zone");
+  await edit(
+    owner,
+    "hidden-peer",
+    "Peer only",
+    "create",
+    { source: [peerZone.id], destination: [peerZone.id] },
+    false,
+  );
+  await edit(
+    owner,
+    "visible",
+    "Edge only",
+    "create",
+    {
+      source: [zone.id],
+      destination: [zone.id],
+    },
+    false,
+  );
+  const crossing = await edit(owner, "crossing", "Edge to peer", "create", {
+    source: [zone.id],
+    destination: [peerZone.id],
+  });
+  expect((await post(app, owner, crossing)).statusCode).toBe(201);
+  const response = await get(zone.id, viewer);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  const detail = response.json<{
+    version: number;
+    rules: { number: number; id: string; name: string }[];
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(detail.version).toBe(1);
+  expect(detail.rules).toEqual([
+    { id: "visible", name: "Edge only", number: 2 },
+    { id: "crossing", name: "Edge to peer", number: 3 },
+  ]);
+  const committed = (
+    await app.inject({ url: "/api/versions/1/export", cookies: owner })
+  ).json<{ generatedNsgs: ManagedNsg[] }>();
+  const nsg = committed.generatedNsgs.find((n) => n.zoneId === zone.id);
+  if (!nsg) throw new Error("Missing committed NSG");
+  for (const d of ["inbound", "outbound"] as const) {
+    expect(detail.directions[d]).toEqual(
+      [...nsg[d], ...azureDefaults[d]].sort((a, b) => a.priority - b.priority),
+    );
+    expect(detail.directions[d]).toContainEqual(
+      expect.objectContaining({ origin: { kind: "rule", ruleId: "visible" } }),
+    );
+  }
+  const crossingOrigin = { kind: "rule", ruleId: "crossing" };
+  expect(detail.directions.inbound.map((row) => row.origin)).not.toContainEqual(
+    crossingOrigin,
+  );
+  expect(detail.directions.outbound.map((row) => row.origin)).toContainEqual(
+    crossingOrigin,
+  );
+  expect(response.payload).not.toContain("hidden-peer");
+  expect(response.payload).not.toContain("Peer only");
+  const denied = await get(peerZone.id, viewer);
+  expect(denied.statusCode).toBe(404);
+  expect(denied.payload).toBe((await get("absent", viewer)).payload);
+}, 30000);
+it("reads recorded posture and Azure defaults in evaluation order, including Versions without a translation", async () => {
+  const owner = await session("posture-reader");
+  const dualStack = {
+    ...zone,
+    prefixes: [...zone.prefixes, "2001:db8::/64"],
+    settings: {
+      ...zone.settings,
+      egressPosture: "destination-enforced" as const,
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: true,
+        outboundToVirtualNetwork: true,
+        outboundToInternet: true,
+      },
+    },
+  };
+  const translated = createTranslationSnapshot(
+    { ...base, zones: [dualStack] },
+    {
+      ...inventory,
+      subnets: [{ id: zone.subnetId, vnetId, prefixes: dualStack.prefixes }],
+    },
+  );
+  await db
+    .updateTable("rule_base_value")
+    .set({ value: JSON.stringify(dualStack) })
+    .where("kind", "=", "zone")
+    .where("id", "=", zone.id)
+    .execute();
+  await db
+    .updateTable("legacy_version_translation")
+    .set({ nsgs: JSON.stringify(translated.nsgs) })
+    .where("version", "=", 0)
+    .execute();
+  const read = () =>
+    app.inject({ url: "/api/zones/" + zone.id + "/rules", cookies: owner });
+  const { directions } = (await read()).json<{
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(directions.inbound.map((r) => r.priority)).toEqual([
+    100, 101, 4080, 4081, 4090, 4096, 65000, 65001, 65500,
+  ]);
+  expect(directions.outbound.map((r) => r.priority)).toEqual([
+    4080, 4081, 4090, 4091, 4094, 4095, 4096, 65000, 65001, 65500,
+  ]);
+  await db
+    .deleteFrom("legacy_version_translation")
+    .where("version", "=", 0)
+    .execute();
+  expect((await read()).json()).toMatchObject({
+    version: 0,
+    directions: null,
+    rules: [],
+  });
+});
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>

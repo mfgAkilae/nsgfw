@@ -136,6 +136,12 @@ An absent path configuration, unavailable pinned translation, uncertain verdict 
 
 Migration 015 adds `rule_expiry_notice` and `rule_expiry_action`. Grant the worker SELECT and INSERT on both tables, INSERT on `user_preferences`, `change_set` and `rule_operation`, the Version publication privileges, SELECT on `access_scope` for proposal Audit, and SELECT on `zone_operation` and `internal_space_operation` for the deferred Commit checks. The API needs SELECT on the two expiry tables. Claiming a proposal also requires UPDATE on `change_set.owner_id`, `base_version` and `revision`, alongside the usual private workspace pointer privileges. The worker needs the same publication and Rebase grants as an API publisher, including row locking on `user_preferences`, updating private Change sets, archiving operations, and writing conflicts and Audit entries. Apply these grants before enabling the expiry worker. A pending deny proposal stays pinned to its source Rule interval until claim. Once an editor claims it, publications rebase it with their other private edits.
 
+#### Zone Rules
+
+Open a managed Zone from **Zones** to inspect its committed Managed NSG. The Rules tab lists inbound and outbound evaluation separately. Expand a default or posture band to see its NSG rules. Each user Rule retains its global Rule number and shows the generated names, priorities and matches on this Zone.
+
+`GET /api/zones/{id}/rules` returns the same committed Version and priority-ordered directions, including Azure default rules, for a Viewer whose Scope includes the Zone. A Version without a recorded translation returns `directions: null`.
+
 #### Zone onboarding
 
 Under **Zones → Candidates**, select an eligible subnet without an associated NSG. Review the Zone name, Managed NSG name, target resource group and Egress posture. For a VNet with custom DNS, the form proposes an allow Rule to those servers on UDP and TCP port 53. **Add Zone to Change set** makes the Zone, Rule and supporting Objects available in the current draft. Review shows the pinned inventory facts, generated NSG rules and subnet association. Commit publishes the Zone for every editor.
