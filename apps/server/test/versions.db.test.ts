@@ -8498,7 +8498,7 @@ it.each([
             )
           ).rows[0];
         },
-        { timeout: 18000, interval: 300 },
+        { timeout: 18000, interval: 150 },
       )
       .toMatchObject(
         scenario === "takeover"
