@@ -10,7 +10,12 @@ import { hasRole } from "@nsgfw/model/access";
 export function inventoryRoutes(
   app: FastifyInstance,
   options:
-    { db: ReturnType<typeof openDatabase>; tenantId: string } | undefined,
+    | {
+        db: ReturnType<typeof openDatabase>;
+        tenantId: string;
+        toolSubnetIds?: readonly string[];
+      }
+    | undefined,
   session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
 ) {
   app.register((router, _opts, done) => {
@@ -23,7 +28,11 @@ export function inventoryRoutes(
     });
     router.get("/api/zones", async (req, res) => {
       if (!options) return res.code(401).send();
-      const environments = await zoneOverview(options.db, options.tenantId);
+      const environments = await zoneOverview(
+        options.db,
+        options.tenantId,
+        options.toolSubnetIds,
+      );
       if (editors.has(req)) return environments;
       return environments.map((env) => ({
         ...env,

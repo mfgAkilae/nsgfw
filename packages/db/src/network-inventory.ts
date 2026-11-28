@@ -152,6 +152,7 @@ export async function observedNetwork(
 export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
+  ownSubnets: readonly string[] = [],
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
   const committed = await db
@@ -166,17 +167,24 @@ export async function zoneOverview(
       String(value.name),
     ]),
   );
+  const excluded = new Set(ownSubnets.map((id) => id.toLowerCase()));
   return rows.map((row) => ({
     ...state(row),
     subnets: (row.snapshot?.subnets ?? []).map((s) => {
-      const zoneName = zones.get(row.id + ":" + s.id) ?? null;
+      const zoneName = zones.get(row.id + ":" + s.id.toLowerCase()) ?? null;
+      const reasons =
+        excluded.has(s.id.toLowerCase()) &&
+        !s.reasons.some((r) => r.code === "toolSubnet")
+          ? [...s.reasons, { code: "toolSubnet" as const, evidence: s.id }]
+          : s.reasons;
       return {
         ...s,
         zoneName,
+        reasons,
         classification:
           zoneName !== null
             ? "zone"
-            : s.reasons.length
+            : reasons.length
               ? "notOnboardable"
               : "notZone",
       };

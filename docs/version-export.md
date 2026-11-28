@@ -48,6 +48,7 @@ Within one NSG and direction, use numeric `priority` to evaluate generated rules
 | `approvalLevel` | `none`, `approver` or `four-eyes` |
 | `accessContact`, `publicOrigin`, `tenantId` | Access contact string, console HTTPS origin and Entra tenant ID |
 | `toolClientId`, `toolSubnetIds` | Public client ID or `null`, and an array of subnet resource IDs |
+| `deploymentToolPaths`, `additionalToolPaths` | Deployment-configured and operator-configured Tool paths at Commit. Each path records source and destination endpoints, protocol and port. An empty array records an empty configuration. Older Versions omit fields they did not record. |
 | `internalAddressSpace` | IPv4 and IPv6 prefixes used by the engine |
 | `managementPorts`, `fanOutThreshold` | Array of `{protocol,port}` with `tcp` or `udp` and an integer port, and the threshold count of Managed NSGs |
 | `settleSeconds`, `privateEndpointSettleSeconds` | Settle times in whole seconds |

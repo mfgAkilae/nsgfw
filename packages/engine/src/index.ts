@@ -48,4 +48,4 @@ export {
 } from "./rule-warnings.js";
 
 export * from "./import/index.js";
-export { expiryPathHold } from "./expiry-paths.js";
+export { evaluateToolPaths, expiryPathHold } from "./expiry-paths.js";

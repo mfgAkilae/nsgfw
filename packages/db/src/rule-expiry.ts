@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
 import {
-  expiryPathHold,
+  evaluateToolPaths,
   resolveCoverage,
   translateDraft,
-  type Flow,
 } from "@nsgfw/engine";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { lockDraftPublication } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import {
@@ -74,9 +74,7 @@ async function prepare(
   return set.id;
 }
 
-export interface ExpirySettings extends Partial<CommitSettings> {
-  paths?: readonly Flow[];
-}
+export type ExpirySettings = Partial<CommitSettings>;
 
 async function expiryBaseline(db: Db, version: number) {
   const stored = await db
@@ -244,10 +242,23 @@ async function processRule(
     snapshot &&
     translateDraft({ baseline: base, candidate, stored: snapshot, edits: [] });
   const next = translation?.snapshot;
-  const hold =
-    snapshot && next
-      ? expiryPathHold(snapshot, next, settings.paths)
-      : "missingTranslation";
+  const policy = await readToolPaths(db, tenant);
+  const impact =
+    snapshot &&
+    next &&
+    evaluateToolPaths(snapshot, next, [
+      ...(settings.paths ?? []),
+      ...policy.additions,
+    ]);
+  const hold = impact ? impact.hold : "missingTranslation";
+  const scopes = [
+    ...editScopes(base, [rule], snapshot?.inventory),
+    ...zoneScopes(
+      base.zones.filter((z) =>
+        translation?.preview.affectedZoneIds.includes(z.id),
+      ),
+    ),
+  ];
   if (hold || !next) {
     const ownerNotice = await notice(
       "held",
@@ -264,7 +275,7 @@ async function processRule(
         subject: id,
         reason: hold ?? "missingTranslation",
         result: "pending",
-        scopes: editScopes(base, [rule], snapshot?.inventory),
+        scopes,
       });
     return;
   }
@@ -298,11 +309,12 @@ async function processRule(
       db,
       { ...settings, tenantId: tenant, approvalLevel: level },
       next,
+      policy.additions,
     ),
+    reviewToolPaths(setId, 1, policy, settings.paths ?? []).reviewKey,
     next,
     record,
   );
-  const affected = new Set(translation.preview.affectedZoneIds);
   record({
     ...identity,
     kind: "commits",
@@ -311,7 +323,7 @@ async function processRule(
     setId,
     reason: "Disable expired allow Rule " + id,
     result: "success",
-    scopes: zoneScopes(base.zones.filter((z) => affected.has(z.id))),
+    scopes,
   });
 }
 

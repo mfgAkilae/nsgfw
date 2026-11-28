@@ -23,6 +23,8 @@ import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
+import * as toolPaths from "./migrations/017-tool-paths.js";
+export { readToolPaths, setToolPaths } from "./tool-paths.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -119,6 +121,7 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
+  "017-tool-paths": toolPaths,
   "018-admin-settings": adminSettings,
 } satisfies Record<string, Migration>;
 

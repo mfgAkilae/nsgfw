@@ -12,7 +12,7 @@ it("holds unknown inherited defaults as well as a definite closure on a managed 
         action ? [rule("temporary", { action, source: [anyAddress.id] })] : [],
         [destination],
       ),
-      inventory,
+      { ...inventory, privateEndpointSubnetIds: [] },
     );
   const path = { ...packet, source: { address: "198.51.100.1" } };
   const allow = snapshot("allow"),

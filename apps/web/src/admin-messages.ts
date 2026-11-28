@@ -51,7 +51,6 @@ export const adminMessages = {
     healthAttention: "Health needs attention",
     paths: "Tool paths",
     managePaths: "Manage Tool paths",
-    pathsUnavailable: "The Tool paths editor is unavailable in this build.",
     alertUnconfigured: "No alert channel configured.",
     setupComplete: "Setup complete",
     editEnvironmentSettings: "Environment settings",
@@ -109,8 +108,6 @@ export const adminMessages = {
     healthAttention: "Zustand prüfen",
     paths: "Tool paths",
     managePaths: "Tool paths verwalten",
-    pathsUnavailable:
-      "Der Tool-Paths-Editor ist in diesem Build nicht verfügbar.",
     alertUnconfigured: "Kein Alarmkanal konfiguriert.",
     setupComplete: "Einrichtung abgeschlossen",
     editEnvironmentSettings: "Environment-Settings",

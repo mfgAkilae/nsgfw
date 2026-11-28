@@ -34,7 +34,7 @@ export function ruleRoutes(
     let stopPreview: (() => Promise<void>) | undefined;
     const warningWorkers = new Set<Worker>();
     scope.addHook("onReady", (done) => {
-      if (options) stopPreview = startPreviewPool(options.db);
+      if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
     });
     scope.addHook("onClose", async () => {
@@ -229,6 +229,7 @@ export function ruleRoutes(
           sessionHash: actor.sessionHash,
         },
         edit,
+        options.toolSubnetIds,
       );
     }
     const target = {

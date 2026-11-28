@@ -5,12 +5,14 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { recordedEnvironment } from "@nsgfw/model/environments";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { versionSettingsSchema } from "@nsgfw/model";
 import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
   type DraftPreview,
+  type Flow,
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import {
@@ -38,20 +40,24 @@ import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
+import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
+
 type Db = Kysely<Database>;
-export type ApprovalLevel = "none" | "approver" | "four-eyes";
+export { approvalLevel, type ApprovalLevel };
 export interface CommitRequest {
   setId: string;
   token: string;
   revision: number;
   description: string;
   ticket?: string;
+  toolPathConfirmation?: { reviewKey: string; reason: string };
 }
 interface PublicationSettings {
   tenantId: string;
   approvalLevel: ApprovalLevel;
   accessContact?: string;
   publicOrigin?: string;
+  paths?: readonly Flow[];
   toolClientId?: string | null;
   toolSubnetIds?: readonly string[];
 }
@@ -67,6 +73,7 @@ export async function publicationFacts(
   trx: Db,
   settings: PublicationSettings,
   snapshot: TranslationSnapshot,
+  additionalToolPaths: readonly Flow[],
 ): Promise<VersionValue[]> {
   const { tenantId } = settings;
   const facts = translationValues(snapshot);
@@ -77,6 +84,8 @@ export async function publicationFacts(
     publicOrigin: settings.publicOrigin,
     toolClientId: settings.toolClientId,
     toolSubnetIds: settings.toolSubnetIds,
+    deploymentToolPaths: settings.paths ?? [],
+    additionalToolPaths,
     internalAddressSpace: snapshot.base.internalAddressSpace,
   });
   for (const [id, value] of Object.entries(historicalSettings))
@@ -124,18 +133,6 @@ export interface VersionHeader {
   engineVersion: string | null;
   setId: string | null;
   revision: number | null;
-}
-
-export async function approvalLevel(
-  db: Db,
-  lock = false,
-): Promise<ApprovalLevel> {
-  const query = db
-    .selectFrom("instance_commit_policy")
-    .select("approval_level")
-    .where("singleton", "=", true);
-  return (await (lock ? query.forUpdate() : query).executeTakeFirstOrThrow())
-    .approval_level;
 }
 
 export function setApprovalLevel(
@@ -196,10 +193,11 @@ async function receipt(
       number: number;
       revision: number;
       edit_token: string;
+      confirmation: CommitRequest["toolPathConfirmation"] | null;
       description: string;
       ticket: string;
     }>`
-    select c.number,c.revision,c.edit_token,c.description,c.ticket from version_commit c
+    select c.number,c.revision,c.edit_token,c.description,c.ticket,case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
     join change_set s on s.id=c.set_id
     where c.set_id=${request.setId} and s.tenant_id=${tenant} and s.owner_id=${actor}`.execute(
       db,
@@ -210,7 +208,8 @@ async function receipt(
     row.revision === request.revision &&
     row.edit_token === request.token &&
     row.description === request.description.trim() &&
-    row.ticket === (request.ticket?.trim() ?? "")
+    row.ticket === (request.ticket?.trim() ?? "") &&
+    isDeepStrictEqual(row.confirmation, request.toolPathConfirmation ?? null)
   )
     return { status: 200, body: { number: row.number } } as const;
   return { status: 409, body: { reason: "alreadyCommitted" } } as const;
@@ -254,12 +253,19 @@ export async function publishVersion(
   request: CommitRequest,
   baseValues: VersionValue[],
   facts: VersionValue[],
+  reviewKey: string,
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
 ) {
+  const review = {
+    reviewKey,
+    ...(request.toolPathConfirmation && {
+      reason: request.toolPathConfirmation.reason,
+    }),
+  };
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review)
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
     trx,
   );
   await replaceValues(trx, "rule_base_value", number, baseValues);
@@ -362,10 +368,14 @@ export async function commitVersion(
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
     return { status: 403, body: { reason: "approvalRequired" } } as const;
-  const source = await loadPreview(db, {
-    set_id: request.setId,
-    revision: request.revision,
-  });
+  const source = await loadPreview(
+    db,
+    {
+      set_id: request.setId,
+      revision: request.revision,
+    },
+    settings.paths,
+  );
   if (!source)
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
@@ -435,10 +445,19 @@ export async function commitVersion(
       request.setId,
       request.revision + 1,
       source,
+      settings.toolSubnetIds,
     );
     if (pins === "candidateUnavailable")
       return { status: 409, body: { reason: pins } } as const;
+    const configuredPaths = await readToolPaths(trx, tenantId);
+    const currentPaths = reviewToolPaths(
+      request.setId,
+      request.revision,
+      configuredPaths,
+      settings.paths ?? [],
+    );
     if (
+      currentPaths.reviewKey !== source.toolPaths.reviewKey ||
       pins.length > 0 ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
@@ -497,6 +516,24 @@ export async function commitVersion(
         status: 422,
         body: { reason: "pastExpiry", id: expired.id },
       } as const;
+    const impact = actual.toolPaths;
+    if (impact.hold && impact.hold !== "closingToolPath")
+      return { status: 409, body: { reason: impact.hold } } as const;
+    if (impact.hold === "closingToolPath") {
+      if (
+        !request.toolPathConfirmation?.reason.trim() ||
+        request.toolPathConfirmation.reviewKey !== impact.reviewKey
+      )
+        return {
+          status: 409,
+          body: { reason: "toolPathConfirmationRequired" },
+        } as const;
+    } else if (request.toolPathConfirmation) {
+      return {
+        status: 409,
+        body: { reason: "staleToolPathConfirmation" },
+      } as const;
+    }
     const baseValues = ruleBaseValues(translated.snapshot.base);
     const number = head.number + 1;
     await publishVersion(
@@ -514,7 +551,9 @@ export async function commitVersion(
           toolSubnetIds: settings.toolSubnetIds ?? [],
         },
         translated.snapshot,
+        configuredPaths.additions,
       ),
+      impact.reviewKey,
       translated.snapshot,
       record,
     );
@@ -550,6 +589,33 @@ export async function commitVersion(
         affected.has(z.id),
       ),
     );
+    const affectedScopes = [
+      ...scopes,
+      ...(await changeSetScopes(trx, request.setId)),
+    ];
+    if (request.toolPathConfirmation) {
+      record({
+        tenantId,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "commits",
+        action: "confirmToolPathClosure",
+        setId: request.setId,
+        subject:
+          "V" +
+          String(number) +
+          " · Revision " +
+          String(request.revision) +
+          " · " +
+          impact.reviewKey,
+        reason: request.toolPathConfirmation.reason,
+        ticket: request.ticket ?? null,
+        result: JSON.stringify(
+          impact.results.filter((r) => r.status === "closing"),
+        ),
+        scopes: affectedScopes,
+      });
+    }
     record({
       tenantId,
       actorId: actor.id,
@@ -561,7 +627,7 @@ export async function commitVersion(
       reason: request.description.trim(),
       ticket: request.ticket?.trim() || null,
       result: "success",
-      scopes: [...scopes, ...(await changeSetScopes(trx, request.setId))],
+      scopes: affectedScopes,
     });
     return { status: 201, body: { number } } as const;
   };

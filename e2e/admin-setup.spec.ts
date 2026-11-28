@@ -97,6 +97,14 @@ test("completes Setup steps through the normal settings pages and retains them a
       .locator(".admin-settings")
       .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   ).toBe(true);
+  await page.getByRole("link", { name: "Manage Tool paths" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Admin additions" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "From deployment (read-only)" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Instance", exact: true }).click();
   const threshold = page.locator('input[name="fanOutThreshold"]');
   await threshold.fill("117");
   await page.getByLabel("Settle time (seconds)", { exact: true }).fill("17");

@@ -42,7 +42,7 @@ const network = z
   .string()
   .refine(networkAligned, { params: { modelCode: "invalidPrefix" } });
 const ipv4Prefix = z.cidrv4().pipe(network);
-const internalPrefix = z.union([z.cidrv4(), z.cidrv6()]).pipe(network);
+export const networkPrefix = z.union([z.cidrv4(), z.cidrv6()]).pipe(network);
 
 const ip = z.strictObject({
   ...named,
@@ -141,7 +141,7 @@ export const zoneSchema = z
     vnetId: label,
     subnetId: label,
     managedNsgId: label,
-    prefixes: z.array(internalPrefix).min(1),
+    prefixes: z.array(networkPrefix).min(1),
     settings: zoneSettingsSchema,
   })
   .transform((zone, context) => {
@@ -191,7 +191,7 @@ export const ruleBaseFields = z.strictObject({
   services: z.array(storedServiceSchema),
   serviceGroups: z.array(serviceGroupSchema),
   internalAddressSpace: z
-    .array(internalPrefix)
+    .array(networkPrefix)
     .default(() => [...defaultInternalAddressSpace]),
 });
 

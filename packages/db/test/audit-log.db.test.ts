@@ -251,6 +251,7 @@ beforeAll(async () => {
     "013c-arm-deployment",
     "014-rebase",
     "015-rule-expiry",
+    "017-tool-paths",
     "018-admin-settings",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
@@ -292,6 +293,14 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
+    paths: [
+      {
+        source: { address: "192.0.2.4" },
+        destination: { address: "198.51.100.53" },
+        protocol: "udp",
+        port: 53,
+      },
+    ],
     db: writer,
     origin,
     tenantId,

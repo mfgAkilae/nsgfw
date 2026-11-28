@@ -12,13 +12,9 @@ import { Environments } from "./Environments.js";
 import { InstancePanel, readAdmin } from "./AdminSettings.js";
 import "./admin.css";
 
-// #98 supplies the editor at this route when its Tool paths module is installed.
-const pathsModule = import.meta.glob<{ ToolPaths: () => React.JSX.Element }>(
-  "./ToolPaths.tsx",
-)["./ToolPaths.tsx"];
-const ToolPaths = pathsModule
-  ? lazy(async () => ({ default: (await pathsModule()).ToolPaths }))
-  : null;
+const ToolPaths = lazy(async () => ({
+  default: (await import("./ToolPaths.js")).ToolPaths,
+}));
 const url = (id: string) => "#/admin/" + id;
 const steps = [
   ["bootstrap", "setupBootstrap", "instance"],
@@ -250,7 +246,7 @@ export function Admin({
         <Health chain={instanceViewer} grants={grants} />
       ) : current === "environments" ? (
         <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
-      ) : current === "tool-paths" && ToolPaths ? (
+      ) : current === "tool-paths" ? (
         <Suspense fallback={<p>{t("loading")}</p>}>
           <ToolPaths />
         </Suspense>
@@ -259,11 +255,7 @@ export function Admin({
       ) : (
         <InstancePanel key="instance">
           <h3>{t("paths")}</h3>
-          {ToolPaths ? (
-            <a href={url("tool-paths")}>{t("managePaths")}</a>
-          ) : (
-            <p>{t("pathsUnavailable")}</p>
-          )}
+          <a href={url("tool-paths")}>{t("managePaths")}</a>
           {!showSetup && (
             <button
               disabled={visibility.isPending}

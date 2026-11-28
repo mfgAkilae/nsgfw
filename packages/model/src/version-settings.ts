@@ -1,4 +1,13 @@
 import { z } from "zod";
+import { toolPathSchema } from "./tool-paths.js";
+
+// History may contain fields introduced by another writer. Project the public
+// endpoints before validating the same Tool path contract as a current Commit.
+const recordedToolPath = z.object({
+  ...toolPathSchema.shape,
+  source: z.object(toolPathSchema.shape.source.in.shape),
+  destination: z.object(toolPathSchema.shape.destination.in.shape),
+});
 
 const emailChannel = { kind: z.literal("email"), address: z.email() };
 const webhookChannel = {
@@ -16,6 +25,8 @@ export const versionSettingsSchema = z.object({
   publicOrigin: z.string(),
   toolClientId: z.string().nullable(),
   toolSubnetIds: z.array(z.string()),
+  deploymentToolPaths: z.array(recordedToolPath),
+  additionalToolPaths: z.array(recordedToolPath),
   internalAddressSpace: z.array(z.string()),
   managementPorts: z.array(
     z.object({ protocol: z.enum(["tcp", "udp"]), port: z.number().int() }),

@@ -22,6 +22,7 @@ interface Proposal {
 const errors: Partial<Record<string, MessageId>> = {
   pastExpiry: "pastExpiry",
   missingSubnet: "historyMissingSubnet",
+  candidateUnavailable: "candidateUnavailable",
   activeDraft: "historyActive",
   historyConflict: "historyConflict",
   headChanged: "commitStale",
