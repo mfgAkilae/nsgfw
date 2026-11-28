@@ -13,6 +13,8 @@ export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
+import * as historyZones from "./migrations/012-history-zone-operations.js";
+import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -30,6 +32,7 @@ export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
 export { exportVersion } from "./version-export.js";
+export * from "./history-drafts.js";
 export {
   accessSession,
   endSession,
@@ -49,6 +52,13 @@ export interface Database
     InventoryTables,
     OnboardingTables,
     PreviewTables {
+  internal_space_operation: {
+    set_id: string;
+    revision: number;
+    prefixes: string[];
+    author_tenant: string;
+    author_id: string;
+  };
   legacy_version_translation: PreviewTables["version_translation"];
   instance_commit_policy: {
     singleton: boolean;
@@ -70,6 +80,8 @@ const migrations = {
   "009-versions": versions,
   "010-zone-onboarding": onboarding,
   "011-audit-log": audit,
+  "012-history-zone-operations": historyZones,
+  "012b-history-retirement-guard": historyGuards,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

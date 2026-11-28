@@ -17,7 +17,7 @@ export type RuleEdit = {
   value: unknown;
   after?: string;
 };
-type Operation = {
+export type Operation = {
   verb: "create" | "edit" | "delete" | "move";
   value: Rule;
   previous_id: string | null;
@@ -110,6 +110,14 @@ function operation(
   };
 }
 
+export function pastExpiry(rule: Rule) {
+  return (
+    rule.enabled &&
+    rule.expiryDate !== undefined &&
+    rule.expiryDate < new Date().toISOString().slice(0, 10)
+  );
+}
+
 export function planRuleOperations(
   rules: Rule[],
   catalog: Catalog,
@@ -195,14 +203,9 @@ export function planRuleOperations(
         : operation("create", rule, rules[after], rules[after + 1]),
     ];
   }
-  // The model validates the date format. Eligibility also depends on today.
-  const today = new Date().toISOString().slice(0, 10);
   const expired = operations.find(
-    ({ verb, value }) =>
-      (verb === "create" || verb === "edit") &&
-      value.enabled &&
-      value.expiryDate &&
-      value.expiryDate < today,
+    (op) =>
+      (op.verb === "create" || op.verb === "edit") && pastExpiry(op.value),
   );
   if (expired)
     return {

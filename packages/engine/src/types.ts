@@ -114,6 +114,8 @@ export interface FrameRule extends RuleMatch {
 export type NsgRule = FrameRule | (PackedRule & { priority: number });
 
 export interface ManagedNsg {
+  /** A removed Zone leaves its protected subnet associated with this NSG. */
+  retiredSubnet?: Pick<InventorySubnet, "id" | "vnetId" | "prefixes">;
   zoneId: string;
   managedNsgId: string;
   inbound: NsgRule[];

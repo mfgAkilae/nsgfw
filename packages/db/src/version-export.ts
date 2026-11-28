@@ -38,12 +38,23 @@ export function exportVersion(
         }),
         ...Object.fromEntries(rows.map(({ id, value }) => [id, value])),
       });
-      const { number: version, engineVersion: engine, ...commit } = header;
+      const { number: version, engineVersion: engine } = header;
       return {
         format: 1,
         version,
         engine,
-        commit: commit.setId === null ? null : commit,
+        commit:
+          header.setId === null
+            ? null
+            : {
+                committedAt: header.committedAt,
+                description: header.description,
+                ticket: header.ticket,
+                actor: header.actor,
+                actorId: header.actorId,
+                setId: header.setId,
+                revision: header.revision,
+              },
         rules: entities
           .filter((row) => row.kind === "rule")
           .map((row) => row.value),
