@@ -202,11 +202,11 @@ beforeAll(async () => {
       await owner
         .selectFrom("kysely_migration")
         .select("name")
+        .where("name", ">=", "011-audit-log")
+        .where("name", "<=", "013-scope-assignments")
         .orderBy("name")
         .execute()
-    )
-      .slice(-4)
-      .map((row) => row.name),
+    ).map((row) => row.name),
   ).toEqual([
     "011-audit-log",
     "012-history-zone-operations",
