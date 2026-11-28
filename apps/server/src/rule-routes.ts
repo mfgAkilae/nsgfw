@@ -75,6 +75,87 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.route<{
+      Params: {
+        collection: "addresses" | "services" | "serviceGroups";
+        id: string;
+      };
+      Body: { token: string; verb?: "create" | "edit"; object?: unknown };
+    }>({
+      method: ["PUT", "DELETE"],
+      url: "/api/objects/:collection/:id",
+      schema: {
+        params: {
+          type: "object",
+          required: ["collection", "id"],
+          properties: {
+            collection: { enum: ["addresses", "services", "serviceGroups"] },
+            id: { type: "string" },
+          },
+        },
+        body: {
+          type: "object",
+          required: ["token"],
+          additionalProperties: false,
+          properties: {
+            token: { type: "string" },
+            verb: { enum: ["create", "edit"] },
+            object: { type: "object" },
+          },
+        },
+      },
+      async handler(req, reply) {
+        const action = req.method === "DELETE" ? "delete" : req.body.verb;
+        if (!action || (action !== "delete" && !req.body.object))
+          return reply.code(400).send();
+        const result = await workspace(req, {
+          ...req.params,
+          token: req.body.token,
+          verb: "object",
+          action,
+          value: req.body.object,
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    });
+    type Action = Extract<
+      NonNullable<Parameters<typeof ruleWorkspace>[2]>,
+      { ids: string[] }
+    >;
+    scope.post<{ Body: Action }>(
+      "/api/rules/actions",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "verb", "ids"],
+            properties: {
+              token: { type: "string" },
+              verb: { enum: ["enable", "disable", "clone", "move", "delete"] },
+              ids: {
+                type: "array",
+                items: { type: "string", minLength: 1 },
+                uniqueItems: true,
+                minItems: 1,
+              },
+              target: { type: "string", minLength: 1 },
+              side: { enum: ["before", "after"] },
+            },
+            if: { properties: { verb: { const: "move" } } },
+            then: { required: ["target", "side"] },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, req.body);
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.delete<{ Body: { token: string } }>(
       "/api/change-sets/current",
       {

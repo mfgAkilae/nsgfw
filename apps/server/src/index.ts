@@ -2,7 +2,7 @@ import {
   hasRequiredSchema,
   migrate,
   migrateJobQueue,
-  startPermissionWorker,
+  startInstanceWorker,
   openDatabase,
 } from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
@@ -78,15 +78,21 @@ async function main(): Promise<void> {
       await app.listen({ port: config.appPort, host: "0.0.0.0" });
     }
     if (config.role !== "api") {
-      const { refreshDuePermissions } =
+      const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
-      stopWorker = await startPermissionWorker(config.databaseUrl, () =>
-        refreshDuePermissions(
-          identity && azure
-            ? { db, tenantId: identity.tenantId, azure }
-            : { db },
-        ),
-      );
+      stopWorker = await startInstanceWorker(config.databaseUrl, {
+        permissions: () =>
+          refreshDuePermissions(
+            identity && azure
+              ? { db, tenantId: identity.tenantId, azure }
+              : { db },
+          ),
+        ...(identity &&
+          azure && {
+            serviceTags: () =>
+              refreshEnvironmentServiceTags(db, identity.tenantId, azure),
+          }),
+      });
     }
     await health.listen({ port: config.healthPort, host: "0.0.0.0" });
   } catch (error) {

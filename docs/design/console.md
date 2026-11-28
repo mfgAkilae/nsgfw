@@ -266,6 +266,8 @@ AG Grid Community carries the Rule base at the design target; the fallback to Ta
 - Enterprise only and built by hand or left out: the built-in context menu, row grouping (Folders are full-width rows of an own flat list), set filters, range selection and clipboard, master/detail, Excel export.
 - Rules for building it: give grid option objects and callbacks a stable identity and never redraw rows on a click, or the double click that starts editing is lost; never set `position` on a cell class; one grid theme serves both modes when every colour is a CSS variable that exists before the grid mounts.
 
+The implemented table was measured on 2026-11-28 with 10,000 Rules in one private Change set. On an Apple M3 Max with local PostgreSQL 17.11, Node.js 24 and headless Chromium 159 at 1500 × 900, a warm reload took **412 ms** from navigation to the first visible Rule, including Session lookup and workspace replay. Filtering to Rule 9,999 took **11 ms**, scrolling to Rule 10,000 took **20 ms**, and confirming an inline name edit took **91 ms** through REST and PostgreSQL to the visible update. At the bottom the grid rendered 19 rows. Global Rule numbers survived filtering and the same grid instance handled the edit. These are observations from one run of the [Playwright table test](../../e2e/rule-table.spec.ts), which attaches the timings for each run.
+
 ## Access, audit, health and settings
 
 Decided with the map owner in [Prototype: Access, audit, settings and health views][t38], 2026-11-10, over the same prototype, in two rounds of questions and two passes.
