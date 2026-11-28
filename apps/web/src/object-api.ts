@@ -47,3 +47,11 @@ export function objectDetail(object: LibraryObject) {
       return "";
   }
 }
+
+export function matchesObject(object: LibraryObject, query: string) {
+  if ((object.name + " " + objectDetail(object)).toLowerCase().includes(query))
+    return true;
+  if (!("ports" in object) || !/^\d+$/.test(query)) return false;
+  const port = Number(query);
+  return object.ports.from <= port && port <= object.ports.to;
+}

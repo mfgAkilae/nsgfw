@@ -2,7 +2,7 @@ import { anyAddress, anyService } from "@nsgfw/model";
 import { useState } from "react";
 import { useText } from "./Console.js";
 import { blankObject, type ObjectDraft } from "./ObjectEditor.js";
-import { objectDetail } from "./object-api.js";
+import { matchesObject } from "./object-api.js";
 import type { RuleWorkspace } from "./rule-api.js";
 
 export function ObjectPicker({
@@ -57,7 +57,7 @@ export function ObjectPicker({
             .filter(
               (o) =>
                 selection.includes(o.id) ||
-                match(o.name + " " + objectDetail(o)),
+                matchesObject(o, search.trim().toLowerCase()),
             )
             .map((o) => (
               <option value={o.id} key={o.id}>

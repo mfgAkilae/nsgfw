@@ -237,7 +237,7 @@ export function ruleWorkspace(
       token = JSON.stringify([pointer.token, active.base_version]);
     }
     if (edit.verb === "object") {
-      const result = prepareObject({ ...base, rules }, edit);
+      const result = prepareObject({ ...base, rules }, edit, serviceTags);
       if (result.status !== 200) return result;
       if (result.unchanged) return workspace();
       const active = await advanceRevision();

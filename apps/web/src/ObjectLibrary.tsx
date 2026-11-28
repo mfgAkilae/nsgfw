@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useText } from "./Console.js";
 import { ObjectEditor, blankObject, type ObjectDraft } from "./ObjectEditor.js";
-import { objectDetail } from "./object-api.js";
+import { objectDetail, matchesObject } from "./object-api.js";
 import { readWorkspace, type RuleWorkspace } from "./rule-api.js";
 import "./rules.css";
 
@@ -65,6 +65,7 @@ export function ObjectLibrary() {
       id: o.id,
       name: o.name,
       kind: t(o.kind),
+      matches: matchesObject(o, search.trim().toLowerCase()),
       detail:
         "members" in o
           ? o.members
@@ -106,10 +107,12 @@ export function ObjectLibrary() {
           });
         },
       })),
-  ].filter((o) =>
-    (o.name + " " + o.detail + " " + o.kind)
-      .toLowerCase()
-      .includes(search.toLowerCase()),
+  ].filter(
+    (o) =>
+      ("matches" in o && o.matches) ||
+      (o.name + " " + o.detail + " " + o.kind)
+        .toLowerCase()
+        .includes(search.toLowerCase()),
   );
   return (
     <section className="sheet">

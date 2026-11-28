@@ -49,7 +49,11 @@ export function applyObject(
   else rows[index] = value;
 }
 
-export function prepareObject(base: Base, edit: ObjectEdit) {
+export function prepareObject(
+  base: Base,
+  edit: ObjectEdit,
+  serviceTags: readonly string[],
+) {
   const existing = base[edit.collection].find((o) => o.id === edit.id);
   if (existing && edit.action === "create") return { status: 409 } as const;
   if (!existing && edit.action !== "create") return { status: 404 } as const;
@@ -80,6 +84,23 @@ export function prepareObject(base: Base, edit: ObjectEdit) {
       status: 422,
       body: { errors: [{ code: "invalidField", params: { path: ["id"] } }] },
     } as const;
+  if (
+    value.kind === "serviceTag" &&
+    !(existing?.kind === "serviceTag" && existing.tag === value.tag) &&
+    !serviceTags.includes(value.tag)
+  ) {
+    return {
+      status: 422,
+      body: {
+        errors: [
+          {
+            code: "unknownReference",
+            params: { path: ["tag"], value: value.tag },
+          },
+        ],
+      },
+    } as const;
+  }
   return {
     status: 200,
     value,
