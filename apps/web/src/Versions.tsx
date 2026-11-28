@@ -98,14 +98,20 @@ export function CommitDialog({
   close,
   published,
 }: {
-  draft: { token: string; revision: number; setId: string };
+  draft: {
+    token: string;
+    revision: number;
+    setId: string;
+    description: string;
+    ticket: string;
+  };
   close: () => void;
   published: () => void;
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
-    [description, setDescription] = useState(""),
-    [ticket, setTicket] = useState(""),
+    [description, setDescription] = useState(draft.description),
+    [ticket, setTicket] = useState(draft.ticket),
     [busy, setBusy] = useState(false),
     [reason, setReason] = useState(""),
     [scopes, setScopes] = useState<string[]>([]);

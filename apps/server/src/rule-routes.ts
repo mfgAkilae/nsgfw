@@ -7,6 +7,7 @@ import {
   editingElsewhere,
   type Resolution,
 } from "@nsgfw/db";
+import { changeSetRoutes } from "./change-set-routes.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import {
@@ -72,6 +73,7 @@ export function ruleRoutes(
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
     versionRoutes(scope, options, actor);
+    if (options) changeSetRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");
@@ -157,7 +159,12 @@ export function ruleRoutes(
     );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
       const [db, tenant, id] = author(req);
-      const result = await currentPreview(db, tenant, id);
+      const result = await currentPreview(
+        db,
+        tenant,
+        id,
+        hasRole(actor(req).grants, "editor"),
+      );
       if (!result || !result.affectedZoneIds) return result;
       const missing = await missingEditorScopes(
         db,
@@ -189,6 +196,7 @@ export function ruleRoutes(
           ...author(req),
           req.params.id,
           req.params.revision,
+          hasRole(actor(req).grants, "editor"),
         );
         return row
           ? reply.header("Cache-Control", "no-store").send({

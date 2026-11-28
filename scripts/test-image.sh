@@ -87,6 +87,9 @@ grant select, insert, delete on auth_session, login_attempt to nsgfw_runtime, ns
 grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
 grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
+grant select,insert,delete on change_set_coeditor to nsgfw_runtime, nsgfw_api;
+grant select(set_id,operation) on superseded_operation to nsgfw_runtime, nsgfw_api;
+grant update(description,ticket) on change_set to nsgfw_runtime, nsgfw_api;
 grant update(discarded) on change_set to nsgfw_runtime, nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;

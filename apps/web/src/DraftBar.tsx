@@ -1,3 +1,4 @@
+import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
 import type { DraftPreview, PreviewSummary, NsgRule } from "@nsgfw/engine";
 import { draftChanged } from "./draft-events.js";
@@ -14,6 +15,9 @@ interface Summary {
   missingEditorScopes?: string[];
   history?: HistoryTarget;
   editCount: number;
+  owned: boolean;
+  description: string;
+  ticket: string;
   conflicts: number;
   setId: string;
   revision: number;
@@ -270,7 +274,13 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
   );
 }
 
-export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
+export function DraftBar({
+  onDiscard,
+  management,
+}: {
+  onDiscard: () => void;
+  management: DraftManagement;
+}) {
   const t = useText(),
     [set, setCurrent] = useState<Summary | null>(null),
     [review, setReview] = useState(false),
@@ -280,6 +290,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
     [failed, setFailed] = useState(false),
     [deleting, setDeleting] = useState(false);
   useEffect(() => {
+    let previousId: string | undefined;
     let timer: ReturnType<typeof setTimeout>,
       controller: AbortController | undefined;
     async function load() {
@@ -294,6 +305,11 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         });
         const data = (await response.json()) as Summary | null;
         if (current.signal.aborted) return;
+        if (previousId && previousId !== data?.setId) {
+          setReview(false);
+          showConflicts(false);
+        }
+        previousId = data?.setId;
         setCurrent(data);
         setCommit((opened) =>
           data && !data.conflicts && opened?.token === data.token
@@ -303,7 +319,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         setFailed(false);
         setRefreshing(false);
         if (!data) setReview(false);
-        else if (!data.summary) delay = 200;
+        else if (data.revision > 0 && !data.summary) delay = 200;
       } catch {
         if (current.signal.aborted) return;
         setFailed(true);
@@ -346,8 +362,15 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       setDeleting(false);
     }
   }
-  if (!set)
-    return failed ? <p role="alert">{t("previewUnavailable")}</p> : null;
+  const selected = management.list?.sets.find((s) => s.current);
+  if (!set || (management.list && selected?.id !== set.setId))
+    return management.list?.sets.length ? (
+      <aside className="draft-bar" aria-label={t("currentSet")}>
+        <DraftSwitcher management={management} />
+      </aside>
+    ) : failed ? (
+      <p role="alert">{t("previewUnavailable")}</p>
+    ) : null;
   const summary = refreshing ? null : set.summary;
   return (
     <aside className="draft-bar" aria-label={t("currentSet")}>
@@ -373,12 +396,15 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         />
       )}
       <div aria-live="polite">
-        <strong>
-          {t("currentSet")} · {t("previewEdits", { count: set.editCount })}
-        </strong>
+        <DraftSwitcher management={management} />
+        {set.editCount > 0 && !set.description && (
+          <small className="missing-description">
+            {t("descriptionMissing")}
+          </small>
+        )}
         {failed ? (
           <div>{t("previewUnavailable")}</div>
-        ) : !summary ? (
+        ) : !set.revision ? null : !summary ? (
           <div>{t("computingPreview")}</div>
         ) : summary.status === "blocked" ? (
           <Blocker summary={summary} />
@@ -396,6 +422,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         onClick={() => {
           setReview(true);
         }}
+        disabled={!set.revision}
       >
         {t("reviewDraft")}
       </button>
@@ -437,13 +464,15 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           }}
         />
       )}
-      <button
-        className="basic-button"
-        disabled={deleting || refreshing}
-        onClick={() => void discard()}
-      >
-        {t("discard")}
-      </button>
+      {set.owned && (
+        <button
+          className="basic-button"
+          disabled={deleting || refreshing}
+          onClick={() => void discard()}
+        >
+          {t("discard")}
+        </button>
+      )}
       {review && (
         <Review
           key={set.setId + String(set.revision)}

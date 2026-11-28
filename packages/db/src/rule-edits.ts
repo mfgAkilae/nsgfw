@@ -14,11 +14,7 @@ import {
 import { sql, type Kysely } from "kysely";
 import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
-import {
-  ruleOperations,
-  objectOperations,
-  lockDraftPublication,
-} from "./effective-operations.js";
+import { ruleOperations, objectOperations } from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
@@ -36,6 +32,12 @@ import {
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
+import {
+  lockSelection,
+  selection,
+  selectDraft,
+  selectAfterDiscard,
+} from "./change-sets.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
@@ -131,17 +133,11 @@ export async function setCurrentRevision(
     .set({ revision: active.revision })
     .where("id", "=", active.id)
     .execute();
-  return trx
-    .insertInto("current_change_set")
-    .values({ ...owner, set_id: active.id })
-    .onConflict((oc) =>
-      oc.columns(["tenant_id", "owner_id"]).doUpdateSet((eb) => ({
-        set_id: eb.ref("excluded.set_id"),
-        token: eb.ref("excluded.token"),
-      })),
-    )
-    .returning("token")
-    .executeTakeFirstOrThrow();
+  return selectDraft(
+    trx,
+    { tenant: owner.tenant_id, id: owner.owner_id },
+    active.id,
+  );
 }
 
 export function ruleWorkspace(
@@ -157,46 +153,17 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
-    if (edit) {
-      await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
-        return { status: 403 } as const;
-    }
-    // The preference row exists before any edits. Lock it even for the very
-    // first write so two sessions cannot both create this person's first set.
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", author.tenant)
-      .where("object_id", "=", author.id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    await lockDraftPublication(trx);
+    if (edit) await lockAccess(trx);
+    const canEdit = hasRole(
+      await sessionGrants(trx, author.tenant, author),
+      "editor",
+    );
+    if (edit && !canEdit) return { status: 403 } as const;
+    await lockSelection(trx, author, { discard: edit?.verb === "discard" });
     const owner = { tenant_id: author.tenant, owner_id: author.id };
-    const current = await trx
-      .selectFrom("current_change_set")
-      .select(["token", "set_id"])
-      .where((eb) => eb.and(owner))
-      .executeTakeFirst();
-    let set = current?.set_id
-      ? await trx
-          .selectFrom("change_set")
-          .selectAll()
-          .where("id", "=", current.set_id)
-          .where((eb) => eb.and(owner))
-          .where("discarded", "=", false)
-          .executeTakeFirstOrThrow()
-      : undefined;
-    const { number: head } = await trx
-      .selectFrom("rule_base_version")
-      .select("number")
-      .orderBy("number", "desc")
-      .limit(1)
-      .executeTakeFirstOrThrow();
-    let token = JSON.stringify([
-      current?.token ?? [author.tenant, author.id],
-      set?.base_version ?? head,
-    ]);
+    const selected = await selection(trx, author, canEdit);
+    const { head } = selected;
+    let { token, set } = selected;
     if (edit && "token" in edit && edit.token !== token)
       return { status: 409 } as const;
     if (
@@ -242,6 +209,7 @@ export function ruleWorkspace(
     const changedObjects = new Set(objectOps.map((op) => op.object_id));
     if (edit?.verb === "discard") {
       if (!set) return { status: 404 } as const;
+      if (set.owner_id !== author.id) return { status: 403 } as const;
       // Drafts can predate the Audit log or receive edits from an older replica.
       // Reconstruct Scopes from retained operations on both sides of the edit.
       const inventory = await draftInventory();
@@ -264,11 +232,7 @@ export function ruleWorkspace(
         .set({ discarded: true })
         .where("id", "=", set.id)
         .execute();
-      await trx
-        .updateTable("current_change_set")
-        .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
-        .where((eb) => eb.and(owner))
-        .execute();
+      await selectAfterDiscard(trx, author);
       record({
         ...identity,
         action: "discardChangeSet",

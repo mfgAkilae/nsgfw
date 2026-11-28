@@ -432,6 +432,14 @@ export async function rebaseOpenSets(
     )
   ).rows;
   for (const set of sets) {
+    if (set.revision === 0) {
+      await db
+        .updateTable("change_set")
+        .set({ base_version: version })
+        .where("id", "=", set.id)
+        .execute();
+      continue;
+    }
     const base = await baseline(db, set.base_version);
     const rules = await ruleOperations(db, set.id),
       objects = await objectOperations(db, set.id);

@@ -29,6 +29,8 @@ export {
   lockDraftPublication,
 } from "./effective-operations.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
+import * as coeditors from "./migrations/023-change-set-coeditors.js";
+export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -117,6 +119,7 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
+  "023-change-set-coeditors": coeditors,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -12,7 +12,6 @@ import { baseline } from "./rule-edits.js";
 import { applyObject, prepareObject, type Collection } from "./object-edits.js";
 import {
   archiveOperations,
-  lockDraftPublication,
   objectOperations,
   ruleOperations,
 } from "./effective-operations.js";
@@ -26,6 +25,11 @@ import {
   type Conflict,
   type OpenSet,
 } from "./rebase.js";
+import {
+  isChangeSetAuthor,
+  lockSelection,
+  participant,
+} from "./change-sets.js";
 import { normalizeRules, type AuthoredOperation } from "./rebase-rules.js";
 import { replayRules, planRuleOperations } from "./rule-operations.js";
 import { zoneOperations, replayZones } from "./zone-onboarding.js";
@@ -47,6 +51,7 @@ async function currentSet(db: Db, owner: Owner) {
     .where("c.owner_id", "=", owner.id)
     .where("c.tenant_id", "=", owner.tenant)
     .where("s.discarded", "=", false)
+    .where(participant(owner))
     .executeTakeFirst();
 }
 export function readConflicts(db: Db, owner: Owner) {
@@ -215,16 +220,10 @@ export function resolveConflict(
     await lockAccess(trx);
     if (!hasRole(await sessionGrants(trx, owner.tenant, owner), "editor"))
       return 403;
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", owner.tenant)
-      .where("object_id", "=", owner.id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    await lockDraftPublication(trx);
+    await lockSelection(trx, owner);
     const set = await currentSet(trx, owner);
     if (!set) return 404;
+    if (!(await isChangeSetAuthor(trx, set.id, owner.id))) return 403;
     if (
       set.revision !== request.revision ||
       JSON.stringify([set.token, set.base_version]) !== request.token
