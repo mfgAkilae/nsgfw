@@ -26,9 +26,17 @@ import {
   type Cookies,
 } from "./publication-fixture.js";
 
+const inbox = async (cookies: Cookies) => {
+  const response = await app.inject({ url: "/api/me/inbox", cookies });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  return response.json<unknown[]>();
+};
+
 const put = (cookies: Cookies, url: string, payload: object) =>
   app.inject({ method: "PUT", url, headers: { origin }, cookies, payload });
 it("inherits scoped levels, checks parent authority to loosen, and rechecks the approval after revocation", async () => {
+  expect((await app.inject({ url: "/api/me/inbox" })).statusCode).toBe(401);
   const ownerId = randomUUID(),
     admin = await session(ownerId),
     id = randomUUID(),
@@ -92,18 +100,26 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   await restartServer("app", {});
   expect((await decision(admin, "submit")).statusCode).toBe(204);
   expect((await decision(admin, "approve")).statusCode).toBe(403);
+  expect(await inbox(admin)).toEqual([]);
   expect((await grant("approver")).statusCode).toBe(204);
   await sql`update auth_session set auth_time=clock_timestamp()-interval '16 minutes' where object_id=${id}`.execute(
     db,
   );
   expect((await decision(reviewer, "approve")).statusCode).toBe(428);
   const fresh = await session(id, false);
+  expect(await inbox(fresh)).toEqual([
+    { id: draft.setId, revision: draft.revision, kind: "approval" },
+  ]);
   const review = await app.inject({
     url: path + "/previews/" + String(draft.revision),
     cookies: fresh,
   });
   expect(review.statusCode, review.body).toBe(200);
   expect((await decision(fresh, "approve")).statusCode).toBe(204);
+  expect(await inbox(fresh)).toEqual([]);
+  expect(await inbox(admin)).toEqual([
+    { id: draft.setId, revision: draft.revision, kind: "commit" },
+  ]);
   const current = await app.inject({
     url: "/api/change-sets/current/preview",
     cookies: admin,
@@ -180,6 +196,8 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
     ).statusCode,
   ).toBe(204);
   expect(await state()).toBe("submitted");
+  expect(await inbox(admin)).toEqual([]);
+  expect(await inbox(fresh)).toEqual([]);
   expect((await post(app, admin, request)).json()).toEqual({
     reason: "approvalRequired",
   });
@@ -233,9 +251,10 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect(published.statusCode, published.body).toBe(201);
 }, 30000);
 
-it.each([false, true])(
-  "publishes approved deny through its authorized committer (mixed scopes %s)",
-  async (mixed) => {
+it.each(["protected", "mixed", "rejected"] as const)(
+  "routes the expired deny Change set to its authorized actor (%s)",
+  async (scenario) => {
+    const mixed = scenario === "mixed";
     if (mixed) await addSecondZone("other", zone.settings.egressPosture, true);
     const owner = await session(randomUUID());
     expect(
@@ -292,6 +311,7 @@ it.each([false, true])(
         await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
       ).json(),
     ).toEqual([]);
+    expect(await inbox(owner)).toEqual([]);
     await submitPreparedExpiries(
       db,
       tenantId,
@@ -324,7 +344,47 @@ it.each([false, true])(
         headers: { origin },
         payload: { decision: "approve", revision: row.revision },
       });
+    expect(await inbox(owner)).toEqual([
+      { id: row.id, revision: row.revision, kind: "approval" },
+    ]);
+    if (scenario === "rejected") {
+      const editorId = randomUUID();
+      const editor = await session(editorId, false);
+      expect(
+        (
+          await put(owner, "/api/access/assignments", {
+            scope: "zone:" + zone.id,
+            principalId: editorId,
+            kind: "user",
+            role: "editor",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/change-sets/" + row.id + "/decision",
+            cookies: owner,
+            headers: { origin },
+            payload: {
+              revision: row.revision,
+              decision: "reject",
+              comment: "Needs review",
+            },
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect(await inbox(editor)).toEqual([]);
+      expect(await inbox(owner)).toEqual([
+        { id: row.id, kind: "expiryEscalated", canTakeOver: true },
+      ]);
+      return;
+    }
     await expect.poll(async () => (await approve()).statusCode).toBe(204);
+    expect(await inbox(owner)).toEqual(
+      mixed ? [{ id: row.id, kind: "expiryCommit", canTakeOver: true }] : [],
+    );
     const notice =
       await sql`select from rule_expiry_notice where tenant_id=${tenantId} and reason='policyDenied' and audience='instanceAdmins'`.execute(
         db,
@@ -376,13 +436,44 @@ it.each([false, true])(
           })
         ).statusCode,
       ).toBe(204);
-      const claim = await app.inject({
-        url: "/api/instance/rule-expiry/" + row.id + "/claim",
+      expect(await inbox(editor)).toEqual([
+        { id: row.id, kind: "expiryCommit", canTakeOver: true },
+      ]);
+      const takeOver = () =>
+        app.inject({
+          url: "/api/instance/rule-expiry/" + row.id + "/claim",
+          method: "POST",
+          headers: { origin },
+          cookies: editor,
+        });
+      const busyEditor = await session(randomUUID());
+      const ownDraft = await edit(
+        busyEditor,
+        "own-draft",
+        "Own draft",
+        "create",
+      );
+      expect(await inbox(busyEditor)).toEqual([
+        { id: row.id, kind: "expiryCommit", canTakeOver: false },
+      ]);
+      const refused = await app.inject({
         method: "POST",
+        url: "/api/instance/rule-expiry/" + row.id + "/claim",
         headers: { origin },
-        cookies: editor,
+        cookies: busyEditor,
       });
+      expect(refused.statusCode).toBe(409);
+      expect(
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: busyEditor,
+          })
+        ).json<{ setId: string }>().setId,
+      ).toBe(ownDraft.setId);
+      const claim = await takeOver();
       expect(claim.statusCode, claim.body).toBe(200);
+      expect(await inbox(owner)).toEqual([]);
       await readyPreview(editor);
       const preview = (
         await app.inject({

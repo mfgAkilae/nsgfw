@@ -23,7 +23,7 @@ import {
 } from "./scoped-approval.js";
 import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
-import { scopedRead } from "./coverage-access.js";
+import { scopedRead, type CoverageAccess } from "./coverage-access.js";
 
 type Db = Kysely<Database>;
 export type Requirements = {
@@ -361,123 +361,140 @@ export async function applyReview(
 }
 
 export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
-  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const { rows } = await sql<{
-      id: string;
+  return scopedRead(db, tenant, actor, "viewer", (trx, access) =>
+    submittedReviews(trx, tenant, actor, access),
+  );
+}
+
+export async function submittedReviews(
+  trx: Db,
+  tenant: string,
+  actor: AccessActor,
+  access: CoverageAccess,
+) {
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    owner_id: string;
+    participant: boolean;
+    policy_review: {
       revision: number;
-      owner_id: string;
-      participant: boolean;
-      policy_review: {
-        revision: number;
-        findings: (import("@nsgfw/model/environments").PolicyFinding & {
-          resourceId: string;
-          ruleId?: string | null;
-        })[];
-        unverifiedDeletes: string[];
-      } | null;
-    }>`select s.id,s.revision,s.owner_id,u.policy_review,
+      findings: (import("@nsgfw/model/environments").PolicyFinding & {
+        resourceId: string;
+        ruleId?: string | null;
+      })[];
+      unverifiedDeletes: string[];
+    } | null;
+  }>`select s.id,s.revision,s.owner_id,u.policy_review,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
       where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
+    trx,
+  );
+  const result = [];
+  for (const row of rows) {
+    const source = await loadPreviewSource(trx, {
+      set_id: row.id,
+      revision: row.revision,
+    });
+    if (!source) continue;
+    const draft = materializePreview(source);
+    const requirements = await approvalRequirements(
       trx,
+      tenant,
+      draft,
+      translateDraft(draft),
     );
-    const result = [];
-    for (const row of rows) {
-      const source = await loadPreviewSource(trx, {
-        set_id: row.id,
-        revision: row.revision,
-      });
-      if (!source) continue;
-      const draft = materializePreview(source);
-      const requirements = await approvalRequirements(
-        trx,
-        tenant,
-        draft,
-        translateDraft(draft),
-      );
-      const eligible = requirements.filter(
-        (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
-      );
-      const manual = requirements.filter((r) => r.level === "none");
-      const canClaim =
-        row.owner_id === "tool:rule-expiry" &&
-        manual.length > 0 &&
-        manual.every((r) => hasRole(access.grants, "editor", r.path));
-      if (!row.participant && !eligible.length && !canClaim) continue;
-      const valid = await validApprovals(
-        trx,
-        tenant,
-        row.id,
-        row.revision,
-        requirements,
-      );
-      const approved = new Set(valid.map((a) => a.scope));
-      const missing = requirements
-        .filter((r) => r.level !== "none" && !approved.has(r.scope))
-        .map((r) => r.scope);
-      const author = await isChangeSetAuthor(trx, row.id, actor.id);
-      const visibleResources = new Set(
-        [...draft.baseline.zones, ...draft.candidate.zones]
-          .filter((z) => access.canReadZone(z))
-          .flatMap((z) => [
-            z.managedNsgId.toLowerCase(),
-            z.subnetId.toLowerCase(),
-          ]),
-      );
-      const visibleResource = (id: string) =>
-        access.instance || visibleResources.has(id.toLowerCase());
-      result.push({
-        id: row.id,
-        revision: row.revision,
-        ...(row.policy_review && {
-          policy: {
-            revision: row.policy_review.revision,
-            findings: row.policy_review.findings
-              .filter((f) => visibleResource(f.resourceId))
-              .map((f) =>
-                access.instance
-                  ? f
-                  : { resourceId: f.resourceId, effect: f.effect },
-              ),
-            unverifiedDeletes:
-              row.policy_review.unverifiedDeletes.filter(visibleResource),
-          },
-        }),
-        canClaim,
-        canReview: row.participant || eligible.length > 0,
-        state: missing.length ? "submitted" : "approved",
-        canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
-        canReject: eligible.length > 0,
-        canWithdraw:
-          (
-            await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(
-              trx,
-            )
-          ).rows.length > 0,
-        scopes: requirements
-          .filter((r) => hasRole(access.grants, "viewer", r.path))
-          .map((r) => ({
-            scope: r.scope,
-            environment: r.environment,
-            name: r.zoneName ?? r.scope,
-            excludedAuthor:
-              author &&
-              r.level === "four-eyes" &&
-              hasRole(access.grants, "approver", r.path),
-            level: r.level,
-            missing: missing.includes(r.scope),
-            approvals: valid
-              .filter((a) => a.scope === r.scope)
-              .map((a) => ({
-                approver: a.approver,
-                at: a.at,
-                revision: a.revision,
-              })),
-          })),
-      });
-    }
-    return result;
-  });
+    const eligible = requirements.filter(
+      (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
+    );
+    const manual = requirements.filter((r) => r.level === "none");
+    const canClaim =
+      row.owner_id === "tool:rule-expiry" &&
+      manual.length > 0 &&
+      manual.every((r) => hasRole(access.grants, "editor", r.path));
+    if (!row.participant && !eligible.length && !canClaim) continue;
+    const valid = await validApprovals(
+      trx,
+      tenant,
+      row.id,
+      row.revision,
+      requirements,
+    );
+    const approved = new Set(valid.map((a) => a.scope));
+    const missing = requirements
+      .filter((r) => r.level !== "none" && !approved.has(r.scope))
+      .map((r) => r.scope);
+    const author = await isChangeSetAuthor(trx, row.id, actor.id);
+    const visibleResources = new Set(
+      [...draft.baseline.zones, ...draft.candidate.zones]
+        .filter((z) => access.canReadZone(z))
+        .flatMap((z) => [
+          z.managedNsgId.toLowerCase(),
+          z.subnetId.toLowerCase(),
+        ]),
+    );
+    const visibleResource = (id: string) =>
+      access.instance || visibleResources.has(id.toLowerCase());
+    result.push({
+      id: row.id,
+      waitingForApproval: eligible.some(
+        (r) =>
+          missing.includes(r.scope) && (r.level !== "four-eyes" || !author),
+      ),
+      waitingForCommit:
+        row.participant &&
+        !missing.length &&
+        requirements.every((r) => hasRole(access.grants, "editor", r.path)),
+      revision: row.revision,
+      ...(row.policy_review && {
+        policy: {
+          revision: row.policy_review.revision,
+          findings: row.policy_review.findings
+            .filter((f) => visibleResource(f.resourceId))
+            .map((f) =>
+              access.instance
+                ? f
+                : { resourceId: f.resourceId, effect: f.effect },
+            ),
+          unverifiedDeletes:
+            row.policy_review.unverifiedDeletes.filter(visibleResource),
+        },
+      }),
+      canClaim,
+      canReview: row.participant || eligible.length > 0,
+      state: missing.length ? "submitted" : "approved",
+      canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
+      canReject: eligible.length > 0,
+      canWithdraw:
+        (
+          await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(
+            trx,
+          )
+        ).rows.length > 0,
+      scopes: requirements
+        .filter((r) => hasRole(access.grants, "viewer", r.path))
+        .map((r) => ({
+          scope: r.scope,
+          environment: r.environment,
+          name: r.zoneName ?? r.scope,
+          excludedAuthor:
+            author &&
+            r.level === "four-eyes" &&
+            hasRole(access.grants, "approver", r.path),
+          level: r.level,
+          missing: missing.includes(r.scope),
+          approvals: valid
+            .filter((a) => a.scope === r.scope)
+            .map((a) => ({
+              approver: a.approver,
+              at: a.at,
+              revision: a.revision,
+            })),
+        })),
+    });
+  }
+  return result;
 }
 
 export async function invalidateRebasedApprovals(
