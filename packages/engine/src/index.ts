@@ -1,11 +1,22 @@
 import {
-  anyService,
+  type Rule,
   type RuleBase,
   type ServiceObject,
   type Zone,
 } from "@nsgfw/model";
+import {
+  required,
+  resolveCoverage,
+  type AddressSide,
+  type PlacementCandidate,
+} from "./coverage.js";
 import { frame } from "./frame.js";
-import { inside, internalRanges, overlap, prefixList } from "./prefixes.js";
+import {
+  inside,
+  internalRanges,
+  overlap,
+  intersectPrefixes,
+} from "./prefixes.js";
 import type {
   ManagedNsg,
   PlacementInventory,
@@ -13,10 +24,14 @@ import type {
   ServiceMatch,
 } from "./types.js";
 
+export { resolveCoverage } from "./coverage.js";
+
 export type {
   ManagedNsg,
   NsgRule,
   PlacementInventory,
+  InventoryVnet,
+  InventorySubnet,
   FrameRule,
   RulePlacement,
 } from "./types.js";
@@ -28,18 +43,6 @@ interface ZoneRules {
   outbound: RulePlacement[];
 }
 
-function selectedZones(
-  ids: readonly string[],
-  zones: Map<string, ZoneRules>,
-): ZoneRules[] {
-  return [...new Set(ids)].map((id) => {
-    const target = zones.get(id);
-    if (!target)
-      throw new RangeError(`Zone placement requires a Zone reference: ${id}`);
-    return target;
-  });
-}
-
 const protocols = {
   tcp: "Tcp",
   udp: "Udp",
@@ -48,26 +51,50 @@ const protocols = {
   ah: "Ah",
 } as const;
 
-function selectService(
-  ids: readonly string[],
-  services: Map<string, ServiceObject>,
-): ServiceMatch {
-  if (ids.includes(anyService.id))
+function serviceMatch(service: ServiceObject): ServiceMatch {
+  if (service.kind === "anyService")
     return { protocol: "*", destinationPorts: "*" };
-  const [id] = ids;
-  if (!id || ids.some((other) => other !== id))
-    throw new RangeError(
-      "Zone placement requires one Service until protocol packing is available",
-    );
-  const service = services.get(id);
-  if (service?.kind !== "service")
-    throw new RangeError(`Expected a direct Service: ${id}`);
   const ports = "ports" in service ? service.ports : undefined;
   return {
     protocol: protocols[service.protocol],
     destinationPorts:
       ports && (ports.from !== 0 || ports.to !== 65535) ? { ...ports } : "*",
   };
+}
+
+// Standalone #51 representation until the candidate is handed to #52's packer.
+function partitions(side: AddressSide) {
+  if (side.any) return [["*"]];
+  return [
+    ...(side.prefixes.length ? [side.prefixes] : []),
+    ...side.serviceTags.map((tag) => [tag]),
+  ];
+}
+
+function* placements(
+  rule: Rule,
+  candidate: PlacementCandidate,
+): Generator<RulePlacement> {
+  for (const service of candidate.services)
+    for (const source of partitions(candidate.source))
+      for (const destination of partitions(candidate.destination))
+        yield {
+          ...serviceMatch(service),
+          access: rule.action,
+          sourcePorts: "*",
+          origin: { kind: "rule", ruleId: rule.id },
+          source,
+          destination,
+        };
+}
+
+function known(side: readonly string[]) {
+  // A placement side is homogeneous: a prefix list, a single tag or any.
+  return /^\d/.test(side[0] ?? "");
+}
+
+function sidesOverlap(a: readonly string[], b: readonly string[]) {
+  return !known(a) || !known(b) || overlap(a, b);
 }
 
 function servicesOverlap(a: ServiceMatch, b: ServiceMatch) {
@@ -87,25 +114,33 @@ function effectiveOutbound(
   gateway: boolean,
   internal: ReturnType<typeof internalRanges>,
   outsideZonePrefixes: readonly string[],
+  inboundDenyRanges: Map<string, ReturnType<typeof internalRanges>>,
 ) {
   if (gateway) return rules.outbound.filter((rule) => rule.access === "allow");
   if (rules.zone.settings.egressPosture === "strict") return rules.outbound;
 
-  // Every destination is a directly selected Zone. Its inbound deny suffices
-  // unless the same prefix reaches an unmanaged subnet or an unfiltered endpoint.
-  // Every candidate here has precisely this Zone as its own (source) side.
   const denies: RulePlacement[] = [];
   const kept: RulePlacement[] = [];
   for (const rule of rules.outbound.toReversed()) {
     if (rule.access === "deny") {
-      if (!overlap(rule.destination, outsideZonePrefixes)) continue;
+      if (
+        known(rule.destination) &&
+        inside(
+          rule.destination,
+          inboundDenyRanges.get(rule.origin.ruleId) ?? [],
+        ) &&
+        !overlap(rule.destination, outsideZonePrefixes)
+      )
+        continue;
       denies.push(rule);
     } else if (
+      known(rule.destination) &&
       inside(rule.destination, internal) &&
       !denies.some(
         (deny) =>
           servicesOverlap(rule, deny) &&
-          overlap(rule.destination, deny.destination),
+          sidesOverlap(rule.source, deny.source) &&
+          sidesOverlap(rule.destination, deny.destination),
       )
     ) {
       continue;
@@ -115,50 +150,43 @@ function effectiveOutbound(
   return kept.reverse();
 }
 
-/** Translate a validated Rule base with direct IPv4 Zone endpoints and direct Services. */
+/** Translate a validated IPv4 Rule base against its pinned inventory. */
 export function translate(
   base: RuleBase,
   inventory: PlacementInventory,
 ): ManagedNsg[] {
+  const coverage = resolveCoverage(base, inventory);
   const zones = new Map<string, ZoneRules>(
     base.zones.map((zone) => [
       zone.id,
       {
         zone,
-        prefixes: prefixList([
-          ...zone.prefixes,
-          ...zone.settings.extraPrefixes,
-        ]),
+        prefixes: required(coverage.zonePrefixes, zone.id, "Zone prefixes"),
         inbound: [],
         outbound: [],
       },
     ]),
   );
-  const services = new Map(base.services.map((s) => [s.id, s]));
+  const inboundDenyRanges = new Map<
+    string,
+    ReturnType<typeof internalRanges>
+  >();
   for (const rule of base.rules) {
-    if (!rule.enabled) continue;
-    const sources = selectedZones(rule.source, zones);
-    const destinations = selectedZones(rule.destination, zones);
-    const from = prefixList(sources.flatMap((z) => z.prefixes));
-    const to = prefixList(destinations.flatMap((z) => z.prefixes));
-    const match = {
-      ...selectService(rule.service, services),
-      access: rule.action,
-      sourcePorts: "*" as const,
-      origin: { kind: "rule" as const, ruleId: rule.id },
-    };
-    for (const source of sources)
-      source.outbound.push({
-        ...match,
-        source: source.prefixes,
-        destination: to,
-      });
-    for (const destination of destinations)
-      destination.inbound.push({
-        ...match,
-        source: from,
-        destination: destination.prefixes,
-      });
+    const deniedInside: string[] = [];
+    for (const candidate of coverage.candidates(rule)) {
+      const target = required(zones, candidate.zoneId, "placement Zone");
+      for (const placement of placements(rule, candidate))
+        target[candidate.direction].push(placement);
+      if (rule.action === "deny" && candidate.direction === "inbound") {
+        // Only addresses actually matched by the deny on the destination NSG.
+        const covered = candidate.destination.any
+          ? target.prefixes
+          : intersectPrefixes(target.prefixes, candidate.destination.prefixes);
+        for (const prefix of covered) deniedInside.push(prefix);
+      }
+    }
+    if (deniedInside.length)
+      inboundDenyRanges.set(rule.id, internalRanges(deniedInside));
   }
 
   const gateways = new Set(
@@ -171,7 +199,8 @@ export function translate(
       rules,
       gateway,
       internal,
-      inventory.outsideZonePrefixes,
+      coverage.outsideZonePrefixes,
+      inboundDenyRanges,
     );
     return frame(
       rules.zone,

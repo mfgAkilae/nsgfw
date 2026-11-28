@@ -1,7 +1,26 @@
 import type { Rule } from "@nsgfw/model";
 
-/** Pinned facts for this IPv4 Zone-to-Zone translation. */
+export interface InventoryVnet {
+  readonly id: string;
+  readonly addressSpaces: readonly string[];
+  readonly peerings: readonly {
+    readonly remoteVnetId: string;
+    readonly connected: boolean;
+    readonly allowVirtualNetworkAccess: boolean;
+    readonly coversWholeVnet: boolean;
+  }[];
+}
+
+export interface InventorySubnet {
+  readonly id: string;
+  readonly vnetId: string;
+  readonly prefixes: readonly string[];
+}
+
+/** Pinned IPv4 placement facts. Each supplied collection represents a complete snapshot. */
 export interface PlacementInventory {
+  readonly vnets?: readonly InventoryVnet[];
+  readonly subnets?: readonly InventorySubnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** IPv4 CIDRs of unmanaged subnets and /32s of private endpoints without NSG filtering. */
   readonly outsideZonePrefixes: readonly string[];

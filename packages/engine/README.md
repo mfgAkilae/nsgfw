@@ -1,11 +1,18 @@
 # @nsgfw/engine
 
-`translate(base, inventory)` takes a validated `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone, in input Zone order. Its `inbound` and `outbound` arrays are in first-match order. Both placements describe the initiating packet. Azure tracks replies to an allowed connection.
+`translate(base, inventory)` takes a validated IPv4 `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
 
-For the IPv4 Zone-to-Zone increment, each side of an enabled Rule selects Zones by ID. Zone prefixes and Extra prefixes form the address lists. A Rule selects one direct Service or the built-in any Service. Source ports are unrestricted. Each generated user rule carries its immutable Rule ID in `origin.ruleId`. Frame rules carry the system posture element and its fixed NSG rule name.
+Pass the Version's pinned facts as `PlacementInventory`:
 
-Pass the Application Gateway v2 subnet IDs from the Version's inventory as `applicationGatewayV2SubnetIds`. In `outsideZonePrefixes`, include the IPv4 prefixes of unmanaged subnets in every known VNet and a /32 for each private endpoint without inbound NSG filtering. Empty lists describe an estate with neither exception. The engine uses only these supplied facts. For instance, with an unmanaged subnet overlapping the database Zone, an outbound deny for that Zone must stay on the source.
+- `applicationGatewayV2SubnetIds` lists Application Gateway v2 subnet IDs.
+- `outsideZonePrefixes` lists known exceptions to inbound Zone filtering. Include a /32 for each private endpoint without inbound NSG filtering. Callers using the original two-field inventory also supply all unmanaged subnet prefixes here.
+- `vnets` records each VNet's resource ID, address spaces and direct peerings. A VNet selector expands to its own address spaces and covers Zones in that VNet. Peering does not extend containment or a selected IP object's explicit VNet binding.
+- `subnets` records each subnet's resource ID, parent VNet ID and prefixes. Supply the entire collection, including unmanaged subnets. Its prefixes drive Zone coverage, address expansion and the Intra-zone default. When the collection is omitted, direct Zones use their Rule base prefixes. An active VNet or subnet object requires its inventory record.
 
-The returned priorities describe a first translation. Stable names, priority retention, packing and Azure limit validation follow in #52. Enabled Inherited defaults (#53), Address objects and groups (#54), and selections requiring Service packing or group expansion raise a `RangeError` until supported. Translation skips disabled Rules before resolving their selections.
+`resolveCoverage(base, inventory).coveredZoneIds(ids)` returns the Coverage of a selector list in input Zone order, independently of rule placement or egress posture.
 
-Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the strict and destination-enforced rows of worked example 5, the mandatory frame bands of example 6, the endpoint exception in example 17 and the Application Gateway v2 exception in step 6. [Translation engine design](../../docs/design/translation-engine.md)
+A Zone's Extra prefixes count on both sides. The engine flattens Address groups, keeps only covering members on the local side and expands the complete selection on the other side. For example, a /16 that covers a /24 Zone retains its /16 value there. Service tags occupy separate rows and never place a Rule on a Zone themselves. Service groups expand to direct Services. Built-in any selects every address or every service, respectively. Disabled Rules skip resolution.
+
+The standalone engine emits a row for each distinct selected Service and compatible pair of address partitions. Every user rule carries its immutable Rule ID in `origin.ruleId`. Protocol packing, stable names, priority retention and Azure limit validation are owned by #52. Enabled Inherited defaults require #53.
+
+Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The offline fixtures cover address placement and expansion from examples 1–4, the egress and frame rows from examples 5–6, the private endpoint exception from example 17 and Application Gateway v2. [Translation engine design](../../docs/design/translation-engine.md)

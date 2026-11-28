@@ -8,7 +8,9 @@ interface Interval {
 }
 
 function interval(cidr: string): Interval {
-  const [address, bits] = ipaddr.IPv4.parseCIDR(cidr);
+  const [address, bits] = ipaddr.IPv4.parseCIDR(
+    cidr.includes("/") ? cidr : `${cidr}/32`,
+  );
   const size = 2 ** (32 - bits);
   const value = address.octets.reduce((value, octet) => value * 256 + octet, 0);
   const first = Math.floor(value / size) * size;
@@ -18,7 +20,12 @@ function interval(cidr: string): Interval {
 export function prefixList(prefixes: readonly string[]): string[] {
   const sorted = prefixes
     .map((prefix) => ({ prefix, ...interval(prefix) }))
-    .sort((a, b) => a.first - b.first || b.last - a.last);
+    .sort(
+      (a, b) =>
+        a.first - b.first ||
+        b.last - a.last ||
+        (a.prefix < b.prefix ? -1 : a.prefix > b.prefix ? 1 : 0),
+    );
   let last = -1;
   return sorted
     .filter((entry) => {
@@ -38,6 +45,23 @@ export function overlap(
     const { first, last } = interval(prefix);
     return others.some((range) => first <= range.last && range.first <= last);
   });
+}
+
+// Aligned prefixes that intersect always nest. Return the narrower input.
+export function intersectPrefixes(
+  left: readonly string[],
+  right: readonly string[],
+) {
+  const intersections: string[] = [];
+  for (const a of left) {
+    const ar = interval(a);
+    for (const b of right) {
+      const br = interval(b);
+      if (ar.first <= br.last && br.first <= ar.last)
+        intersections.push(ar.last - ar.first <= br.last - br.first ? a : b);
+    }
+  }
+  return intersections;
 }
 
 export function internalRanges(prefixes: readonly string[]): Interval[] {

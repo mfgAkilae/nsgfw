@@ -316,12 +316,15 @@ describe("Zone placement", () => {
     );
   });
 
-  it("refuses unsupported active selectors instead of returning a partial policy", () => {
+  it("resolves any, grouped Services and multiple direct Services", () => {
     const base = estate([
       rule("valid-first"),
-      rule("unsupported", { destination: [anyAddress.id] }),
+      rule("all-destinations", { destination: [anyAddress.id] }),
     ]);
-    expect(() => translate(base, inventory)).toThrow(/Zone reference/);
+    expect(translate(base, inventory).map((nsg) => ids(nsg.inbound))).toEqual([
+      ["all-destinations"],
+      ["valid-first", "all-destinations"],
+    ]);
     base.serviceGroups = [
       {
         kind: "serviceGroup",
@@ -331,9 +334,11 @@ describe("Zone placement", () => {
       },
     ];
     base.rules[1] = rule("group", { service: ["group"] });
-    expect(() => translate(ruleBaseSchema.parse(base), inventory)).toThrow(
-      /direct Service/,
-    );
+    expect(
+      ids(
+        target(translate(ruleBaseSchema.parse(base), inventory), "db").inbound,
+      ),
+    ).toEqual(["valid-first", "group"]);
     base.services.push({
       kind: "service",
       id: "dns",
@@ -342,9 +347,13 @@ describe("Zone placement", () => {
       ports: { from: 53, to: 53 },
     });
     base.rules[1] = rule("multi", { service: ["mssql", "dns"] });
-    expect(() => translate(ruleBaseSchema.parse(base), inventory)).toThrow(
-      /one Service/,
-    );
+    expect(
+      fromRules(
+        target(translate(ruleBaseSchema.parse(base), inventory), "db").inbound,
+      )
+        .map((r) => r.protocol)
+        .sort(),
+    ).toEqual(["Tcp", "Tcp", "Udp"]);
     base.rules[1].service.push(anyService.id);
     expect(
       fromRules(
