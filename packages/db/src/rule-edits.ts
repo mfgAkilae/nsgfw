@@ -12,12 +12,14 @@ import {
   type TableAction,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
+import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
+  availableNsgId,
   pinnedInventory,
   planOnboarding,
   zoneOperations,
@@ -36,28 +38,17 @@ type Edit =
     ))
   | { verb: "proposeZone"; environmentId: string; subnetId: string };
 
-type Value = { id: string } & (
-  | { kind: "rule"; value: Rule }
-  | { kind: "placement"; value: { position: number } }
-  | { kind: "address"; value: RuleBase["addresses"][number] }
-  | { kind: "service"; value: RuleBase["services"][number] }
-  | { kind: "serviceGroup"; value: RuleBase["serviceGroups"][number] }
-  | { kind: "zone"; value: RuleBase["zones"][number] }
-);
-
 export async function baseline(
   db: Kysely<Database>,
   version: number,
   keys?: { ids: string[]; ruleOrder: boolean },
 ) {
-  // A Revert needs only its retained keys, plus the global Rule order when
-  // it must place a previously removed or moved Rule between its neighbours.
-  const selected = keys
-    ? sql`and (id=any(${keys.ids}::text[]) or (${keys.ruleOrder} and kind in ('rule','placement')))`
-    : sql``;
-  const { rows } = await sql<Value>`select kind,id,value from rule_base_value
-    where first_version <= ${version} and (end_version is null or end_version > ${version})
-    ${selected} order by kind,id`.execute(db);
+  let query = versionEntities(db, version);
+  if (keys)
+    query = query.where(
+      sql<boolean>`(id=any(${keys.ids}::text[]) or (${keys.ruleOrder} and kind in ('rule','placement')))`,
+    );
+  const rows = await query.orderBy("kind").orderBy("id").execute();
   const rules: Rule[] = [],
     zones: RuleBase["zones"] = [],
     addresses: RuleBase["addresses"] = [],
@@ -297,6 +288,10 @@ export function ruleWorkspace(
           status: 409,
           body: { reason: "candidateUnavailable" },
         } as const;
+      const needsNsgName =
+        Boolean(candidate.targetGroup) &&
+        !availableNsgId(candidate, base.zones, candidate.nsgName);
+      const key = proposalKey(candidate, needsNsgName);
       if (edit.verb === "proposeZone") {
         const name = base.zones.some(
           (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
@@ -308,16 +303,17 @@ export function ruleWorkspace(
           body: {
             name,
             nsgName: candidate.nsgName,
+            needsNsgName,
             resourceGroup: candidate.resourceGroup,
             dnsServers: candidate.dnsServers,
             gateway: candidate.gateway,
             unfilteredEndpoints: candidate.unfilteredEndpoints,
             token,
-            proposalKey: proposalKey(candidate),
+            proposalKey: key,
           },
         } as const;
       }
-      if (edit.proposalKey !== proposalKey(candidate))
+      if (edit.proposalKey !== key)
         return { status: 409, body: { reason: "staleZoneProposal" } } as const;
       const plan = planOnboarding(
         candidate,

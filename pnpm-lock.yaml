@@ -130,7 +130,11 @@ importers:
         specifier: 39.2.0
         version: 39.2.0
 
-  packages/contract: {}
+  packages/contract:
+    dependencies:
+      '@nsgfw/engine':
+        specifier: workspace:*
+        version: link:../engine
 
   packages/db:
     dependencies:

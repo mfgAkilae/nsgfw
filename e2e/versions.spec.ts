@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 test.use({ baseURL: "http://127.0.0.1:18084" });
 test("publishes a described Change set, reopens its Version and compares the stored Rule", async ({
@@ -41,6 +42,20 @@ test("publishes a described Change set, reopens its Version and compares the sto
   await expect(row).toContainText("Test administrator");
   await expect(row).toContainText("NET-64");
   await expect(row).toContainText("V1");
+  const downloading = page.waitForEvent("download");
+  await row
+    .getByRole("link", { name: "Export V1 as JSON", exact: true })
+    .click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe("nsgfw-v1.json");
+  expect(
+    JSON.parse(await readFile(await download.path(), "utf8")),
+  ).toMatchObject({
+    format: 1,
+    version: 1,
+    commit: { ticket: "NET-64" },
+    rules: [expect.objectContaining({ name: "Deny public traffic" })],
+  });
   await page.reload();
   const changed = page.locator(".version-history details").filter({
     has: page.locator("summary", { hasText: "rule · Deny public traffic" }),
@@ -52,6 +67,9 @@ test("publishes a described Change set, reopens its Version and compares the sto
     page.getByText("These Versions have the same stored values."),
   ).toBeVisible();
   await page.getByRole("button", { name: "Deutsch" }).click();
+  await expect(
+    row.getByRole("link", { name: "V1 als JSON exportieren" }),
+  ).toBeVisible();
   await expect(
     page.getByText("Beide Versions enthalten dieselben gespeicherten Werte."),
   ).toBeVisible();

@@ -1,4 +1,5 @@
 export { resolveCoverage } from "./coverage.js";
+export { armSecurityRules } from "./arm-rules.js";
 export { filtersPrivateEndpoints } from "./private-endpoints.js";
 export type {
   ManagedNsg,

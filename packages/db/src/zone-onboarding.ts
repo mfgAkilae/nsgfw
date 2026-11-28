@@ -149,6 +149,16 @@ export async function onboardingCandidate(
     return;
   const existingSubnet = inventory.subnets?.find((s) => same(s.id, subnet.id));
   const existingVnet = inventory.vnets?.find((v) => same(v.id, vnet.id));
+  const recordedGateway = inventory.applicationGatewayV2SubnetIds.some((id) =>
+    same(id, subnet.id),
+  );
+  // The Version owns existing facts. An observed gateway change makes this subnet
+  // unsuitable for onboarding until the Version's platform requirements agree.
+  if (
+    existingSubnet &&
+    recordedGateway !== Boolean(subnet.applicationGatewayV2)
+  )
+    return;
   const pins: Pins = {};
   if (!existingSubnet) {
     if (subnet.applicationGatewayV2) pins.applicationGatewayV2 = true;
@@ -202,10 +212,7 @@ export async function onboardingCandidate(
   return {
     pins,
     subnet,
-    gateway:
-      inventory.applicationGatewayV2SubnetIds.some((id) =>
-        same(id, subnet.id),
-      ) || Boolean(pins.applicationGatewayV2),
+    gateway: recordedGateway || Boolean(pins.applicationGatewayV2),
     unfilteredEndpoints:
       Boolean(
         (existingSubnet ?? subnet).privateEndpointIps?.length ||
@@ -222,14 +229,36 @@ export async function onboardingCandidate(
 }
 
 type Candidate = NonNullable<Awaited<ReturnType<typeof onboardingCandidate>>>;
-export function proposalKey(candidate: Candidate) {
+export function availableNsgId(
+  candidate: Candidate,
+  zones: readonly Zone[],
+  name: string,
+) {
+  if (!candidate.targetGroup) return;
+  const id =
+    candidate.targetGroup +
+    "/providers/Microsoft.Network/networkSecurityGroups/" +
+    name;
+  if (
+    name.length > 80 ||
+    /\s/.test(name) ||
+    !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_])?$/i.test(name) ||
+    candidate.nsgIds.some((n) => same(n, id)) ||
+    zones.some((z) => same(z.managedNsgId, id))
+  )
+    return;
+  return id;
+}
+export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
   return createHash("sha256")
     .update(
       JSON.stringify([
         candidate.subnet.id,
+        candidate.pins,
         candidate.prefixes,
         candidate.dnsServers,
         candidate.nsgName,
+        needsNsgName,
         candidate.targetGroup,
         candidate.gateway,
         candidate.unfilteredEndpoints,
@@ -303,17 +332,11 @@ export function planOnboarding(
       status: 422,
       body: { reason: "missingResourceGroup", resourceGroup },
     } as const;
-  const nsgName = input.nsgName ?? candidate.nsgName;
-  const managedNsgId =
-    targetGroup +
-    "/providers/Microsoft.Network/networkSecurityGroups/" +
-    nsgName;
-  if (
-    nsgName.length > 80 ||
-    !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_])?$/i.test(nsgName) ||
-    candidate.nsgIds.some((n) => same(n, managedNsgId)) ||
-    base.zones.some((z) => same(z.managedNsgId, managedNsgId))
-  )
+  const patternId = availableNsgId(candidate, base.zones, candidate.nsgName);
+  const managedNsgId = input.nsgName
+    ? availableNsgId(candidate, base.zones, input.nsgName)
+    : patternId;
+  if (!managedNsgId || (patternId && !same(managedNsgId, patternId)))
     return { status: 422, body: { reason: "invalidNsgName" } } as const;
   if (base.zones.some((z) => same(z.name, input.name.trim())))
     return { status: 422, body: { reason: "zoneNameTaken" } } as const;

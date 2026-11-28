@@ -52,6 +52,8 @@ export const versionMessages = {
     versionApprover: "Approver",
     versionFourEyes: "Four-eyes",
     versionEngine: "Engine",
+    versionExport: "Export",
+    downloadVersion: "Export V{version} as JSON",
     versionCompareLoading: "Loading comparison…",
   },
   de: {
@@ -109,6 +111,8 @@ export const versionMessages = {
     versionApprover: "Approver",
     versionFourEyes: "Four-eyes",
     versionEngine: "Engine",
+    versionExport: "Export",
+    downloadVersion: "V{version} als JSON exportieren",
     versionCompareLoading: "Vergleich wird geladen…",
   },
 };

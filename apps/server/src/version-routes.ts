@@ -7,6 +7,7 @@ import {
   approvalLevel,
   setApprovalLevel,
   versionList,
+  exportVersion,
   compareVersions,
   databaseUrlForWorker,
   type ApprovalLevel,
@@ -37,6 +38,28 @@ export function versionRoutes(
   });
   const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
   app.get("/api/versions", async () => versionList(db, tenantId));
+  app.get<{ Params: { number: number } }>(
+    "/api/versions/:number/export",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["number"],
+          properties: { number: integer },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await exportVersion(db, tenantId, req.params.number);
+      if (!result) return reply.code(404).send();
+      return reply
+        .header(
+          "Content-Disposition",
+          `attachment; filename="nsgfw-v${String(result.version)}.json"`,
+        )
+        .send(result);
+    },
+  );
   app.get<{ Querystring: { from: number; to: number } }>(
     "/api/versions/compare",
     {

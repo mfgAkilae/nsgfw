@@ -815,7 +815,7 @@ One NSG rule in the prototype's Data contract (prototype key `contract`; Zones: 
 
 Inside one pull request, Terraform's own graph orders the writes. The Data contract names an ASG by its resource ID, so Terraform sees no dependency from an NSG to a Managed ASG on its own. The default HCL therefore lets the NSG resource depend on the Managed ASG resources and sets `create_before_destroy` on the Managed ASG, and every replacement HCL must keep both: a Managed ASG is created before an NSG rule references it and destroyed only after the NSGs that referenced it are updated. With `depends_on` alone Terraform would destroy the Managed ASG first ([ADR 0010](../adr/0010-terraform-mode-data-contract-and-azure-observation.md)).
 
-The field names of the file are not fixed yet. The prototype and the HCL sketch in the [architecture draft](architecture.md#deployment) use different ones.
+Data contract v1 uses `nsgfw.contract.json` in each selected root module. The generator and default HCL share the versioned field names, ARM IDs, import addresses and byte-ordering rules documented in the [contract format](../../packages/contract/README.md).
 
 ## Import
 

@@ -1,5 +1,5 @@
 import { randomUUID, randomBytes, createHash } from "node:crypto";
-import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   openDatabase,
   migrate,
@@ -18,12 +18,17 @@ import {
   createTranslationSnapshot,
   versionWriteState,
   engineVersion,
+  type ManagedNsg,
   type DraftPreview,
 } from "@nsgfw/engine";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
 import { onboardingFixture, vnetId } from "../../../e2e/onboarding-fixture.js";
+
+// Version reads use committed database state. An external call is a test failure.
+vi.mock("@nsgfw/azure", () => ({}));
+vi.mock("@nsgfw/git", () => ({}));
 
 const url = process.env.DATABASE_URL;
 if (!url)
@@ -42,6 +47,7 @@ const options = {
   origin,
   accessContact: "contact-one",
   identityProvider: {
+    credential: "fixture-only-identity-credential",
     authorizationUrl() {
       throw new Error("Unused");
     },
@@ -235,6 +241,221 @@ const post = (
     headers: { origin: requestOrigin },
     payload,
   });
+it("downloads stable historical policy and only the recorded public settings through REST", async () => {
+  const owner = await session("exporter");
+  const download = (number: number, server = app) =>
+    server.inject({
+      url: `/api/versions/${String(number)}/export`,
+      cookies: owner,
+    });
+  const get = (url: string, cookies: Cookies) => app.inject({ url, cookies });
+  expect((await app.inject("/api/versions/0/export")).statusCode).toBe(401);
+  expect(
+    (await get("/api/versions/0/export", await session("guest", false)))
+      .statusCode,
+  ).toBe(403);
+  for (const invalid of ["-1", "1.5", "v1", "2147483648"])
+    expect(
+      (await get(`/api/versions/${invalid}/export`, owner)).statusCode,
+    ).toBe(400);
+  expect((await download(999)).statusCode).toBe(404);
+
+  const addressObject = {
+    kind: "ip",
+    id: "host",
+    name: "Local host",
+    address: "10.0.0.5",
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "address",
+      id: addressObject.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(addressObject),
+    })
+    .execute();
+  await db
+    .updateTable("legacy_version_translation")
+    .set({ internal_address_space: JSON.stringify(["10.0.0.0/8"]) })
+    .where("version", "=", 0)
+    .execute();
+  const genesis = await download(0);
+  expect(genesis.json()).toMatchObject({
+    format: 1,
+    version: 0,
+    engine: null,
+    commit: null,
+    rules: [],
+    placements: [],
+    folders: [],
+    zones: [zone],
+    objects: [addressObject],
+    instanceSettings: { internalAddressSpace: ["10.0.0.0/8"] },
+    generatedNsgs: [expect.objectContaining({ managedNsgId: "nsg-a" })],
+  });
+  expect(
+    genesis.json<{ instanceSettings: unknown }>().instanceSettings,
+  ).toEqual({
+    internalAddressSpace: ["10.0.0.0/8"],
+  });
+
+  const approval = (level: string) =>
+    app.inject({
+      url: "/api/instance/approval",
+      method: "PUT",
+      headers: { origin },
+      cookies: owner,
+      payload: { level },
+    });
+  expect((await approval("none")).statusCode).toBe(204);
+  const one = await edit(owner, "r-a", "First policy", "create");
+  expect((await post(app, owner, one)).statusCode).toBe(201);
+  const v1 = await download(1);
+  expect(v1.statusCode).toBe(200);
+  expect(v1.headers["content-type"]).toMatch(/^application\/json/);
+  expect(v1.headers["content-disposition"]).toBe(
+    'attachment; filename="nsgfw-v1.json"',
+  );
+  expect(v1.headers["cache-control"]).toBe("no-store");
+  const document = v1.json<{
+    commit: { committedAt: string };
+    generatedNsgs: ManagedNsg[];
+  }>();
+  expect(document.commit.committedAt).toMatch(/Z$/);
+  expect(document.generatedNsgs).toHaveLength(1);
+  const nsg = document.generatedNsgs[0];
+  expect(nsg).toMatchObject({
+    zoneId: zone.id,
+    managedNsgId: zone.managedNsgId,
+  });
+  const compiled = nsg?.outbound.find(
+    (rule) => rule.origin.kind === "rule" && rule.origin.ruleId === "r-a",
+  );
+  expect(compiled?.name).toMatch(/^nsgfw-/);
+  expect(compiled?.priority).toBeGreaterThan(0);
+  expect(document).toEqual({
+    format: 1,
+    version: 1,
+    engine: engineVersion,
+    commit: {
+      actor: "Editor exporter",
+      actorId: "exporter",
+      description: one.description,
+      ticket: one.ticket,
+      revision: one.revision,
+      setId: one.setId,
+      committedAt: document.commit.committedAt,
+    },
+    rules: [
+      expect.objectContaining({
+        id: "r-a",
+        name: "First policy",
+        source: [zone.id],
+        destination: [anyAddress.id],
+        service: [anyService.id],
+      }),
+    ],
+    objects: [addressObject],
+    zones: [zone],
+    folders: [],
+    placements: [{ ruleId: "r-a", position: 0, folderId: null }],
+    instanceSettings: {
+      accessContact: "contact-one",
+      approvalLevel: "none",
+      tenantId,
+      publicOrigin: origin,
+      toolClientId: null,
+      toolSubnetIds: [],
+      internalAddressSpace: ["10.0.0.0/8"],
+      managementPorts: [22, 3389, 5985, 5986].map((port) => ({
+        protocol: "tcp",
+        port,
+      })),
+      fanOutThreshold: 100,
+      settleSeconds: 10,
+      privateEndpointSettleSeconds: 30,
+      alertChannel: null,
+    },
+    generatedNsgs: document.generatedNsgs,
+  });
+  expect(v1.body).not.toContain(owner["__Host-nsgfw-session"]);
+  expect(v1.body).not.toContain("fixture-only-identity-credential");
+  expect(v1.body).not.toContain(one.token);
+  expect((await approval("four-eyes")).statusCode).toBe(204);
+  expect((await download(1, replica)).body).toBe(v1.body);
+  expect((await approval("none")).statusCode).toBe(204);
+  const two = await edit(owner, "r-a", "Second policy", "edit");
+  expect((await post(replica, owner, two)).statusCode).toBe(201);
+  expect((await download(2)).json()).toMatchObject({
+    version: 2,
+    instanceSettings: { accessContact: "contact-two" },
+    rules: [{ name: "Second policy" }],
+  });
+  expect((await download(1)).body).toBe(v1.body);
+  expect((await download(0)).body).toBe(genesis.body);
+}, 30000);
+
+it("exports a genesis Version even when no translation or settings were recorded", async () => {
+  await db
+    .deleteFrom("legacy_version_translation")
+    .where("version", "=", 0)
+    .execute();
+  const response = await app.inject({
+    url: "/api/versions/0/export",
+    cookies: await session("admin"),
+  });
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({
+    version: 0,
+    instanceSettings: {},
+    generatedNsgs: null,
+  });
+});
+
+it("projects only the public fields of historical settings", async () => {
+  const history = db.$extendTables<{
+    version_fact: {
+      kind: string;
+      id: string;
+      value: string;
+      first_version: number;
+    };
+  }>();
+  const webhook = {
+    kind: "webhook",
+    format: "json",
+    secretName: "nsgfw-alert",
+  };
+  const secret = "fixture-only-private-value";
+  await history
+    .insertInto("version_fact")
+    .values([
+      {
+        kind: "setting",
+        id: "alertChannel",
+        first_version: 0,
+        value: JSON.stringify({ ...webhook, url: secret, token: secret }),
+      },
+      {
+        kind: "setting",
+        id: "privateKey",
+        first_version: 0,
+        value: JSON.stringify(secret),
+      },
+    ])
+    .execute();
+  const response = await app.inject({
+    url: "/api/versions/0/export",
+    cookies: await session("admin"),
+  });
+  expect(response.statusCode).toBe(200);
+  expect(
+    response.json<{ instanceSettings: unknown }>().instanceSettings,
+  ).toEqual({ alertChannel: webhook });
+  expect(response.body).not.toContain(secret);
+});
 
 it("onboards from authoritative inventory, revises changed pins, and preserves the approved subnet through later Versions", async () => {
   const owner = await session("zone-author"),
@@ -252,6 +473,15 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     .where("id", "=", envId)
     .execute();
   await observe();
+  const exportVersion = async (number: number) => {
+    const response = await app.inject({
+      url: "/api/versions/" + String(number) + "/export",
+      cookies: owner,
+    });
+    expect(response.statusCode).toBe(200);
+    return response;
+  };
+  const initialExport = (await exportVersion(0)).body;
   await app.inject({
     url: "/api/instance/approval",
     method: "PUT",
@@ -293,6 +523,7 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   expect(proposal).toMatchObject({
     name: "blue",
     nsgName: "edge-Spoke-blue-eastus",
+    needsNsgName: false,
     dnsServers: ["10.26.0.4", "10.26.0.5"],
   });
   expect((await send(payload(blue, proposal, " EDGE "))).json()).toMatchObject({
@@ -308,6 +539,27 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   ).toMatchObject({ reason: "invalidNsgName" });
   const blueSubnet = observed.subnets.find((s) => s.id === blue);
   if (!blueSubnet) throw new Error("Missing fixture subnet");
+  expect(
+    (
+      await send({
+        ...payload(blue, proposal, "Workload"),
+        nsgName: "other-valid-name",
+      })
+    ).json(),
+  ).toEqual({ reason: "invalidNsgName" });
+  if (!observed.naming?.resourceGroups[0])
+    throw new Error("Missing naming inventory");
+  observed.naming.nsgIds.push(
+    observed.naming.resourceGroups[0] +
+      "/providers/Microsoft.Network/networkSecurityGroups/" +
+      proposal.nsgName,
+  );
+  await observe();
+  expect((await send(payload(blue, proposal, "Workload"))).json()).toEqual({
+    reason: "staleZoneProposal",
+  });
+  expect((await propose(blue)).json<ZoneProposal>().needsNsgName).toBe(true);
+  observed.naming.nsgIds.pop();
   blueSubnet.nsgId = "existing-nsg";
   await observe();
   expect(
@@ -445,12 +697,30 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
         .where("version", "=", version)
         .executeTakeFirstOrThrow()
     ).inventory;
+  const firstExport = await exportVersion(1);
+  expect(firstExport.json<{ zones: unknown[] }>().zones).toContainEqual(
+    expect.objectContaining({
+      id: added.id,
+      subnetId: blue,
+      managedNsgId: added.managedNsgId,
+      prefixes: ["10.26.10.0/24"],
+    }),
+  );
+  expect(
+    firstExport
+      .json<{ generatedNsgs: ManagedNsg[] }>()
+      .generatedNsgs.find((n) => n.zoneId === added.id)?.outbound,
+  ).toContainEqual(expect.objectContaining({ name: "nsgfw-denyall-out" }));
+  expect((await exportVersion(0)).body).toBe(initialExport);
   const pinned = await historical(1);
   expect(pinned.subnets?.find((s) => s.id === blue)?.prefixes).toEqual([
     "10.26.10.0/24",
   ]);
   expect((await historical(0)).subnets?.some((s) => s.id === blue)).toBe(false);
   blueSubnet.prefixes = ["10.26.11.0/24"];
+  const gateway = observed.subnets.find((s) => s.id === green);
+  if (!gateway) throw new Error("Missing gateway subnet");
+  gateway.applicationGatewayV2 = true;
   await observe();
   const second = await send(
     payload(
@@ -464,6 +734,17 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   expect(second.json<RuleWorkspace>().rules).toHaveLength(1);
   expect((await publish(await ready())).statusCode).toBe(201);
   expect(await historical(1)).toEqual(pinned);
+  expect((await exportVersion(1)).body).toBe(firstExport.body);
+  expect((await historical(2)).applicationGatewayV2SubnetIds).toContain(green);
+  const gatewayNsg = (await exportVersion(2))
+    .json<{ generatedNsgs: ManagedNsg[] }>()
+    .generatedNsgs.find((n) =>
+      n.managedNsgId.endsWith("edge-Spoke-green-eastus"),
+    );
+  expect(gatewayNsg).toBeDefined();
+  expect(gatewayNsg?.outbound.map((rule) => rule.name)).not.toContain(
+    "nsgfw-denyall-out",
+  );
   expect(
     (await historical(2)).subnets?.find((s) => s.id === blue)?.prefixes,
   ).toEqual(["10.26.10.0/24"]);
@@ -517,6 +798,7 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
   ).json<ZoneProposal>();
   expect(proposal).toMatchObject({
     nsgName: "eastus-Networks-Spoke-blue",
+    needsNsgName: true,
     dnsServers: [],
     resourceGroup: "Development-eastus",
   });
@@ -528,6 +810,15 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
     includeDns: true,
     egressPosture: "strict",
   };
+  subnet.applicationGatewayV2 = true;
+  await saveNetworkRead(db, envId, 1, observed);
+  const conflictingGateway = await app.inject({
+    url: "/api/zones/onboarding?" + new URLSearchParams(req).toString(),
+    cookies: owner,
+  });
+  expect(conflictingGateway.json()).toEqual({ reason: "candidateUnavailable" });
+  delete subnet.applicationGatewayV2;
+  await saveNetworkRead(db, envId, 1, observed);
   const submit = (data: typeof input & { nsgName?: string }) =>
     app.inject({
       url: "/api/zones/onboarding",
@@ -549,6 +840,20 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
   expect(draft.rules).toHaveLength(0);
   if (!draft.changeSet) throw new Error("Missing onboarding Change set");
   const active = draft.changeSet;
+  // A schema-009 worker cannot remove the queued request by saving an incomplete Preview.
+  const legacyArtifact = {
+    set_id: active.id,
+    revision: active.revision,
+    result: "{}",
+    summary: "{}",
+  };
+  await expect(
+    db
+      .$extendTables<{ change_set_preview: typeof legacyArtifact }>()
+      .insertInto("change_set_preview")
+      .values(legacyArtifact)
+      .execute(),
+  ).rejects.toThrow("Preview worker skipped Zone operations");
   const skipped = {
     number: 1,
     set_id: active.id,

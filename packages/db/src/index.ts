@@ -28,6 +28,7 @@ export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
 export * from "./history-drafts.js";
+export { exportVersion } from "./version-export.js";
 export {
   accessSession,
   endSession,

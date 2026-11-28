@@ -86,7 +86,7 @@ The UI and API export one documented, versioned JSON document for one selected V
 
 Export **every non-secret Instance setting with its effective value at the selected Commit**. For example, if the Access contact changes after V12, exporting V12 still returns the previous contact. V13 captures the new contact if it is in effect when V13 commits. The same rule covers Settle times, management ports, thresholds and non-secret alert configuration. Define the exportable fields for each setting and keep credentials, tokens, private keys and secret payloads outside both the Version history and the export. The export reads only historical rows and never resolves secrets.
 
-The [prototype serializer](https://github.com/mfgAkilae/nsgfw/blob/e88053ad9c3f6fac21f92db6b3a5782cf07655f8/prototypes/version-storage/measure.py) measured an envelope with `format`, `version`, `engine` and `entities`. The public serializer, field-level JSON contract and conformance tests belong to the [Version export increment](https://github.com/mfgAkilae/nsgfw/issues/102).
+The public [Version JSON format](../version-export.md) defines the envelope, policy fields, settings and representation of unrecorded legacy values. The [prototype serializer](https://github.com/mfgAkilae/nsgfw/blob/e88053ad9c3f6fac21f92db6b3a5782cf07655f8/prototypes/version-storage/measure.py) measured the storage alternatives.
 
 ## 4. Work before and after Commit
 

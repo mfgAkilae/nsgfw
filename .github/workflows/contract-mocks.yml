@@ -1,0 +1,51 @@
+name: Terraform Data contract checks
+on:
+  pull_request:
+    paths: &contract_paths
+      - "packages/contract/**"
+      - "packages/engine/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/contract-mocks.yml"
+  push:
+    branches: [main]
+    paths: *contract_paths
+permissions:
+  contents: read
+jobs:
+  mock-apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        cli: [terraform, tofu]
+        major: [4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: matrix.cli == 'terraform'
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.15.7
+          terraform_wrapper: false
+      - if: matrix.cli == 'tofu'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -b packages/contract
+      - name: Apply the generated contract with mock providers
+        env:
+          CLI: ${{ matrix.cli }}
+          AZURERM_MAJOR: ${{ matrix.major }}
+        run: |
+          "$CLI" fmt -check -recursive packages/contract
+          node packages/contract/test/terraform-mocks.mjs "$CLI" "$AZURERM_MAJOR"
