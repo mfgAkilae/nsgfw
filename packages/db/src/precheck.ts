@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import { armSecurityRules, type WriteState } from "@nsgfw/engine";
+import type { ObservedNsg } from "@nsgfw/model/inventory";
 import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 
 export interface PrecheckResource {
@@ -9,6 +10,7 @@ export interface PrecheckResource {
   region: string | null;
   kind: string;
   previous: ArmBaseline | null;
+  related?: { resourceId: string; previous: ArmBaseline | null };
 }
 
 export type PrecheckContext =
@@ -20,13 +22,30 @@ export type DeploymentPrecheck = (
   context: PrecheckContext,
 ) => Promise<string | null>;
 
+export function importedBaseline(
+  snapshot: ObservedNsg,
+): Extract<ArmBaseline, { kind: "adoptedNsg" }> {
+  return {
+    kind: "adoptedNsg",
+    rules: snapshot.rules,
+    subnetIds: snapshot.subnetIds,
+    nicIds: snapshot.nicIds,
+  };
+}
+
 export function deployedBaseline(
   state: ArmTarget | null,
-  value: WriteState["nsgs"][number] | WriteState["subnets"][number] | null,
+  value:
+    | (WriteState["nsgs"][number] & { importBaseline?: ArmBaseline })
+    | WriteState["subnets"][number]
+    | null,
 ): ArmBaseline | null {
   if (state || !value) return state;
   return "managedNsgId" in value
-    ? { kind: "adoptedNsg", rules: armSecurityRules(value) }
+    ? (value.importBaseline ?? {
+        kind: "adoptedNsg",
+        rules: armSecurityRules(value),
+      })
     : { kind: "subnet", nsgId: value.nsgId };
 }
 

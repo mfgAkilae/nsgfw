@@ -1,4 +1,9 @@
-import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
+import {
+  importedBaseline,
+  deployedBaseline,
+  type DeploymentPrecheck,
+} from "./precheck.js";
+import { refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
@@ -462,6 +467,17 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
+  if (
+    (await refreshImport(
+      db,
+      tenantId,
+      actor,
+      undefined,
+      settings.toolSubnetIds,
+      settings.paths,
+    )) === 200
+  )
+    return { status: 409, body: { reason: "previewChanged" } } as const;
   if (current.summary?.reason === "notOrderable") {
     const review = await personalPreview(
       db,
@@ -531,15 +547,20 @@ export async function commitVersion(
     const previous = new Map(
       source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
     );
+    const imports = new Map(
+      source.imports.map((entry) => [entry.zoneId, entry]),
+    );
     const resources = reviewed.plan.writes.map((w) => {
       const id = w.resourceId.toLowerCase(),
         zone = zones.get(id),
         prior = previous.get(id);
       checkedIds.add(id);
-      const baseline = deployedBaseline(
-        prior?.arm_state ?? null,
-        prior?.value ?? null,
-      );
+      const entry = zone && imports.get(zone.id);
+      const adoption = entry && entry.nsgId.toLowerCase() === id;
+      const swap = entry && w.kind === "associateSubnet";
+      const baseline = adoption
+        ? importedBaseline(entry.snapshot)
+        : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
       return {
         resourceId: w.resourceId,
         kind: w.kind,
@@ -547,10 +568,23 @@ export async function commitVersion(
         region:
           pins.get(zone?.subnetId.toLowerCase() ?? id) ??
           (baseline?.kind === "nsg" ? baseline.location : null),
+        ...(adoption &&
+          zone && {
+            related: {
+              resourceId: zone.subnetId,
+              previous: { kind: "subnet" as const, nsgId: entry.nsgId },
+            },
+          }),
+        ...(swap && {
+          related: {
+            resourceId: entry.nsgId,
+            previous: importedBaseline(entry.snapshot),
+          },
+        }),
         previous:
           baseline ??
           (w.kind === "associateSubnet"
-            ? { kind: "subnet" as const, nsgId: null }
+            ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
             : null),
       };
     });
@@ -612,7 +646,12 @@ export async function commitVersion(
       trx,
       tenantId,
       grants,
-      translated.preview.affectedZoneIds,
+      [
+        ...new Set([
+          ...translated.preview.affectedZoneIds,
+          ...source.imports.map((i) => i.zoneId),
+        ]),
+      ],
       draft.candidate.zones,
     );
     if (missing.length)
@@ -757,8 +796,31 @@ export async function commitVersion(
       translated.snapshot,
       record,
     );
-    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { verb, value: zone } of source.zones) {
+    // Seed the first Deployment with the association and the exact pre-Import policy.
+    // The API may insert original observations, while only the worker writes arm_state.
+    for (const entry of source.imports) {
+      const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
+      const policy = draft.deployed.nsgs.find(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      );
+      if (!zone || !policy) throw new Error("Missing reviewed Import baseline");
+      await trx
+        .insertInto("deployed_state")
+        .values({
+          environment_id: zone.environmentId,
+          kind: "nsg",
+          resource_id: entry.nsgId,
+          value: JSON.stringify({
+            ...policy,
+            importBaseline: importedBaseline(entry.snapshot),
+          }),
+        })
+        .onConflict((c) =>
+          c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+        )
+        .execute();
+    }
+    for (const { verb, value: zone, pins } of source.zones) {
       if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
@@ -770,7 +832,12 @@ export async function commitVersion(
             environment_id: zone.environmentId,
             kind: "subnet",
             resource_id: zone.subnetId,
-            value: JSON.stringify(value),
+            value: JSON.stringify({
+              ...value,
+              ...(pins.import?.disposition === "swap" && {
+                importSource: pins.import.nsgId,
+              }),
+            }),
           })
           .onConflict((c) =>
             c.columns(["environment_id", "kind", "resource_id"]).doNothing(),

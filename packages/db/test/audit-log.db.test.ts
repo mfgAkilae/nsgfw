@@ -245,6 +245,15 @@ beforeAll(async () => {
   await sql`insert into arm_environment_lease values(${leaseEnv},${oldLease},clock_timestamp()+interval '1 hour')`.execute(
     owner,
   );
+  await migrateThrough("020b-write-order-cycle");
+  expect(
+    (
+      await sql`select to_regclass('zone_import_snapshot') as relation`.execute(
+        owner,
+      )
+    ).rows,
+  ).toEqual([{ relation: null }]);
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
@@ -343,6 +352,8 @@ beforeAll(async () => {
     "018-admin-settings",
     "020-write-order",
     "020b-write-order-cycle",
+    "021-zone-import",
+    "021b-import-review",
     "022-deployment-prechecks",
     "022a-regional-write-attempts",
   ];
@@ -370,6 +381,16 @@ beforeAll(async () => {
     ).rows,
   ).toEqual([{ generation: "2" }]);
 
+  expect(
+    (
+      await sql`select
+    has_table_privilege(current_user,'zone_import_snapshot','SELECT') as can_read,
+    has_table_privilege(current_user,'zone_import_snapshot','INSERT') as can_stage,
+    has_table_privilege(current_user,'zone_import_snapshot','UPDATE') as can_change`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_stage: false, can_change: false }]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );

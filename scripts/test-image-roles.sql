@@ -21,7 +21,7 @@ grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_run
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
 grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant update(discarded) on change_set to nsgfw_runtime, nsgfw_api;
-grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
+grant select, insert on zone_import_snapshot, zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
 grant insert on deployed_state to nsgfw_runtime;
 grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsgfw_runtime;
@@ -41,6 +41,10 @@ do $$ begin
     or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')
     or has_column_privilege('nsgfw_api','arm_resource_write','target','SELECT')
     or has_table_privilege('nsgfw_api','arm_deployment_retry','DELETE')
+    or has_table_privilege('nsgfw_api','arm_environment_lease','UPDATE')
+    or has_table_privilege('nsgfw_api','zone_import_snapshot','UPDATE,DELETE')
+    or has_table_privilege('nsgfw_runtime','zone_import_snapshot','UPDATE,DELETE')
+    or not has_table_privilege('nsgfw_api','zone_import_snapshot','INSERT')
     or has_table_privilege('nsgfw_api','arm_resource_write','UPDATE')
     or not has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
     then raise exception 'ARM Deployment role boundary failed'; end if;

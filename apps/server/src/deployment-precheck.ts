@@ -22,6 +22,20 @@ export function deploymentPrecheck(
     >();
     try {
       for (const item of resources) {
+        if (item.related) {
+          const related = item.related;
+          const subscription = item.resourceId.split("/")[2]?.toLowerCase();
+          if (
+            !subscription ||
+            related.resourceId.split("/")[2]?.toLowerCase() !== subscription
+          )
+            return "Import source outside verified subscription.";
+          if (
+            !related.previous ||
+            !armMatches(await arm.get(related.resourceId), related.previous)
+          )
+            failure ??= "Drift: " + related.resourceId;
+        }
         const live = await arm.get(item.resourceId);
         if (
           !armMatches(live, item.previous) ||

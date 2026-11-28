@@ -177,6 +177,11 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
       })}
       {detail && (
         <dialog
+          className={
+            detail.classification === "notZone" && detail.nsgId
+              ? "wide-import"
+              : undefined
+          }
           ref={dialog}
           aria-labelledby="subnet-title"
           onClose={() => {
@@ -197,7 +202,7 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
             <p>{t("formerZoneAssignments")}</p>
           )}
           {environment?.status === "complete" &&
-            ((detail.classification === "notZone" && detail.nsgId === null) ||
+            (detail.classification === "notZone" ||
               (detail.classification === "retired" && detail.canOnboard)) && (
               <ZoneOnboarding
                 target={{

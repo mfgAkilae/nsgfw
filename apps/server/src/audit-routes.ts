@@ -65,6 +65,8 @@ export async function recordFailedRequest(
   const committing = path === "/api/versions";
   const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
+  const sourceDecision = path === "/api/zones/onboarding/source-decision";
+  const acknowledgment = path === "/api/zones/onboarding/acknowledgments";
   const flush = path === "/api/environments/:id/flush-connection";
   const retry = path === "/api/deployments/:environmentId/:version/retry";
   const params = fields(request.params);
@@ -95,6 +97,8 @@ export async function recordFailedRequest(
   const workspace =
     !!history ||
     onboarding ||
+    acknowledgment ||
+    sourceDecision ||
     /^\/api\/(?:rules|objects|change-sets)\//.test(path);
   // Domain handlers send reason codes. Ignore validation details and all request text.
   const response =
@@ -122,21 +126,25 @@ export async function recordFailedRequest(
       actorId: actor.id,
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
-      action: pathSettings
-        ? "setToolPaths"
-        : retry
-          ? "retryArmDeployment"
-          : flush
-            ? "setFlushConnection"
-            : history
-              ? history.action === "restore"
-                ? "restoreVersion"
-                : "revertCommit"
-              : onboarding
-                ? "onboardZone"
-                : committing
-                  ? "commit"
-                  : "attemptMutation",
+      action: sourceDecision
+        ? "refreshImport"
+        : acknowledgment
+          ? "acknowledgeImport"
+          : pathSettings
+            ? "setToolPaths"
+            : retry
+              ? "retryArmDeployment"
+              : flush
+                ? "setFlushConnection"
+                : history
+                  ? history.action === "restore"
+                    ? "restoreVersion"
+                    : "revertCommit"
+                  : onboarding
+                    ? "onboardZone"
+                    : committing
+                      ? "commit"
+                      : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +

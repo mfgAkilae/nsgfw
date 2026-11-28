@@ -3,6 +3,8 @@ import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import { Worker } from "node:worker_threads";
 import {
   ruleWorkspace,
+  refreshImport,
+  type ImportChoice,
   personalPreviewSummary,
   personalPreview,
   readConflicts,
@@ -203,6 +205,13 @@ export function ruleRoutes(
       },
     );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(
+          ...author(req),
+          undefined,
+          options?.toolSubnetIds,
+          options?.paths,
+        );
       const result = await personalPreviewSummary(...author(req));
       return reply
         .header("Cache-Control", "no-store")
@@ -299,7 +308,16 @@ export function ruleRoutes(
       subnetId: { type: "string", minLength: 1, maxLength: 2048 },
     };
     scope.get<{
-      Querystring: Pick<ZoneOnboardingInput, "environmentId" | "subnetId">;
+      Querystring: Pick<
+        ZoneOnboardingInput,
+        "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+      > &
+        Partial<
+          Pick<
+            ZoneOnboardingInput,
+            "includeDns" | "egressPosture" | "nsgName" | "name"
+          >
+        >;
     }>(
       "/api/zones/onboarding",
       {
@@ -307,7 +325,15 @@ export function ruleRoutes(
           querystring: {
             type: "object",
             required: Object.keys(target),
-            properties: target,
+            properties: {
+              ...target,
+              name: { type: "string", maxLength: 128 },
+              importMode: { enum: ["import", "empty"] },
+              preserveBehaviour: { type: "boolean" },
+              includeDns: { type: "boolean" },
+              egressPosture: { enum: ["strict", "destination-enforced"] },
+              nsgName: { type: "string", maxLength: 80 },
+            },
           },
         },
       },
@@ -346,6 +372,8 @@ export function ruleRoutes(
               token: { type: "string" },
               name: { type: "string", pattern: "\\S", maxLength: 128 },
               nsgName: { type: "string", minLength: 1, maxLength: 80 },
+              importMode: { enum: ["import", "empty"] },
+              preserveBehaviour: { type: "boolean" },
               includeDns: { type: "boolean" },
               egressPosture: { enum: ["strict", "destination-enforced"] },
             },
@@ -359,7 +387,65 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.post<{ Body: ImportChoice }>(
+      "/api/zones/onboarding/source-decision",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "zoneId", "choice"],
+            properties: {
+              token: { type: "string" },
+              zoneId: { type: "string" },
+              choice: { enum: ["reimport", "keep"] },
+            },
+          },
+        },
+      },
+      async (req, reply) =>
+        reply
+          .code(
+            await refreshImport(
+              ...author(req),
+              req.body,
+              options?.toolSubnetIds,
+              options?.paths,
+            ),
+          )
+          .send(),
+    );
+    scope.post<{ Body: { token: string; zoneId: string; index: number } }>(
+      "/api/zones/onboarding/acknowledgments",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "zoneId", "index"],
+            properties: {
+              token: { type: "string" },
+              zoneId: { type: "string" },
+              index: { type: "integer", minimum: 0 },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, { ...req.body, verb: "ackImport" });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.get("/api/rule-base", async (req, reply) => {
+      if (hasRole(actor(req).grants, "editor"))
+        await refreshImport(
+          ...author(req),
+          undefined,
+          options?.toolSubnetIds,
+          options?.paths,
+        );
       const result = await workspace(req);
       return reply
         .header("Cache-Control", "no-store")

@@ -3,21 +3,29 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import {
   validateRuleBase,
+  ruleBaseSchema,
   type Rule,
   type RuleBase,
   type Zone,
 } from "@nsgfw/model";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 import type {
+  ImportDecision,
   InventorySubnet,
   InventoryVnet,
   PlacementInventory,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
+import {
+  filtersPrivateEndpoints,
+  importNsgs,
+  snapshotRules,
+  snapshotPolicyRules,
+} from "@nsgfw/engine";
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
-import { filtersPrivateEndpoints } from "@nsgfw/engine";
 
 export type Pins = {
+  import?: ImportDecision;
   subnet?: InventorySubnet;
   vnet?: InventoryVnet;
   applicationGatewayV2?: boolean;
@@ -162,10 +170,29 @@ export async function onboardingCandidate(
   if (previous) {
     if (
       previous.environmentId !== environmentId ||
-      !canReuseRetiredNsg(previous, subnet, network.subnets)
+      !canReuseRetiredNsg(previous, subnet, network)
     )
       return;
-  } else if (subnet.nsgId) return;
+  }
+  if (
+    subnet.nsgId &&
+    !previous &&
+    retired.some(
+      (zone) => zone.managedNsgId.toLowerCase() === subnet.nsgId?.toLowerCase(),
+    )
+  )
+    return;
+  const snapshot = previous
+    ? undefined
+    : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
+  if (
+    !previous &&
+    subnet.nsgId &&
+    (!snapshot || !snapshot.subnetIds.some((s) => same(s, subnet.id)))
+  )
+    return;
+  const adopt =
+    snapshot && snapshot.subnetIds.length === 1 && !snapshot.nicIds.length;
   const existingSubnet = inventory.subnets?.find((s) => same(s.id, subnet.id));
   const existingVnet = inventory.vnets?.find((v) => same(v.id, vnet.id));
   const recordedGateway = inventory.applicationGatewayV2SubnetIds.some((id) =>
@@ -211,6 +238,7 @@ export async function onboardingCandidate(
   if (!group) return;
   const subscriptionName = naming.subscriptions[scope.toLowerCase()];
   if (
+    !adopt &&
     !previous &&
     state.resource_group_pattern.includes("{subscriptionName}") &&
     !subscriptionName
@@ -227,7 +255,9 @@ export async function onboardingCandidate(
     pattern.replace(/\{(\w+)\}/g, (_, key: string) => substitutions[key] ?? "");
   const resourceGroup = previous
     ? previous.managedNsgId.split("/")[4]
-    : expand(state.resource_group_pattern);
+    : adopt
+      ? snapshot.id.split("/")[4]
+      : expand(state.resource_group_pattern);
   if (!resourceGroup) return;
   const targetGroup = naming.resourceGroups.find((g) =>
     same(g, scope + "/resourceGroups/" + resourceGroup),
@@ -244,9 +274,14 @@ export async function onboardingCandidate(
     prefixes: existingSubnet?.prefixes ?? subnet.prefixes,
     vnetName: vnet.name,
     dnsServers: existingVnet?.dnsServers ?? vnet.dnsServers,
+    snapshot,
+    disposition: adopt ? ("adopt" as const) : ("swap" as const),
     retainedNsgId: previous?.managedNsgId,
-    nsgName:
-      previous?.managedNsgId.split("/").at(-1) ?? expand(state.nsg_pattern),
+    nsgName: previous
+      ? (previous.managedNsgId.split("/").at(-1) ?? "")
+      : adopt
+        ? snapshot.name
+        : expand(state.nsg_pattern),
     resourceGroup,
     targetGroup,
     nsgIds: [
@@ -262,6 +297,12 @@ export function availableNsgId(
   zones: readonly Zone[],
   name: string,
 ) {
+  const { snapshot } = candidate;
+  if (snapshot && candidate.disposition === "adopt")
+    return name === snapshot.name &&
+      !zones.some((z) => same(z.managedNsgId, snapshot.id))
+      ? snapshot.id
+      : undefined;
   if (!candidate.targetGroup) return;
   const id =
     candidate.targetGroup +
@@ -295,6 +336,7 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
         candidate.nsgName,
         needsNsgName,
         candidate.targetGroup,
+        candidate.snapshot,
         candidate.gateway,
         candidate.unfilteredEndpoints,
       ]),
@@ -343,9 +385,8 @@ export async function refreshOnboardingPins(
   source: {
     zones: Awaited<ReturnType<typeof zoneOperations>>;
     base: { zones: Zone[] };
-    stored: {
-      inventory: PlacementInventory;
-    } | null;
+    stored: { inventory: PlacementInventory } | null;
+    imports: { zoneId: string; snapshot: NonNullable<Candidate["snapshot"]> }[];
   },
   ownSubnets: readonly string[] = [],
 ) {
@@ -391,9 +432,17 @@ export async function refreshOnboardingPins(
         candidate,
         source.base.zones,
         op.value.managedNsgId.split("/").at(-1) ?? "",
-      )?.toLowerCase() !== op.value.managedNsgId.toLowerCase()
+      )?.toLowerCase() !== op.value.managedNsgId.toLowerCase() ||
+      !isDeepStrictEqual(
+        candidate.snapshot,
+        source.imports.find((i) => i.zoneId === op.value.id)?.snapshot,
+      ) ||
+      (op.pins.import &&
+        (op.pins.import.disposition !== candidate.disposition ||
+          !isDeepStrictEqual(candidate.prefixes, op.value.prefixes)))
     )
       return "candidateUnavailable";
+    if (op.pins.import) candidate.pins.import = op.pins.import;
     pins.push(candidate.pins);
     if (!isDeepStrictEqual(candidate.pins, op.pins))
       updates.push({
@@ -435,6 +484,8 @@ export function planOnboarding(
   input: ZoneOnboardingInput,
   author: string,
   zoneId: string,
+  inventory: PlacementInventory,
+  internalAddressSpace?: readonly string[],
 ) {
   const { subnet, pins, resourceGroup, targetGroup } = candidate;
   if (!targetGroup)
@@ -522,5 +573,63 @@ export function planOnboarding(
       status: 422,
       body: { reason: "zoneValidation", errors: checked.errors },
     } as const;
-  return { status: 200, zone, pins, addresses, services, rule } as const;
+  let result = checked.data;
+  const snapshot = candidate.snapshot;
+  if (snapshot) {
+    const rows = snapshotRules(snapshot);
+    const effectiveRules = snapshot.asgMembers && snapshotPolicyRules(snapshot);
+    const preserveBehaviour = input.preserveBehaviour ?? true;
+    const mode = input.importMode ?? "import";
+    const original = ruleBaseSchema.parse({
+      ...checked.data,
+      internalAddressSpace,
+    });
+    const run = (omitRuleIds: string[]) =>
+      importNsgs(
+        original,
+        inventory,
+        [
+          {
+            zoneId,
+            nsg: { id: snapshot.id, rules: rows },
+            ...(effectiveRules && { effectiveRules }),
+            preserveDefaults: preserveBehaviour,
+            omitRuleIds,
+          },
+        ],
+        {
+          owner: { kind: "user", id: author },
+          ruleIds: randomUUID,
+          objectIds: randomUUID,
+        },
+      );
+    let mapped = run(mode === "import" ? [] : rows.map((r) => r.id));
+    const blockers = mapped.notes.filter((n) => n.severity === "blocking");
+    if (!mapped.ruleBase) {
+      // Stage all supported rows. Review must explicitly resolve each omission.
+      mapped = run(blockers.map((n) => n.origin.nsgRuleId));
+    }
+    if (!mapped.ruleBase) throw new Error("Unresolved Import mapping");
+    result = mapped.ruleBase;
+    const [defaults] = mapped.proposedDefaults;
+    if (!defaults) throw new Error("Missing Import defaults");
+    zone.settings.inheritedDefaults = defaults.flags;
+    pins.import = {
+      nsgId: snapshot.id,
+      disposition: candidate.disposition,
+      preserveBehaviour,
+      mode,
+      provenance: mapped.provenance,
+      notes: [...blockers, ...mapped.notes],
+      acknowledgments: [],
+    };
+  }
+  return {
+    status: 200,
+    zone,
+    pins,
+    addresses: result.addresses.slice(base.addresses.length),
+    services: result.services.slice(base.services.length),
+    rules: result.rules,
+  } as const;
 }

@@ -807,6 +807,14 @@ it("completes a Preview while publication rebases its open Change Set", async ()
   );
   if (!artifact) throw new Error("Missing computed Preview");
   const { publication } = await db.transaction().execute(async (preview) => {
+    // finishPreview locks the current revision before consuming its request.
+    await preview
+      .selectFrom("change_set")
+      .select("id")
+      .where("id", "=", claim.set_id)
+      .where("revision", "=", claim.revision)
+      .forShare()
+      .executeTakeFirstOrThrow();
     const {
       rows: [claimRow],
     } = await sql<{
@@ -823,7 +831,9 @@ it("completes a Preview while publication rebases its open Change Set", async ()
           rows: [activity],
         } = await sql<{ waiting: boolean }>`select exists(
           select from pg_stat_activity a where ${claimRow.pid}=any(pg_blocking_pids(a.pid))
-          and a.query like 'update "change_set" set %') waiting`.execute(db);
+          and a.query like 'select s.* from change_set s where %for no key update') waiting`.execute(
+          db,
+        );
         expect(activity?.waiting).toBe(true);
       },
       { timeout: 2500, interval: 20 },

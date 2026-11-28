@@ -61,6 +61,7 @@ import * as ruleTable from "./migrations/006-rule-table.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
+export { refreshImport, type ImportChoice } from "./import-refresh.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
@@ -125,6 +126,8 @@ export interface Database
   kysely_migration: { name: string; timestamp: string };
 }
 
+import * as importReview from "./migrations/021b-import-review.js";
+import * as zoneImport from "./migrations/021-zone-import.js";
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
@@ -155,6 +158,8 @@ const migrations = {
   "018-admin-settings": adminSettings,
   "020-write-order": writeOrder,
   "020b-write-order-cycle": writeOrderCycle,
+  "021-zone-import": zoneImport,
+  "021b-import-review": importReview,
   "022-deployment-prechecks": prechecks,
   "022a-regional-write-attempts": writeAttempts,
 } satisfies Record<string, Migration>;

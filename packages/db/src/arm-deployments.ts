@@ -9,7 +9,7 @@ import {
   type ArmTarget,
   type ArmBaseline,
 } from "@nsgfw/model/environments";
-import type { ObservedSubnet } from "@nsgfw/model/inventory";
+import type { ObservedSubnet, ObservedNsg } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
@@ -41,8 +41,13 @@ export interface ArmWrite {
   previous: ArmBaseline | null;
   superseded: boolean;
   expired: boolean;
+  observationStamp?: string;
+  sourcePolicy?: { id: string; baseline: ArmBaseline | null };
   onboarding?: {
+    subnetId: string;
+    nsgId: string | null;
     pin?: InventorySubnet;
+    source?: ObservedNsg;
     observed?: ObservedSubnet;
     gateway: boolean;
     endpointIds: string[];
@@ -90,6 +95,7 @@ type Execute = (
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
+  beforeImportSend: () => Promise<boolean>,
 ) => Promise<WriteResult>;
 export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
@@ -134,10 +140,16 @@ async function checkDeploymentStart(
 
   const { rows: writes } = await sql<
     Pick<ArmWrite, "resource_id" | "region" | "kind"> & {
+      related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,s.arm_state,s.value
+  >`select w.resource_id,${writeRegion} region,w.kind,s.arm_state,s.value,
+    case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
+      (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
+    when s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg' then
+      jsonb_build_object('resourceId',s.value#>>'{importBaseline,subnetIds,0}','previous',jsonb_build_object('kind','subnet','nsgId',s.resource_id))
+    end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version} and w.status='pending' order by w.position`.execute(
     db,
@@ -155,6 +167,7 @@ async function checkDeploymentStart(
             region: w.region,
             kind: w.kind,
             previous: deployedBaseline(w.arm_state, w.value),
+            ...(w.related && { related: w.related }),
           })),
           { stage: "deployment", version: job.version, environmentId: env },
         );
@@ -249,11 +262,15 @@ async function runWrites(
       scopes: string[];
       previous_id: string | null;
       has_prior: boolean;
+      imported_subnet: boolean;
+      imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
   >`select w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
     w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
-    case when s.kind='nsg' and s.arm_state is null then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
+    coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
+    coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
+    case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
     where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running' and d.prechecked))
@@ -363,10 +380,45 @@ async function runWrites(
         step.previous = null;
       }
     }
+    let adoptionSubnet: string | undefined;
+    if (step.imported_nsg && step.target?.kind === "nsg") {
+      const {
+        rows: [zone],
+      } = await sql<{
+        subnet: string;
+      }>`select value->>'subnetId' subnet from rule_base_value
+        where kind='zone' and id=${step.target.tags["nsgfw-zone"]} and first_version<=${step.version}
+        and (end_version is null or end_version>${step.version}) and value->>'environmentId'=${env}
+        and lower(value->>'managedNsgId')=lower(${step.resource_id})`.execute(
+        db,
+      );
+      if (
+        zone &&
+        step.previous?.kind === "adoptedNsg" &&
+        step.previous.nicIds?.length === 0 &&
+        step.previous.subnetIds?.length === 1 &&
+        step.previous.subnetIds[0]?.toLowerCase() === zone.subnet.toLowerCase()
+      )
+        adoptionSubnet = zone.subnet;
+    }
     if (
-      step.target?.kind === "subnet" &&
+      step.imported_subnet &&
       step.previous?.kind === "subnet" &&
-      step.previous.nsgId === null
+      step.previous.nsgId
+    ) {
+      const sourceId = step.previous.nsgId;
+      const { rows } = await sql<{
+        baseline: ArmBaseline;
+      }>`select value->'importBaseline' baseline from deployed_state where environment_id=${env} and kind='nsg' and lower(resource_id)=lower(${sourceId})`.execute(
+        db,
+      );
+      step.sourcePolicy = { id: sourceId, baseline: rows[0]?.baseline ?? null };
+    }
+    if (
+      adoptionSubnet ||
+      (step.target?.kind === "subnet" &&
+        step.previous?.kind === "subnet" &&
+        (step.previous.nsgId === null || step.imported_subnet))
     ) {
       const { inventory } = await db
         .selectFrom("version_translation")
@@ -375,7 +427,7 @@ async function runWrites(
         .executeTakeFirstOrThrow();
       const facts = await db
         .selectFrom("network_observation")
-        .select("snapshot")
+        .select(["snapshot", sql<string>`observed_at::text`.as("stamp")])
         .where("environment_id", "=", env)
         .where("complete", "=", true)
         .where(
@@ -385,13 +437,26 @@ async function runWrites(
         )
         .where("next_read_at", ">", sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
-      const id = step.resource_id.toLowerCase();
+      const id = (adoptionSubnet ?? step.resource_id).toLowerCase();
       const pin = inventory.subnets?.find((s) => s.id.toLowerCase() === id);
       const observed = facts?.snapshot?.subnets.find(
         (s) => s.id.toLowerCase() === id,
       );
+      if (facts) step.observationStamp = facts.stamp;
+      const source =
+        adoptionSubnet &&
+        facts?.snapshot?.nsgs?.find(
+          (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
+        );
       step.onboarding = {
+        subnetId: adoptionSubnet ?? step.resource_id,
+        nsgId: adoptionSubnet
+          ? step.resource_id
+          : step.previous?.kind === "subnet"
+            ? step.previous.nsgId
+            : null,
         ...(pin && { pin }),
+        ...(source && { source }),
         ...(observed && { observed }),
         gateway: inventory.applicationGatewayV2SubnetIds.some(
           (s) => s.toLowerCase() === id,
@@ -403,12 +468,31 @@ async function runWrites(
       };
     }
     const outcome: WriteResult =
-      step.has_prior && !step.previous
+      (step.imported_nsg && !adoptionSubnet) ||
+      (step.has_prior && !step.previous)
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
-        : await execute(step, start, async () => {
-            await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
+        : await execute(
+            step,
+            start,
+            async () => {
+              await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
               where ${where} and status='inflight' and succeeded_at is null`);
-          });
+            },
+            async () => {
+              // Cross-resource GETs cannot share the target PUT's If-Match. Recheck
+              // the inventory generation and fence the sender after those GETs.
+              return db.transaction().execute(async (trx) => {
+                await guard(trx);
+                const fresh =
+                  await sql`select from network_observation where environment_id=${env}
+              and complete and observed_at::text=${step.observationStamp ?? null}
+              and next_read_at>clock_timestamp() and observed_at>clock_timestamp()-interval '24 hours'`.execute(
+                    trx,
+                  );
+                return !!fresh.rows.length;
+              });
+            },
+          );
     await auditTransaction(db, async (trx, record) => {
       await publicationLock.execute(trx);
       await guard(trx);
@@ -464,6 +548,24 @@ async function runWrites(
           await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${step.resource_id})`.execute(
             trx,
           );
+      }
+      if (
+        outcome.status === "confirmed" &&
+        step.imported_subnet &&
+        step.previous?.kind === "subnet" &&
+        step.previous.nsgId
+      ) {
+        await sql`update deployed_state d set value=jsonb_set(value,'{importBaseline,subnetIds}', (
+          select coalesce(jsonb_agg(id),'[]'::jsonb) from jsonb_array_elements_text(value#>'{importBaseline,subnetIds}') id where lower(id)<>lower(${step.resource_id})))
+          where environment_id=${env} and kind='nsg' and lower(resource_id)=lower(${step.previous.nsgId}) and value ? 'importBaseline'`.execute(
+          trx,
+        );
+        // After the last swap the legacy NSG is outside management again. A later
+        // onboarding must seed its policy and associations from a fresh snapshot.
+        await sql`delete from deployed_state d where d.environment_id=${env} and d.kind='nsg'
+          and lower(d.resource_id)=lower(${step.previous.nsgId}) and d.value->>'managed'='false'
+          and not exists(select from deployed_state s where s.environment_id=d.environment_id and s.kind='subnet'
+            and lower(s.value->>'nsgId')=lower(d.resource_id))`.execute(trx);
       }
       await sql`update arm_resource_write set status=${status},confirmed_at=case when ${status}='confirmed' then statement_timestamp() end,
         succeeded_at=case when ${status}='confirmed' then coalesce(succeeded_at,statement_timestamp()) else succeeded_at end,

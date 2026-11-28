@@ -6,6 +6,7 @@ import {
   type DraftPreview,
   type WriteEdge,
 } from "@nsgfw/engine";
+import { hasRole } from "@nsgfw/model/access";
 import { type Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { createHash } from "node:crypto";
@@ -28,6 +29,26 @@ async function projectPreview(
   revision: number,
   artifact: DraftPreview,
 ): Promise<DraftPreview> {
+  if (
+    "imports" in artifact &&
+    artifact.imports.length &&
+    !hasRole(access.grants, "editor", ["instance"])
+  ) {
+    const missing = await missingEditorScopes(
+      db,
+      owner.tenant,
+      access.grants,
+      artifact.imports.map((i) => i.zoneId),
+      { setId, revision },
+    );
+    artifact = {
+      ...artifact,
+      imports: artifact.imports.map((entry) => ({
+        ...entry,
+        canResolve: !missing.includes("zone:" + entry.zoneId),
+      })),
+    };
+  }
   if (access.instance) return artifact;
   // Include both sides of a removal or replacement when mapping resource IDs.
   const {
@@ -65,6 +86,34 @@ async function projectPreview(
     resources.add(value.managedNsgId.toLowerCase());
   }
   for (const id of denied) resources.delete(id);
+  const swappedSources = new Map<string, string>();
+  if ("imports" in artifact) {
+    const imports = artifact.imports
+      .filter((entry) => zones.has(entry.zoneId))
+      .map((entry) => {
+        if (entry.disposition === "swap") {
+          const zone = rows.find((z) => z.value.id === entry.zoneId)?.value;
+          if (zone)
+            swappedSources.set(
+              zone.subnetId.toLowerCase(),
+              entry.nsgId.toLowerCase(),
+            );
+        }
+        const visibleNotes = entry.notes
+          .map((note, index) => ({ note, index }))
+          .filter(({ note }) => !("zoneId" in note) || zones.has(note.zoneId));
+        const noteIndices = visibleNotes.map((n) => n.index);
+        return {
+          ...entry,
+          notes: visibleNotes.map((n) => n.note),
+          noteIndices,
+          acknowledgments: entry.acknowledgments.filter((ack) =>
+            noteIndices.includes(ack.index),
+          ),
+        };
+      });
+    artifact = { ...artifact, imports };
+  }
   const resource = (id: string) => resources.has(id.toLowerCase());
   const ruleEdits = artifact.edits.filter((e) => e.kind === "rule");
   const active = ruleEdits.length ? await currentSet(db, owner) : undefined;
@@ -98,7 +147,7 @@ async function projectPreview(
           "before" in change && change.before,
           "after" in change && change.after,
         ]) {
-          if (at && at.rule.origin.kind === "rule")
+          if (at && at.rule.origin?.kind === "rule")
             placed.add(at.rule.origin.ruleId);
         }
       }
@@ -146,7 +195,10 @@ async function projectPreview(
     associations: p.associations.filter(
       (c) =>
         (!("before" in c) ||
-          (resource(c.before.subnetId) && resource(c.before.managedNsgId))) &&
+          (resource(c.before.subnetId) &&
+            (resource(c.before.managedNsgId) ||
+              swappedSources.get(c.before.subnetId.toLowerCase()) ===
+                c.before.managedNsgId.toLowerCase()))) &&
         (!("after" in c) ||
           (resource(c.after.subnetId) && resource(c.after.managedNsgId))),
     ),
@@ -204,6 +256,7 @@ async function projectPreview(
       cycle: edges(artifact.cycle, (id) => ids.has(id)),
     };
   }
+  if (!("resources" in artifact)) return { ...artifact, edits, preview };
   return {
     ...artifact,
     edits,

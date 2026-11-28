@@ -42,6 +42,20 @@ function normalizeRules(value: unknown) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+function associationsMatch(
+  actual: unknown,
+  expected: readonly string[] | undefined,
+) {
+  if (!expected) return true; // Pre-Import checkpoints have no association snapshot.
+  const refs = actual ?? [];
+  return (
+    Array.isArray(refs) &&
+    isDeepStrictEqual(
+      refs.map((r: unknown) => key(record(r).id)).sort(),
+      expected.map((id) => id.toLowerCase()).sort(),
+    )
+  );
+}
 export function armMatches(
   resource: Document | null,
   target: ArmBaseline | null,
@@ -67,7 +81,12 @@ export function armMatches(
     normalizeRules(target.rules),
   );
   if (target.kind === "adoptedNsg")
-    return rulesMatch && markers.every((name) => !Object.hasOwn(tags, name));
+    return (
+      rulesMatch &&
+      markers.every((name) => !Object.hasOwn(tags, name)) &&
+      associationsMatch(props.subnets, target.subnetIds) &&
+      associationsMatch(props.networkInterfaces, target.nicIds)
+    );
   return (
     rulesMatch &&
     markers.every((name) => tags[name] === target.tags[name]) &&
