@@ -1,11 +1,8 @@
+import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
-import {
-  missingEditorScopes,
-  type accessSession,
-  type AccessActor,
-} from "@nsgfw/db";
+import { missingEditorScopes, type AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
@@ -16,7 +13,7 @@ import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 export function ruleRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
+  session: ResolvePrincipal,
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
@@ -31,22 +28,19 @@ export function ruleRoutes(
       if (
         req.method !== "GET" &&
         req.method !== "HEAD" &&
-        (!options || req.headers.origin !== options.origin)
+        (!options || !acceptsOrigin(req, options.origin))
       )
         return reply.code(403).send();
       const active = await session(req);
       if (!options || !active) return reply.code(401).send();
-      if (!active.preferences || !active.objectId)
-        return reply.code(403).send();
+      if (!active.grants.length) return reply.code(403).send();
       if (
         !["GET", "HEAD"].includes(req.method) &&
         !hasRole(active.grants, "editor")
       )
         return reply.code(403).send({ reason: "editorRequired" });
       authors.set(req, {
-        id: active.objectId,
-        name: active.displayName,
-        sessionHash: active.sessionHash,
+        ...active.actor,
         grants: active.grants,
       });
     });
@@ -124,9 +118,7 @@ export function ruleRoutes(
         options.db,
         {
           tenant: options.tenantId,
-          id: actor.id,
-          name: actor.name,
-          sessionHash: actor.sessionHash,
+          ...actor,
         },
         edit,
       );

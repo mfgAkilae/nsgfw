@@ -6,6 +6,7 @@ export const accessMessages = {
     accessSearch: "Find a Scope",
     accessUser: "User",
     accessGroup: "Group",
+    accessServicePrincipal: "Service principal",
     accessID: "Entra object ID",
     accessLookup: "Search Entra by name",
     accessLookupFailed:
@@ -34,6 +35,7 @@ export const accessMessages = {
     accessSearch: "Scope suchen",
     accessUser: "Benutzer",
     accessGroup: "Gruppe",
+    accessServicePrincipal: "Dienstprinzipal",
     accessID: "Entra Object ID",
     accessLookup: "In Entra nach Namen suchen",
     accessLookupFailed:

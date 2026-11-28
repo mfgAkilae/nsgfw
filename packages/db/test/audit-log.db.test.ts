@@ -233,24 +233,22 @@ beforeAll(async () => {
       can_onboard: true,
     },
   ]);
-  expect(
-    (
-      await owner
-        .selectFrom("kysely_migration")
-        .select("name")
-        .orderBy("name")
-        .execute()
-    )
-      .slice(-6)
-      .map((row) => row.name),
-  ).toEqual([
+  const upgradedMigrations = [
     "011-audit-log",
     "012-history-zone-operations",
     "012b-history-retirement-guard",
     "013-scope-assignments",
     "013b-audit-verification",
     "013c-arm-deployment",
-  ]);
+    "014b-bearer-access",
+  ];
+  const ledger = await owner
+    .selectFrom("kysely_migration")
+    .select("name")
+    .where("name", "in", upgradedMigrations)
+    .orderBy("name")
+    .execute();
+  expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );

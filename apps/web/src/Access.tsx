@@ -193,8 +193,16 @@ export function Access() {
               {assignments.map((a) => (
                 <li key={[a.scope, a.kind, a.principalId].join("|")}>
                   <strong>{t(roleLabel[a.role])}</strong> ·{" "}
-                  {t(a.kind === "user" ? "accessUser" : "accessGroup")} ·{" "}
-                  {a.principalId}
+                  {t(
+                    (
+                      {
+                        user: "accessUser",
+                        group: "accessGroup",
+                        servicePrincipal: "accessServicePrincipal",
+                      } as const
+                    )[a.kind],
+                  )}{" "}
+                  · {a.principalId}
                   <small>
                     {a.scope === selected
                       ? t("accessDirect")
@@ -236,6 +244,9 @@ export function Access() {
                 }}
               >
                 <option value="user">{t("accessUser")}</option>
+                <option value="servicePrincipal">
+                  {t("accessServicePrincipal")}
+                </option>
                 <option value="group">{t("accessGroup")}</option>
               </select>
               <label>

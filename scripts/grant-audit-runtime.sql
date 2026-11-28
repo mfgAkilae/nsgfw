@@ -10,6 +10,8 @@ grant update(checked_at, through_id, checked, broken_id, recovery_id, anchor_id,
   on audit_verification to :"runtime_role";
 \endif
 \endif
+grant select, insert, update, delete on bearer_denial to :"runtime_role";
+grant select, insert, update on bearer_membership to :"runtime_role";
 grant select, insert on audit_entry to :"runtime_role";
 grant select, update(delivered) on audit_stdout to :"runtime_role";
 grant execute on function audit_runtime_is_safe(name) to :"runtime_role";

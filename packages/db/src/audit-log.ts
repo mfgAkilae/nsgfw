@@ -184,10 +184,44 @@ export async function requireAuditRuntime(db: Db, worker = false) {
     );
 }
 
+export function flushBearerDenials(db: Db) {
+  return auditTransaction(db, async (trx, record) => {
+    await sql`select pg_advisory_xact_lock(1314080582,87)`.execute(trx);
+    const { rows } = await sql<{
+      tenant_id: string;
+      object_id: string;
+      hour: Date;
+      attempts: string;
+    }>`
+      delete from bearer_denial where (hour,tenant_id,object_id) in
+      (select hour,tenant_id,object_id from bearer_denial where hour < date_trunc('hour',statement_timestamp(),'UTC')
+       order by hour,tenant_id,object_id limit 100)
+      returning tenant_id,object_id,hour,attempts`.execute(trx);
+    for (const row of rows)
+      record({
+        tenantId: row.tenant_id,
+        actorId: row.object_id,
+        actor: row.object_id,
+        kind: "denied",
+        action: "bearerNoRole",
+        subject: "REST API",
+        reason: `${row.attempts} denied requests during the UTC hour starting ${row.hour.toISOString()}`,
+        result: "noAccess",
+        scopes: ["instance"],
+      });
+  });
+}
+
 export function startAuditDelivery(db: Db) {
   let pending: Promise<void> | undefined;
   function tick() {
-    pending ??= flushAuditStdout(db)
+    pending ??= flushBearerDenials(db)
+      .catch(() => {
+        console.error(
+          "Bearer denial summaries delayed. Pending counts will be retried.",
+        );
+      })
+      .then(() => flushAuditStdout(db))
       .catch(reportDeliveryDelay)
       .finally(() => {
         pending = undefined;

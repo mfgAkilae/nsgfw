@@ -97,6 +97,10 @@ async function main(): Promise<void> {
           process.env.NSGFW_TOOL_SUBNET_IDS,
         ),
         ...(azure && { azure }),
+        verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
+          entra.tenantId,
+          entra.clientId,
+        ),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
         ),

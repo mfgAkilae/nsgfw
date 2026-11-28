@@ -195,10 +195,9 @@ export function versionRoutes(
           .header("Retry-After", "1")
           .code(503)
           .send({ reason: "busy" });
-      const { id, name, sessionHash } = actor(req);
       const job: CommitJob = {
         url: databaseUrlForWorker(db),
-        actor: { id, name, sessionHash },
+        actor: actor(req),
         request: req.body,
         settings: {
           tenantId,

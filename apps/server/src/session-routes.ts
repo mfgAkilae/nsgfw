@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   accessSession,
+  resolveBearer,
+  auditTransaction,
   endSession,
   replaceSession,
   startLogin,
@@ -20,7 +22,16 @@ import { auditCollectionRoutes } from "./audit-collection-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
+import type { entraBearerVerifier } from "./bearer.js";
+import {
+  acceptsOrigin,
+  browserOnly,
+  bearerPrincipals,
+  type ResolvePrincipal,
+} from "./api-principal.js";
+
 export interface SessionOptions {
+  verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;
@@ -87,12 +98,36 @@ export async function sessionRoutes(
   app.addHook("onSend", async (request, reply, payload) => {
     const who = auditActors.get(request);
     const path = request.routeOptions.url;
+    const readOnly = ["GET", "HEAD", "OPTIONS"].includes(request.method);
+    if (
+      options &&
+      who &&
+      path &&
+      bearerPrincipals.has(request) &&
+      reply.statusCode === 403 &&
+      (readOnly || path === "/api/environments/check")
+    ) {
+      auditActors.delete(request);
+      await auditTransaction(options.db, (_trx, record) => {
+        record({
+          tenantId: options.tenantId,
+          actorId: who.id,
+          actor: who.name,
+          kind: "denied",
+          action: "apiAccessDenied",
+          subject: request.method + " " + path,
+          reason: "Access denied",
+          result: "HTTP 403",
+          scopes: ["instance"],
+        });
+      });
+    }
     if (
       options &&
       who &&
       path?.startsWith("/api/") &&
       path !== "/api/environments/check" &&
-      !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      !readOnly &&
       reply.statusCode >= 400
     ) {
       auditActors.delete(request);
@@ -127,10 +162,52 @@ export async function sessionRoutes(
     return active;
   }
 
-  accessRoutes(app, options, session);
-  ruleRoutes(app, options, session);
-  auditCollectionRoutes(app, options, session);
-  inventoryRoutes(app, options, session);
+  app.addHook("onRequest", async (req, reply) => {
+    const header = req.headers.authorization;
+    if (header === undefined) return;
+    const match = /^Bearer ([^ ]+)$/i.exec(header);
+    const actor =
+      match?.[1] &&
+      (await options?.verifyBearer?.(match[1]).catch(() => undefined));
+    if (!options || !actor || actor.tenantId !== options.tenantId)
+      return reply.header("WWW-Authenticate", "Bearer").code(401).send();
+    const { grants, retryAfter } = await resolveBearer(
+      options.db,
+      actor,
+      options.identityProvider.directory?.groups,
+    );
+    if (!grants.length) {
+      if (retryAfter)
+        return reply.header("Retry-After", String(retryAfter)).code(429).send();
+      return reply.code(403).send();
+    }
+    auditActors.set(req, {
+      id: actor.id,
+      name: actor.name,
+      admin: hasRole(grants, "admin", ["instance"]),
+    });
+    bearerPrincipals.set(req, { actor, grants });
+    if (browserOnly(req.routeOptions.url ?? "", req.method))
+      return reply.code(403).send();
+  });
+  const principal: ResolvePrincipal = async (request) => {
+    const bearer = bearerPrincipals.get(request);
+    if (bearer) return bearer;
+    const active = await session(request);
+    if (!active) return undefined;
+    return {
+      actor: {
+        id: active.objectId,
+        name: active.displayName,
+        sessionHash: active.sessionHash,
+      },
+      grants: active.grants,
+    };
+  };
+  accessRoutes(app, options, principal);
+  ruleRoutes(app, options, principal);
+  auditCollectionRoutes(app, options, principal);
+  inventoryRoutes(app, options, principal);
 
   environmentRoutes(
     app,
@@ -139,22 +216,13 @@ export async function sessionRoutes(
       if (
         request.method !== "GET" &&
         request.method !== "HEAD" &&
-        !sameOrigin(request)
+        (!options || !acceptsOrigin(request, options.origin))
       )
         return 403;
-      const active = await session(request);
+      const active = await principal(request);
       if (!active) return 401;
-      if (
-        !active.objectId ||
-        !active.sessionHash ||
-        !hasRole(active.grants, "admin", ["instance"])
-      )
-        return 403;
-      return {
-        id: active.objectId,
-        sessionHash: active.sessionHash,
-        name: active.displayName,
-      };
+      if (!hasRole(active.grants, "admin", ["instance"])) return 403;
+      return active.actor;
     },
   );
 
