@@ -6,7 +6,7 @@ export interface AddressRange {
   last: bigint;
 }
 
-function addressRange(prefix: string): AddressRange {
+export function addressRange(prefix: string): AddressRange {
   const [address, length] = prefix.includes("/")
     ? ipaddr.parseCIDR(prefix)
     : [ipaddr.parse(prefix), undefined];
