@@ -4,6 +4,7 @@ import {
   openDatabase,
   migrate,
   replaceSession,
+  historyDraft,
   type AuditEntry,
   saveNetworkRead,
   type CommitRequest,
@@ -26,7 +27,10 @@ import {
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
-import { onboardingFixture, vnetId } from "../../../e2e/onboarding-fixture.js";
+import {
+  onboardingFixture,
+  vnetId as onboardingVnetId,
+} from "../../../e2e/onboarding-fixture.js";
 
 // Version reads use committed database state. An external call is a test failure.
 vi.mock("@nsgfw/azure", () => ({}));
@@ -58,11 +62,16 @@ const options = {
     },
   },
 };
+const subscriptionId = randomUUID(),
+  vnetId =
+    "/subscriptions/" +
+    subscriptionId +
+    "/resourcegroups/test/providers/microsoft.network/virtualnetworks/estate";
 const zone = zoneSchema.parse({
   id: "edge",
   name: "Edge",
   environmentId: envId,
-  vnetId: "vnet-a",
+  vnetId,
   subnetId: "subnet-a",
   managedNsgId: "nsg-a",
   prefixes: ["10.0.0.0/24"],
@@ -109,6 +118,13 @@ beforeEach(async () => {
       inventory: "verified",
       checked_at: new Date(),
       next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: "/subscriptions/" + subscriptionId,
     })
     .execute();
   await db
@@ -469,8 +485,8 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   const owner = await session("zone-author"),
     other = await session("other-zone-author");
   const observed = onboardingFixture(),
-    blue = vnetId + "/subnets/blue",
-    green = vnetId + "/subnets/green";
+    blue = onboardingVnetId + "/subnets/blue",
+    green = onboardingVnetId + "/subnets/green";
   const observe = () => saveNetworkRead(db, envId, 1, observed);
   await db
     .updateTable("environment")
@@ -843,7 +859,7 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     (await historical(2)).subnets?.find((s) => s.id === blue)?.prefixes,
   ).toEqual(["10.26.10.0/24"]);
   expect(
-    (await historical(2)).vnets?.filter((v) => v.id === vnetId),
+    (await historical(2)).vnets?.filter((v) => v.id === onboardingVnetId),
   ).toHaveLength(1);
 }, 30000);
 
@@ -1067,7 +1083,7 @@ it("publishes one Version across two replicas, preserves a stale private draft a
       reason: first.description,
       ticket: first.ticket,
       result: "success",
-      scopes: ["environment:" + envId, "vnet:vnet-a", "zone:edge"],
+      scopes: ["environment:" + envId, "vnet:" + zone.vnetId, "zone:edge"],
     },
   ]);
   const edits = (
@@ -1180,6 +1196,362 @@ it("publishes one Version across two replicas, preserves a stale private draft a
     { first_version: 2, end_version: null },
   ]);
 }, 30000);
+
+it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
+  const root = await session("bootstrap"),
+    id = randomUUID(),
+    delegated = await session(id, false),
+    editorId = randomUUID(),
+    editor = await session(editorId, false);
+  const otherId = randomUUID();
+  const assign = (
+    cookies: Cookies,
+    scope: string,
+    principalId: string,
+    role?: string,
+  ) =>
+    app.inject({
+      method: role ? "PUT" : "DELETE",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies,
+      payload: { scope, principalId, kind: "user", ...(role && { role }) },
+    });
+  expect(
+    (await assign(root, "environment:" + envId, id, "admin")).statusCode,
+  ).toBe(204);
+  const tree = (
+    await app.inject({ url: "/api/access", cookies: delegated })
+  ).json<{
+    nodes: { key: string; parent: string | null; manageable: boolean }[];
+  }>();
+  expect(tree.nodes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ key: "instance", manageable: false }),
+      expect.objectContaining({
+        key: "environment:" + envId,
+        parent: "instance",
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "subscription:" + subscriptionId,
+        parent: "environment:" + envId,
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "vnet:" + vnetId,
+        parent: "subscription:" + subscriptionId,
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "zone:" + zone.id,
+        parent: "vnet:" + vnetId,
+        manageable: true,
+      }),
+    ]),
+  );
+  expect(
+    (await assign(delegated, "instance", editorId, "admin")).statusCode,
+  ).toBe(403);
+  expect(
+    (await assign(delegated, "zone:" + zone.id, editorId, "editor")).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/instance/approval",
+        headers: { origin },
+        cookies: delegated,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(403);
+  await app.inject({
+    method: "PUT",
+    url: "/api/instance/approval",
+    headers: { origin },
+    cookies: root,
+    payload: { level: "none" },
+  });
+  const otherZone = {
+    ...zone,
+    id: otherId,
+    name: "Second",
+    subnetId: "subnet-b",
+    managedNsgId: "nsg-b",
+    prefixes: ["10.0.1.0/24"],
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: otherId,
+      kind: "zone",
+      value: JSON.stringify(otherZone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const facts = {
+    ...inventory,
+    subnets: [
+      ...inventory.subnets,
+      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
+    ],
+  };
+  const snapshot = createTranslationSnapshot(
+    { ...base, zones: [zone, otherZone] },
+    facts,
+  );
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(facts),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const actual = versionWriteState(snapshot);
+  await db
+    .insertInto("deployed_state")
+    .values([
+      ...actual.nsgs
+        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
+        .map((n) => ({
+          kind: "nsg" as const,
+          resource_id: n.managedNsgId,
+          value: JSON.stringify(n),
+          environment_id: envId,
+        })),
+      ...actual.subnets
+        .filter((s) => s.subnetId === otherZone.subnetId)
+        .map((s) => ({
+          kind: "subnet" as const,
+          resource_id: s.subnetId,
+          value: JSON.stringify(s),
+          environment_id: envId,
+        })),
+    ])
+    .execute();
+  const draft = await edit(editor, "scope-test", "Across both Zones", "create");
+  expect((await post(app, editor, draft)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: ["zone:" + otherId],
+  });
+  expect(
+    (
+      await assign(
+        delegated,
+        "subscription:" + subscriptionId,
+        editorId,
+        "approver",
+      )
+    ).statusCode,
+  ).toBe(204);
+  expect((await post(replica, editor, draft)).statusCode).toBe(201);
+  const exportHead = () =>
+    app.inject({ url: "/api/versions/1/export", cookies: editor });
+  expect((await exportHead()).statusCode).toBe(403);
+  expect((await assign(root, "instance", editorId, "viewer")).statusCode).toBe(
+    204,
+  );
+  expect((await exportHead()).statusCode).toBe(200);
+  const workspace = (
+    await app.inject({ url: "/api/rule-base", cookies: editor })
+  ).json<RuleWorkspace>();
+  const response = await app.inject({
+    method: "PUT",
+    url: "/api/objects/services/unused",
+    cookies: editor,
+    headers: { origin },
+    payload: {
+      token: workspace.token,
+      verb: "create",
+      object: {
+        id: "unused",
+        kind: "service",
+        name: "Unused",
+        protocol: "tcp",
+        ports: { from: 443, to: 443 },
+      },
+    },
+  });
+  expect(response.statusCode).toBe(200);
+  const next = response.json<RuleWorkspace>();
+  if (!next.changeSet) throw new Error("Missing Object draft");
+  const unused = {
+    token: next.token,
+    setId: next.changeSet.id,
+    revision: next.changeSet.revision,
+    description: "Unused service",
+  };
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: editor,
+          })
+        ).json<{ missingEditorScopes?: string[] }>().missingEditorScopes,
+      { timeout: 10000 },
+    )
+    .toEqual(["instance"]);
+  expect((await post(replica, editor, unused)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: ["instance"],
+  });
+  expect((await assign(root, "instance", editorId, "editor")).statusCode).toBe(
+    204,
+  );
+  expect((await post(replica, editor, unused)).statusCode).toBe(201);
+  expect((await assign(root, "environment:" + envId, id)).statusCode).toBe(204);
+  expect(
+    (await assign(delegated, "zone:" + zone.id, editorId, "admin")).statusCode,
+  ).toBe(403);
+}, 30000);
+
+it("applies the same inherited VNet grant in Preview and Commit for a new Zone", async () => {
+  const admin = await session("bootstrap");
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  const observed = onboardingFixture();
+  await db
+    .updateTable("environment")
+    .set({ resource_group_pattern: "{vnetResourceGroup}" })
+    .where("id", "=", envId)
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
+    })
+    .execute();
+  await saveNetworkRead(db, envId, 1, observed);
+  const put = (url: string, payload: Record<string, unknown>) =>
+    app.inject({
+      method: "PUT",
+      url,
+      headers: { origin },
+      cookies: admin,
+      payload,
+    });
+  const setGrant = (scope: string, role: string) =>
+    put("/api/access/assignments", {
+      scope,
+      role,
+      principalId: editorId,
+      kind: "user",
+    });
+  expect(
+    (await put("/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  const vnetScope = "vnet:" + onboardingVnetId;
+  expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
+  const target = {
+    environmentId: envId,
+    subnetId: onboardingVnetId + "/subnets/blue",
+  };
+  const proposal = await app.inject({
+    url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+    cookies: editor,
+  });
+  expect(proposal.statusCode).toBe(200);
+  const { token, proposalKey } = proposal.json<ZoneProposal>();
+  const onboard = await app.inject({
+    method: "POST",
+    url: "/api/zones/onboarding",
+    headers: { origin },
+    cookies: editor,
+    payload: {
+      ...target,
+      token,
+      proposalKey,
+      name: "Scoped Zone",
+      includeDns: false,
+      egressPosture: "strict",
+    },
+  });
+  expect(onboard.statusCode).toBe(200);
+  const current = async () =>
+    (
+      await replica.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: editor,
+      })
+    ).json<
+      CommitRequest & {
+        summary: { status: string } | null;
+        missingEditorScopes?: string[];
+      }
+    >();
+  await expect
+    .poll(async () => (await current()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const preview = await current();
+  expect(preview.missingEditorScopes).toEqual([]);
+  const request = {
+    setId: preview.setId,
+    token: preview.token,
+    revision: preview.revision,
+    description: "Scoped onboarding",
+  };
+  const pendingZone = onboard
+    .json<RuleWorkspace>()
+    .zones.find((z) => z.subnetId === target.subnetId);
+  if (!pendingZone) throw new Error("Expected the staged Zone");
+  expect((await setGrant("zone:" + zone.id, "editor")).statusCode).toBe(204);
+  expect((await setGrant(vnetScope, "viewer")).statusCode).toBe(204);
+  const missing = ["zone:" + pendingZone.id];
+  expect((await current()).missingEditorScopes).toEqual(missing);
+  expect((await post(app, editor, request)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: missing,
+  });
+  expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
+  expect((await post(app, editor, request)).statusCode).toBe(201);
+
+  const history = "/api/versions/1/revert";
+  expect(
+    (await replica.inject({ url: history, cookies: editor })).statusCode,
+  ).toBe(200);
+  const prepare = () =>
+    replica.inject({
+      method: "POST",
+      url: history,
+      headers: { origin },
+      cookies: editor,
+      payload: { head: 1, zoneIds: [pendingZone.id] },
+    });
+  expect((await setGrant(vnetScope, "viewer")).statusCode).toBe(204);
+  expect((await setGrant("zone:" + zone.id, "viewer")).statusCode).toBe(204);
+  for (const method of ["GET", "HEAD"] as const)
+    expect(
+      (await app.inject({ method, url: history, cookies: editor })).statusCode,
+    ).toBe(403);
+  expect((await prepare()).statusCode).toBe(403);
+  const actor = {
+    id: editorId,
+    name: "Editor",
+    sessionHash: createHash("sha256")
+      .update(editor["__Host-nsgfw-session"])
+      .digest("base64url"),
+  };
+  // The session may lose its grant after the HTTP hook authenticated it.
+  expect(
+    (
+      await historyDraft(db, tenantId, actor, 1, "revert", {
+        head: 1,
+        zoneIds: [pendingZone.id],
+      })
+    ).status,
+  ).toBe(403);
+  expect((await workspace(editor)).changeSet).toBeNull();
+  expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
+  expect((await prepare()).statusCode).toBe(201);
+}, 20000);
 
 it("gives one winner to two authors publishing on the same head", async () => {
   const left = await session("left"),
@@ -1553,7 +1925,7 @@ it.each(["delete", "disable"])(
       }),
     ).rejects.toThrow("Version contains an expired enabled Rule");
     const result = await post(replica, owner, request);
-    expect(result.statusCode).toBe(422);
+    expect(result.statusCode, result.body).toBe(422);
     expect(result.json()).toEqual({ reason: "pastExpiry", id: rule.id });
     expect((await workspace(owner)).token).toBe(draft.token);
     expect(

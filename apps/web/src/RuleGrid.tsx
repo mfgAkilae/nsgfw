@@ -118,11 +118,13 @@ export function RuleGrid(
         maxWidth: 42,
         resizable: false,
       },
-      rowSelection: {
-        mode: "multiRow",
-        selectAll: "filtered",
-        enableClickSelection: false,
-      },
+      ...(!current.current.readOnly && {
+        rowSelection: {
+          mode: "multiRow",
+          selectAll: "filtered",
+          enableClickSelection: false,
+        },
+      }),
       rowClassRules: {
         "flow-deny": (p) => p.data?.rule.action === "deny",
         "flow-allow": (p) => p.data?.rule.action === "allow",
@@ -192,7 +194,12 @@ export function RuleGrid(
       },
       onCellContextMenu: (e) => {
         const event = e.event;
-        if (!e.data || !(event instanceof MouseEvent)) return;
+        if (
+          current.current.readOnly ||
+          !e.data ||
+          !(event instanceof MouseEvent)
+        )
+          return;
         event.preventDefault();
         const field = e.column.getColId();
         const refs =
@@ -224,7 +231,7 @@ export function RuleGrid(
       table.destroy();
       api.current = undefined;
     };
-  }, [intl]);
+  }, [intl, props.readOnly]);
   useEffect(() => {
     const old = previous.current;
     const model = tableRows(props.data, old);
@@ -244,7 +251,7 @@ export function RuleGrid(
     if (affected?.length)
       grid?.refreshCells({ rowNodes: affected, force: true });
     setCounts(model.counts);
-  }, [props.data, intl]);
+  }, [props.data, intl, props.readOnly]);
   useEffect(() => {
     if (props.busy || !editedCell.current) return;
     const { ruleId, column } = editedCell.current;
@@ -282,14 +289,16 @@ export function RuleGrid(
   return (
     <>
       <div className="rules-toolbar table-search">
-        <button
-          className="primary-button"
-          onClick={() => {
-            props.create(selected[0]);
-          }}
-        >
-          {t("newRule")}
-        </button>
+        {!props.readOnly && (
+          <button
+            className="primary-button"
+            onClick={() => {
+              props.create(selected[0]);
+            }}
+          >
+            {t("newRule")}
+          </button>
+        )}
         <input
           type="search"
           aria-label={t("searchRules")}

@@ -1,6 +1,7 @@
 import { expressionBuilder, sql, type Generated, type Kysely } from "kysely";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
+import { sessionGrants } from "./access.js";
 
 export interface Preferences {
   language: "en" | "de";
@@ -27,6 +28,8 @@ export interface SessionTables {
     object_id: string;
     display_name: string;
     instance_admin: boolean;
+    group_ids: string[] | null;
+    group_checked_at: Date | null;
     expires_at: Generated<Date>;
     idle_until: Generated<Date>;
   };
@@ -103,7 +106,11 @@ export function endSession(
 export async function replaceSession(
   db: Kysely<Database>,
   previousHash: string | undefined,
-  session: Omit<SessionTables["auth_session"], "expires_at" | "idle_until">,
+  session: Omit<
+    SessionTables["auth_session"],
+    "expires_at" | "idle_until" | "group_ids" | "group_checked_at"
+  >,
+  groups?: string[] | null,
 ) {
   await auditTransaction(db, async (trx, record) => {
     if (previousHash) await deleteSession(trx, previousHash);
@@ -114,18 +121,30 @@ export async function replaceSession(
         conflict.columns(["tenant_id", "object_id"]).doNothing(),
       )
       .execute();
-    await trx.insertInto("auth_session").values(session).execute();
+    await trx
+      .insertInto("auth_session")
+      .values({
+        ...session,
+        group_ids: groups ?? null,
+        group_checked_at:
+          groups === undefined ? null : sql<Date>`clock_timestamp()`,
+      })
+      .execute();
+    const grants = await sessionGrants(trx, session.tenant_id, {
+      id: session.object_id,
+      sessionHash: session.session_hash,
+    });
     record({
       tenantId: session.tenant_id,
       actorId: session.object_id,
       actor: session.display_name,
-      kind: session.instance_admin ? "access" : "denied",
+      kind: grants.length ? "access" : "denied",
       action: "signIn",
       subject: "Session",
-      reason: session.instance_admin
+      reason: grants.length
         ? "Signed in to the console"
-        : "InstanceAdmin role required",
-      result: session.instance_admin ? "success" : "noAccess",
+        : "Console Role required",
+      result: grants.length ? "success" : "noAccess",
       scopes: ["instance"],
     });
   });
@@ -138,6 +157,7 @@ export function accessSession(
   tenantId: string,
   sessionHash: string,
   preferences?: Preferences,
+  groups?: (id: string) => Promise<string[]>,
 ) {
   return auditTransaction(db, async (trx, record) => {
     const session = await trx
@@ -147,12 +167,36 @@ export function accessSession(
       .where("tenant_id", "=", tenantId)
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .where("idle_until", ">", sql<Date>`clock_timestamp()`)
-      .returning(["object_id", "display_name", "instance_admin"])
+      .returning([
+        "object_id",
+        "display_name",
+        "instance_admin",
+        sql<boolean>`group_checked_at is null or group_checked_at <= clock_timestamp() - case when group_ids is null then interval '30 seconds' else interval '15 minutes' end`.as(
+          "refresh",
+        ),
+      ])
       .executeTakeFirst();
     if (!session) return undefined;
     const displayName = session.display_name;
-    if (!session.instance_admin)
-      return { displayName, objectId: session.object_id, preferences: null };
+    if (session.refresh && groups) {
+      const ids = await groups(session.object_id).catch(() => null);
+      await trx
+        .updateTable("auth_session")
+        .set({ group_ids: ids, group_checked_at: sql<Date>`clock_timestamp()` })
+        .where("session_hash", "=", sessionHash)
+        .execute();
+    }
+    const grants = await sessionGrants(trx, tenantId, {
+      id: session.object_id,
+      sessionHash,
+    });
+    if (!grants.length)
+      return {
+        displayName,
+        objectId: session.object_id,
+        preferences: null,
+        grants,
+      };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
@@ -173,6 +217,9 @@ export function accessSession(
       return {
         displayName,
         objectId: session.object_id,
+        instanceAdmin: session.instance_admin,
+        sessionHash,
+        grants,
         preferences: previous,
       };
     record({
@@ -192,6 +239,13 @@ export function accessSession(
       .set(preferences)
       .returning(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
-    return { displayName, objectId: session.object_id, preferences: saved };
+    return {
+      displayName,
+      objectId: session.object_id,
+      sessionHash,
+      instanceAdmin: session.instance_admin,
+      grants,
+      preferences: saved,
+    };
   });
 }

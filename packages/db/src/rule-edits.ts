@@ -27,9 +27,11 @@ import {
   proposalKey,
 } from "./zone-onboarding.js";
 
+import { hasRole } from "@nsgfw/model/access";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
-type Author = { tenant: string; id: string; name?: string };
+type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
       | { verb: "discard" }
@@ -149,6 +151,11 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
+    if (edit) {
+      await lockAccess(trx);
+      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
+        return { status: 403 } as const;
+    }
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
     await trx

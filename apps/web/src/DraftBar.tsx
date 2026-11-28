@@ -10,6 +10,7 @@ import { CommitDialog } from "./Versions.js";
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
+  missingEditorScopes?: string[];
   history?: HistoryTarget;
   editCount: number;
   setId: string;
@@ -372,13 +373,25 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       </button>
       <button
         className="basic-button"
-        disabled={failed || refreshing || summary?.status !== "ready"}
+        disabled={
+          failed ||
+          refreshing ||
+          summary?.status !== "ready" ||
+          Boolean(set.missingEditorScopes?.length)
+        }
         onClick={() => {
           setCommit(set);
         }}
       >
         {t("commitAction")}
       </button>
+      {set.missingEditorScopes && set.missingEditorScopes.length > 0 && (
+        <span>
+          {t("accessEditorMissing", {
+            scopes: set.missingEditorScopes.join(", "),
+          })}
+        </span>
+      )}
       {commit && (
         <CommitDialog
           draft={commit}

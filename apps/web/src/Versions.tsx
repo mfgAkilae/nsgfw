@@ -107,7 +107,8 @@ export function CommitDialog({
     [description, setDescription] = useState(""),
     [ticket, setTicket] = useState(""),
     [busy, setBusy] = useState(false),
-    [reason, setReason] = useState("");
+    [reason, setReason] = useState(""),
+    [scopes, setScopes] = useState<string[]>([]);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -129,7 +130,11 @@ export function CommitDialog({
         }),
       });
       if (!response.ok) {
-        const result = (await response.json()) as { reason?: string };
+        const result = (await response.json()) as {
+          reason?: string;
+          scopes?: string[];
+        };
+        setScopes(result.scopes ?? []);
         setReason(result.reason ?? "unknown");
         return;
       }
@@ -179,7 +184,11 @@ export function CommitDialog({
           />
         </label>
         {reason && (
-          <p role="alert">{t(commitErrors[reason] ?? "commitStale")}</p>
+          <p role="alert">
+            {reason === "editorRequired"
+              ? t("accessEditorMissing", { scopes: scopes.join(", ") })
+              : t(commitErrors[reason] ?? "commitStale")}
+          </p>
         )}
         <footer>
           <button
@@ -238,7 +247,13 @@ function differenceName(row: Difference) {
   }
   return row.id;
 }
-export function Versions() {
+export function Versions({
+  canExport,
+  canEdit,
+}: {
+  canExport: boolean;
+  canEdit: boolean;
+}) {
   const t = useText(),
     intl = useIntl(),
     [target, setTarget] = useState<HistoryTarget | null>(null),
@@ -291,7 +306,7 @@ export function Versions() {
   ));
   return (
     <section className="version-history">
-      {target && (
+      {target && canEdit && (
         <HistoryDialog
           target={target}
           close={() => {
@@ -309,8 +324,8 @@ export function Versions() {
               <th>{t("versionActor")}</th>
               <th>{t("versionTime")}</th>
               <th>{t("versionEngine")}</th>
-              <th>{t("versionExport")}</th>
-              <th>{t("historyActions")}</th>
+              {canExport && <th>{t("versionExport")}</th>}
+              {canEdit && <th>{t("historyActions")}</th>}
             </tr>
           </thead>
           <tbody>
@@ -344,38 +359,42 @@ export function Versions() {
                   )}
                 </td>
                 <td>{v.engineVersion ?? "—"}</td>
-                <td>
-                  <a
-                    href={`/api/versions/${String(v.number)}/export`}
-                    download
-                    aria-label={t("downloadVersion", { version: v.number })}
-                  >
-                    JSON
-                  </a>
-                </td>
-                <td>
-                  {(["restore", "revert"] as const).map(
-                    (action) =>
-                      (action === "restore"
-                        ? v.number !== versions[0]?.number
-                        : v.committedAt !== null) && (
-                        <button
-                          key={action}
-                          className="basic-button"
-                          onClick={() => {
-                            setTarget({ action, version: v.number });
-                          }}
-                        >
-                          {t(
-                            action === "restore"
-                              ? "historyRestore"
-                              : "historyRevert",
-                            { version: v.number },
-                          )}
-                        </button>
-                      ),
-                  )}
-                </td>
+                {canExport && (
+                  <td>
+                    <a
+                      href={`/api/versions/${String(v.number)}/export`}
+                      download
+                      aria-label={t("downloadVersion", { version: v.number })}
+                    >
+                      JSON
+                    </a>
+                  </td>
+                )}
+                {canEdit && (
+                  <td>
+                    {(["restore", "revert"] as const).map(
+                      (action) =>
+                        (action === "restore"
+                          ? v.number !== versions[0]?.number
+                          : v.committedAt !== null) && (
+                          <button
+                            key={action}
+                            className="basic-button"
+                            onClick={() => {
+                              setTarget({ action, version: v.number });
+                            }}
+                          >
+                            {t(
+                              action === "restore"
+                                ? "historyRestore"
+                                : "historyRevert",
+                              { version: v.number },
+                            )}
+                          </button>
+                        ),
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

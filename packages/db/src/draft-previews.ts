@@ -98,9 +98,11 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     historyAction: "restore" | "revert" | null;
     historyVersion: number | null;
     editCount: number;
+    affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
     select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+      p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       coalesce((p.summary->>'edits')::integer,(
         (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
@@ -121,6 +123,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
           }),
         editCount: row.editCount,
         summary: row.summary,
+        affectedZoneIds: row.affectedZoneIds,
         token: JSON.stringify([row.token, row.base]),
       }
     : null;
