@@ -1,5 +1,5 @@
 import { sql, type Kysely } from "kysely";
-import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   engineVersion,
@@ -19,6 +19,7 @@ import {
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
+import { refreshOnboardingPins } from "./zone-onboarding.js";
 
 type Db = Kysely<Database>;
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
@@ -243,7 +244,17 @@ export async function commitVersion(
       .executeTakeFirstOrThrow();
     if (head.number !== set.base)
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
+    const pins = await refreshOnboardingPins(
+      trx,
+      tenantId,
+      request.setId,
+      request.revision + 1,
+      source,
+    );
+    if (pins === "candidateUnavailable")
+      return { status: 409, body: { reason: pins } } as const;
     if (
+      pins.length > 0 ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
         set.result,
@@ -267,12 +278,20 @@ export async function commitVersion(
         actorId: actor.id,
         actor: actor.name,
         kind: "changeSets",
-        action: "refreshPreview",
+        action: pins.length ? "refreshOnboardingPins" : "refreshPreview",
         setId: request.setId,
         subject: request.setId,
-        reason: "Deployment inputs changed since Review",
+        reason: pins.length
+          ? "Subnet or VNet inventory changed since Review"
+          : "Deployment inputs changed since Review",
         result: "newRevision",
-        scopes: ["instance"],
+        scopes: pins.length
+          ? zoneScopes(
+              source.zones
+                .filter((op) => pins.includes(op.value.id))
+                .map((op) => op.value),
+            )
+          : await changeSetScopes(trx, request.setId),
       });
       return { status: 409, body: { reason: "previewChanged" } } as const;
     }
@@ -284,6 +303,25 @@ export async function commitVersion(
     );
     await replaceValues(trx, "rule_base_value", number, baseValues);
     await replaceValues(trx, "version_fact", number, facts);
+    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
+    for (const { value: zone } of source.zones) {
+      const value = draft.deployed.subnets.find(
+        (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
+      );
+      if (value)
+        await trx
+          .insertInto("deployed_state")
+          .values({
+            environment_id: zone.environmentId,
+            kind: "subnet",
+            resource_id: zone.subnetId,
+            value: JSON.stringify(value),
+          })
+          .onConflict((c) =>
+            c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+          )
+          .execute();
+    }
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
@@ -307,7 +345,7 @@ export async function commitVersion(
       reason: request.description.trim(),
       ticket: request.ticket?.trim() || null,
       result: "success",
-      scopes,
+      scopes: [...scopes, ...(await changeSetScopes(trx, request.setId))],
     });
     return { status: 201, body: { number } } as const;
   });

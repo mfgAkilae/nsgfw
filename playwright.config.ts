@@ -12,6 +12,15 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/identity-server.ts --onboarding",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.ONBOARDING_PORT ?? "18086") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command:
         "node apps/server/dist/index.js --role migrate && node apps/server/dist/index.js --role api",
       env: { APP_PORT: appPort, HEALTH_PORT: healthPort },
@@ -21,7 +30,10 @@ export default defineConfig({
     },
     {
       command: "node e2e/identity-server.ts",
-      url: "http://127.0.0.1:18082/api/session",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.IDENTITY_FIXTURE_PORT ?? "18082") +
+        "/api/session",
       reuseExistingServer: false,
       stderr: "pipe",
     },

@@ -81,6 +81,8 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on environment to nsgfw_api;
+grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
+grant insert on deployed_state to nsgfw_runtime, nsgfw_api;
 grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
   instance_commit_policy to nsgfw_runtime, nsgfw_api;
 grant insert on version_commit, rule_base_version, version_fact, rule_base_value,

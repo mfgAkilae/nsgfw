@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import type { AuditEntry } from "@nsgfw/model";
-import { request } from "./session.js";
+import { useQueryClient } from "@tanstack/react-query";
+import { request, isAccessFailure } from "./session.js";
 import { useText } from "./messages.js";
 import "./audit.css";
 
@@ -12,6 +13,7 @@ interface History {
 }
 const empty = { q: "", scope: "", from: "", to: "" };
 export function AuditLog() {
+  const client = useQueryClient();
   const t = useText(),
     intl = useIntl();
   const [draft, setDraft] = useState(empty),
@@ -53,8 +55,14 @@ export function AuditLog() {
               : data,
           );
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true);
+      .catch(async (error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof Error && isAccessFailure(error)) {
+          setEntry(undefined);
+          setHistory(undefined);
+          await client.invalidateQueries({ queryKey: ["session"] });
+        }
+        setError(true);
       })
       .finally(() => {
         if (!controller.signal.aborted) setBusy(false);
@@ -62,7 +70,7 @@ export function AuditLog() {
     return () => {
       controller.abort();
     };
-  }, [filters, kind, page]);
+  }, [client, filters, kind, page]);
   useEffect(() => {
     if (entry) dialog.current?.showModal();
   }, [entry]);

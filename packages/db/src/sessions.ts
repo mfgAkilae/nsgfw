@@ -80,7 +80,7 @@ export function endSession(
     const ended = sessionHash
       ? await deleteSession(trx, sessionHash)
       : undefined;
-    if (ended?.instance_admin)
+    if (ended)
       record({
         tenantId: ended.tenant_id,
         actorId: ended.object_id,
@@ -115,18 +115,19 @@ export async function replaceSession(
       )
       .execute();
     await trx.insertInto("auth_session").values(session).execute();
-    if (session.instance_admin)
-      record({
-        tenantId: session.tenant_id,
-        actorId: session.object_id,
-        actor: session.display_name,
-        kind: "access",
-        action: "signIn",
-        subject: "Session",
-        reason: "Signed in to the console",
-        result: "success",
-        scopes: ["instance"],
-      });
+    record({
+      tenantId: session.tenant_id,
+      actorId: session.object_id,
+      actor: session.display_name,
+      kind: session.instance_admin ? "access" : "denied",
+      action: "signIn",
+      subject: "Session",
+      reason: session.instance_admin
+        ? "Signed in to the console"
+        : "InstanceAdmin role required",
+      result: session.instance_admin ? "success" : "noAccess",
+      scopes: ["instance"],
+    });
   });
 }
 
@@ -150,7 +151,8 @@ export function accessSession(
       .executeTakeFirst();
     if (!session) return undefined;
     const displayName = session.display_name;
-    if (!session.instance_admin) return { displayName, preferences: null };
+    if (!session.instance_admin)
+      return { displayName, objectId: session.object_id, preferences: null };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,

@@ -24,4 +24,21 @@ export async function up(db: Kysely<unknown>) {
   await sql`create table audit_stdout (singleton boolean primary key default true check(singleton),
     delivered bigint not null default 0 check(delivered >= 0))`.execute(db);
   await sql`insert into audit_stdout default values`.execute(db);
+  // Check effective privileges both at login and through roles the writer can assume.
+  await sql`create function audit_runtime_is_safe(candidate name) returns boolean
+    language sql stable as $$
+    select has_table_privilege(candidate,'audit_entry','SELECT') and has_table_privilege(candidate,'audit_entry','INSERT')
+      and has_table_privilege(candidate,'audit_stdout','SELECT') and has_column_privilege(candidate,'audit_stdout','delivered','UPDATE')
+      and not exists (
+        select from pg_roles r where pg_has_role(candidate,r.oid,'SET') and (
+          has_table_privilege(r.oid,'audit_entry','UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
+          or has_any_column_privilege(r.oid,'audit_entry','UPDATE,REFERENCES')
+          or has_table_privilege(r.oid,'audit_stdout','INSERT,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
+          or has_any_column_privilege(r.oid,'audit_stdout','INSERT,REFERENCES')
+          or has_column_privilege(r.oid,'audit_stdout','singleton','UPDATE')
+          or exists (select from pg_namespace n where n.nspname=current_schema() and pg_has_role(r.oid,n.nspowner,'USAGE'))
+          or exists (select from pg_class c where c.relkind in ('r','p') and c.relpersistence <> 't'
+            and pg_has_role(r.oid,c.relowner,'USAGE'))
+        )
+      ) $$`.execute(db);
 }

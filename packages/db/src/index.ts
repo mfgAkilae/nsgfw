@@ -11,6 +11,8 @@ import * as audit from "./migrations/011-audit-log.js";
 import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
+import * as onboarding from "./migrations/010-zone-onboarding.js";
+import type { OnboardingTables } from "./zone-onboarding.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -44,6 +46,7 @@ export interface Database
     EnvironmentTables,
     ObjectTables,
     InventoryTables,
+    OnboardingTables,
     PreviewTables {
   legacy_version_translation: PreviewTables["version_translation"];
   instance_commit_policy: {
@@ -64,6 +67,7 @@ const migrations = {
   "007-network-inventory": inventory,
   "008-draft-preview": preview,
   "009-versions": versions,
+  "010-zone-onboarding": onboarding,
   "011-audit-log": audit,
 } satisfies Record<string, Migration>;
 

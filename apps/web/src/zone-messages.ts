@@ -1,5 +1,29 @@
 export const zoneMessages = {
   en: {
+    gatewayEgress:
+      "Outbound access stays open as required by Application Gateway v2.",
+    unknownGatewaySku: "The Application Gateway SKU could not be verified.",
+    unfilteredEndpoints:
+      "NSGs do not filter this subnet’s private endpoints. Only source Zones can enforce deny Rules for them.",
+    onboardZone: "Add Zone to Change set",
+    zoneName: "Zone name",
+    zoneNsgName: "Managed NSG name",
+    targetGroup: "Target resource group",
+    zoneEgress: "Egress posture",
+    destinationDecides: "Destination decides",
+    strictZone: "Strict",
+    proposeDns: "Allow custom DNS",
+    outboundWarning:
+      "Outbound traffic to the Internet and Azure services will need explicit allow Rules.",
+    candidateUnavailable:
+      "This subnet is unavailable for onboarding in the current Change set.",
+    staleZoneProposal:
+      "The Change set or subnet changed. Review the current proposal.",
+    zoneNameTaken: "A Zone already uses this name.",
+    invalidNsgName: "Choose a valid, available NSG name.",
+    missingResourceGroup: "The target resource group does not exist.",
+    zoneValidation: "This Zone conflicts with the Rule base.",
+    zonePins: "Pinned Azure facts",
     managedZones: "Managed Zones",
     zoneCandidates: "Candidates",
     inventoryLoading: "Loading the Zone overview…",
@@ -27,6 +51,30 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    gatewayEgress: "Outbound Access bleibt für Application Gateway v2 offen.",
+    unknownGatewaySku:
+      "Die Application Gateway SKU konnte nicht verifiziert werden.",
+    unfilteredEndpoints:
+      "NSGs filtern die Private Endpoints dieses Subnets nicht. Nur Source Zones können Deny Rules für sie durchsetzen.",
+    onboardZone: "Zone zum Change set hinzufügen",
+    zoneName: "Zone-Name",
+    zoneNsgName: "Name der Managed NSG",
+    targetGroup: "Target Resource Group",
+    zoneEgress: "Egress posture",
+    destinationDecides: "Destination entscheidet",
+    strictZone: "Strict",
+    proposeDns: "Custom DNS erlauben",
+    outboundWarning:
+      "Outbound Traffic zum Internet und zu Azure Services braucht danach explizite Allow Rules.",
+    candidateUnavailable:
+      "Dieses Subnet ist im aktuellen Change set für das Onboarding nicht verfügbar.",
+    staleZoneProposal:
+      "Das Change set oder Subnet hat sich geändert. Prüfe den aktuellen Vorschlag.",
+    zoneNameTaken: "Eine Zone verwendet diesen Namen bereits.",
+    invalidNsgName: "Wähle einen gültigen, verfügbaren NSG-Namen.",
+    missingResourceGroup: "Die Target Resource Group fehlt.",
+    zoneValidation: "Diese Zone steht im Konflikt mit der Rule base.",
+    zonePins: "Gepinnte Azure Facts",
     managedZones: "Verwaltete Zones",
     zoneCandidates: "Kandidaten",
     inventoryLoading: "Zone-Übersicht wird geladen…",

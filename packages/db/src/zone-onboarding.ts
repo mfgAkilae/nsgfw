@@ -1,0 +1,380 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { sql, type Kysely, type JSONColumnType } from "kysely";
+import {
+  validateRuleBase,
+  type Rule,
+  type RuleBase,
+  type Zone,
+} from "@nsgfw/model";
+import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+import type {
+  InventorySubnet,
+  InventoryVnet,
+  PlacementInventory,
+} from "@nsgfw/engine";
+import type { Database } from "./index.js";
+import { filtersPrivateEndpoints } from "@nsgfw/engine";
+
+export type Pins = {
+  subnet?: InventorySubnet;
+  vnet?: InventoryVnet;
+  applicationGatewayV2?: boolean;
+};
+export interface OnboardingTables {
+  zone_operation: {
+    set_id: string;
+    revision: number;
+    zone_id: string;
+    verb: "onboard";
+    author_tenant: string;
+    author_id: string;
+    value: JSONColumnType<Zone>;
+    pins: JSONColumnType<Pins>;
+  };
+  zone_pin_revision: {
+    set_id: string;
+    zone_id: string;
+    revision: number;
+    pins: JSONColumnType<Pins>;
+  };
+}
+
+export async function zoneOperations(db: Kysely<Database>, setId: string) {
+  const { rows } = await sql<{
+    value: Zone;
+    pins: Pins;
+    revision: number;
+  }>`select o.value,coalesce(p.pins,o.pins) pins,o.revision
+    from zone_operation o left join lateral(select pins from zone_pin_revision where set_id=o.set_id and zone_id=o.zone_id
+      order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
+    db,
+  );
+  return rows.map((op) =>
+    op.pins.subnet
+      ? {
+          ...op,
+          value: { ...op.value, prefixes: [...op.pins.subnet.prefixes] },
+        }
+      : op,
+  );
+}
+
+export function pinnedInventory(
+  base: PlacementInventory | undefined,
+  zones: readonly Zone[],
+  pins: Pins[],
+): PlacementInventory {
+  const inventory = base ?? {
+    outsideZonePrefixes: [],
+    applicationGatewayV2SubnetIds: [],
+  };
+  // Genesis may only have prefixes in its committed Zones. Preserve them when adding the first inventory subnet.
+  const subnets =
+    inventory.subnets ??
+    zones.map((z) => ({
+      id: z.subnetId,
+      vnetId: z.vnetId,
+      prefixes: z.prefixes,
+    }));
+  return {
+    ...inventory,
+    applicationGatewayV2SubnetIds: [
+      ...new Set([
+        ...inventory.applicationGatewayV2SubnetIds,
+        ...pins.flatMap((p) =>
+          p.applicationGatewayV2 && p.subnet ? [p.subnet.id] : [],
+        ),
+      ]),
+    ],
+    subnets: [...subnets, ...pins.flatMap((p) => (p.subnet ? [p.subnet] : []))],
+    vnets: [
+      ...new Map(
+        [
+          ...(inventory.vnets ?? []),
+          ...pins.flatMap((p) => (p.vnet ? [p.vnet] : [])),
+        ].map((v) => [v.id.toLowerCase(), v]),
+      ).values(),
+    ],
+  };
+}
+
+export function replayZones(committed: Zone[], operations: { value: Zone }[]) {
+  return [...committed, ...operations.map((op) => op.value)];
+}
+
+type Base = Omit<RuleBase, "internalAddressSpace">;
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export async function onboardingCandidate(
+  db: Kysely<Database>,
+  tenant: string,
+  environmentId: string,
+  subnetId: string,
+  inventory: PlacementInventory,
+) {
+  const state = await db
+    .selectFrom("environment")
+    .innerJoin("network_observation", "environment_id", "environment.id")
+    .where("environment.id", "=", environmentId)
+    .where("tenant_id", "=", tenant)
+    .where("complete", "=", true)
+    .select(["snapshot", "nsg_pattern", "resource_group_pattern"])
+    .forShare("network_observation")
+    .executeTakeFirst();
+  const network = state?.snapshot,
+    naming = network?.naming;
+  const subnet = network?.subnets.find((s) => same(s.id, subnetId));
+  const vnet = network?.vnets.find((v) => subnet && same(v.id, subnet.vnetId));
+  if (
+    !state ||
+    !naming ||
+    !subnet ||
+    !vnet ||
+    !vnet.dnsServers ||
+    subnet.nsgId ||
+    subnet.reasons.length
+  )
+    return;
+  const existingSubnet = inventory.subnets?.find((s) => same(s.id, subnet.id));
+  const existingVnet = inventory.vnets?.find((v) => same(v.id, vnet.id));
+  const pins: Pins = {};
+  if (!existingSubnet) {
+    if (subnet.applicationGatewayV2) pins.applicationGatewayV2 = true;
+    const {
+      id,
+      vnetId,
+      region,
+      prefixes,
+      privateEndpointNetworkPolicies,
+      privateEndpointIps,
+    } = subnet;
+    pins.subnet = {
+      id,
+      vnetId,
+      region,
+      prefixes,
+      privateEndpointNetworkPolicies,
+      privateEndpointIps,
+    };
+  }
+  if (!existingVnet?.dnsServers) {
+    const { id, addressSpaces, peerings } = vnet;
+    pins.vnet = {
+      ...(existingVnet ?? { id, addressSpaces, peerings }),
+      dnsServers: vnet.dnsServers,
+    };
+  }
+  const scope = subnet.id.split("/").slice(0, 3).join("/");
+  const sourceGroup = subnet.id.split("/").slice(0, 5).join("/");
+  const group = naming.resourceGroups.find((g) => same(g, sourceGroup));
+  if (!group) return;
+  const subscriptionName = naming.subscriptions[scope.toLowerCase()];
+  if (
+    state.resource_group_pattern.includes("{subscriptionName}") &&
+    !subscriptionName
+  )
+    return;
+  const substitutions: Record<string, string> = {
+    vnet: vnet.name,
+    subnet: subnet.name,
+    region: subnet.region,
+    vnetResourceGroup: group.split("/").at(-1) ?? "",
+    subscriptionName: subscriptionName ?? "",
+  };
+  const expand = (pattern: string) =>
+    pattern.replace(/\{(\w+)\}/g, (_, key: string) => substitutions[key] ?? "");
+  const resourceGroup = expand(state.resource_group_pattern);
+  const targetGroup = naming.resourceGroups.find((g) =>
+    same(g, scope + "/resourceGroups/" + resourceGroup),
+  );
+  return {
+    pins,
+    subnet,
+    gateway:
+      inventory.applicationGatewayV2SubnetIds.some((id) =>
+        same(id, subnet.id),
+      ) || Boolean(pins.applicationGatewayV2),
+    unfilteredEndpoints:
+      Boolean(
+        (existingSubnet ?? subnet).privateEndpointIps?.length ||
+        inventory.privateEndpointSubnetIds?.some((id) => same(id, subnet.id)),
+      ) && !filtersPrivateEndpoints(existingSubnet ?? subnet),
+    prefixes: existingSubnet?.prefixes ?? subnet.prefixes,
+    vnetName: vnet.name,
+    dnsServers: existingVnet?.dnsServers ?? vnet.dnsServers,
+    nsgName: expand(state.nsg_pattern),
+    resourceGroup,
+    targetGroup,
+    nsgIds: naming.nsgIds,
+  };
+}
+
+type Candidate = NonNullable<Awaited<ReturnType<typeof onboardingCandidate>>>;
+export function proposalKey(candidate: Candidate) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        candidate.subnet.id,
+        candidate.prefixes,
+        candidate.dnsServers,
+        candidate.nsgName,
+        candidate.targetGroup,
+        candidate.gateway,
+        candidate.unfilteredEndpoints,
+      ]),
+    )
+    .digest("base64url");
+}
+
+/** The reviewed revision keeps its pins. A changed observation requires a new Preview before Commit. */
+export async function refreshOnboardingPins(
+  db: Kysely<Database>,
+  tenant: string,
+  setId: string,
+  revision: number,
+  source: {
+    zones: Awaited<ReturnType<typeof zoneOperations>>;
+    base: { zones: Zone[] };
+    stored: { inventory: PlacementInventory } | null;
+  },
+) {
+  const pins: Pins[] = [];
+  const updates: {
+    zone_id: string;
+    pins: string;
+    revision: number;
+    set_id: string;
+  }[] = [];
+  for (const op of source.zones) {
+    const candidate = await onboardingCandidate(
+      db,
+      tenant,
+      op.value.environmentId,
+      op.value.subnetId,
+      pinnedInventory(source.stored?.inventory, source.base.zones, pins),
+    );
+    if (
+      !candidate ||
+      !candidate.targetGroup ||
+      !op.value.managedNsgId
+        .toLowerCase()
+        .startsWith(
+          candidate.targetGroup.toLowerCase() +
+            "/providers/microsoft.network/networksecuritygroups/",
+        ) ||
+      candidate.nsgIds.some((id) => same(id, op.value.managedNsgId))
+    )
+      return "candidateUnavailable";
+    pins.push(candidate.pins);
+    if (!isDeepStrictEqual(candidate.pins, op.pins))
+      updates.push({
+        set_id: setId,
+        zone_id: op.value.id,
+        revision,
+        pins: JSON.stringify(candidate.pins),
+      });
+  }
+  if (!updates.length) return [];
+  await db.insertInto("zone_pin_revision").values(updates).execute();
+  return updates.map((update) => update.zone_id);
+}
+export function planOnboarding(
+  candidate: Candidate,
+  base: Base,
+  input: ZoneOnboardingInput,
+  author: string,
+) {
+  const { subnet, pins, resourceGroup, targetGroup } = candidate;
+  if (!targetGroup)
+    return {
+      status: 422,
+      body: { reason: "missingResourceGroup", resourceGroup },
+    } as const;
+  const nsgName = input.nsgName ?? candidate.nsgName;
+  const managedNsgId =
+    targetGroup +
+    "/providers/Microsoft.Network/networkSecurityGroups/" +
+    nsgName;
+  if (
+    nsgName.length > 80 ||
+    !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_])?$/i.test(nsgName) ||
+    candidate.nsgIds.some((n) => same(n, managedNsgId)) ||
+    base.zones.some((z) => same(z.managedNsgId, managedNsgId))
+  )
+    return { status: 422, body: { reason: "invalidNsgName" } } as const;
+  if (base.zones.some((z) => same(z.name, input.name.trim())))
+    return { status: 422, body: { reason: "zoneNameTaken" } } as const;
+  const zone: Zone = {
+    id: randomUUID(),
+    name: input.name.trim(),
+    subnetId: subnet.id,
+    environmentId: input.environmentId,
+    vnetId: subnet.vnetId,
+    managedNsgId,
+    prefixes: [...candidate.prefixes],
+    settings: {
+      egressPosture: input.egressPosture,
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  };
+  const addresses: Base["addresses"] = [],
+    services: Base["services"] = [];
+  let rule: Rule | undefined;
+  if (input.includeDns && candidate.dnsServers.length) {
+    const destination = [...new Set(candidate.dnsServers)].map((address) => {
+      const existing = base.addresses.find(
+        (a) => a.kind === "ip" && !a.vnetBinding && a.address === address,
+      );
+      if (existing) return existing.id;
+      const id = randomUUID();
+      addresses.push({ kind: "ip", id, name: "DNS " + address, address });
+      return id;
+    });
+    const service = (["udp", "tcp"] as const).map((protocol) => {
+      const existing = base.services.find(
+        (s) =>
+          s.protocol === protocol && s.ports.from === 53 && s.ports.to === 53,
+      );
+      if (existing) return existing.id;
+      const id = randomUUID();
+      services.push({
+        kind: "service",
+        id,
+        name: "DNS " + protocol.toUpperCase() + "/53",
+        protocol,
+        ports: { from: 53, to: 53 },
+      });
+      return id;
+    });
+    rule = {
+      id: randomUUID(),
+      name: zone.name + " DNS",
+      source: [zone.id],
+      destination,
+      service,
+      action: "allow",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "user", id: author },
+    };
+  }
+  const checked = validateRuleBase({
+    ...base,
+    zones: [...base.zones, zone],
+    addresses: [...base.addresses, ...addresses],
+    services: [...base.services, ...services],
+    rules: rule ? [...base.rules, rule] : base.rules,
+  });
+  if (!checked.ok)
+    return {
+      status: 422,
+      body: { reason: "zoneValidation", errors: checked.errors },
+    } as const;
+  return { status: 200, zone, pins, addresses, services, rule } as const;
+}

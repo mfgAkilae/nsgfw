@@ -1,3 +1,4 @@
+import type { Writable } from "node:stream";
 import { createHash } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { Database } from "./index.js";
@@ -94,7 +95,10 @@ export async function auditTransaction<T>(
 
 // Only committed rows are emitted. A crash after the write and before the
 // checkpoint can repeat an entry. Its ID and hash allow deduplication.
-export async function flushAuditStdout(db: Db) {
+export async function flushAuditStdout(
+  db: Db,
+  output: Writable = process.stdout,
+) {
   await db
     .transaction()
     .setIsolationLevel("read committed")
@@ -115,13 +119,29 @@ export async function flushAuditStdout(db: Db) {
       const last = rows.at(-1);
       if (!last) return;
       await new Promise<void>((resolve, reject) => {
-        process.stdout.write(
-          rows.map((r) => JSON.stringify(r) + "\n").join(""),
-          (error) => {
-            if (error) reject(error);
-            else resolve();
-          },
-        );
+        // Writable reports a failed write to its callback and then emits an error.
+        // Keep the listener until both notifications have had a chance to run.
+        const onError = (error: Error) => reject(error);
+        output.once("error", onError);
+        try {
+          output.write(
+            rows.map((r) => JSON.stringify(r) + "\n").join(""),
+            (error) => {
+              if (error) {
+                setImmediate(() => output.off("error", onError));
+                reject(error);
+              } else {
+                output.off("error", onError);
+                resolve();
+              }
+            },
+          );
+        } catch (error) {
+          output.off("error", onError);
+          reject(
+            error instanceof Error ? error : new Error("Audit output failed."),
+          );
+        }
       });
       await trx
         .updateTable("audit_stdout")
@@ -138,15 +158,9 @@ function reportDeliveryDelay() {
 }
 
 export async function requireAuditRuntime(db: Db) {
-  const { rows } = await sql<{ safe: boolean }>`select
-    has_table_privilege('audit_entry','SELECT') and has_table_privilege('audit_entry','INSERT')
-    and not has_table_privilege('audit_entry','UPDATE,DELETE,TRUNCATE,TRIGGER')
-    and not has_any_column_privilege('audit_entry','UPDATE')
-    and has_table_privilege('audit_stdout','SELECT') and has_column_privilege('audit_stdout','delivered','UPDATE')
-    and not exists (select from pg_namespace where nspname=current_schema() and pg_has_role(nspowner,'MEMBER'))
-    and not exists (select from pg_class c join pg_namespace n on n.oid=c.relnamespace
-      where n.nspname in (current_schema(),'pgboss') and c.relkind in ('r','p')
-      and pg_has_role(c.relowner,'MEMBER')) as safe`.execute(db);
+  const { rows } = await sql<{
+    safe: boolean;
+  }>`select audit_runtime_is_safe(current_user) as safe`.execute(db);
   if (!rows[0]?.safe)
     throw new Error(
       "Audit writers must use a non-owner database role with SELECT and INSERT on audit_entry.",
@@ -218,7 +232,9 @@ export async function changeSetScopes(db: Db, setId: string) {
   const { rows } = await sql<{
     scope: string;
   }>`select distinct unnest(scopes) as scope
-    from audit_entry where "setId"=${setId}::uuid`.execute(db);
+    from audit_entry where "setId"=${setId}::uuid and kind='changeSets' and result='success'`.execute(
+    db,
+  );
   return rows.map((r) => r.scope);
 }
 
@@ -230,4 +246,50 @@ export function zoneScopes(
     "vnet:" + z.vnetId,
     "environment:" + z.environmentId,
   ]);
+}
+
+/** Resolve associations from the caller's own domain records, including for rejected requests. */
+export async function failedMutationContext(
+  db: Db,
+  tenant: string,
+  actor: string,
+  changeSet: boolean,
+  requestedSet: string | undefined,
+  target: { environmentId: string; subnetId: string } | undefined,
+) {
+  let setId: string | null = null;
+  if (changeSet) {
+    if (requestedSet) {
+      const set = await db
+        .selectFrom("change_set")
+        .select("id")
+        .where("id", "=", requestedSet)
+        .where("tenant_id", "=", tenant)
+        .where("owner_id", "=", actor)
+        .executeTakeFirst();
+      setId = set?.id ?? null;
+    } else {
+      const pointer = await db
+        .selectFrom("current_change_set")
+        .select("set_id")
+        .where("tenant_id", "=", tenant)
+        .where("owner_id", "=", actor)
+        .executeTakeFirst();
+      setId = pointer?.set_id ?? null;
+    }
+  }
+  const scopes = setId ? await changeSetScopes(db, setId) : [];
+  if (target) {
+    const { rows } = await sql<{ id: string; vnet: string | null }>`select e.id,
+      (select s->>'vnetId' from jsonb_array_elements(n.snapshot->'subnets') s
+       where lower(s->>'id')=lower(${target.subnetId}) limit 1) as vnet
+      from environment e left join network_observation n on n.environment_id=e.id
+      where e.tenant_id=${tenant} and e.id=${target.environmentId}::uuid`.execute(
+      db,
+    );
+    const env = rows[0];
+    if (env) scopes.push("environment:" + env.id);
+    if (env?.vnet) scopes.push("vnet:" + env.vnet);
+  }
+  return { setId, scopes };
 }

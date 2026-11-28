@@ -75,6 +75,7 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
   expect(snapshot.vnets).toMatchObject([
     {
       addressSpaces: ["10.42.0.0/16"],
+      dnsServers: ["10.42.0.4"],
       peerings: [
         {
           connected: true,
@@ -85,6 +86,10 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
     },
   ]);
   expect(snapshot.networkInterfaces).toHaveLength(2);
+  expect(snapshot.naming?.subscriptions[sample.scope]).toBe("Development");
+  expect(snapshot.naming?.nsgIds[0]).toMatch(
+    /networksecuritygroups\/occupied$/,
+  );
   expect(snapshot.privateEndpoints).toHaveLength(1);
   expect(snapshot.privateEndpointSubnetIds).toEqual([
     sample.workload.toLowerCase(),
@@ -136,4 +141,43 @@ it.each([
           })
       : azureRead(fakeCredential, budget, transport);
   await expect(readNetworkInventory(read, [sub], [])).rejects.toThrow();
+});
+
+it("verifies a gateway SKU through the subnet reference and retains evidence if the gateway is unreadable", async () => {
+  const sub = randomUUID(),
+    sample = estate(sub);
+  const gateway = sample.vnet.replace(
+    "/virtualNetworks/fixture",
+    "/applicationGateways/edge",
+  );
+  const workload = sample.subnets[0];
+  if (!workload) throw new Error("Missing fixture subnet");
+  Object.assign(workload.properties, {
+    applicationGatewayIPConfigurations: [
+      { id: gateway + "/gatewayIPConfigurations/frontend" },
+    ],
+  });
+  const read = () =>
+    readNetworkInventory(
+      azureRead(
+        fakeCredential,
+        budget,
+        inventoryTransport(randomUUID(), () => sample.rows),
+      ),
+      [sub],
+      [],
+    );
+  expect((await read()).subnets[0]?.reasons).toContainEqual({
+    code: "unknownGatewaySku",
+    evidence: gateway.toLowerCase(),
+  });
+  sample.rows.push({
+    id: gateway,
+    type: "Microsoft.Network/applicationGateways",
+    properties: { sku: { tier: "WAF_v2" } },
+  });
+  expect((await read()).subnets[0]).toMatchObject({
+    applicationGatewayV2: true,
+    reasons: [],
+  });
 });

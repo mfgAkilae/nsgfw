@@ -1,3 +1,4 @@
+import { Writable } from "node:stream";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { sql } from "kysely";
@@ -108,7 +109,13 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await history({})).statusCode).toBe(401);
     expect((await history(await session(20, false))).statusCode).toBe(403);
     const all = (await history(admin)).json<{ entries: AuditEntry[] }>();
-    expect(all.entries).toHaveLength(16);
+    expect(all.entries).toHaveLength(17);
+    expect(all.entries[0]).toMatchObject({
+      kind: "denied",
+      action: "signIn",
+      actorId: "principal-20",
+      result: "noAccess",
+    });
     const entries = all.entries.toReversed();
     let previous: string | null = null;
     for (const [i, e] of entries.entries()) {
@@ -173,7 +180,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await prefs(admin)).statusCode).toBe(200);
     expect(
       (await history(admin)).json<{ entries: AuditEntry[] }>().entries,
-    ).toHaveLength(16);
+    ).toHaveLength(17);
   } finally {
     stdout.mockRestore();
   }
@@ -189,6 +196,29 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     });
   }
   await expect(requireAuditRuntime(owner)).rejects.toThrow("non-owner");
+  // SET ROLE can expose privileges that are not inherited at login.
+  const indirect = sql.id("indirect_" + suffix);
+  await sql`create role ${indirect}`.execute(root);
+  try {
+    await sql`grant ${indirect} to ${identifiers.role} with inherit false, set true`.execute(
+      root,
+    );
+    await sql`grant update(reason) on audit_entry to ${indirect}`.execute(
+      owner,
+    );
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+    await sql`revoke update(reason) on audit_entry from ${indirect}`.execute(
+      owner,
+    );
+    await sql`grant delete on audit_stdout to ${indirect}`.execute(owner);
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+  } finally {
+    await sql`revoke all on audit_entry, audit_stdout from ${indirect}`.execute(
+      owner,
+    );
+    await sql`drop role ${indirect}`.execute(root);
+  }
+  await requireAuditRuntime(writer);
   const admin = await session(200);
   await sql`revoke insert on audit_entry from ${identifiers.role}`.execute(
     owner,
@@ -227,6 +257,20 @@ it("recovers committed stdout entries when the delivery checkpoint was unavailab
       owner,
     );
   }
+  const closed = new Writable({
+    write(_chunk, _encoding, done) {
+      done(new Error("Fixture output closed"));
+    },
+  });
+  await expect(flushAuditStdout(writer, closed)).rejects.toThrow(
+    "Fixture output closed",
+  );
+  expect(
+    await writer
+      .selectFrom("audit_stdout")
+      .select("delivered")
+      .executeTakeFirstOrThrow(),
+  ).toEqual(prior);
   const spy = vi.spyOn(process.stdout, "write");
   try {
     await flushAuditStdout(writer);
@@ -250,4 +294,23 @@ it("recovers committed stdout entries when the delivery checkpoint was unavailab
   } finally {
     spy.mockRestore();
   }
+});
+
+it("records authenticated denials without granting access or exposing credentials", async () => {
+  const guest = await session(350, false),
+    admin = await session(351);
+  expect((await prefs(guest)).statusCode).toBe(403);
+  const entries = (await history(admin, "?q=principal-350&kind=denied")).json<{
+    entries: AuditEntry[];
+  }>().entries;
+  expect(entries).toMatchObject([
+    {
+      action: "attemptMutation",
+      subject: "PATCH /api/preferences",
+      result: "HTTP 403",
+      actorId: "principal-350",
+    },
+    { action: "signIn", result: "noAccess", actorId: "principal-350" },
+  ]);
+  expect(JSON.stringify(entries)).not.toContain(guest["__Host-nsgfw-session"]);
 });

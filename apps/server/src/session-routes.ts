@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   accessSession,
-  auditTransaction,
   endSession,
   replaceSession,
   startLogin,
@@ -14,6 +13,7 @@ import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
 import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
+import { recordFailedRequest } from "./audit-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
@@ -79,7 +79,7 @@ export async function sessionRoutes(
 
   const auditActors = new WeakMap<
     FastifyRequest,
-    { id: string; name: string }
+    { id: string; name: string; admin: boolean }
   >();
   app.addHook("onSend", async (request, reply, payload) => {
     const who = auditActors.get(request);
@@ -93,19 +93,15 @@ export async function sessionRoutes(
       reply.statusCode >= 400
     ) {
       auditActors.delete(request);
-      await auditTransaction(options.db, (_trx, record) => {
-        record({
-          tenantId: options.tenantId,
-          actorId: who.id,
-          actor: who.name,
-          kind: reply.statusCode === 403 ? "denied" : "failed",
-          action: "attemptMutation",
-          subject: request.method + " " + path,
-          reason: "Requested a console change",
-          result: "HTTP " + String(reply.statusCode),
-          scopes: ["instance"],
-        });
-      });
+      await recordFailedRequest(
+        options.db,
+        options.tenantId,
+        who,
+        request,
+        path,
+        reply.statusCode,
+        payload,
+      );
     }
     return payload;
   });
@@ -118,10 +114,11 @@ export async function sessionRoutes(
       hash,
       preferences,
     );
-    if (active?.preferences && active.objectId)
+    if (active?.objectId)
       auditActors.set(request, {
         id: active.objectId,
         name: active.displayName,
+        admin: Boolean(active.preferences),
       });
     return active;
   }
@@ -254,7 +251,10 @@ export async function sessionRoutes(
 
   app.patch("/api/preferences", async (request, reply) => {
     if (!sameOrigin(request)) return reply.code(403).send();
-    if (!validPreferences(request.body)) return reply.code(400).send();
+    if (!validPreferences(request.body)) {
+      await session(request);
+      return reply.code(400).send();
+    }
     const active = await session(request, request.body);
     if (!active) return reply.code(401).send();
     if (!active.preferences) return reply.code(403).send();

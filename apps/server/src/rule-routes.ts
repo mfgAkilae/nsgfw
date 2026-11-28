@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
   app: FastifyInstance,
@@ -94,6 +95,69 @@ export function ruleRoutes(
         edit,
       );
     }
+    const target = {
+      environmentId: { type: "string", format: "uuid" },
+      subnetId: { type: "string", minLength: 1, maxLength: 2048 },
+    };
+    scope.get<{
+      Querystring: Pick<ZoneOnboardingInput, "environmentId" | "subnetId">;
+    }>(
+      "/api/zones/onboarding",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: Object.keys(target),
+            properties: target,
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, {
+          ...req.query,
+          verb: "proposeZone",
+        });
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
+    scope.post<{ Body: ZoneOnboardingInput & { token: string } }>(
+      "/api/zones/onboarding",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "token",
+              "proposalKey",
+              "environmentId",
+              "subnetId",
+              "name",
+              "includeDns",
+              "egressPosture",
+            ],
+            properties: {
+              ...target,
+              proposalKey: { type: "string" },
+              token: { type: "string" },
+              name: { type: "string", pattern: "\\S", maxLength: 128 },
+              nsgName: { type: "string", minLength: 1, maxLength: 80 },
+              includeDns: { type: "boolean" },
+              egressPosture: { enum: ["strict", "destination-enforced"] },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, { ...req.body, verb: "onboard" });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.get("/api/rule-base", async (req, reply) => {
       const result = await workspace(req);
       return reply

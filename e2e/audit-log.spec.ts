@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
-test.use({ baseURL: "http://127.0.0.1:18082" });
+test.use({
+  baseURL: "http://127.0.0.1:" + (process.env.IDENTITY_FIXTURE_PORT ?? "18082"),
+});
 test("opens the signed-in administrator's Audit log, filters an edit and inspects its hashes", async ({
   page,
 }) => {
@@ -39,4 +41,19 @@ test("opens the signed-in administrator's Audit log, filters an edit and inspect
   await page.getByLabel("Scope", { exact: true }).fill("zone:unknown");
   await page.getByRole("button", { name: "Apply filters" }).click();
   await expect(page.getByText("No matching audit entries.")).toBeVisible();
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await expect(page.getByRole("heading", { name: "Audit Log" })).toBeVisible();
+  await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  await expect(
+    page
+      .getByRole("row")
+      .filter({ hasText: "Audit browser fixture" })
+      .getByRole("button", { name: "Rule erstellen" }),
+  ).toBeVisible();
+  await page.context().clearCookies();
+  await page.getByRole("button", { name: "Filter anwenden" }).click();
+  await expect(
+    page.getByRole("link", { name: "Sign in with Microsoft" }),
+  ).toBeVisible();
+  await expect(page.getByText("Audit browser fixture")).toHaveCount(0);
 });
