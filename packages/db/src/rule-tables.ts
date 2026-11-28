@@ -1,0 +1,39 @@
+import type { Generated, JSONColumnType } from "kysely";
+import type { Rule } from "@nsgfw/model";
+
+export interface RuleTables {
+  rule_base_value: {
+    kind:
+      "rule" | "zone" | "address" | "service" | "serviceGroup" | "placement";
+    id: string;
+    first_version: number;
+    end_version: number | null;
+    value: JSONColumnType<Record<string, unknown>>;
+  };
+  rule_base_version: { number: number };
+  change_set: {
+    id: Generated<string>;
+    tenant_id: string;
+    owner_id: string;
+    base_version: number;
+    revision: Generated<number>;
+    discarded: Generated<boolean>;
+  };
+  current_change_set: {
+    tenant_id: string;
+    owner_id: string;
+    set_id: string | null;
+    token: Generated<string>;
+  };
+  rule_operation: {
+    set_id: string;
+    revision: number;
+    rule_id: string;
+    author_tenant: string;
+    author_id: string;
+    verb: "create" | "edit";
+    value: JSONColumnType<Rule>;
+    previous_id: string | null;
+    next_id: string | null;
+  };
+}

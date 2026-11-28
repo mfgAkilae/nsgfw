@@ -8,5 +8,10 @@
     "noEmit": true,
     "tsBuildInfoFile": "tsconfig.tsbuildinfo"
   },
-  "include": ["src"]
+  "include": ["src"],
+  "references": [
+    {
+      "path": "../../packages/model"
+    }
+  ]
 }

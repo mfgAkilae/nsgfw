@@ -139,6 +139,6 @@ export function accessSession(
           .where(owner)
           .select(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
-    return { displayName, preferences: saved };
+    return { displayName, objectId: session.object_id, preferences: saved };
   });
 }

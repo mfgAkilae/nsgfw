@@ -12,6 +12,8 @@ import {
 import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
 
+import { ruleRoutes } from "./rule-routes.js";
+
 export interface SessionOptions {
   db: ReturnType<typeof openDatabase>;
   origin: string;
@@ -74,6 +76,8 @@ export async function sessionRoutes(
     if (!options || !hash) return undefined;
     return accessSession(options.db, options.tenantId, hash, preferences);
   }
+
+  ruleRoutes(app, options, session);
 
   app.get("/api/session", async (request) => {
     const active = await session(request);
