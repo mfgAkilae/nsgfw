@@ -8,6 +8,9 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
+import * as auditVerification from "./migrations/011b-audit-verification.js";
+import type { AuditVerificationTable } from "./audit-verification.js";
+export * from "./audit-verification.js";
 import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
@@ -50,6 +53,7 @@ export interface Database
     OnboardingTables,
     PreviewTables {
   legacy_version_translation: PreviewTables["version_translation"];
+  audit_verification: AuditVerificationTable;
   instance_commit_policy: {
     singleton: boolean;
     approval_level: import("./versions.js").ApprovalLevel;
@@ -70,6 +74,7 @@ const migrations = {
   "009-versions": versions,
   "010-zone-onboarding": onboarding,
   "011-audit-log": audit,
+  "011b-audit-verification": auditVerification,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

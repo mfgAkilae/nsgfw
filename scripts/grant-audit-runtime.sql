@@ -2,6 +2,14 @@
 \set ON_ERROR_STOP on
 begin;
 revoke all on audit_entry, audit_stdout from public, :"runtime_role";
+revoke all on audit_verification from public, :"runtime_role";
+grant select, update(request_id) on audit_verification to :"runtime_role";
+\if :{?audit_worker}
+\if :audit_worker
+grant update(checked_at, through_id, checked, broken_id, recovery_id)
+  on audit_verification to :"runtime_role";
+\endif
+\endif
 grant select, insert on audit_entry to :"runtime_role";
 grant select, update(delivered) on audit_stdout to :"runtime_role";
 grant execute on function audit_runtime_is_safe(name) to :"runtime_role";

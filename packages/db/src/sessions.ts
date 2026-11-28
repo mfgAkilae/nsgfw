@@ -1,6 +1,7 @@
 import { expressionBuilder, sql, type Generated, type Kysely } from "kysely";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
+import type { AccessGrant } from "@nsgfw/model/access";
 
 export interface Preferences {
   language: "en" | "de";
@@ -151,8 +152,16 @@ export function accessSession(
       .executeTakeFirst();
     if (!session) return undefined;
     const displayName = session.display_name;
+    const grants: AccessGrant[] = session.instance_admin
+      ? [{ scope: "instance", role: "admin" }]
+      : [];
     if (!session.instance_admin)
-      return { displayName, objectId: session.object_id, preferences: null };
+      return {
+        displayName,
+        objectId: session.object_id,
+        preferences: null,
+        grants,
+      };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
@@ -173,6 +182,7 @@ export function accessSession(
       return {
         displayName,
         objectId: session.object_id,
+        grants,
         preferences: previous,
       };
     record({
@@ -192,6 +202,11 @@ export function accessSession(
       .set(preferences)
       .returning(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
-    return { displayName, objectId: session.object_id, preferences: saved };
+    return {
+      displayName,
+      objectId: session.object_id,
+      preferences: saved,
+      grants,
+    };
   });
 }

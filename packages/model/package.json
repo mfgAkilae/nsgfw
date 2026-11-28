@@ -5,6 +5,7 @@
   "license": "MIT",
   "exports": {
     ".": "./dist/index.js",
+    "./access": "./dist/access.js",
     "./inventory": "./dist/inventory.js",
     "./environments": "./dist/environments.js"
   },

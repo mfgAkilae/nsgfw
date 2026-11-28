@@ -153,6 +153,9 @@ beforeAll(async () => {
   await sql`grant select,update(delivered) on audit_stdout to ${identifiers.role}`.execute(
     owner,
   );
+  await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
+    owner,
+  );
   await sql`grant select,insert,update,delete on auth_session,user_preferences,login_attempt to ${identifiers.role}`.execute(
     owner,
   );

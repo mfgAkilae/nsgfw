@@ -159,13 +159,19 @@ function reportDeliveryDelay() {
   );
 }
 
-export async function requireAuditRuntime(db: Db) {
+export async function requireAuditRuntime(db: Db, worker = false) {
   const { rows } = await sql<{
     safe: boolean;
-  }>`select audit_runtime_is_safe(current_user) as safe`.execute(db);
+  }>`select audit_runtime_is_safe(current_user)
+    and has_table_privilege(current_user, 'audit_verification', 'SELECT')
+    and has_column_privilege(current_user, 'audit_verification', 'request_id', 'UPDATE')
+    and (not ${worker}::boolean or not exists (
+      select from unnest(array['checked_at','through_id','checked','broken_id','recovery_id']) c
+      where not has_column_privilege(current_user, 'audit_verification', c, 'UPDATE')
+    )) as safe`.execute(db);
   if (!rows[0]?.safe)
     throw new Error(
-      "Audit writers must use a non-owner database role with SELECT and INSERT on audit_entry.",
+      "Audit writers require a non-owner database role with the audit and verification grants for its process role.",
     );
 }
 
