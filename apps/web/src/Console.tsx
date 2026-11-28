@@ -6,23 +6,19 @@ import {
   Layer24Regular,
   List24Regular,
   Mail24Regular,
+  Settings24Regular,
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
 import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
-import { useIntl } from "react-intl";
-import type { MessageId } from "./messages.js";
+import { useText } from "./messages.js";
+export { useText } from "./messages.js";
+import { Environments } from "./Environments.js";
 import type { Preferences, Session } from "./session.js";
 
 const RuleWorkspace = lazy(async () => ({
   default: (await import("./RuleWorkspace.js")).RuleWorkspace,
 }));
-
-export function useText() {
-  const intl = useIntl();
-  return (id: MessageId, values?: Record<string, string>) =>
-    intl.formatMessage({ id }, values);
-}
 
 export function BrandMark() {
   return (
@@ -55,6 +51,12 @@ const sections = [
     Icon: Branch24Regular,
   },
   { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
+  {
+    id: "adminArea",
+    title: "adminArea",
+    notice: "environments",
+    Icon: Settings24Regular,
+  },
 ] as const;
 
 function observeSection(notify: () => void) {
@@ -66,9 +68,14 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   return (
-    sections.find((section) => `#/${section.id}` === window.location.hash) ??
-    sections[0]
+    sections.find(
+      (section) => sectionLink(section.id) === window.location.hash,
+    ) ?? sections[0]
   );
+}
+
+function sectionLink(id: string) {
+  return id === "adminArea" ? "#/admin/environments" : "#/" + id;
 }
 
 export function ConsoleShell({
@@ -111,7 +118,7 @@ export function ConsoleShell({
             <a
               key={id}
               className="rail-item"
-              href={`#/${id}`}
+              href={sectionLink(id)}
               aria-current={section.id === id ? "page" : undefined}
             >
               <Icon aria-hidden="true" />
@@ -183,6 +190,8 @@ export function ConsoleShell({
                 changes={section.id === "changes"}
               />
             </Suspense>
+          ) : section.id === "adminArea" ? (
+            <Environments />
           ) : (
             <section className="sheet" aria-label={t(section.title)}>
               <div className="empty-state">

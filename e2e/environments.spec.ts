@@ -1,0 +1,56 @@
+import { randomUUID } from "node:crypto";
+import { test, expect } from "@playwright/test";
+
+test.use({ baseURL: "http://127.0.0.1:18082" });
+test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an overlapping subscription refused", async ({
+  page,
+  context,
+}) => {
+  const externalRequests: string[] = [];
+  await context.route(
+    (url) => url.hostname !== "127.0.0.1",
+    async (route) => {
+      externalRequests.push(route.request().url());
+      await route.abort();
+    },
+  );
+  const id = randomUUID(),
+    name = "Private networks " + id.slice(0, 8);
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Environment administrator" }).click();
+  await page.getByRole("link", { name: "Admin", exact: true }).click();
+  await expect(page).toHaveURL(/#\/admin\/environments$/);
+  await page.getByRole("button", { name: "Add Environment" }).click();
+  await page.getByLabel("Environment name").fill(name);
+  await page.getByLabel("Subscription IDs").fill(id);
+  await page.getByRole("button", { name: "Check Azure access" }).click();
+  await expect(page.getByText("nsgfw Writer", { exact: true })).toBeVisible();
+  await page.getByLabel("Managed NSG name pattern").fill("{zone}");
+  await page.getByRole("button", { name: "Save Environment" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Managed NSG name pattern",
+  );
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Check Azure access" }).click();
+  await page.getByLabel("Managed NSG name pattern").fill("fw-{subnet}");
+  await page.getByRole("button", { name: "Save Environment" }).click();
+  await expect(page.locator("summary").filter({ hasText: name })).toBeVisible();
+  await page.reload();
+  await page.locator("summary").filter({ hasText: name }).click();
+  await expect(page.getByText("fw-{subnet}", { exact: true })).toBeVisible();
+  await expect(page.getByText("nsgfw Reader", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page.getByRole("button", { name: "Environment hinzufügen" }).click();
+  await page.getByLabel("Environment-Name").fill("Duplicate");
+  await page.getByLabel("Subscription IDs").fill(id.toUpperCase());
+  await page.getByRole("button", { name: "Azure Access prüfen" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Der Scope überschneidet sich mit einem anderen Environment.",
+  );
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
+  await expect(page.locator(".ag-overlay-no-rows-center")).toHaveText(
+    "Noch keine Rules.",
+  );
+  expect(externalRequests).toEqual([]);
+});

@@ -56,4 +56,9 @@ test("a signed-in person without a Role sees their access contact", async ({
     page.getByText("access@example.test", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Rule base" })).toHaveCount(0);
+  await page.goto("/#/admin/environments");
+  await expect(
+    page.getByRole("heading", { name: "Access required" }),
+  ).toBeVisible();
+  expect((await page.request.get("/api/environments")).status()).toBe(403);
 });

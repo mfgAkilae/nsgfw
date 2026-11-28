@@ -1,0 +1,71 @@
+.environment-admin {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: clamp(1rem, 3vw, 2rem);
+  overflow-wrap: anywhere;
+}
+.environment-admin nav {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.8rem;
+}
+.environment-admin nav a {
+  color: var(--accent);
+  font-weight: 650;
+}
+.environment-heading,
+.environment-actions {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.environment-actions {
+  justify-content: flex-start;
+}
+.environment-admin fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 1rem;
+  max-width: 55rem;
+  min-width: 0;
+}
+.environment-admin label {
+  display: grid;
+  gap: 0.3rem;
+  max-width: 36rem;
+  font-weight: 600;
+}
+.environment-admin :is(input, textarea, select, button) {
+  font: inherit;
+  padding: 0.55rem 0.75rem;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--inset);
+}
+.environment-admin textarea {
+  min-height: 5rem;
+}
+.environment-admin button.primary-action {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.environment-admin summary {
+  cursor: pointer;
+}
+.environment-admin details,
+.access-report {
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+}
+.environment-admin small,
+.access-report time {
+  color: var(--secondary);
+}
+.access-report > div {
+  margin-top: 0.5rem;
+}
