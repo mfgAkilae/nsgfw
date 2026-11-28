@@ -1,4 +1,11 @@
-import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
+import { Worker } from "node:worker_threads";
+import {
+  ruleWorkspace,
+  currentPreview,
+  readDraftPreview,
+  databaseUrlForWorker,
+} from "@nsgfw/db";
+import type { WarningJob } from "./rule-warning-worker.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import {
@@ -21,11 +28,15 @@ export function ruleRoutes(
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
+    const warningWorkers = new Set<Worker>();
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db);
       done();
     });
     scope.addHook("onClose", async () => {
+      await Promise.all(
+        [...warningWorkers].map((worker) => worker.terminate()),
+      );
       await stopPreview?.();
     });
     scope.addHook("onRequest", async (req, reply) => {
@@ -209,6 +220,54 @@ export function ruleRoutes(
         .code(result.status)
         .send("body" in result ? result.body : undefined);
     });
+    scope.get<{ Params: { id: string }; Querystring: { token: string } }>(
+      "/api/rules/:id/warnings",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        if (warningWorkers.size >= 2)
+          return reply.header("Retry-After", "1").code(503).send();
+        const { id, sessionHash } = actor(req);
+        const job: WarningJob = {
+          url: databaseUrlForWorker(options.db),
+          author: { tenant: options.tenantId, id, sessionHash },
+          read: {
+            verb: "warnings",
+            id: req.params.id,
+            token: req.query.token,
+            accessContact: options.accessContact,
+          },
+        };
+        const worker = new Worker(
+          new URL("../dist/rule-warning-worker.js", import.meta.url),
+          { execArgv: [], workerData: job },
+        );
+        warningWorkers.add(worker);
+        const result = await new Promise<
+          Awaited<ReturnType<typeof ruleWorkspace>>
+        >((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", () => {
+            reject(new Error("Rule warnings unavailable"));
+          });
+          worker.once("exit", () => {
+            warningWorkers.delete(worker);
+            reject(new Error("Rule warning worker stopped"));
+          });
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.put<{
       Params: { id: string };
       Body: {

@@ -12,6 +12,7 @@ import { writeRule, type FieldError, type RuleWorkspace } from "./rule-api.js";
 
 import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
 import { ObjectPicker } from "./ObjectPicker.js";
+import { RuleWarnings } from "./RuleWarnings.js";
 
 const validation: Record<string, MessageId> = {
   emptySelection: "emptySelection",
@@ -22,7 +23,7 @@ const validation: Record<string, MessageId> = {
 };
 export function RuleEditor({
   initial,
-  creating,
+  creating: initiallyCreating,
   after,
   data,
   onUpdate,
@@ -38,6 +39,8 @@ export function RuleEditor({
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
     expiryInput = useRef<HTMLInputElement>(null);
+  const creating =
+    initiallyCreating && !data.rules.some((r) => r.id === initial.id);
   const [rule, setRule] = useState(initial),
     [errors, setErrors] = useState<FieldError[]>([]),
     [incompleteExpiry, setIncompleteExpiry] = useState(false),
@@ -128,13 +131,15 @@ export function RuleEditor({
     await queue.current;
     onClose();
   }
-  async function done() {
+  async function done(closeAfterSave = true) {
     setBusy(true);
-    if (await persist(rule)) onClose();
-    else {
-      setBusy(false);
-      setFocusRequest((n) => n + 1);
+    const saved = await persist(rule);
+    if (saved && closeAfterSave) {
+      onClose();
+      return;
     }
+    setBusy(false);
+    if (!saved) setFocusRequest((n) => n + 1);
   }
   function change<K extends keyof Rule>(field: K, value: Rule[K]) {
     setRule((prev) => ({ ...prev, [field]: value }));
@@ -308,6 +313,18 @@ export function RuleEditor({
               />
             ))}
           </fieldset>
+          <RuleWarnings rule={rule} data={data}>
+            {creating && failure !== "stale" && (
+              <button
+                className="basic-button"
+                type="button"
+                disabled={busy}
+                onClick={() => void done(false)}
+              >
+                {t("saveAndCheckWarnings")}
+              </button>
+            )}
+          </RuleWarnings>
           {failure && <p role="alert">{t(failure)}</p>}
           <footer>
             {(creating || errors.length > 0 || incompleteExpiry || failure) && (

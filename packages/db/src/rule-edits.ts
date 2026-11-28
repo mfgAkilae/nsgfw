@@ -31,6 +31,10 @@ import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
+import {
+  readEditorWarningInputs,
+  editorRuleWarnings,
+} from "./editor-rule-warnings.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
@@ -40,7 +44,8 @@ type Edit =
       | TableAction
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
-  | { verb: "proposeZone"; environmentId: string; subnetId: string };
+  | { verb: "proposeZone"; environmentId: string; subnetId: string }
+  | { verb: "warnings"; token: string; id: string; accessContact: string };
 
 export async function baseline(
   db: Kysely<Database>,
@@ -138,12 +143,12 @@ export async function setCurrentRevision(
     .executeTakeFirstOrThrow();
 }
 
-export function ruleWorkspace(
+export async function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
 ) {
-  return auditTransaction(db, async (trx, record) => {
+  const result = await auditTransaction(db, async (trx, record) => {
     const identity = {
       tenantId: author.tenant,
       actorId: author.id,
@@ -153,7 +158,10 @@ export function ruleWorkspace(
     };
     if (edit) {
       await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
+      if (
+        edit.verb !== "warnings" &&
+        !hasRole(await sessionGrants(trx, author.tenant, author), "editor")
+      )
         return { status: 403 } as const;
     }
     // The preference row exists before any edits. Lock it even for the very
@@ -208,7 +216,14 @@ export function ruleWorkspace(
     const operations = set
       ? await trx
           .selectFrom("rule_operation")
-          .select(["verb", "value", "previous_id", "next_id"])
+          .select([
+            "verb",
+            "value",
+            "previous_id",
+            "next_id",
+            "author_id",
+            "author_tenant",
+          ])
           .where("set_id", "=", set.id)
           .orderBy("revision")
           .execute()
@@ -226,6 +241,54 @@ export function ruleWorkspace(
     for (const op of objectOps)
       applyObject(base, op.kind, op.object_id, op.value);
     const changedObjects = new Set(objectOps.map((op) => op.object_id));
+    if (edit?.verb === "warnings") {
+      const rule = rules.find((r) => r.id === edit.id);
+      if (!rule) return { status: 404 } as const;
+      const stored = await trx
+        .selectFrom("version_translation")
+        .select(["inventory", "internal_address_space"])
+        .where("version", "=", set?.base_version ?? head)
+        .executeTakeFirst();
+      const space =
+        set &&
+        (await trx
+          .selectFrom("internal_space_operation")
+          .select("prefixes")
+          .where("set_id", "=", set.id)
+          .orderBy("revision", "desc")
+          .limit(1)
+          .executeTakeFirst());
+      const onboarded = zoneOps.filter((op) => op.verb === "onboard");
+      return readEditorWarningInputs(
+        trx,
+        author,
+        edit.accessContact,
+        rule,
+        {
+          ...base,
+          rules,
+          internalAddressSpace:
+            space?.prefixes ?? stored?.internal_address_space ?? undefined,
+        },
+        onboarded.length
+          ? pinnedInventory(
+              stored?.inventory,
+              committedZones,
+              onboarded.map((op) => op.pins),
+            )
+          : (stored?.inventory ?? {
+              applicationGatewayV2SubnetIds: [],
+              outsideZonePrefixes: [],
+            }),
+        operations.some(
+          (op) =>
+            op.value.id === rule.id &&
+            op.author_id === author.id &&
+            op.author_tenant === author.tenant &&
+            (op.verb === "edit" || op.verb === "create"),
+        ),
+      );
+    }
     if (edit?.verb === "discard") {
       if (!set) return { status: 404 } as const;
       // Drafts can predate the Audit log or receive edits from an older replica.
@@ -512,4 +575,8 @@ export function ruleWorkspace(
     rules = replayRules(rules, pending);
     return workspace();
   });
+  // Compile the read snapshot after releasing the author's edit and access locks.
+  if ("warningInputs" in result)
+    return editorRuleWarnings(result.warningInputs);
+  return result;
 }
