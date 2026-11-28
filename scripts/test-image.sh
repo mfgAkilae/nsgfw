@@ -162,23 +162,31 @@ done
 # observations so that the production Environment-to-region path runs offline.
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 grant select, insert, update, delete on service_tag_catalog to nsgfw_runtime;
-insert into environment_member(resource,environment_id)
-select '/subscriptions/' || (scope->'subscriptionIds'->>0), id from environment
-on conflict do nothing;
+update environment set next_check_at=now();
 SQL
 docker run --rm -i "${options[@]}" --entrypoint node --workdir /app/apps/server "$image" --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { openDatabase, startInstanceWorker } from "@nsgfw/db";
-import { refreshEnvironmentServiceTags } from "./dist/environment-service.js";
+import { refreshDuePermissions, refreshEnvironmentServiceTags } from "./dist/environment-service.js";
 
 const db = openDatabase(process.env.DATABASE_URL);
 let stop;
 try {
   const env = await db.selectFrom("environment").select(["tenant_id", "scope"]).executeTakeFirstOrThrow();
   const [subscription] = env.scope.subscriptionIds;
+  const permissions = () => refreshDuePermissions({
+    db,
+    tenantId: env.tenant_id,
+    azure: {
+      async verifySubscription(id) { assert.equal(id, subscription); },
+      async permissions() { return [{ actions: ["*"], notActions: [], conditional: false }]; },
+    },
+  });
+  await permissions();
+  assert.equal((await db.selectFrom("environment").select("inventory").executeTakeFirstOrThrow()).inventory, "verified");
   stop = await startInstanceWorker(process.env.DATABASE_URL, {
-    permissions: async () => {},
+    permissions,
     serviceTags: () => refreshEnvironmentServiceTags(db, env.tenant_id, {
       async regions(id) { assert.equal(id, subscription); return ["eastus"]; },
       async tags(id, region) {
