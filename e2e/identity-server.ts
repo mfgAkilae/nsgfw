@@ -305,13 +305,6 @@ if (!adminSetup) {
         resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
       })
       .execute();
-    await db
-      .insertInto("environment_member")
-      .values({
-        environment_id: zone.environmentId,
-        resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
-      })
-      .execute();
     const snapshot = onboardingFixture();
     for (const subnet of snapshot.subnets) {
       if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
