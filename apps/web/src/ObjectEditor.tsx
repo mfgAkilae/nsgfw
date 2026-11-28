@@ -1,0 +1,352 @@
+import { useState, useEffect, useRef } from "react";
+import { useText } from "./Console.js";
+import { writeObject } from "./object-api.js";
+import type { LibraryObject, RuleWorkspace, FieldError } from "./rule-api.js";
+
+const kinds = [
+  "ip",
+  "cidr",
+  "subnet",
+  "vnet",
+  "serviceTag",
+  "addressGroup",
+  "service",
+  "serviceGroup",
+] as const;
+type Kind = (typeof kinds)[number];
+type Protocol = Extract<LibraryObject, { kind: "service" }>["protocol"];
+
+export function blankObject(
+  kind: Kind,
+  id: string = crypto.randomUUID(),
+  name = "",
+): LibraryObject {
+  const common = { id, name };
+  switch (kind) {
+    case "ip":
+      return { ...common, kind, address: "" };
+    case "cidr":
+      return { ...common, kind, prefix: "" };
+    case "subnet":
+      return { ...common, kind, subnetId: "" };
+    case "vnet":
+      return { ...common, kind, vnetId: "" };
+    case "serviceTag":
+      return { ...common, kind, tag: "" };
+    case "service":
+      return {
+        ...common,
+        kind,
+        protocol: "tcp",
+        ports: { from: 443, to: 443 },
+      };
+    default:
+      return { ...common, kind, members: [] };
+  }
+}
+
+export interface ObjectDraft {
+  object: LibraryObject;
+  creating: boolean;
+  family?: "address" | "service";
+}
+export function ObjectEditor({
+  data,
+  draft,
+  onSave,
+  onClose,
+}: {
+  data: RuleWorkspace;
+  draft: ObjectDraft;
+  onSave: (data: RuleWorkspace, value: LibraryObject | null) => void;
+  onClose: () => void;
+}) {
+  const [value, set] = useState(draft.object);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const t = useText();
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  async function save(remove: boolean) {
+    setBusy(true);
+    try {
+      const res = await writeObject(
+        data.token,
+        remove ? draft.object : value,
+        remove ? "delete" : draft.creating ? "create" : "edit",
+      );
+      if (res.ok) {
+        onSave((await res.json()) as RuleWorkspace, remove ? null : value);
+        return;
+      }
+      if (res.status === 422) {
+        const body = (await res.json()) as {
+          usedBy?: { name: string; kind: string }[];
+          errors?: FieldError[];
+        };
+        setError(
+          body.usedBy
+            ? t("usedBy", {
+                names: body.usedBy
+                  .map((o) => o.name + " (" + o.kind + ")")
+                  .join(", "),
+              })
+            : t("badField") +
+                " " +
+                (body.errors ?? [])
+                  .map((e) => e.params.path.join("."))
+                  .join(", "),
+        );
+      } else setError(t(res.status === 409 ? "stale" : "editFailure"));
+    } catch {
+      setError(t("editFailure"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function input(label: string, text: string, update: (text: string) => void) {
+    return (
+      <label className="rule-field">
+        {label}
+        <input
+          value={text}
+          onChange={(e) => {
+            update(e.target.value);
+          }}
+        />
+      </label>
+    );
+  }
+  const memberOptions =
+    value.kind === "serviceGroup"
+      ? data.objects.filter((o) => o.kind === "service")
+      : data.addresses;
+  return (
+    <dialog
+      ref={dialog}
+      className="rule-editor"
+      aria-labelledby="object-editor-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(false);
+        }}
+      >
+        <header>
+          <h2 id="object-editor-title">
+            {t(draft.creating ? "newObject" : "editObject")}
+          </h2>
+          <small>ID · {value.id}</small>
+        </header>
+        <fieldset disabled={busy}>
+          <label className="rule-field">
+            {t("objectKind")}
+            <select
+              disabled={!draft.creating}
+              value={value.kind}
+              onChange={(e) => {
+                const next = blankObject(
+                  e.target.value as Kind,
+                  value.id,
+                  value.name,
+                );
+                if (
+                  (next.kind === "ip" || next.kind === "cidr") &&
+                  (value.kind === "ip" || value.kind === "cidr")
+                )
+                  next.vnetBinding = value.vnetBinding;
+                set(next);
+              }}
+            >
+              {kinds
+                .filter(
+                  (k) =>
+                    !draft.family ||
+                    (k === "service" || k === "serviceGroup") ===
+                      (draft.family === "service"),
+                )
+                .map((k) => (
+                  <option key={k} value={k}>
+                    {t(k)}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {input(t("name"), value.name, (name) => {
+            set({ ...value, name });
+          })}
+          {value.kind === "ip" &&
+            input(t("ip"), value.address, (address) => {
+              set({ ...value, address });
+            })}
+          {value.kind === "cidr" &&
+            input(t("cidr"), value.prefix, (prefix) => {
+              set({ ...value, prefix });
+            })}
+          {(value.kind === "cidr" || value.kind === "ip") && (
+            <label className="rule-field">
+              {t("vnetBinding")}
+              <textarea
+                defaultValue={value.vnetBinding?.join("\n") ?? ""}
+                onChange={(e) => {
+                  const bindings = e.target.value
+                    .split("\n")
+                    .map((id) => id.trim())
+                    .filter(Boolean);
+                  set({
+                    ...value,
+                    vnetBinding: bindings.length ? bindings : undefined,
+                  });
+                }}
+              />
+            </label>
+          )}
+          {value.kind === "subnet" &&
+            input("Subnet ID", value.subnetId, (subnetId) => {
+              set({ ...value, subnetId });
+            })}
+          {value.kind === "vnet" &&
+            input("VNet ID", value.vnetId, (vnetId) => {
+              set({ ...value, vnetId });
+            })}
+          {value.kind === "serviceTag" && (
+            <label className="rule-field">
+              {t("serviceTag")}
+              <select
+                value={value.tag}
+                onChange={(e) => {
+                  set({ ...value, tag: e.target.value });
+                }}
+              >
+                <option value="">—</option>
+                {[
+                  ...new Set([
+                    ...data.serviceTags,
+                    ...(value.tag ? [value.tag] : []),
+                  ]),
+                ].map((tag) => (
+                  <option key={tag}>{tag}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {"members" in value && (
+            <label className="rule-field">
+              {t("members")}
+              <select
+                multiple
+                value={value.members}
+                onChange={(e) => {
+                  set({
+                    ...value,
+                    members: Array.from(
+                      e.target.selectedOptions,
+                      (o) => o.value,
+                    ),
+                  });
+                }}
+              >
+                {memberOptions
+                  .filter((o) => o.id !== value.id)
+                  .concat(
+                    value.kind === "serviceGroup"
+                      ? data.services.filter(
+                          (o) => o.id === "builtin:any-service",
+                        )
+                      : [],
+                  )
+                  .map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          {value.kind === "service" && (
+            <label className="rule-field">
+              {t("protocol")}
+              <select
+                value={value.protocol}
+                onChange={(e) => {
+                  const protocol = e.target.value as Protocol;
+                  const { id, name, kind } = value;
+                  set(
+                    protocol === "tcp" || protocol === "udp"
+                      ? {
+                          id,
+                          name,
+                          kind,
+                          protocol,
+                          ports:
+                            "ports" in value
+                              ? value.ports
+                              : { from: 443, to: 443 },
+                        }
+                      : { id, name, kind, protocol },
+                  );
+                }}
+              >
+                {["tcp", "udp", "icmp", "esp", "ah"].map((p) => (
+                  <option key={p} value={p}>
+                    {p.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {"ports" in value &&
+            (["from", "to"] as const).map((key) => (
+              <label className="rule-field" key={key}>
+                {t(key)}
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  max="65535"
+                  value={Number.isNaN(value.ports[key]) ? "" : value.ports[key]}
+                  onChange={(e) => {
+                    set({
+                      ...value,
+                      ports: { ...value.ports, [key]: e.target.valueAsNumber },
+                    });
+                  }}
+                />
+              </label>
+            ))}
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+        <footer>
+          {!draft.creating && (
+            <button
+              className="basic-button"
+              type="button"
+              disabled={busy}
+              onClick={() => void save(true)}
+            >
+              {t("removeObject")}
+            </button>
+          )}
+          <button
+            className="basic-button"
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </button>
+          <button className="primary-button" disabled={busy}>
+            {t("saveObject")}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}

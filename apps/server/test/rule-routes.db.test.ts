@@ -1,5 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { migrate, openDatabase, replaceSession } from "@nsgfw/db";
+import {
+  migrate,
+  openDatabase,
+  replaceSession,
+  refreshServiceTagCatalog,
+} from "@nsgfw/db";
 import { beforeAll, afterAll, it, expect } from "vitest";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
@@ -304,4 +309,315 @@ it("replays against the pinned Version, resolves stored selections and preserves
   expect((await get(alice)).json<RuleWorkspace>().rules).toEqual(
     (await get(bob)).json<RuleWorkspace>().rules,
   );
+});
+
+it("replays interleaved private Rule and Object operations and names every direct use", async () => {
+  const editor = await session("object-editor"),
+    other = await session("object-reader");
+  let view = (await get(editor)).json<RuleWorkspace>();
+  async function object(
+    collection: string,
+    verb: "create" | "edit" | "delete",
+    value: { id: string; name: string; kind: string; [key: string]: unknown },
+    expected = 200,
+  ) {
+    const response = await app.inject({
+      method: verb === "delete" ? "DELETE" : "PUT",
+      url: "/api/objects/" + collection + "/" + value.id,
+      cookies: editor,
+      headers: { origin },
+      payload:
+        verb === "delete"
+          ? { token: view.token }
+          : { token: view.token, verb, object: value },
+    });
+    expect(response.statusCode, response.body).toBe(expected);
+    if (expected === 200) view = response.json<RuleWorkspace>();
+    return response;
+  }
+  const address = {
+    id: "srv",
+    kind: "ip",
+    name: "Server",
+    address: "10.0.0.5",
+  };
+  const group = {
+    id: "apps",
+    kind: "addressGroup",
+    name: "Applications",
+    members: [address.id],
+  };
+  const service = {
+    id: "web",
+    kind: "service",
+    name: "HTTPS",
+    protocol: "tcp",
+    ports: { from: 443, to: 443 },
+  };
+  const services = {
+    id: "svc-set",
+    kind: "serviceGroup",
+    name: "Web services",
+    members: [service.id],
+  };
+  await object("addresses", "create", address);
+  const stale = view.token;
+  await object("addresses", "create", group);
+  await object("addresses", "edit", { ...group, members: [group.id] }, 422);
+  await object("services", "create", service);
+  await object("serviceGroups", "create", services);
+  const rule = {
+    ...sample,
+    id: "references",
+    source: [address.id],
+    service: [services.id],
+  };
+  expect((await put(editor, stale, rule)).statusCode).toBe(409);
+  const created = await put(editor, view.token, rule);
+  expect(created.statusCode).toBe(200);
+  view = created.json<RuleWorkspace>();
+  expect(
+    (await object("addresses", "delete", address, 422)).json<unknown>(),
+  ).toEqual({
+    usedBy: [
+      { kind: "rule", id: rule.id, name: rule.name },
+      { kind: group.kind, id: group.id, name: group.name },
+    ],
+  });
+  expect(
+    (await object("services", "delete", service, 422)).json<unknown>(),
+  ).toMatchObject({ usedBy: [{ name: services.name }] });
+  await object("addresses", "edit", { ...address, name: "Web server" });
+  await object("services", "edit", {
+    ...service,
+    ports: { from: 440, to: 443 },
+  });
+  await object("serviceGroups", "edit", { ...services, name: "Web" });
+  await object("addresses", "edit", { ...group, members: [] });
+  async function action(verb: "clone" | "delete", id: string) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      cookies: editor,
+      headers: { origin },
+      payload: { token: view.token, verb, ids: [id] },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    view = response.json<RuleWorkspace>();
+  }
+  await action("clone", rule.id);
+  const clone = view.rules.find(
+    (r) => r.id !== rule.id && r.source.includes(address.id),
+  );
+  if (!clone) throw new Error("Missing private clone");
+  const detach = await put(
+    editor,
+    view.token,
+    { ...rule, source: sample.source, service: sample.service },
+    "edit",
+  );
+  expect(detach.statusCode).toBe(200);
+  view = detach.json<RuleWorkspace>();
+  expect(
+    (await object("serviceGroups", "delete", services, 422)).json<unknown>(),
+  ).toEqual({ usedBy: [{ kind: "rule", id: clone.id, name: clone.name }] });
+  await action("delete", clone.id);
+  await object("serviceGroups", "delete", services);
+  await object("services", "delete", service);
+  await object("addresses", "delete", group);
+  await object("addresses", "delete", address);
+  expect(view.changeSet).toMatchObject({
+    revision: 16,
+    changedObjectIds: [address.id, group.id, service.id, services.id],
+  });
+  expect((await get(editor)).json<RuleWorkspace>()).toEqual(view);
+  expect((await get(other)).json<RuleWorkspace>().changeSet).toBeNull();
+  expect((await discard(editor, view.token)).statusCode).toBe(204);
+});
+
+it("keeps the last good snapshot and refreshes every due VNet region once across subscriptions", async () => {
+  const subscriptions = ["a", "b", "a"];
+  const calls: string[] = [];
+  let broken = false;
+  const azure = {
+    regions: (sub: string) =>
+      Promise.resolve(
+        sub === "a" ? ["westus", "eastus"] : ["eastus", "northcentralus"],
+      ),
+    tags(sub: string, region: string) {
+      calls.push(sub + "/" + region);
+      if (broken && region === "westus")
+        return Promise.reject(new Error("Unavailable"));
+      return Promise.resolve([
+        { name: "Storage." + region, prefixes: ["10.0.0.0/8"] },
+      ]);
+    },
+  };
+  const initial = new Date("2026-03-01T12:00:00Z"),
+    tomorrow = new Date("2026-03-02T00:05:00Z");
+  await refreshServiceTagCatalog(db, subscriptions, azure, initial);
+  await refreshServiceTagCatalog(db, subscriptions, azure, initial);
+  expect(calls).toEqual(["a/westus", "a/eastus", "b/northcentralus"]);
+  const reader = await session("tag-reader");
+  expect((await get(reader)).json<RuleWorkspace>().serviceTags).toEqual([
+    "Storage.eastus",
+    "Storage.northcentralus",
+    "Storage.westus",
+  ]);
+  let token = (await get(reader)).json<RuleWorkspace>().token;
+  async function addressTag(
+    tag: string,
+    verb: "create" | "edit",
+    name: string,
+  ) {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/archive",
+      cookies: reader,
+      headers: { origin },
+      payload: {
+        token,
+        verb,
+        object: { kind: "serviceTag", id: "archive", name, tag },
+      },
+    });
+    if (result.statusCode === 200) token = result.json<RuleWorkspace>().token;
+    return result.statusCode;
+  }
+  expect(await addressTag("Storage.unknown", "create", "Archive")).toBe(422);
+  expect(await addressTag("Storage.westus", "create", "Archive")).toBe(200);
+  broken = true;
+  await expect(
+    refreshServiceTagCatalog(db, subscriptions, azure, tomorrow),
+  ).rejects.toThrow();
+  const catalog = await db
+    .selectFrom("service_tag_catalog")
+    .selectAll()
+    .orderBy("region")
+    .execute();
+  expect(catalog.map((c) => c.refreshed_at)).toEqual([
+    tomorrow,
+    tomorrow,
+    initial,
+  ]);
+  expect(catalog[2]?.tags).toEqual([
+    { name: "Storage.westus", prefixes: ["10.0.0.0/8"] },
+  ]);
+  broken = false;
+  await refreshServiceTagCatalog(db, subscriptions, azure, tomorrow);
+  expect(calls.slice(6)).toEqual(["a/westus"]);
+  await refreshServiceTagCatalog(db, ["b"], azure, tomorrow);
+  expect((await get(reader)).json<RuleWorkspace>().serviceTags).toEqual([
+    "Storage.eastus",
+    "Storage.northcentralus",
+  ]);
+  // Existing references remain editable even when the observed tag disappears.
+  expect(await addressTag("Storage.westus", "edit", "Legacy archive")).toBe(
+    200,
+  );
+});
+
+it("replays atomic table actions in the author's candidate with global placement neighbours", async () => {
+  const alice = await session("table-editor"),
+    other = await session("table-reader");
+  let state = (await get(alice)).json<RuleWorkspace>();
+  const initial = state.rules;
+  for (const id of ["A", "B", "C", "D", "E"]) {
+    const res = await put(alice, state.token, {
+      ...sample,
+      id,
+      name: id,
+      enabled: id !== "D",
+      ...(id === "D" && { expiryDate: "2000-01-01" }),
+    });
+    expect(res.statusCode).toBe(200);
+    state = res.json<RuleWorkspace>();
+  }
+  const action = (
+    verb: string,
+    ids: string[],
+    extra: Record<string, unknown> = {},
+    cookies: Record<string, string> = alice,
+    requestOrigin = origin,
+  ) =>
+    app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      headers: { origin: requestOrigin },
+      cookies,
+      payload: { verb, ids, token: state.token, ...extra },
+    });
+  const apply = async (
+    verb: string,
+    ids: string[],
+    extra: Record<string, unknown> = {},
+  ) => {
+    const res = await action(verb, ids, extra);
+    expect(res.statusCode, res.body).toBe(200);
+    state = res.json<RuleWorkspace>();
+    expect((await get(alice)).json<RuleWorkspace>()).toEqual(state);
+  };
+  const ids = () => state.rules.slice(initial.length).map((r) => r.id);
+  const start = state;
+  expect(
+    (await action("move", ["C", "E"], { target: "A", side: "before" }, {}))
+      .statusCode,
+  ).toBe(401);
+  expect(
+    (await action("disable", ["A"], {}, await session("table-guest", false)))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (await action("delete", ["A"], {}, alice, "https://other.example.test"))
+      .statusCode,
+  ).toBe(403);
+  expect((await action("delete", ["A"], {}, other)).statusCode).toBe(409);
+  expect(
+    (await action("move", ["C", "E"], { target: "C", side: "before" }))
+      .statusCode,
+  ).toBe(409);
+  expect((await action("disable", ["A", "missing"])).statusCode).toBe(404);
+  expect((await action("disable", ["A", "A"])).statusCode).toBe(400);
+  expect((await action("move", ["A"])).statusCode).toBe(400);
+  expect((await get(alice)).json<RuleWorkspace>()).toEqual(start);
+  await apply("move", ["E", "C"], { target: "B", side: "before" });
+  expect(ids()).toEqual(["A", "C", "E", "B", "D"]);
+  if (!state.changeSet) throw new Error("Missing Change set");
+  expect(
+    await db
+      .selectFrom("rule_operation")
+      .select(["rule_id", "previous_id", "next_id", "author_id"])
+      .where("set_id", "=", state.changeSet.id)
+      .where("verb", "=", "move")
+      .orderBy("revision")
+      .execute(),
+  ).toEqual([
+    { rule_id: "C", previous_id: "A", next_id: "E", author_id: "table-editor" },
+    { rule_id: "E", previous_id: "C", next_id: "B", author_id: "table-editor" },
+  ]);
+  const moved = state;
+  await apply("move", ["E", "C"], { target: "B", side: "before" });
+  expect(state).toEqual(moved);
+  await apply("disable", ["A", "C"]);
+  expect((await action("enable", ["A", "D"])).json<unknown>()).toMatchObject({
+    errors: [{ code: "pastExpiry", params: { path: ["expiryDate"] } }],
+  });
+  expect((await get(alice)).json<RuleWorkspace>()).toEqual(state);
+  await apply("enable", ["A", "C"]);
+  await apply("clone", ["C"]);
+  const cloned = state.rules.find((r) => r.id !== "C" && r.name === "C");
+  if (!cloned) throw new Error("Missing clone");
+  expect(cloned).toEqual({
+    ...state.rules.find((r) => r.id === "C"),
+    id: cloned.id,
+  });
+  expect(ids()).toEqual(["A", "C", cloned.id, "E", "B", "D"]);
+  await apply("delete", ["C", cloned.id]);
+  expect(ids()).toEqual(["A", "E", "B", "D"]);
+  expect(
+    (await action("delete", ["A"], { token: start.token })).statusCode,
+  ).toBe(409);
+  expect((await get(other)).json<RuleWorkspace>().rules).toEqual(initial);
+  expect((await discard(alice, state.token)).statusCode).toBe(204);
+  expect((await get(alice)).json<RuleWorkspace>().rules).toEqual(initial);
 });

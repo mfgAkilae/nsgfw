@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
+
 test.use({ baseURL: "http://127.0.0.1:18082" });
 for (const language of ["en", "de"] as const) {
   test(`create, validate, edit and discard a Rule in ${language}`, async ({
@@ -6,10 +8,31 @@ for (const language of ["en", "de"] as const) {
   }) => {
     const german = language === "de";
     if (german) await page.setViewportSize({ width: 390, height: 844 });
+    // Hold the real workspace response until the mobile console has switched
+    // languages. This covers the ordering that intermittently failed in #60.
+    let release: (() => void) | undefined;
+    const waitForSwitch = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (german)
+      await page.route(
+        "**/api/rule-base",
+        async (route) => {
+          const response = await route.fetch();
+          await waitForSwitch;
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
     await page.goto("/");
     await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
     await page.getByRole("link", { name: "Test Rule editor" }).click();
-    if (german) await page.getByRole("button", { name: "Deutsch" }).click();
+    if (german) {
+      await expect(page.getByText("Loading Rules…")).toBeVisible();
+      await page.getByRole("button", { name: "Deutsch" }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "de");
+      release?.();
+    }
     await expect(page.locator(".ag-overlay-no-rows-center")).toHaveText(
       german ? "Noch keine Rules." : "No Rules yet.",
     );
@@ -40,6 +63,7 @@ for (const language of ["en", "de"] as const) {
     await expiry.press("ArrowUp");
     await submit.click();
     await expect(expiry).toHaveAccessibleDescription(badDate);
+    await expect(expiry).toBeFocused();
     await dialog.getByLabel("Action", { exact: true }).selectOption("allow");
     for (const label of ["Source", "Destination", "Service"])
       await expect(
@@ -54,9 +78,23 @@ for (const language of ["en", "de"] as const) {
     await dialog
       .getByLabel(german ? "Ticket-Referenz" : "Ticket reference")
       .fill("INC-474");
+    await expect(name).toHaveValue("DNS policy");
+    await expect(
+      dialog.getByLabel(german ? "Ticket-Referenz" : "Ticket reference"),
+    ).toHaveValue("INC-474");
     await expiry.fill("2099-02-01");
     await submit.click();
     await expect(dialog).toHaveCount(0);
+    const persisted = await page.request.get("/api/rule-base");
+    expect(persisted.ok()).toBe(true);
+    const { rules } = (await persisted.json()) as RuleWorkspace;
+    expect(rules).toMatchObject([
+      {
+        name: "DNS policy",
+        ticketReference: "INC-474",
+        expiryDate: "2099-02-01",
+      },
+    ]);
     const cell = page.getByRole("gridcell", {
       name: /^DNS policy/,
     });
@@ -65,7 +103,14 @@ for (const language of ["en", "de"] as const) {
       await expect(
         page.getByRole("gridcell", { name: "—", exact: true }),
       ).toBeVisible();
-    await cell.click();
+    await page
+      .getByRole("button", {
+        name: german
+          ? "Rule-Details · DNS policy"
+          : "Rule details · DNS policy",
+        exact: true,
+      })
+      .click();
     await expect(expiry).toHaveValue("2099-02-01");
     await expiry.focus();
     await expiry.press("Delete");
@@ -74,7 +119,14 @@ for (const language of ["en", "de"] as const) {
     await dialog
       .getByRole("button", { name: german ? "Schließen" : "Close" })
       .click();
-    await cell.click();
+    await page
+      .getByRole("button", {
+        name: german
+          ? "Rule-Details · DNS policy"
+          : "Rule details · DNS policy",
+        exact: true,
+      })
+      .click();
     await expect(expiry).toHaveValue("2099-02-01");
     await expiry.fill("");
     await expect(
@@ -92,7 +144,14 @@ for (const language of ["en", "de"] as const) {
       .click();
     await expect(dialog).toHaveCount(0);
     await page.reload();
-    await page.getByRole("gridcell", { name: /^DNS policy revised/ }).click();
+    await page
+      .getByRole("button", {
+        name: german
+          ? "Rule-Details · DNS policy revised"
+          : "Rule details · DNS policy revised",
+        exact: true,
+      })
+      .click();
     await expect(expiry).toHaveValue("");
     await dialog
       .getByRole("button", { name: german ? "Fertig" : "Done" })

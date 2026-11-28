@@ -1,6 +1,7 @@
 import { PgBoss } from "pg-boss";
 
 const permissionQueue = "environment-permissions";
+const tagQueue = "regional-service-tags";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
     connectionString,
@@ -12,7 +13,7 @@ function queue(connectionString: string, migrate: boolean, schema: string) {
     reindex: false,
     persistQueueStats: false,
     persistWarnings: false,
-    application_name: "nsgfw-permissions",
+    application_name: "nsgfw-worker",
   });
   boss.on("error", () => {
     console.error("PostgreSQL job queue unavailable.");
@@ -27,30 +28,45 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    await boss.createQueue(permissionQueue, {
-      policy: "exclusive",
-      retryLimit: 3,
-      retryDelay: 30,
-      expireInSeconds: 3600,
-    });
+    for (const name of [permissionQueue, tagQueue]) {
+      await boss.createQueue(name, {
+        policy: "exclusive",
+        retryLimit: 3,
+        retryDelay: 30,
+        expireInSeconds: 3600,
+      });
+    }
     await boss.schedule(permissionQueue, "* * * * *");
+    await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
   } finally {
     await boss.stop();
   }
 }
 
-export async function startPermissionWorker(
+export function startPermissionWorker(
   url: string,
   checkDue: () => Promise<void>,
+  schema = "pgboss",
+) {
+  return startInstanceWorker(url, { permissions: checkDue }, schema);
+}
+
+export async function startInstanceWorker(
+  url: string,
+  jobs: { permissions: () => Promise<void>; serviceTags?: () => Promise<void> },
   schema = "pgboss",
 ) {
   const boss = queue(url, false, schema);
   try {
     await boss.start();
-    await boss.work(permissionQueue, async () => {
-      await checkDue();
-    });
-    await boss.send(permissionQueue); // Catch up on startup even after a missed cron tick.
+    const handlers: [string, () => Promise<void>][] = [
+      [permissionQueue, jobs.permissions],
+    ];
+    if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
+    for (const [name, run] of handlers) {
+      await boss.work(name, run);
+      await boss.send(name); // Catch up after downtime, including a missed daily tick.
+    }
     return () => boss.stop({ graceful: true, timeout: 8000 });
   } catch (error) {
     await boss.stop();

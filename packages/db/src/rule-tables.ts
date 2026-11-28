@@ -31,7 +31,7 @@ export interface RuleTables {
     rule_id: string;
     author_tenant: string;
     author_id: string;
-    verb: "create" | "edit";
+    verb: "create" | "edit" | "move" | "delete";
     value: JSONColumnType<Rule>;
     previous_id: string | null;
     next_id: string | null;

@@ -1,0 +1,157 @@
+import { test, expect } from "@playwright/test";
+import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
+test.use({ baseURL: "http://127.0.0.1:18082" });
+for (const de of [false, true])
+  test(
+    "Object library and Rule picker " + (de ? "DE" : "EN"),
+    async ({ page }) => {
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test Rule editor" }).click();
+      if (de)
+        await page
+          .getByRole("complementary")
+          .getByRole("button", { name: "Deutsch" })
+          .click();
+      await page.getByRole("link", { name: "Objects", exact: true }).click();
+      const create = de ? "Neues Object" : "New Object",
+        save = de ? "Object speichern" : "Save Object",
+        remove = de ? "Object entfernen" : "Remove Object";
+      await page.getByRole("button", { name: create }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Name", { exact: true }).fill("Resolver");
+      await dialog
+        .getByLabel(de ? "IP-Adresse" : "IP address", { exact: true })
+        .fill("10.0.0.8");
+      await dialog.getByRole("button", { name: save }).click();
+      await expect(
+        page.getByRole("button", { name: "Resolver" }),
+      ).toBeVisible();
+      await page.getByRole("link", { name: "Rules", exact: true }).click();
+      await page
+        .getByRole("button", { name: de ? "Neue Rule" : "New Rule" })
+        .click();
+      await dialog.getByLabel("Name", { exact: true }).fill("DNS");
+      const source = dialog.getByLabel("Source", { exact: true });
+      await source.selectOption({ label: "Resolver" });
+      await dialog.getByRole("button", { name: "Resolver" }).click();
+      const objectPanel = page.getByRole("dialog", {
+        name: de ? "Object bearbeiten" : "Edit Object",
+      });
+      await objectPanel
+        .getByLabel("Name", { exact: true })
+        .fill("Core resolver");
+      await objectPanel.getByRole("button", { name: save }).click();
+      await expect(source.locator("option:checked")).toHaveText(
+        "Core resolver",
+      );
+      const destination = dialog.getByLabel("Destination", { exact: true });
+      await destination.selectOption({ label: "App subnet" });
+      await dialog
+        .getByLabel(de ? "Azure Service Tags" : "Azure service tags", {
+          exact: true,
+        })
+        .nth(1)
+        .selectOption("Storage.EastUS");
+      await page
+        .getByRole("dialog", { name: create })
+        .getByRole("button", { name: save })
+        .click();
+      await expect(destination.locator("option:checked")).toHaveText([
+        "Storage.EastUS",
+        "App subnet",
+      ]);
+      await dialog
+        .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
+        .click();
+      await expect(page.getByRole("gridcell", { name: /^DNS/ })).toBeVisible();
+      await page
+        .getByRole("button", { name: de ? "Neue Rule" : "New Rule" })
+        .click();
+      await dialog.getByLabel("Name", { exact: true }).fill("Archive");
+      await dialog
+        .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
+        .click();
+      await page
+        .getByRole("columnheader", { name: "Name", exact: true })
+        .click();
+      await page
+        .getByRole("searchbox", {
+          name: de ? "Rules durchsuchen" : "Search Rules",
+        })
+        .fill("DNS");
+      const row = page
+        .locator(".ag-row")
+        .filter({ has: page.getByRole("gridcell", { name: /^DNS/ }) });
+      const destinationCell = row.locator('[col-id="destination"]');
+      await destinationCell.click();
+      await destinationCell.press("F2");
+      const inline = page.locator(".grid-picker");
+      await inline.getByRole("searchbox").fill("10.0.0.8");
+      const choices = inline.getByRole("listbox", { name: "Destination" });
+      await choices.selectOption({ label: "Core resolver" });
+      await inline.getByRole("button", { name: "Core resolver" }).click();
+      await objectPanel
+        .getByLabel("Name", { exact: true })
+        .fill("Updated resolver");
+      await objectPanel.getByRole("button", { name: save }).click();
+      await expect(choices.locator("option:checked")).toHaveText(
+        "Updated resolver",
+      );
+      await choices.press("Enter");
+      await expect(row.locator('[col-id="destination"]')).toHaveText(
+        "Updated resolver",
+      );
+      await page.reload();
+      await expect(row.locator('[col-id="destination"]')).toHaveText(
+        "Updated resolver",
+      );
+      await expect(
+        page
+          .locator(".ag-row")
+          .filter({ has: page.getByRole("gridcell", { name: /^Archive/ }) })
+          .locator('[col-id="destination"]'),
+      ).toHaveText("any");
+      await page.getByRole("link", { name: "Objects", exact: true }).click();
+      await page.getByRole("button", { name: "Updated resolver" }).click();
+      await dialog.getByRole("button", { name: remove }).click();
+      await expect(dialog.getByRole("alert")).toContainText("DNS");
+    },
+  );
+
+test("changing between IP and CIDR preserves the visible VNet binding in the saved draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page
+    .getByRole("complementary")
+    .getByRole("button", { name: "Deutsch" })
+    .click();
+  await page.getByRole("link", { name: "Objects", exact: true }).click();
+  await page.getByRole("button", { name: "Neues Object" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Bound address");
+  const binding = dialog.getByRole("textbox", { name: /VNet/ });
+  await binding.fill("spoke-1\nspoke-2");
+  const kind = dialog.getByRole("combobox", { name: "Object-Typ" });
+  for (const type of ["cidr", "ip", "cidr"]) {
+    await kind.selectOption(type);
+    await expect(binding).toHaveValue("spoke-1\nspoke-2");
+  }
+  await dialog.getByLabel("CIDR-Präfix", { exact: true }).fill("10.0.0.0/24");
+  await dialog.getByRole("button", { name: "Object speichern" }).click();
+  await expect(dialog).toHaveCount(0);
+  const response = await page.request.get("/api/rule-base");
+  expect(response.ok()).toBe(true);
+  const saved = (await response.json()) as RuleWorkspace;
+  expect(
+    saved.objects.find((object) => object.name === "Bound address"),
+  ).toMatchObject({
+    kind: "cidr",
+    prefix: "10.0.0.0/24",
+    vnetBinding: ["spoke-1", "spoke-2"],
+  });
+});
