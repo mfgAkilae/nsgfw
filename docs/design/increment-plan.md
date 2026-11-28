@@ -15,9 +15,9 @@ The [MVP spec](https://github.com/mfgAkilae/nsgfw/issues/48) has 81 build increm
 
 The ranges describe release content. The **Prerequisites** column below records the native issue dependencies and determines when work can start. For example, #113 follows #74 even in ARM mode, and #128 can run after #63 and #73. Folder behavior in Review, Rebase, Restore, Revert and Import ships with #124–125. The three Flow view helpers ship with #93, and Security-layer warning severity with #118.
 
-### Provider coverage and map-owner review
+### Provider coverage
 
-The initial matrix proposed for #100, #101 and #109 uses azurerm 4.x and 5.x, azapi 2.x and Terraform 1.7 or later, with OpenTofu alongside Terraform. ADR 0010 records expected compatibility for azurerm 3.x. Its inclusion in the nightly matrix and the release grouping of the existing backlog await the map owner's confirmation under #46 and #47. [Architecture](architecture.md#deployment)
+The map owner confirmed the 81 increments and the release grouping above on 2026-11-28. The nightly provider matrix covers azurerm 4.x and 5.x. azurerm 3.x has no support commitment. Use azapi 2.x and exercise the modules and default HCL with Terraform 1.7 or later and OpenTofu. Record the exact CLI and provider versions with the run. #100 owns the installation, #101 the access module and #109 the Data contract. [Architecture](architecture.md#deployment)
 
 ## Verification and the first test subscription
 
