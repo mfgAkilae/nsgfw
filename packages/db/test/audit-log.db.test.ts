@@ -19,7 +19,7 @@ import {
   requireAuditRuntime,
   flushAuditStdout,
   type AuditEntry,
-} from "../src/index.js";
+} from "@nsgfw/db";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw Error("DATABASE_URL is required for audit tests.");
@@ -141,9 +141,12 @@ async function seedLegacyDraft() {
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
   await seedLegacyDraft();
-  await migrate(owner);
   await sql`create role ${identifiers.role}`.execute(root);
   await sql`grant ${identifiers.role} to current_user`.execute(root);
+  await sql`grant select,insert on object_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await migrate(owner);
   await sql`grant usage on schema ${identifiers.schema} to ${identifiers.role}`.execute(
     owner,
   );
@@ -453,3 +456,138 @@ it("discards an unaudited schema-010 draft after upgrade with its original Rule 
     },
   ]);
 });
+
+it("makes Restore draft creation and publication atomic for the non-owner API, including retries", async () => {
+  expect(
+    (
+      await sql<{ can_read: boolean; can_write: boolean }>`select
+    has_table_privilege(current_user,'internal_space_operation','SELECT') as can_read,
+    has_table_privilege(current_user,'internal_space_operation','INSERT') as can_write`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_write: true }]);
+  await sql`grant select on all tables in schema ${identifiers.schema} to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert on change_set,current_change_set,rule_operation,object_operation,zone_operation,
+    change_set_preview,rule_base_version,rule_base_value,version_fact,version_commit to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant update(end_version) on rule_base_value,version_fact to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await requireAuditRuntime(writer);
+  await owner
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  await owner
+    .insertInto("rule_base_version")
+    .values([{ number: 1 }, { number: 2 }])
+    .execute();
+  await owner
+    .updateTable("rule_base_value")
+    .set({ end_version: 1 })
+    .where("kind", "=", "zone")
+    .execute();
+  await owner
+    .insertInto("rule_base_value")
+    .values({
+      kind: "service",
+      id: "history-service",
+      first_version: 2,
+      end_version: null,
+      value: JSON.stringify({
+        kind: "service",
+        id: "history-service",
+        name: "ICMP",
+        protocol: "icmp",
+      }),
+    })
+    .execute();
+  const cookies = await session(511);
+  const save = (url: string, payload: object) =>
+    app.inject({ method: "POST", url, payload, cookies, headers: { origin } });
+  const create = () =>
+    save("/api/versions/1/restore", { head: 2, zoneIds: [] });
+  async function expectRollback(work: () => Promise<{ statusCode: number }>) {
+    await sql`revoke insert on audit_entry from ${identifiers.role}`.execute(
+      owner,
+    );
+    try {
+      expect((await work()).statusCode).toBe(500);
+    } finally {
+      await sql`grant insert on audit_entry to ${identifiers.role}`.execute(
+        owner,
+      );
+    }
+  }
+  await expectRollback(create);
+  expect(
+    await owner
+      .selectFrom("change_set")
+      .select("id")
+      .where("owner_id", "=", "principal-511")
+      .execute(),
+  ).toEqual([]);
+  const created = await create();
+  expect(created.statusCode).toBe(201);
+  const { setId } = created.json<{ setId: string }>();
+  const preview = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/current/preview", cookies })
+    ).json<{
+      summary: { status: string } | null;
+      revision: number;
+      token: string;
+    }>();
+  await expect
+    .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { revision, token } = await preview();
+  const publish = () =>
+    save("/api/versions", {
+      setId,
+      revision,
+      token,
+      description: "Restore service policy",
+      ticket: "NET-80",
+    });
+  await expectRollback(publish);
+  expect(
+    await owner
+      .selectFrom("rule_base_version")
+      .select("number")
+      .where("number", "=", 3)
+      .execute(),
+  ).toEqual([]);
+  expect((await publish()).statusCode).toBe(201);
+  expect((await publish()).statusCode).toBe(200);
+  const audited = (await history(cookies, "?q=principal-511"))
+    .json<{ entries: AuditEntry[] }>()
+    .entries.filter((e) => e.setId === setId);
+  expect(audited).toMatchObject([
+    {
+      action: "commit",
+      actor: "Operator 511",
+      actorId: "principal-511",
+      result: "success",
+      reason: "Restore service policy",
+      ticket: "NET-80",
+      scopes: ["instance"],
+    },
+    {
+      action: "restoreVersion",
+      actor: "Operator 511",
+      actorId: "principal-511",
+      result: "success",
+      subject: "V1 on V2",
+      reason: "Selected Zone IDs []",
+      scopes: ["instance"],
+    },
+  ]);
+}, 20000);
