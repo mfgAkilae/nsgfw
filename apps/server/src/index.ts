@@ -117,6 +117,8 @@ async function main(): Promise<void> {
       const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
       const { armDeploymentJobs } = await import("./arm-deployment.js");
+      const { driftJobs } = await import("./drift-worker.js");
+      const arm = credential && deploymentArm(credential, budget);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         auditVerification: () => verifyAuditIfDue(db),
         expiry: () =>
@@ -137,14 +139,10 @@ async function main(): Promise<void> {
             ...(paths && { paths }),
           }),
         ...(identity &&
-          credential &&
+          arm &&
           azure && {
-            deployments: armDeploymentJobs(
-              db,
-              identity.tenantId,
-              azure,
-              deploymentArm(credential, budget),
-            ),
+            drift: driftJobs(db, identity.tenantId, azure, read, arm),
+            deployments: armDeploymentJobs(db, identity.tenantId, azure, arm),
           }),
         inventory: inventoryJobs(
           db,

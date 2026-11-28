@@ -390,6 +390,8 @@ if (deploymentFixture) {
     subscription,
     offlineAccess,
   );
+  const { observeBrowserDrift } = await import("./drift-fixture.ts");
+  await observeBrowserDrift(db, tenantId, zone);
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {

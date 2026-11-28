@@ -9,9 +9,33 @@ import {
   saveNetworkRead,
   type openDatabase,
 } from "@nsgfw/db";
+import type { Environment } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 
 type Db = ReturnType<typeof openDatabase>;
+export async function verifyInventoryReadAccess(
+  azure: EnvironmentAccess,
+  env: Environment,
+) {
+  // ARG silently filters inaccessible resources. Confirm current Reader access
+  // at each subscription before treating missing rows as observed absence.
+  for (const sub of env.subscriptionIds) {
+    const [reader] = await checkScope(azure, subscriptionScope(sub), [
+      "Reader",
+    ]);
+    if (!reader || reader.missing.length || reader.unverified.length)
+      throw new Error("Reader unverified.");
+  }
+  if (env.scope.kind === "managementGroup") {
+    const tree = await azure.groupInventory(env.scope.groupId);
+    if (
+      tree.subscriptions.length !== env.subscriptionIds.length ||
+      tree.subscriptions.some((sub) => !env.subscriptionIds.includes(sub))
+    )
+      throw new Error("Environment membership changed.");
+  }
+}
+
 export function inventoryJobs(
   db: Db,
   source?: {
@@ -34,25 +58,7 @@ export function inventoryJobs(
           env.check.inventory !== "verified"
         )
           throw new Error("Environment membership unverified.");
-        // ARG silently filters inaccessible resources. Confirm current Reader access
-        // at each subscription before treating missing rows as observed absence.
-        for (const sub of env.subscriptionIds) {
-          const [reader] = await checkScope(
-            source.azure,
-            subscriptionScope(sub),
-            ["Reader"],
-          );
-          if (!reader || reader.missing.length || reader.unverified.length)
-            throw new Error("Reader unverified.");
-        }
-        if (env.scope.kind === "managementGroup") {
-          const tree = await source.azure.groupInventory(env.scope.groupId);
-          if (
-            tree.subscriptions.length !== env.subscriptionIds.length ||
-            tree.subscriptions.some((sub) => !env.subscriptionIds.includes(sub))
-          )
-            throw new Error("Environment membership changed.");
-        }
+        await verifyInventoryReadAccess(source.azure, env);
         snapshot = await source.read(env.subscriptionIds);
       } catch {
         // Keep the last complete observation. Persist only the outcome, never Azure response bodies.

@@ -3,6 +3,7 @@ import {
   deploymentDetail,
   deploymentHistory,
   deploymentOverview,
+  driftReport,
   scopedDeploymentRead,
   retryArmDeployment,
   type AccessActor,
@@ -12,6 +13,7 @@ import {
   deploymentDetailSchema,
   deploymentHistorySchema,
   deploymentOverviewSchema,
+  driftReportSchema,
 } from "@nsgfw/model/deployments";
 import type { SessionOptions } from "./session-routes.js";
 
@@ -48,6 +50,12 @@ export function deploymentRoutes(
       read(req, reply, (trx, grants) =>
         deploymentHistory(trx, tenantId, grants),
       ),
+  );
+  app.get(
+    "/api/deployments/drift",
+    { schema: { response: { 200: driftReportSchema.toJSONSchema() } } },
+    (req, reply) =>
+      read(req, reply, (trx, grants) => driftReport(trx, tenantId, grants)),
   );
   type Params = { environmentId: string; version: number };
   const url = "/api/deployments/:environmentId/:version";

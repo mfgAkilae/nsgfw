@@ -35,10 +35,15 @@ grant select(environment_id,version,id,position,resource_id,kind,status,error,la
 grant select, insert, update on arm_environment_lease to nsgfw_runtime;
 grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
 grant select, insert on arm_deployment_retry to nsgfw_api;
+grant select on drift_check, resource_drift to nsgfw_api, nsgfw_runtime;
+grant insert, update on drift_check to nsgfw_runtime;
+grant insert, update, delete on resource_drift to nsgfw_runtime;
 grant select on nsgfw_instance to nsgfw_runtime;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
-  if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
+  if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+    or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
+    or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
     or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')
