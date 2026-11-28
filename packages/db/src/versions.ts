@@ -173,19 +173,21 @@ export function commitSettingValues(
   level: ApprovalLevel,
   internalAddressSpace: readonly string[],
 ): VersionValue[] {
-  return Object.entries(versionSettingsSchema.parse({
-    approvalLevel: level,
-    accessContact: settings.accessContact,
-    tenantId: settings.tenantId,
-    publicOrigin: settings.publicOrigin,
-    toolClientId: settings.toolClientId ?? null,
-    toolSubnetIds: settings.toolSubnetIds ?? [],
-    internalAddressSpace: internalAddressSpace,
-    ...defaultWarningSettings,
-    settleSeconds: 10,
-    privateEndpointSettleSeconds: 30,
-    alertChannel: null,
-  })).map(([id, value]) => ({ kind: "setting", id, value }));
+  return Object.entries(
+    versionSettingsSchema.parse({
+      approvalLevel: level,
+      accessContact: settings.accessContact,
+      tenantId: settings.tenantId,
+      publicOrigin: settings.publicOrigin,
+      toolClientId: settings.toolClientId ?? null,
+      toolSubnetIds: settings.toolSubnetIds ?? [],
+      internalAddressSpace: internalAddressSpace,
+      ...defaultWarningSettings,
+      settleSeconds: 10,
+      privateEndpointSettleSeconds: 30,
+      alertChannel: null,
+    }),
+  ).map(([id, value]) => ({ kind: "setting", id, value }));
 }
 
 /** Caller holds the instance publication lock and has verified the base Version. */

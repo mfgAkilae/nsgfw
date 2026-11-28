@@ -28,6 +28,7 @@ export function accessRoutes(
         throw new Error("Missing authenticated access administrator");
       return {
         id: active.objectId,
+        name: active.displayName,
         sessionHash: active.sessionHash,
         grants: active.grants,
       };

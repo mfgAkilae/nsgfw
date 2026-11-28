@@ -10,6 +10,8 @@ import {
 } from "@nsgfw/model/access";
 import type { Database } from "./index.js";
 
+import { auditTransaction } from "./audit-log.js";
+
 type Db = Kysely<Database>;
 export interface AccessActor {
   id: string;
@@ -119,7 +121,7 @@ export async function readAccess(
 export async function changeAssignment(
   db: Db,
   tenant: string,
-  actor: AccessActor,
+  actor: AccessActor & { name: string },
   change: {
     scope: string;
     principalId: string;
@@ -127,23 +129,33 @@ export async function changeAssignment(
     role?: AccessRole;
   },
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx, true);
     const grants = await sessionGrants(trx, tenant, actor);
     const path = scopePath(await scopeNodes(trx, tenant), change.scope);
     if (!path.length || !hasRole(grants, "admin", path)) return 403;
-    if (change.role) {
-      await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    const changed = change.role
+      ? await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
         values (${tenant},${change.scope},${change.kind},${change.principalId}::uuid,${change.role},${actor.id})
         on conflict(tenant_id,scope,kind,principal_id) do update set
         role=excluded.role,assigned_by=excluded.assigned_by,assigned_at=clock_timestamp()
-        where scope_assignment.role<>excluded.role`.execute(trx);
-    } else {
-      await sql`delete from scope_assignment where tenant_id=${tenant} and scope=${change.scope}
-        and kind=${change.kind} and principal_id=${change.principalId}::uuid`.execute(
-        trx,
-      );
-    }
+        where scope_assignment.role<>excluded.role returning role`.execute(trx)
+      : await sql`delete from scope_assignment where tenant_id=${tenant} and scope=${change.scope}
+        and kind=${change.kind} and principal_id=${change.principalId}::uuid returning role`.execute(
+          trx,
+        );
+    if (changed.rows.length)
+      record({
+        tenantId: tenant,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "access",
+        action: change.role ? "assignRole" : "removeRole",
+        subject: change.kind + ":" + change.principalId,
+        reason: change.role ?? "Remove Role assignment",
+        result: "success",
+        scopes: [change.scope],
+      });
     return 204;
   });
 }

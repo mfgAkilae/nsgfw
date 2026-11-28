@@ -59,7 +59,10 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
-    if (options) auditRoutes(scope, options.db, options.tenantId, req => hasRole(actor(req).grants, "admin", ["instance"]));
+    if (options)
+      auditRoutes(scope, options.db, options.tenantId, (req) =>
+        hasRole(actor(req).grants, "admin", ["instance"]),
+      );
     versionRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
@@ -70,11 +73,22 @@ export function ruleRoutes(
       const [db, tenant, id] = author(req);
       const result = await currentPreview(db, tenant, id);
       if (!result || !result.affectedZoneIds) return result;
+      const grants = actor(req).grants;
+      const staged = hasRole(grants, "editor", ["instance"])
+        ? []
+        : await db
+            .selectFrom("zone_operation")
+            .select("value")
+            .where("set_id", "=", result.setId)
+            .where("revision", "<=", result.revision)
+            .where("verb", "=", "onboard")
+            .execute();
       const missing = await missingEditorScopes(
         db,
         tenant,
-        actor(req).grants,
+        grants,
         result.affectedZoneIds,
+        staged.map((row) => row.value),
       );
       return reply
         .header("Cache-Control", "no-store")
@@ -118,7 +132,12 @@ export function ruleRoutes(
         throw new Error("Missing authenticated Rule workspace");
       return ruleWorkspace(
         options.db,
-        { tenant: options.tenantId, id: actor.id, name: actor.name, sessionHash: actor.sessionHash },
+        {
+          tenant: options.tenantId,
+          id: actor.id,
+          name: actor.name,
+          sessionHash: actor.sessionHash,
+        },
         edit,
       );
     }

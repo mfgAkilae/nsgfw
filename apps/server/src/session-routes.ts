@@ -133,7 +133,8 @@ export async function sessionRoutes(
   app.get("/api/instance/rule-expiry", async (request, reply) => {
     const active = await session(request);
     if (!active || !options) return reply.code(401).send();
-    if (!active.instanceAdmin) return reply.code(403).send();
+    if (!hasRole(active.grants, "admin", ["instance"]))
+      return reply.code(403).send();
     return expiryReport(options.db, options.tenantId);
   });
   app.post<{ Params: { id: string } }>(
@@ -151,12 +152,20 @@ export async function sessionRoutes(
       if (!sameOrigin(request)) return reply.code(403).send();
       const active = await session(request);
       if (!active || !options) return reply.code(401).send();
-      if (!active.instanceAdmin || !active.objectId)
+      if (
+        !active.objectId ||
+        !active.sessionHash ||
+        !hasRole(active.grants, "admin", ["instance"])
+      )
         return reply.code(403).send();
       const status = await claimExpiryProposal(
         options.db,
         options.tenantId,
-        active.objectId,
+        {
+          id: active.objectId,
+          name: active.displayName,
+          sessionHash: active.sessionHash,
+        },
         request.params.id,
       );
       return reply
@@ -188,7 +197,11 @@ export async function sessionRoutes(
         !hasRole(active.grants, "admin", ["instance"])
       )
         return 403;
-      return { id: active.objectId, sessionHash: active.sessionHash, name: active.displayName };
+      return {
+        id: active.objectId,
+        sessionHash: active.sessionHash,
+        name: active.displayName,
+      };
     },
   );
 

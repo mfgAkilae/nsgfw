@@ -1,0 +1,278 @@
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { sql } from "kysely";
+import { anyAddress, anyService, ruleBaseSchema } from "@nsgfw/model";
+import { createTranslationSnapshot } from "@nsgfw/engine";
+import {
+  migrate,
+  migrateJobQueue,
+  openDatabase,
+  publishVersion,
+  replaceSession,
+  runRuleExpiry,
+  requireAuditRuntime,
+  type AuditEntry,
+} from "../src/index.js";
+import { ruleBaseValues, translationValues } from "../src/version-values.js";
+import { buildAppServer } from "../../../apps/server/src/http.js";
+
+// The production worker always uses its Instance's pgboss schema.
+it("starts the worker with configured Tool paths and commits expiry under the restricted runtime Role", async () => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL required");
+  const suffix = randomUUID().replaceAll("-", "");
+  const database = "expiry_" + suffix,
+    role = "expiry_worker_" + suffix;
+  const root = openDatabase(process.env.DATABASE_URL, "migrate");
+  const address = new URL(process.env.DATABASE_URL);
+  address.pathname = "/" + database;
+  const owner = openDatabase(address.href, "migrate");
+  const writerAddress = new URL(address);
+  writerAddress.searchParams.set("options", "-c role=" + role);
+  const writer = openDatabase(writerAddress.href);
+  const tenant = randomUUID(),
+    actor = randomUUID(),
+    cookie = randomBytes(32).toString("base64url");
+  const cookies = { "__Host-nsgfw-session": cookie };
+  let worker: ReturnType<typeof spawn> | undefined;
+  let app: Awaited<ReturnType<typeof buildAppServer>> | undefined;
+  try {
+    await sql`create database ${sql.id(database)}`.execute(root);
+    await sql`create role ${sql.id(role)}`.execute(root);
+    await sql`grant ${sql.id(role)} to current_user`.execute(root);
+    await migrate(owner);
+    await migrateJobQueue(address.href);
+    const queueGrants = await readFile(
+      new URL("../../../scripts/grant-pgboss-runtime.sql", import.meta.url),
+      "utf8",
+    );
+    await sql
+      .raw(
+        queueGrants
+          .replace(/^\\set ON_ERROR_STOP on\r?$/m, "")
+          .replaceAll(':"runtime_role"', role),
+      )
+      .execute(owner);
+    await sql`grant select on kysely_migration, audit_entry, audit_stdout, auth_session, user_preferences, scope_assignment, access_scope, rule_expiry_action, rule_expiry_notice, change_set, rule_operation, zone_operation, rule_base_version, version_commit, rule_base_value, instance_commit_policy, version_fact, version_translation, legacy_version_translation, environment, environment_member, permission_check, deployed_state, network_observation, preview_request, change_set_preview to ${sql.id(role)}`.execute(
+      owner,
+    );
+    await sql`grant insert on audit_entry,rule_expiry_action,rule_expiry_notice,user_preferences,change_set,rule_operation,rule_base_version,version_commit,version_fact,rule_base_value to ${sql.id(role)}`.execute(
+      owner,
+    );
+    for (const grant of [
+      "update(delivered) on audit_stdout",
+      "update(end_version) on version_fact,rule_base_value",
+      "update(approval_level) on instance_commit_policy",
+      "update(idle_until) on auth_session",
+      "insert,update,delete on preview_request",
+      "insert on change_set_preview",
+    ]) {
+      await sql`grant ${sql.raw(grant)} to ${sql.id(role)}`.execute(owner);
+    }
+    await requireAuditRuntime(writer);
+    await replaceSession(owner, undefined, {
+      session_hash: createHash("sha256").update(cookie).digest("base64url"),
+      tenant_id: tenant,
+      object_id: actor,
+      display_name: "Operator",
+      instance_admin: true,
+    });
+    const rule = {
+      name: "Temporary",
+      source: [anyAddress.id],
+      destination: [anyAddress.id],
+      service: [anyService.id],
+      owner: { kind: "user", id: actor },
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      expiryDate: "2000-01-01",
+    };
+    const base = ruleBaseSchema.parse({
+      zones: [],
+      addresses: [],
+      services: [],
+      serviceGroups: [],
+      rules: [
+        { ...rule, id: "allow", action: "allow" },
+        { ...rule, id: "deny", action: "deny" },
+      ],
+    });
+    const snapshot = createTranslationSnapshot(base, {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes: [],
+    });
+    const set = await owner
+      .insertInto("change_set")
+      .values({
+        tenant_id: tenant,
+        owner_id: actor,
+        base_version: 0,
+        revision: 1,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await owner.transaction().execute((trx) =>
+      publishVersion(
+        trx,
+        1,
+        "Operator",
+        {
+          setId: set.id,
+          revision: 1,
+          token: randomUUID(),
+          description: "Temporary access",
+        },
+        ruleBaseValues(base),
+        translationValues(snapshot),
+      ),
+    );
+    const paths = [
+      {
+        source: { address: "192.0.2.2" },
+        destination: { address: "192.0.2.3" },
+        protocol: "tcp",
+        port: 443,
+      },
+    ] as const;
+    await sql`revoke insert on audit_entry from ${sql.id(role)}`.execute(owner);
+    const failure: unknown = await runRuleExpiry(writer, { paths }).catch(
+      (error: unknown) => error,
+    );
+    if (!(failure instanceof AggregateError))
+      throw Error("Expected rollback of both expiries");
+    expect((failure.errors as Error[]).map((error) => error.message)).toEqual([
+      "permission denied for table audit_entry",
+      "permission denied for table audit_entry",
+    ]);
+    expect(
+      (
+        await sql<{
+          number: number;
+        }>`select number from version_commit`.execute(owner)
+      ).rows.map((v) => v.number),
+    ).toEqual([1]);
+    expect(
+      (await sql`select set_id from rule_expiry_action`.execute(owner)).rows,
+    ).toEqual([]);
+    await sql`grant insert on audit_entry to ${sql.id(role)}`.execute(owner);
+    app = await buildAppServer(undefined, {
+      db: writer,
+      tenantId: tenant,
+      origin: "https://expiry.example",
+      accessContact: "Ops",
+      identityProvider: {
+        authorizationUrl() {
+          throw Error("Unused");
+        },
+        redeem() {
+          throw Error("Unused");
+        },
+      },
+    });
+    await app.ready();
+    const listener = createServer();
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const endpoint = listener.address();
+    if (!endpoint || typeof endpoint === "string")
+      throw Error("Missing worker health port");
+    await new Promise<void>((resolve) => {
+      listener.close(() => {
+        resolve();
+      });
+    });
+    const env = {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) => !key.startsWith("ENTRA_"),
+        ),
+      ),
+      DATABASE_URL: writerAddress.href,
+      HEALTH_PORT: String(endpoint.port),
+      NSGFW_TOOL_PATHS: JSON.stringify(paths),
+    };
+    worker = spawn(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL("../../../apps/server/dist/index.js", import.meta.url),
+        ),
+        "--role",
+        "worker",
+      ],
+      { env, windowsHide: true },
+    );
+    let output = "";
+    worker.stderr?.on("data", (data) => {
+      output += String(data);
+    });
+    worker.stdout?.on("data", (data) => {
+      output += String(data);
+    });
+    const api = app;
+    await expect
+      .poll(
+        async () => {
+          if (worker?.exitCode != null) throw Error("Worker exited: " + output);
+          const report = await api.inject({
+            url: "/api/instance/rule-expiry",
+            cookies,
+          });
+          if (report.statusCode !== 200)
+            throw Error(
+              "Expiry report returned " +
+                String(report.statusCode) +
+                ": " +
+                report.body,
+            );
+          return report
+            .json<{ prepared?: { ruleId: string }[] }>()
+            .prepared?.map((p) => p.ruleId);
+        },
+        { timeout: 20000 },
+      )
+      .toEqual(["deny"]);
+    const versions = await api.inject({
+      url: "/api/versions/compare?from=1&to=2",
+      cookies,
+    });
+    expect(versions.statusCode, versions.body + output).toBe(200);
+    expect(
+      versions
+        .json<{ changes: { kind: string }[] }>()
+        .changes.filter((row) => row.kind === "rule"),
+    ).toEqual([
+      expect.objectContaining({
+        id: "allow",
+        after: expect.objectContaining({ enabled: false }) as unknown,
+      }),
+    ]);
+    const log = await api.inject({
+      url: "/api/audit-log?q=tool%3Arule-expiry",
+      cookies,
+    });
+    const entries = log.json<{ entries: AuditEntry[] }>().entries;
+    expect(entries.map((e) => e.action).sort()).toEqual([
+      "commit",
+      "prepareExpiredDeny",
+    ]);
+    expect(entries[0]?.previousHash).toBe(entries[1]?.hash);
+  } finally {
+    if (worker && worker.exitCode === null && worker.signalCode === null) {
+      const stopped = once(worker, "exit");
+      worker.kill();
+      await stopped;
+    }
+    await app?.close();
+    await writer.destroy();
+    await owner.destroy();
+    await sql`drop database if exists ${sql.id(database)}`.execute(root);
+    await sql`drop role if exists ${sql.id(role)}`.execute(root);
+    await root.destroy();
+  }
+}, 40000);

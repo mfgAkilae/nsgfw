@@ -42,7 +42,8 @@ export function expiryPathHold(
       const current = evaluateFlow(before.nsgs, path, facts).verdict;
       const next = evaluateFlow(after.nsgs, path, facts).verdict;
       if (current === "allow" && next === "deny") return "closingToolPath";
-      if (next !== "allow" && current !== "deny") return "unknownToolPath";
+      if (next !== "allow" && !(current === "deny" && next === "deny"))
+        return "unknownToolPath";
     } catch (error) {
       if (error instanceof RangeError) return "unknownToolPath";
       throw error;

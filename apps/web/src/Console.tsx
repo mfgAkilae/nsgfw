@@ -249,10 +249,19 @@ export function ConsoleShell({
                 {instanceAdmin && (
                   <a href="#/admin/environments">{t("environments")}</a>
                 )}
-                {instanceAdmin && <a href="#/admin/audit-log" aria-current={audit ? "page" : undefined}>{t("auditLog")}</a>}
+                {instanceAdmin && (
+                  <a
+                    href="#/admin/audit-log"
+                    aria-current={audit ? "page" : undefined}
+                  >
+                    {t("auditLog")}
+                  </a>
+                )}
                 <a href="#/admin/access">{t("accessView")}</a>
               </nav>
-              {audit && instanceAdmin ? <AuditLog/> : accessTab || !instanceAdmin ? (
+              {audit && instanceAdmin ? (
+                <AuditLog />
+              ) : accessTab || !instanceAdmin ? (
                 <Access />
               ) : (
                 <>

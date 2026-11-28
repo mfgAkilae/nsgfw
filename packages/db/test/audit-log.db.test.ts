@@ -165,6 +165,9 @@ beforeAll(async () => {
   await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
     owner,
   );
+  await sql`grant select on scope_assignment, access_scope to ${identifiers.role}`.execute(
+    owner,
+  );
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
     db: writer,

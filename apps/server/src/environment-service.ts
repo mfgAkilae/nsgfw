@@ -123,7 +123,7 @@ export async function onboard(
   ctx: EnvironmentContext,
   input: EnvironmentInput,
   preview: boolean,
-  actor: (AccessActor & { name: string }),
+  actor: AccessActor & { name: string },
 ) {
   const before = await environmentCatalog(ctx.db, ctx.tenantId);
   const candidate = await inspect(ctx.azure, input.scope);

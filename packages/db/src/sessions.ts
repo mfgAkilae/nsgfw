@@ -130,7 +130,10 @@ export async function replaceSession(
           groups === undefined ? null : sql<Date>`clock_timestamp()`,
       })
       .execute();
-    const grants = await sessionGrants(trx, session.tenant_id, { id: session.object_id, sessionHash: session.session_hash });
+    const grants = await sessionGrants(trx, session.tenant_id, {
+      id: session.object_id,
+      sessionHash: session.session_hash,
+    });
     record({
       tenantId: session.tenant_id,
       actorId: session.object_id,
@@ -187,7 +190,13 @@ export function accessSession(
       id: session.object_id,
       sessionHash,
     });
-    if (!grants.length) return { displayName, objectId: session.object_id, preferences: null, grants };
+    if (!grants.length)
+      return {
+        displayName,
+        objectId: session.object_id,
+        preferences: null,
+        grants,
+      };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
@@ -208,7 +217,9 @@ export function accessSession(
       return {
         displayName,
         objectId: session.object_id,
-        instanceAdmin: session.instance_admin, sessionHash, grants,
+        instanceAdmin: session.instance_admin,
+        sessionHash,
+        grants,
         preferences: previous,
       };
     record({
