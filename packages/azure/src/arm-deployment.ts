@@ -97,7 +97,7 @@ export function armMatches(
   );
 }
 
-function payload(live: Document | null, target: ArmTarget) {
+export function armWritePayload(live: Document | null, target: ArmTarget) {
   const properties = { ...(live ? record(live.properties) : {}) };
   for (const name of ["provisioningState", "resourceGuid"])
     Reflect.deleteProperty(properties, name);
@@ -391,7 +391,7 @@ export function deploymentArm(
       const { response, delay } = await request(
         resourceUrl(id),
         target ? "PUT" : "DELETE",
-        target ? payload(live, target) : undefined,
+        target ? armWritePayload(live, target) : undefined,
         typeof live?.etag === "string" ? live.etag : undefined,
         !live && !!target,
         dispatchDeadline,

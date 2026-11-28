@@ -53,7 +53,11 @@ import { participant, selectRemainingDraft } from "./change-sets.js";
 import { scopedRead } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
 
-import { approvalRequirements, missingApprovals } from "./approval-review.js";
+import {
+  approvalRequirements,
+  invalidateRebasedApprovals,
+  missingApprovals,
+} from "./approval-review.js";
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
 type Db = Kysely<Database>;
@@ -440,7 +444,7 @@ function publisherGrants(db: Db, tenant: string, actor: Publisher) {
 function openExpiryProposal(tenant: string, setId: string) {
   return sql`from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
-    join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+    join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
     left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
     where s.id=${setId} and s.tenant_id=${tenant} and s.owner_id=${expiryPublisher.id} and not s.discarded
     and r.value->>'action'='deny' and r.value->>'enabled'='true'
@@ -457,7 +461,7 @@ export async function publishApprovedExpiries(
     base: number;
     description: string;
   }>`select s.id,s.revision,s.base_version as base,s.description
-    from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+    from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
     where s.tenant_id=${settings.tenantId} and s.owner_id=${expiryPublisher.id} and not s.discarded
     and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
@@ -871,11 +875,20 @@ async function publishReviewedVersion(
     ) {
       // The deployed inputs can change after Review. Keep the artifact the
       // editor saw and enqueue a new revision using the same operations.
+      await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
+        trx,
+      );
       await trx
         .updateTable("change_set")
         .set({ revision: request.revision + 1 })
         .where("id", "=", request.setId)
         .execute();
+      await invalidateRebasedApprovals(
+        trx,
+        tenantId,
+        request.setId,
+        request.revision + 1,
+      );
       await trx
         .updateTable("current_change_set")
         .set({ token: sql<string>`gen_random_uuid()` })

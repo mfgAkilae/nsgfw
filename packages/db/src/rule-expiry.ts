@@ -137,6 +137,40 @@ async function claimScopes(
   return none.length ? none : ids;
 }
 
+async function canClaimExpiry(
+  db: Db,
+  tenant: string,
+  setId: string,
+  grants: Awaited<ReturnType<typeof sessionGrants>>,
+  zones: RuleBase["zones"],
+  affected: string[],
+) {
+  const escalated =
+    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
+      db,
+    );
+  if (escalated.rows.length) {
+    const nodes = await scopeNodes(db, tenant);
+    return (
+      hasRole(grants, "admin", ["instance"]) ||
+      zones.some(
+        (zone) =>
+          affected.includes(zone.id) &&
+          hasRole(grants, "admin", committedZonePath(nodes, zone)),
+      )
+    );
+  }
+  return !(
+    await missingEditorScopes(
+      db,
+      tenant,
+      grants,
+      await claimScopes(db, tenant, zones, affected),
+      zones,
+    )
+  ).length;
+}
+
 async function affectedScopes(
   db: Db,
   tenant: string,
@@ -202,7 +236,7 @@ async function processRule(
         rule,
         current.first_version,
       );
-      await sql`insert into change_set_submission(set_id,revision,submitted_by) values(${setId},1,${toolActor})`.execute(
+      await sql`insert into change_set_submission(set_id,revision,submitted_by,policy_pending) values(${setId},1,${toolActor},true)`.execute(
         db,
       );
       const source = await expiryBaseline(db, head.number);
@@ -431,20 +465,23 @@ export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
       .forShare()
       .executeTakeFirstOrThrow();
     const proposals = await liveProposals(trx, tenant);
-    if (!proposals.length || hasRole(grants, "editor", ["instance"]))
+    if (!proposals.length || hasRole(grants, "admin", ["instance"]))
       return proposals;
     const source = await expiryBaseline(trx, (await latestVersion(trx)).number);
     const eligible = [];
     for (const proposal of proposals) {
       const affected = denyImpact(source, proposal.proposedRule);
-      const missing = await missingEditorScopes(
-        trx,
-        tenant,
-        grants,
-        affected,
-        source.base.zones,
-      );
-      if (!missing.length) eligible.push(proposal);
+      if (
+        await canClaimExpiry(
+          trx,
+          tenant,
+          proposal.setId,
+          grants,
+          source.base.zones,
+          affected,
+        )
+      )
+        eligible.push(proposal);
     }
     return eligible;
   });
@@ -519,14 +556,17 @@ export async function claimExpiryProposal(
     const affected = denyImpact(source, proposal.proposed);
     // Waiting on the workspace or publication lock can outlast the Session or
     // its cached group membership. Recheck after translating the locked head.
-    const missing = await missingEditorScopes(
-      trx,
-      tenant,
-      await sessionGrants(trx, tenant, actor),
-      await claimScopes(trx, tenant, source.base.zones, affected),
-      source.base.zones,
-    );
-    if (missing.length) return 404;
+    if (
+      !(await canClaimExpiry(
+        trx,
+        tenant,
+        setId,
+        await sessionGrants(trx, tenant, actor),
+        source.base.zones,
+        affected,
+      ))
+    )
+      return 404;
     if (own) return 200;
     if (current?.set_id) return 409;
     await trx

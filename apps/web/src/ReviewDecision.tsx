@@ -14,13 +14,24 @@ export interface ReviewEntry {
   state: "submitted" | "approved";
   canApprove: boolean;
   canClaim: boolean;
+  canReview: boolean;
+  policy?: {
+    revision: number;
+    findings: {
+      resourceId: string;
+      effect: string;
+      displayName?: string;
+      reason?: string;
+    }[];
+    unverifiedDeletes: string[];
+  };
   canReject: boolean;
   canWithdraw: boolean;
   scopes: {
     scope: string;
     level: "none" | "approver" | "four-eyes";
     missing: boolean;
-    approvals: { approver: string; at: string }[];
+    approvals: { approver: string; at: string; revision: number }[];
   }[];
 }
 export function useReviews() {
@@ -77,6 +88,7 @@ export function ReviewDecision({
   const [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
     [failed, setFailed] = useState(false),
+    [policyDenied, setPolicyDenied] = useState(false),
     [challenge, setChallenge] = useState<StepUpChallenge>();
   const finish = useCallback((outcome: StepUpOutcome) => {
     setChallenge(undefined);
@@ -87,6 +99,7 @@ export function ReviewDecision({
     decision: "submit" | "approve" | "withdraw" | "reject",
   ) {
     setBusy(true);
+    setPolicyDenied(false);
     setFailed(false);
     try {
       if (decision === "submit" && !initialDescription.trim()) {
@@ -109,8 +122,13 @@ export function ReviewDecision({
           location: string;
         };
         setChallenge({ ...data, description: t("approveReview") });
-      } else if (!response.ok) setFailed(true);
-      else window.dispatchEvent(new Event(draftChanged));
+      } else if (!response.ok) {
+        const error = (await response.json().catch(() => null)) as {
+          reason?: string;
+        } | null;
+        if (error?.reason === "policyDenied") setPolicyDenied(true);
+        else setFailed(true);
+      } else window.dispatchEvent(new Event(draftChanged));
     } catch {
       setFailed(true);
     } finally {
@@ -120,6 +138,7 @@ export function ReviewDecision({
   return (
     <section>
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
+      {policyDenied && <p role="alert">{t("submitPolicyDenied")}</p>}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
       {ready && !entry && owned && (
         <>
@@ -188,6 +207,10 @@ export function ReviewDecision({
                   <span key={a.approver}>
                     {" "}
                     · {a.approver} ·{" "}
+                    {a.revision !== revision &&
+                      t("approvedEarlierPreview", {
+                        revision: a.revision,
+                      })}{" "}
                     <time dateTime={a.at}>
                       {new Date(a.at).toLocaleString()}
                     </time>
@@ -196,6 +219,31 @@ export function ReviewDecision({
               </li>
             ))}
           </ul>
+          {entry.policy && (
+            <section>
+              <h4>
+                {t("submittedPolicy", { revision: entry.policy.revision })}
+              </h4>
+              {!entry.policy.findings.length &&
+                !entry.policy.unverifiedDeletes.length && (
+                  <p>{t("noPolicyFindings")}</p>
+                )}
+              <ul>
+                {entry.policy.findings.map((f, i) => (
+                  <li key={i}>
+                    {f.effect} · {f.resourceId}
+                    {f.displayName && " · " + f.displayName}
+                    {f.reason && " · " + f.reason}
+                  </li>
+                ))}
+                {entry.policy.unverifiedDeletes.map((id) => (
+                  <li key={id}>
+                    {t("policyDeleteUnknown")} · {id}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {entry.canApprove && (
             <button
               className="primary-button"

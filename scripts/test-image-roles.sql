@@ -24,7 +24,7 @@ grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_run
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
 grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select,insert,delete,update(level) on scope_approval_level to nsgfw_runtime,nsgfw_api;
-grant select,insert,delete,update(revision,submitted_by,submitted_at) on change_set_submission to nsgfw_runtime,nsgfw_api;
+grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review) on change_set_submission to nsgfw_runtime,nsgfw_api;
 grant select,insert,update(invalidated_at) on change_set_approval to nsgfw_runtime,nsgfw_api;
 grant select,insert,delete on change_set_coeditor to nsgfw_runtime,nsgfw_api;
 grant update(description,ticket) on change_set to nsgfw_runtime,nsgfw_api;

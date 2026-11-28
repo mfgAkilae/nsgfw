@@ -13,6 +13,7 @@ import { type Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { createHash } from "node:crypto";
 
+import { isChangeSetAuthor } from "./change-sets.js";
 import { visibleDraftEdits } from "./draft-visibility.js";
 import { readConflicts } from "./conflict-resolution.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
@@ -256,7 +257,7 @@ export function personalPreview(
         id: string;
         revision: number;
         result: DraftPreview;
-      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
         join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded and s.revision=${revision} and p.result is not null and not exists(select from version_commit where set_id=s.id)`.execute(
         trx,
       );
@@ -286,6 +287,26 @@ export function personalPreview(
       }
     }
     if (!row) return;
+    let projection = access;
+    if (
+      !access.instance &&
+      row.result &&
+      "preview" in row.result &&
+      (await isChangeSetAuthor(trx, setId, actor.id))
+    ) {
+      const submitted =
+        await sql`select from change_set_submission where set_id=${setId} and revision=${revision} and not policy_pending`.execute(
+          trx,
+        );
+      if (submitted.rows.length) {
+        const affected = new Set(row.result.preview.affectedZoneIds);
+        projection = {
+          ...access,
+          canReadZone: (zone) =>
+            access.canReadZone(zone) || affected.has(zone.id),
+        };
+      }
+    }
     return {
       setId,
       revision,
@@ -293,7 +314,7 @@ export function personalPreview(
         row.result &&
         (await projectPreview(
           trx,
-          access,
+          projection,
           { tenant, id: actor.id },
           setId,
           revision,

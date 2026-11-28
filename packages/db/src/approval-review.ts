@@ -116,12 +116,13 @@ async function validApprovals(
     scope: string;
     approver: string;
     at: string;
+    revision: number;
   }>`with requirements as (
     select * from jsonb_to_recordset(${JSON.stringify(required)}::jsonb) as r(scope text,path text[],level text,artifact jsonb)
   ), reviewed as (
-    select r.*,a.approver_id,a.approved_at from requirements r join change_set_approval a
+    select r.*,a.approver_id,a.approved_at,a.revision from requirements r join change_set_approval a
       on a.scope=r.scope and a.artifact=r.artifact and a.invalidated_at is null
-    join change_set_submission u on u.set_id=a.set_id and u.revision=${revision}
+    join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
     where u.set_id=${setId}
   ), authors as (${contributions(sql`${setId}::uuid`)}),
   active as materialized (
@@ -132,14 +133,14 @@ async function validApprovals(
     select distinct on(object_id) object_id,group_ids,group_checked_at from active
     where group_checked_at is not null order by object_id,group_checked_at desc
   )
-  select r.scope,r.approver_id as approver,r.approved_at::text as at from reviewed r
+  select r.scope,r.approver_id as approver,r.approved_at::text as at,r.revision from reviewed r
     where (r.level<>'four-eyes' or not exists(select from authors where lower(author_id)=lower(r.approver_id)))
       and (exists(select from active where object_id=r.approver_id and instance_admin and 'instance'=any(r.path))
       or exists(select from scope_assignment g where g.tenant_id=${tenant} and g.scope=any(r.path)
         and g.role in ('admin','approver') and (
           (g.kind='user' and g.principal_id::text=lower(r.approver_id)) or
           (g.kind='group' and exists(select from membership where object_id=r.approver_id
-            and group_checked_at>clock_timestamp()-interval '15 minutes' and g.principal_id::text=any(group_ids))))))
+            and group_checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() and g.principal_id::text=any(group_ids))))))
     order by r.scope,r.approved_at,r.approver_id`.execute(db);
   return rows;
 }
@@ -173,6 +174,7 @@ export function decideReview(
   revision: number,
   decision: Decision,
   comment: string,
+  evidence?: object,
 ) {
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx, true);
@@ -185,6 +187,8 @@ export function decideReview(
       revision,
       decision,
       comment,
+      undefined,
+      evidence,
     );
   });
 }
@@ -198,6 +202,7 @@ export async function applyReview(
   decision: Decision,
   comment: string,
   expected?: ReviewIntent,
+  evidence?: object,
 ) {
   const {
     rows: [set],
@@ -212,14 +217,24 @@ export async function applyReview(
     seen: unknown;
   }>`select s.owner_id,s.revision,s.description,(select u.xmin::text from change_set_submission u where u.set_id=s.id) as "submissionVersion",
     p.result #>> '{toolPaths,hold}' as "pathHold", p.result->'preview' as seen,
-    exists(select from change_set_submission where set_id=s.id and revision=s.revision) as submitted,
+    exists(select from change_set_submission where set_id=s.id and revision=s.revision and not policy_pending) as submitted,
     p.summary->>'status'='ready' as ready
     from change_set s left join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded
     and not exists(select from version_commit c where c.set_id=s.id) for update of s`.execute(
     trx,
   );
   const grants = await sessionGrants(trx, tenant, actor);
-  if (!set || !hasRole(grants, decision === "submit" ? "editor" : "approver"))
+  if (
+    !set ||
+    !hasRole(
+      grants,
+      decision === "submit"
+        ? "editor"
+        : decision === "withdraw"
+          ? "viewer"
+          : "approver",
+    )
+  )
     return { status: 403 } as const;
   if (decision === "submit" && set.owner_id !== actor.id)
     return { status: 403 } as const;
@@ -228,13 +243,15 @@ export async function applyReview(
     (decision === "submit" ? set.submitted : !set.submitted)
   )
     return { status: 409 } as const;
+  const requiresReady = decision === "approve" || decision === "submit";
   if (
-    !set.ready ||
-    (
-      await sql`select from rebase_conflict where set_id=${setId} and resolved_revision is null limit 1`.execute(
-        trx,
-      )
-    ).rows.length
+    requiresReady &&
+    (!set.ready ||
+      (
+        await sql`select from rebase_conflict where set_id=${setId} and resolved_revision is null limit 1`.execute(
+          trx,
+        )
+      ).rows.length)
   )
     return { status: 409 } as const;
   const source = await loadPreviewSource(trx, { set_id: setId, revision });
@@ -243,11 +260,12 @@ export async function applyReview(
     translation = translateDraft(draft);
   const current = computeDraftPreview(draft, translation);
   if (
-    current.status !== "ready" ||
-    !isDeepStrictEqual(
-      set.seen,
-      JSON.parse(JSON.stringify(current.preview)) as unknown,
-    )
+    requiresReady &&
+    (current.status !== "ready" ||
+      !isDeepStrictEqual(
+        set.seen,
+        JSON.parse(JSON.stringify(current.preview)) as unknown,
+      ))
   )
     return { status: 409 } as const;
   const requirements = await approvalRequirements(
@@ -265,7 +283,7 @@ export async function applyReview(
       (set.pathHold && (set.pathHold !== "closingToolPath" || !comment.trim()))
     )
       return { status: 409 } as const;
-    await sql`insert into change_set_submission(set_id,revision,submitted_by) values(${setId},${revision},${actor.id}) on conflict(set_id) do update set revision=excluded.revision,submitted_by=excluded.submitted_by,submitted_at=clock_timestamp()`.execute(
+    await sql`insert into change_set_submission(set_id,revision,submitted_by,policy_review) values(${setId},${revision},${actor.id},${JSON.stringify(evidence ?? null)}::jsonb) on conflict(set_id) do update set policy_review=excluded.policy_review,policy_pending=false,revision=excluded.revision,submitted_by=excluded.submitted_by,submitted_at=clock_timestamp()`.execute(
       trx,
     );
   } else if (decision === "approve") {
@@ -335,9 +353,17 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       revision: number;
       owner_id: string;
       participant: boolean;
-    }>`select s.id,s.revision,s.owner_id,
+      policy_review: {
+        revision: number;
+        findings: (import("@nsgfw/model/environments").PolicyFinding & {
+          resourceId: string;
+          ruleId?: string | null;
+        })[];
+        unverifiedDeletes: string[];
+      } | null;
+    }>`select s.id,s.revision,s.owner_id,u.policy_review,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
-      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
       where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
       trx,
     );
@@ -376,10 +402,35 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         .filter((r) => r.level !== "none" && !approved.has(r.scope))
         .map((r) => r.scope);
       const author = await isChangeSetAuthor(trx, row.id, actor.id);
+      const visibleResources = new Set(
+        [...draft.baseline.zones, ...draft.candidate.zones]
+          .filter((z) => access.canReadZone(z))
+          .flatMap((z) => [
+            z.managedNsgId.toLowerCase(),
+            z.subnetId.toLowerCase(),
+          ]),
+      );
+      const visibleResource = (id: string) =>
+        access.instance || visibleResources.has(id.toLowerCase());
       result.push({
         id: row.id,
         revision: row.revision,
+        ...(row.policy_review && {
+          policy: {
+            revision: row.policy_review.revision,
+            findings: row.policy_review.findings
+              .filter((f) => visibleResource(f.resourceId))
+              .map((f) =>
+                access.instance
+                  ? f
+                  : { resourceId: f.resourceId, effect: f.effect },
+              ),
+            unverifiedDeletes:
+              row.policy_review.unverifiedDeletes.filter(visibleResource),
+          },
+        }),
         canClaim,
+        canReview: row.participant || eligible.length > 0,
         state: missing.length ? "submitted" : "approved",
         canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
         canReject: eligible.length > 0,
@@ -397,7 +448,11 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
             missing: missing.includes(r.scope),
             approvals: valid
               .filter((a) => a.scope === r.scope)
-              .map((a) => ({ approver: a.approver, at: a.at })),
+              .map((a) => ({
+                approver: a.approver,
+                at: a.at,
+                revision: a.revision,
+              })),
           })),
       });
     }

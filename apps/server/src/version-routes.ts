@@ -2,6 +2,7 @@ import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  draftPolicyCheck,
   historyDraft,
   type HistoryAction,
   type HistorySelection,
@@ -52,6 +53,35 @@ export function versionRoutes(
     await Promise.all([...running].map((worker) => worker.terminate()));
   });
   const integer = { type: "integer", minimum: 0, maximum: 2147483647 };
+  app.post<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/policy-check",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+          required: ["id", "revision"],
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      if (!options.checkPlannedPolicies) return reply.code(503).send();
+      const result = await draftPolicyCheck(
+        db,
+        tenantId,
+        actor(req),
+        req.params.id,
+        req.params.revision,
+        options.checkPlannedPolicies,
+        options.paths,
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
   app.get("/api/versions", async (req, reply) => {
     const result = await scopedDeploymentRead(
       db,
@@ -209,6 +239,27 @@ export function versionRoutes(
       const who = actor(req);
       if (req.body.decision === "approve" && !("sessionHash" in who))
         return reply.code(403).send();
+      let evidence;
+      if (req.body.decision === "submit") {
+        const policy = await draftPolicyCheck(
+          db,
+          tenantId,
+          who,
+          req.params.id,
+          req.body.revision,
+          options.checkPlannedPolicies ??
+            (async (writes) => {
+              if (writes.length) throw new Error("Policy provider unavailable");
+              return { blocked: false, findings: [] };
+            }),
+          options.paths,
+          "submit",
+        );
+        if (policy.status !== 200) return reply.code(policy.status).send();
+        evidence = policy.evidence;
+        if (policy.body?.blocked)
+          return reply.code(409).send({ reason: "policyDenied" });
+      }
       const result = await decideReview(
         db,
         tenantId,
@@ -217,6 +268,7 @@ export function versionRoutes(
         req.body.revision,
         req.body.decision,
         req.body.comment ?? "",
+        evidence,
       );
       if (!("sessionHash" in who)) return reply.code(result.status).send();
       return replyToCriticalChange(

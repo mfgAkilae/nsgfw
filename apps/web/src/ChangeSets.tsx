@@ -281,14 +281,16 @@ export function ChangeSets({
                   ? "approvedReview"
                   : "submittedReview",
               )}{" "}
-              <button
-                className="basic-button"
-                onClick={() => {
-                  setReview(entry);
-                }}
-              >
-                {t("reviewDraft")}
-              </button>
+              {entry.canReview && (
+                <button
+                  className="basic-button"
+                  onClick={() => {
+                    setReview(entry);
+                  }}
+                >
+                  {t("reviewDraft")}
+                </button>
+              )}
             </p>
           ))}
         </section>

@@ -47,6 +47,7 @@ import {
 import type { PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
+  checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
   toolClientId?: string;

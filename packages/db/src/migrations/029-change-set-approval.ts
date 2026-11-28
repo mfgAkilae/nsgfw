@@ -10,6 +10,8 @@ export async function up(db: Kysely<unknown>) {
   await sql`create table change_set_submission (
     set_id uuid primary key references change_set(id),
     revision integer not null,
+    policy_review jsonb,
+    policy_pending boolean not null default false,
     submitted_by text not null,
     submitted_at timestamptz not null default clock_timestamp()
   )`.execute(db);
@@ -18,7 +20,7 @@ export async function up(db: Kysely<unknown>) {
     where a.set_id=s.id and a.tenant_id=s.tenant_id and s.owner_id='tool:rule-expiry' and not s.discarded
       and r.value->>'action'='deny' and not exists(select from version_commit v where v.set_id=s.id)
     returning s.id,s.revision,s.owner_id)
-    insert into change_set_submission(set_id,revision,submitted_by) select id,revision,owner_id from pending`.execute(
+    insert into change_set_submission(set_id,revision,submitted_by,policy_pending) select id,revision,owner_id,true from pending`.execute(
     db,
   );
   // Keep the reviewed content after withdrawal, rebase or commit.
@@ -48,8 +50,8 @@ export async function up(db: Kysely<unknown>) {
   await sql`create function update_review_revision() returns trigger language plpgsql as $$
     begin
       if new.revision <> old.revision then
-        if new.base_version <> old.base_version then
-          update change_set_submission set revision=new.revision where set_id=new.id and revision=old.revision;
+        if new.base_version <> old.base_version or current_setting('nsgfw.refresh_review',true)='yes' then
+          update change_set_submission set revision=new.revision,policy_pending=(policy_pending or new.owner_id='tool:rule-expiry') where set_id=new.id and revision=old.revision;
         else
           delete from change_set_submission where set_id=new.id;
           update change_set_approval set invalidated_at=clock_timestamp() where set_id=new.id and invalidated_at is null;
@@ -65,7 +67,7 @@ export async function up(db: Kysely<unknown>) {
         and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select,insert,delete,update(level) on scope_approval_level to %s',principal.name);
-      execute format('grant select,insert,delete,update(revision,submitted_by,submitted_at) on change_set_submission to %s',principal.name);
+      execute format('grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review) on change_set_submission to %s',principal.name);
       execute format('grant select,insert,update(invalidated_at) on change_set_approval to %s',principal.name);
     end loop;
   end $$`.execute(db);

@@ -32,7 +32,11 @@ test("publishes a described Change set, reopens its Version and compares the sto
   ] as const) {
     const endpoint = page.getByRole("group", { name: side, exact: true });
     await endpoint.getByLabel("IP address").fill(address);
-    await endpoint.getByLabel("Managed NSG ID").fill("nsg-a");
+    await endpoint
+      .getByLabel("Managed NSG ID")
+      .fill(
+        "/subscriptions/aaa00000-0000-4000-8000-000000000002/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/app-nsg",
+      );
   }
   await page.getByRole("button", { name: "Save Tool paths" }).click();
   await expect(

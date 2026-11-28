@@ -235,5 +235,6 @@ export async function hasRequiredSchema(
   }
 }
 export * from "./arm-deployments.js";
+export * from "./policy-preview.js";
 export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";

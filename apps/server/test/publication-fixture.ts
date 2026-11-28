@@ -42,6 +42,7 @@ const options = {
   tenantId,
   origin,
   accessContact: "contact-one",
+  checkPlannedPolicies: () => Promise.resolve({ blocked: false, findings: [] }),
   commitPrecheck: () => Promise.resolve(null),
   identityProvider: {
     credential: "fixture-only-identity-credential",
@@ -63,8 +64,11 @@ const zone = zoneSchema.parse({
   name: "Edge",
   environmentId: envId,
   vnetId,
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
+  subnetId: vnetId + "/subnets/subnet-a",
+  managedNsgId: vnetId.replace(
+    "/virtualnetworks/estate",
+    "/networksecuritygroups/nsg-a",
+  ),
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "strict",
@@ -301,14 +305,15 @@ export {
 async function addSecondZone(
   otherId: string,
   posture = zone.settings.egressPosture,
+  armIds = false,
 ) {
   const otherZone = {
     ...zone,
     id: otherId,
     name: "Second",
     settings: { ...zone.settings, egressPosture: posture },
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
+    subnetId: armIds ? zone.subnetId + "-b" : "subnet-b",
+    managedNsgId: armIds ? zone.managedNsgId + "-b" : "nsg-b",
     prefixes: ["10.0.1.0/24"],
   };
   await db

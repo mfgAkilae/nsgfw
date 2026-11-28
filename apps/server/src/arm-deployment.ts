@@ -205,7 +205,16 @@ async function deliver(
     if (!armMatches(live, step.previous))
       return {
         status: "failed",
-        reason: "Drift",
+        reason:
+          step.status === "inflight" &&
+          step.accepted &&
+          !operationFailed &&
+          !step.superseded &&
+          live &&
+          step.target &&
+          state === "succeeded"
+            ? "Written resource differs from the requested fields."
+            : "Drift",
         resolved:
           terminal || (step.recovering && !step.operation && !step.accepted),
       };

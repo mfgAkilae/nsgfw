@@ -10,6 +10,10 @@ import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
+  submittedPolicy: "Policy check at Submit · Revision {revision}",
+  approvedEarlierPreview: "Approved on Preview revision {revision}",
+  submitPolicyDenied:
+    "Azure Policy denies a planned write. Review the Policy findings before submitting.",
   claimExpiryReview: "Take over expiry Change set",
   scopeApproval: "Scope approval level",
   inheritedApproval: "Inherited",
@@ -224,6 +228,10 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...adminMessages.de,
+  submittedPolicy: "Policy-Prüfung beim Einreichen · Revision {revision}",
+  approvedEarlierPreview: "Freigegeben für Vorschau-Revision {revision}",
+  submitPolicyDenied:
+    "Azure Policy verweigert einen geplanten Schreibvorgang. Prüfen Sie die Policy-Befunde vor dem Einreichen.",
   claimExpiryReview: "Änderungspaket zum Regelablauf übernehmen",
   scopeApproval: "Freigabestufe des Scopes",
   inheritedApproval: "Geerbt",

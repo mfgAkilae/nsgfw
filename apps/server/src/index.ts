@@ -6,6 +6,7 @@ import {
   migrate,
   migrateJobQueue,
   runRuleExpiry,
+  submitPreparedExpiries,
   publishApprovedExpiries,
   startInstanceWorker,
   sharedReadBudget,
@@ -72,6 +73,14 @@ async function main(): Promise<void> {
     const credential = identity && armCredential(identity);
     const budget = sharedReadBudget(db);
     const read = credential && azureRead(credential, budget);
+    const policies =
+      read &&
+      (await import("./policy-precheck.js")).policyPrecheck(
+        read,
+        deploymentArm(credential, budget),
+      );
+    const policyGate =
+      policies && (await import("./policy-precheck.js")).policyGate(policies);
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
@@ -102,13 +111,15 @@ async function main(): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
-        ...(credential && {
+        ...(policies && {
+          checkPlannedPolicies: policies,
           commitPrecheck: (
             await import("./deployment-precheck.js")
           ).commitPrecheck(
             db,
             entra.tenantId,
             deploymentArm(credential, budget),
+            policyGate,
           ),
         }),
         verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
@@ -148,9 +159,16 @@ async function main(): Promise<void> {
           }),
         ...(identity &&
           credential &&
+          policies &&
           azure && {
-            approvedExpiries: async () =>
-              publishApprovedExpiries(
+            approvedExpiries: async () => {
+              await submitPreparedExpiries(
+                db,
+                identity.tenantId,
+                policies,
+                paths,
+              );
+              await publishApprovedExpiries(
                 db,
                 {
                   tenantId: identity.tenantId,
@@ -168,13 +186,16 @@ async function main(): Promise<void> {
                   db,
                   identity.tenantId,
                   deploymentArm(credential, budget),
+                  policyGate,
                 ),
-              ),
+              );
+            },
             deployments: armDeploymentJobs(
               db,
               identity.tenantId,
               azure,
               deploymentArm(credential, budget),
+              policyGate,
             ),
           }),
         inventory: inventoryJobs(

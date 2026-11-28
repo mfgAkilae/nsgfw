@@ -1,10 +1,16 @@
 import { versionWriteState } from "@nsgfw/engine";
 import { randomUUID } from "node:crypto";
-import { publishApprovedExpiries, runRuleExpiry } from "@nsgfw/db";
+import {
+  submitPreparedExpiries,
+  publishApprovedExpiries,
+  runRuleExpiry,
+} from "@nsgfw/db";
 import { expect, it, vi } from "vitest";
 import { sql } from "kysely";
 import {
   app,
+  addSecondZone,
+  readyPreview,
   replica,
   db,
   edit,
@@ -76,6 +82,14 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
       headers: { origin },
       payload: { revision: draft.revision, decision },
     });
+  await restartServer("app", {
+    checkPlannedPolicies: (writes) => {
+      expect(writes.map((w) => w.resourceId)).toContain(zone.managedNsgId);
+      return Promise.resolve({ blocked: true, findings: [] });
+    },
+  });
+  expect((await decision(admin, "submit")).statusCode).toBe(409);
+  await restartServer("app", {});
   expect((await decision(admin, "submit")).statusCode).toBe(204);
   expect((await decision(admin, "approve")).statusCode).toBe(403);
   expect((await grant("approver")).statusCode).toBe(204);
@@ -192,79 +206,157 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect(published.statusCode, published.body).toBe(201);
 }, 30000);
 
-it("publishes an approved prepared deny only through the checked expiry worker", async () => {
-  const owner = await session(randomUUID());
-  expect(
-    (await put(owner, "/api/instance/approval", { level: "none" })).statusCode,
-  ).toBe(204);
-  const draft = await edit(owner, "temporary-deny", "Deny", "create", {
-    expiryDate: "2099-03-15",
-  });
-  expect((await post(app, owner, draft)).statusCode).toBe(201);
-  const policy = await db
-    .selectFrom("version_translation")
-    .select(["nsgs", "inventory"])
-    .where("version", "=", 1)
-    .executeTakeFirstOrThrow();
-  for (const nsg of versionWriteState({ ...policy, base }).nsgs)
-    await db
-      .updateTable("deployed_state")
-      .set({ value: JSON.stringify(nsg) })
-      .where("environment_id", "=", envId)
-      .where("resource_id", "=", nsg.managedNsgId)
-      .execute();
-  const settings = {
-    tenantId,
-    paths: options.paths,
-    publicOrigin: origin,
-    accessContact: options.accessContact,
-  };
-  expect(
-    (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
-      .statusCode,
-  ).toBe(204);
-  await runRuleExpiry(db, settings, new Date("2099-03-16T00:00:00Z"));
-  const rows = (
-    await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
-  ).json<{ id: string; revision: number }[]>();
-  const row = rows[0];
-  if (!row) throw new Error("Missing expiry submission");
-  const approve = () =>
-    app.inject({
-      method: "POST",
-      url: "/api/change-sets/" + row.id + "/decision",
-      cookies: owner,
-      headers: { origin },
-      payload: { decision: "approve", revision: row.revision },
+it.each([false, true])(
+  "publishes approved deny through its authorized committer (mixed scopes %s)",
+  async (mixed) => {
+    if (mixed) await addSecondZone("other", zone.settings.egressPosture, true);
+    const owner = await session(randomUUID());
+    expect(
+      (await put(owner, "/api/instance/approval", { level: "none" }))
+        .statusCode,
+    ).toBe(204);
+    const draft = await edit(owner, "temporary-deny", "Deny", "create", {
+      expiryDate: "2099-03-15",
     });
-  await expect.poll(async () => (await approve()).statusCode).toBe(204);
-  const versions = async () =>
-    (
-      await app.inject({ url: "/api/versions", cookies: owner })
-    ).json<unknown>();
-  const before = await versions();
-  const checked = vi.fn(() => Promise.resolve("fixture denies write"));
-  await publishApprovedExpiries(db, settings, checked);
-  expect(checked).toHaveBeenCalledOnce();
-  expect(await versions()).toEqual(before);
-  expect(
-    (await put(owner, "/api/instance/approval", { level: "none" })).statusCode,
-  ).toBe(204);
-  await publishApprovedExpiries(db, settings, checked);
-  expect(checked).toHaveBeenCalledOnce();
-  expect(
-    (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
-      .statusCode,
-  ).toBe(204);
-  await publishApprovedExpiries(db, settings, () => Promise.resolve(null));
-  await publishApprovedExpiries(db, settings, () =>
-    Promise.reject(new Error("Unexpected duplicate")),
-  );
-  const commits = await sql<{
-    actor_id: string;
-  }>`select actor_id from version_commit where set_id=${row.id}`.execute(db);
-  expect(commits.rows).toEqual([{ actor_id: "tool:rule-expiry" }]);
-}, 30000);
+    expect((await post(app, owner, draft)).statusCode).toBe(201);
+    const policy = await db
+      .selectFrom("version_translation")
+      .select(["nsgs", "inventory"])
+      .where("version", "=", 1)
+      .executeTakeFirstOrThrow();
+    for (const nsg of versionWriteState({ ...policy, base }).nsgs)
+      await db
+        .updateTable("deployed_state")
+        .set({ value: JSON.stringify(nsg) })
+        .where("environment_id", "=", envId)
+        .where("resource_id", "=", nsg.managedNsgId)
+        .execute();
+    const settings = {
+      tenantId,
+      paths: options.paths,
+      publicOrigin: origin,
+      accessContact: options.accessContact,
+    };
+    expect(
+      (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
+        .statusCode,
+    ).toBe(204);
+    if (mixed)
+      expect(
+        (
+          await put(owner, "/api/access/approval-level", {
+            scope: "zone:other",
+            level: "none",
+          })
+        ).statusCode,
+      ).toBe(204);
+    await runRuleExpiry(db, settings, new Date("2099-03-16T00:00:00Z"));
+    const denied = vi.fn(() =>
+      Promise.resolve({ blocked: true, findings: [] }),
+    );
+    await expect
+      .poll(async () => {
+        await submitPreparedExpiries(db, tenantId, denied, options.paths);
+        return denied.mock.calls.length;
+      })
+      .toBeGreaterThan(0);
+    expect(
+      (
+        await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
+      ).json(),
+    ).toEqual([]);
+    await submitPreparedExpiries(
+      db,
+      tenantId,
+      () => Promise.resolve({ blocked: false, findings: [] }),
+      options.paths,
+    );
+    const rows = (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
+    ).json<{ id: string; revision: number }[]>();
+    const row = rows[0];
+    if (!row) throw new Error("Missing expiry submission");
+    const approve = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/change-sets/" + row.id + "/decision",
+        cookies: owner,
+        headers: { origin },
+        payload: { decision: "approve", revision: row.revision },
+      });
+    await expect.poll(async () => (await approve()).statusCode).toBe(204);
+    const notice =
+      await sql`select from rule_expiry_notice where tenant_id=${tenantId} and reason='policyDenied' and audience='instanceAdmins'`.execute(
+        db,
+      );
+    expect(notice.rows).toHaveLength(1);
+    const versions = async () =>
+      (
+        await app.inject({ url: "/api/versions", cookies: owner })
+      ).json<unknown>();
+    const before = await versions();
+    const checked = vi.fn(() => Promise.resolve("fixture denies write"));
+    await publishApprovedExpiries(db, settings, checked);
+    if (mixed) {
+      expect(checked).not.toHaveBeenCalled();
+      const editorId = randomUUID(),
+        editor = await session(editorId, false);
+      expect(
+        (
+          await put(owner, "/api/access/assignments", {
+            scope: "zone:other",
+            principalId: editorId,
+            kind: "user",
+            role: "editor",
+          })
+        ).statusCode,
+      ).toBe(204);
+      const claim = await app.inject({
+        url: "/api/instance/rule-expiry/" + row.id + "/claim",
+        method: "POST",
+        headers: { origin },
+        cookies: editor,
+      });
+      expect(claim.statusCode, claim.body).toBe(200);
+      await readyPreview(editor);
+      const preview = (
+        await app.inject({
+          url: "/api/change-sets/current/preview",
+          cookies: editor,
+        })
+      ).json<{ token: string; revision: number }>();
+      const commit = await post(app, editor, {
+        setId: row.id,
+        token: preview.token,
+        revision: preview.revision,
+        description: "Publish approved expiry",
+      });
+      expect(commit.statusCode, commit.body).toBe(201);
+      return;
+    }
+    expect(checked).toHaveBeenCalledOnce();
+    expect(await versions()).toEqual(before);
+    expect(
+      (await put(owner, "/api/instance/approval", { level: "none" }))
+        .statusCode,
+    ).toBe(204);
+    await publishApprovedExpiries(db, settings, checked);
+    expect(checked).toHaveBeenCalledOnce();
+    expect(
+      (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
+        .statusCode,
+    ).toBe(204);
+    await publishApprovedExpiries(db, settings, () => Promise.resolve(null));
+    await publishApprovedExpiries(db, settings, () =>
+      Promise.reject(new Error("Unexpected duplicate")),
+    );
+    const commits = await sql<{
+      actor_id: string;
+    }>`select actor_id from version_commit where set_id=${row.id}`.execute(db);
+    expect(commits.rows).toEqual([{ actor_id: "tool:rule-expiry" }]);
+  },
+  30000,
+);
 
 it("invalidates an approval on a clean rebase that changes reviewed traffic and reopens on an authored edit", async () => {
   const owner = await session(randomUUID()),
@@ -328,6 +420,42 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
     )
     .toBe(204);
   expect(await inbox()).toMatchObject([{ state: "approved" }]);
+  const backup = await session(randomUUID());
+  expect((await decision(backup, "approve", rebased.revision)).statusCode).toBe(
+    204,
+  );
+  expect((await decision(other, "withdraw", rebased.revision)).statusCode).toBe(
+    204,
+  );
+  expect(await inbox()).toMatchObject([{ state: "approved" }]);
+  const rejected = await app.inject({
+    url: path + "/decision",
+    method: "POST",
+    cookies: other,
+    headers: { origin },
+    payload: {
+      decision: "reject",
+      revision: rebased.revision,
+      comment: "Verify the destination before release.",
+    },
+  });
+  expect(rejected.statusCode, rejected.body).toBe(204);
+  expect(await inbox()).toEqual([]);
+  expect(
+    (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: owner,
+      })
+    ).json(),
+  ).toMatchObject({ rejection: "Verify the destination before release." });
+  expect((await decision(owner, "submit", rebased.revision)).statusCode).toBe(
+    204,
+  );
+  expect(await inbox()).toMatchObject([{ state: "submitted" }]);
+  expect((await decision(other, "approve", rebased.revision)).statusCode).toBe(
+    204,
+  );
   await edit(owner, "pending", "Authored edit", "edit");
   expect(await inbox()).toEqual([]);
 }, 30000);
