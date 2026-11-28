@@ -12,6 +12,7 @@ import {
 import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
 import type { EnvironmentAccess } from "@nsgfw/azure";
+import { inventoryRoutes } from "./inventory-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
@@ -80,6 +81,7 @@ export async function sessionRoutes(
   }
 
   ruleRoutes(app, options, session);
+  inventoryRoutes(app, options, session);
 
   environmentRoutes(
     app,

@@ -3,6 +3,7 @@ import {
   migrate,
   migrateJobQueue,
   startInstanceWorker,
+  sharedReadBudget,
   openDatabase,
 } from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
@@ -54,11 +55,16 @@ async function main(): Promise<void> {
     const { readToolIdentity, readEntraConfig } =
       await import("./entra-config.js");
     const identity = readToolIdentity(process.env);
-    const { armCredential, azureEnvironmentAccess } =
-      await import("@nsgfw/azure");
+    const {
+      armCredential,
+      azureRead,
+      azureEnvironmentAccess,
+      readNetworkInventory,
+    } = await import("@nsgfw/azure");
+    const read =
+      identity && azureRead(armCredential(identity), sharedReadBudget(db));
     const azure =
-      identity &&
-      azureEnvironmentAccess(identity.tenantId, armCredential(identity));
+      identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
     servers.push(health);
     if (config.role !== "worker") {
@@ -80,7 +86,20 @@ async function main(): Promise<void> {
     if (config.role !== "api") {
       const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
+      const { inventoryJobs, toolSubnets } =
+        await import("./network-inventory.js");
+      const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        inventory: inventoryJobs(
+          db,
+          identity && azure
+            ? {
+                tenantId: identity.tenantId,
+                azure,
+                read: (subs) => readNetworkInventory(read, subs, ownSubnets),
+              }
+            : undefined,
+        ),
         permissions: () =>
           refreshDuePermissions(
             identity && azure

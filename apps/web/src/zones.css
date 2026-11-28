@@ -1,0 +1,51 @@
+.zone-overview {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+.zone-controls {
+  display: flex;
+  gap: 0.5rem;
+}
+.zone-controls [aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.zone-overview section {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.zone-overview section h2 {
+  margin: 0;
+}
+.zone-columns {
+  overflow-x: auto;
+}
+.zone-columns table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+.zone-columns td,
+.zone-columns th {
+  border-bottom: 1px solid var(--line);
+  padding: 0.65rem;
+  vertical-align: top;
+}
+.zone-columns small {
+  display: block;
+  color: var(--secondary);
+}
+.zone-overview dialog {
+  margin-right: 0;
+  height: 100%;
+  max-width: min(32rem, 90vw);
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.zone-overview dialog::backdrop {
+  background: rgb(15 20 30 / 35%);
+}

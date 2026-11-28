@@ -1,0 +1,348 @@
+import { isIP } from "node:net";
+import { subscriptionId } from "@nsgfw/model/environments";
+import type {
+  NetworkObservation,
+  ObservedSubnet,
+} from "@nsgfw/model/inventory";
+import { arm, record, type AzureRead } from "./read.js";
+
+const networks = "microsoft.network/virtualnetworks";
+const interfaces = "microsoft.network/networkinterfaces";
+const scaleSetInterfaces =
+  "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces";
+const endpoints = "microsoft.network/privateendpoints";
+const subscriptions = "microsoft.resources/subscriptions";
+const resourceGroups = subscriptions + "/resourcegroups";
+// Include subscription witnesses: an inaccessible subscription can disappear from ARG without an error.
+const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}')
+| union (ComputeResources | where type =~ '${scaleSetInterfaces}')
+| union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
+| project id, name, type, location, properties, managedBy
+| order by id asc`;
+const graphUrl = new URL(
+  "/providers/Microsoft.ResourceGraph/resources?api-version=2024-04-01",
+  arm,
+);
+
+function incomplete(): never {
+  throw new Error("Incomplete network inventory.");
+}
+function str(value: unknown) {
+  return typeof value === "string" && value.length ? value : incomplete();
+}
+function bool(value: unknown) {
+  return typeof value === "boolean" ? value : incomplete();
+}
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : incomplete();
+}
+function id(value: unknown) {
+  return str(value).toLowerCase();
+}
+function ref(value: unknown) {
+  return id(record(value).id);
+}
+function prefix(value: unknown) {
+  const cidr = str(value);
+  const [address, bits, extra] = cidr.split("/");
+  const family = address && isIP(address);
+  if (
+    !family ||
+    !bits ||
+    extra !== undefined ||
+    !/^\d+$/.test(bits) ||
+    Number(bits) > (family === 4 ? 32 : 128)
+  )
+    incomplete();
+  return cidr;
+}
+function prefixes(value: unknown) {
+  const result = list(value).map(prefix);
+  return result.length ? result : incomplete();
+}
+function policy(
+  value: unknown,
+): ObservedSubnet["privateEndpointNetworkPolicies"] {
+  switch (value) {
+    case "Enabled":
+    case "Disabled":
+    case "NetworkSecurityGroupEnabled":
+    case "RouteTableEnabled":
+      return value;
+    default:
+      return incomplete();
+  }
+}
+
+async function graphRows(
+  read: AzureRead,
+  batch: string[],
+  rows: Map<string, Record<string, unknown>>,
+) {
+  const allowed = new Set(batch);
+  const tokens = new Set<string>();
+  let token: string | undefined;
+  let expected: number | undefined;
+  let received = 0;
+  do {
+    const page = await read(graphUrl, {
+      subscriptions: batch,
+      query,
+      options: {
+        resultFormat: "objectArray",
+        allowPartialScopes: false,
+        $top: 1000,
+        ...(token && { $skipToken: token }),
+      },
+    });
+    const data = list(page.data);
+    const total = page.totalRecords;
+    if (
+      page.error ||
+      typeof total !== "number" ||
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      (expected !== undefined && expected !== total) ||
+      data.length !== page.count ||
+      ![true, false, "true", "false"].includes(
+        page.resultTruncated as boolean | string,
+      )
+    )
+      incomplete();
+    expected = total;
+    for (const item of data) {
+      const row = record(item);
+      const key = id(row.id);
+      const parts = key.split("/");
+      if (
+        parts[0] !== "" ||
+        parts[1] !== "subscriptions" ||
+        !allowed.has(parts[2] ?? "") ||
+        rows.has(key)
+      )
+        incomplete();
+      rows.set(key, row);
+    }
+    received += data.length;
+    token = page.$skipToken == null ? undefined : str(page.$skipToken);
+    if (token) {
+      if (
+        !data.length ||
+        received >= total ||
+        tokens.has(token) ||
+        tokens.size >= 1000
+      )
+        incomplete();
+      tokens.add(token);
+    } else if (received !== total || String(page.resultTruncated) !== "false")
+      incomplete();
+  } while (token);
+  for (const sub of batch)
+    if (id(rows.get("/subscriptions/" + sub)?.type) !== subscriptions)
+      incomplete();
+}
+
+export async function readNetworkInventory(
+  read: AzureRead,
+  subscriptionIds: readonly string[],
+  toolSubnetIds: readonly string[],
+): Promise<NetworkObservation> {
+  const rows = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < subscriptionIds.length; i += 200)
+    await graphRows(
+      read,
+      subscriptionIds
+        .slice(i, i + 200)
+        .map((value) => subscriptionId.parse(value)),
+      rows,
+    );
+
+  const result: NetworkObservation = {
+    vnets: [],
+    subnets: [],
+    networkInterfaces: [],
+    privateEndpoints: [],
+    privateEndpointSubnetIds: [],
+  };
+  const own = new Set(toolSubnetIds.map(id));
+  const subnets = new Map<string, ObservedSubnet>();
+  const declaredEndpoints = new Map<string, string>();
+  for (const [key, row] of rows) {
+    const type = id(row.type);
+    if (type === resourceGroups || type === subscriptions) continue;
+    const props = record(row.properties);
+    const name = str(row.name);
+    switch (type) {
+      case networks: {
+        const region = str(row.location);
+        const peerings = list(props.virtualNetworkPeerings).map((item) => {
+          const p = record(record(item).properties);
+          return {
+            remoteVnetId: ref(p.remoteVirtualNetwork),
+            connected: str(p.peeringState).toLowerCase() === "connected",
+            allowVirtualNetworkAccess: bool(p.allowVirtualNetworkAccess),
+            coversWholeVnet:
+              (p.peerCompleteVnets === undefined ||
+                bool(p.peerCompleteVnets)) &&
+              !list(p.localSubnetNames ?? []).length &&
+              !list(p.remoteSubnetNames ?? []).length &&
+              (p.enableOnlyIPv6Peering === undefined ||
+                !bool(p.enableOnlyIPv6Peering)),
+          };
+        });
+        result.vnets.push({
+          id: key,
+          name,
+          region,
+          addressSpaces: prefixes(record(props.addressSpace).addressPrefixes),
+          peerings,
+        });
+        for (const item of list(props.subnets)) {
+          const raw = record(item);
+          const subnetId = id(raw.id);
+          const subnetName = str(raw.name);
+          if (
+            subnetId !== key + "/subnets/" + subnetName.toLowerCase() ||
+            subnets.has(subnetId)
+          )
+            incomplete();
+          const p = record(raw.properties);
+          const subnet: ObservedSubnet = {
+            id: subnetId,
+            name: subnetName,
+            vnetId: key,
+            region,
+            prefixes: prefixes(p.addressPrefixes ?? [p.addressPrefix]),
+            nsgId:
+              p.networkSecurityGroup == null
+                ? null
+                : ref(p.networkSecurityGroup),
+            privateEndpointNetworkPolicies: policy(
+              p.privateEndpointNetworkPolicies,
+            ),
+            privateEndpointIps: [],
+            reasons: [],
+          };
+          if (
+            [
+              "gatewaysubnet",
+              "routeserversubnet",
+              "azurefirewallsubnet",
+            ].includes(subnetName.toLowerCase())
+          )
+            subnet.reasons.push({
+              code: "reservedSubnet",
+              evidence: subnetName,
+            });
+          for (const delegation of list(p.delegations ?? [])) {
+            const service = str(
+              record(record(delegation).properties).serviceName,
+            );
+            if (
+              [
+                "microsoft.sql/managedinstances",
+                "microsoft.databricks/workspaces",
+              ].includes(service.toLowerCase())
+            )
+              subnet.reasons.push({
+                code: "serviceDelegation",
+                evidence: service,
+              });
+          }
+          if (subnet.nsgId) {
+            const group = subnet.nsgId.split("/providers/")[0] ?? incomplete();
+            const rg = rows.get(group);
+            if (!rg || id(rg.type) !== resourceGroups) incomplete();
+            if (
+              rg.managedBy &&
+              /\/providers\/microsoft\.containerservice\/managedclusters\/[^/]+$/i.test(
+                str(rg.managedBy),
+              )
+            )
+              subnet.reasons.push({ code: "aksManagedNsg", evidence: group });
+          }
+          if (own.has(subnetId))
+            subnet.reasons.push({ code: "toolSubnet", evidence: subnetId });
+          for (const endpoint of list(p.privateEndpoints ?? [])) {
+            const endpointId = ref(endpoint);
+            if (declaredEndpoints.has(endpointId)) incomplete();
+            declaredEndpoints.set(endpointId, subnetId);
+          }
+          result.subnets.push(subnet);
+          subnets.set(subnetId, subnet);
+        }
+        break;
+      }
+      case endpoints: {
+        const networkInterfaceIds = list(props.networkInterfaces).map(ref);
+        if (!networkInterfaceIds.length) incomplete();
+        result.privateEndpoints.push({
+          id: key,
+          subnetId: ref(props.subnet),
+          networkInterfaceIds,
+        });
+        break;
+      }
+      case interfaces:
+      case scaleSetInterfaces: {
+        const ipConfigurations = list(props.ipConfigurations).map((item) => {
+          const config = record(record(item).properties);
+          const address = str(config.privateIPAddress);
+          if (!isIP(address)) incomplete();
+          return { subnetId: ref(config.subnet), address };
+        });
+        if (!ipConfigurations.length) incomplete();
+        result.networkInterfaces.push({
+          id: key,
+          name,
+          ipForwarding: bool(props.enableIPForwarding),
+          privateEndpointId:
+            props.privateEndpoint == null ? null : ref(props.privateEndpoint),
+          ipConfigurations,
+        });
+        break;
+      }
+      default:
+        incomplete();
+    }
+  }
+  const nics = new Map(result.networkInterfaces.map((n) => [n.id, n]));
+  const claimedNics = new Set<string>();
+  const endpointSubnets = new Set<string>();
+  for (const pe of result.privateEndpoints) {
+    const subnet = subnets.get(pe.subnetId) ?? incomplete();
+    if (
+      declaredEndpoints.has(pe.id) &&
+      declaredEndpoints.get(pe.id) !== subnet.id
+    )
+      incomplete();
+    declaredEndpoints.delete(pe.id);
+    endpointSubnets.add(subnet.id);
+    for (const nicId of pe.networkInterfaceIds) {
+      const nic = nics.get(nicId) ?? incomplete();
+      if (
+        claimedNics.has(nicId) ||
+        (nic.privateEndpointId && nic.privateEndpointId !== pe.id)
+      )
+        incomplete();
+      claimedNics.add(nicId);
+      for (const config of nic.ipConfigurations) {
+        if (config.subnetId !== subnet.id) incomplete();
+        subnet.privateEndpointIps.push(config.address);
+      }
+    }
+  }
+  if (declaredEndpoints.size) incomplete();
+  for (const nic of result.networkInterfaces) {
+    if (nic.privateEndpointId && !claimedNics.has(nic.id)) incomplete();
+    for (const subnetId of new Set(
+      nic.ipConfigurations.map((c) => c.subnetId),
+    )) {
+      const subnet = subnets.get(subnetId) ?? incomplete();
+      if (nic.ipForwarding)
+        subnet.reasons.push({ code: "forwardingNic", evidence: nic.id });
+    }
+  }
+  result.privateEndpointSubnetIds = [...endpointSubnets].sort();
+  return result;
+}

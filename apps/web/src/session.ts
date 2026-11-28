@@ -25,7 +25,7 @@ export function isAccessFailure(error: Error) {
   );
 }
 
-async function request(path: string, init: RequestInit) {
+export async function request(path: string, init: RequestInit) {
   const response = await fetch(path, {
     cache: "no-store",
     credentials: "same-origin",
