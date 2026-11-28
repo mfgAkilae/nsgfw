@@ -6,6 +6,14 @@ export interface AddressRange {
   last: bigint;
 }
 
+export function ipText(family: AddressRange["family"], value: bigint) {
+  const width = family === "ipv4" ? 4 : 16;
+  const bytes = Array.from({ length: width }, (_, i) =>
+    Number((value >> BigInt(8 * (width - i - 1))) & 255n),
+  );
+  return ipaddr.fromByteArray(bytes).toString();
+}
+
 export function addressRange(prefix: string): AddressRange {
   const [address, length] = prefix.includes("/")
     ? ipaddr.parseCIDR(prefix)

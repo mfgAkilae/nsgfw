@@ -62,6 +62,8 @@ const en = {
 
   ...zoneMessages.en,
   toolPathsTitle: "Tool paths",
+  pathSourceAddress: "IP address or CIDR",
+  pathClosingSource: "For example, source IP {address}",
   pathAddress: "IP address",
   pathNsg: "Managed NSG ID (if applicable)",
   pathAsgs: "Pinned ASG IDs (comma-separated, [] for no memberships)",
@@ -216,6 +218,8 @@ const de: Record<keyof typeof en, string> = {
 
   ...zoneMessages.de,
   toolPathsTitle: "Tool Paths",
+  pathSourceAddress: "IP-Adresse oder CIDR",
+  pathClosingSource: "Zum Beispiel Quell-IP {address}",
   pathAddress: "IP-Adresse",
   pathNsg: "Managed NSG ID (falls zutreffend)",
   pathAsgs: "Gepinnte ASG IDs (kommagetrennt, [] für keine Memberships)",

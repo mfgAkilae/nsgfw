@@ -1,40 +1,75 @@
-import { evaluateFlow, type Flow, type FlowEndpoint } from "./evaluate.js";
-import { filtersPrivateEndpoints } from "./private-endpoints.js";
-import { addressRange } from "./prefixes.js";
+import {
+  evaluateFlow,
+  type Flow,
+  type FlowDecision,
+  type FlowEndpoint,
+} from "./evaluate.js";
+import { privateEndpointFiltering } from "./private-endpoints.js";
+import { addressRange, addressUnion, firstOverlap } from "./prefixes.js";
 import type { TranslationSnapshot } from "./incremental.js";
+import { sourcePackets } from "./tool-path-sources.js";
+import { targetInventory } from "./translation-result.js";
+
+type Verdict = FlowDecision["verdict"] | "unknown";
+
+function managedSubnets(snapshot: TranslationSnapshot) {
+  const active = snapshot.base.zones.map((z) => ({
+    managedNsgId: z.managedNsgId,
+    vnetId: z.vnetId,
+    subnetId: z.subnetId,
+    prefixes: z.prefixes,
+    extraPrefixes: z.settings.extraPrefixes,
+  }));
+  const retired = snapshot.nsgs.flatMap((n) =>
+    n.retiredSubnet
+      ? [
+          {
+            managedNsgId: n.managedNsgId,
+            vnetId: n.retiredSubnet.vnetId,
+            subnetId: n.retiredSubnet.id,
+            prefixes: n.retiredSubnet.prefixes,
+            extraPrefixes: [],
+          },
+        ]
+      : [],
+  );
+  return [...active, ...retired];
+}
 
 /** Resolve each endpoint against this Version's own Zone geometry and pinned facts. */
 function pathVerdict(
   snapshot: TranslationSnapshot,
   other: TranslationSnapshot,
 ) {
+  const geometry = managedSubnets(snapshot);
   const facts = {
-    scopes: snapshot.base.zones,
+    scopes: geometry,
     vnets: snapshot.inventory.vnets,
   };
   const subnets = new Map(
     snapshot.inventory.subnets?.map((s) => [s.id.toLowerCase(), s]),
   );
-  const endpointSubnets = new Set(
-    snapshot.inventory.privateEndpointSubnetIds?.map((id) => id.toLowerCase()),
-  );
-  const zones = snapshot.base.zones.map((z) => {
+  const inventoryFor = targetInventory(snapshot.inventory);
+  const outside = addressUnion(snapshot.inventory.outsideZonePrefixes);
+  const zones = geometry.map((z) => {
     const subnetId = z.subnetId.toLowerCase(),
       subnet = subnets.get(subnetId);
     return {
       id: z.managedNsgId.toLowerCase(),
-      subnet,
-      hasEndpoint: endpointSubnets.has(subnetId),
-      ranges: [
-        ...(subnet?.prefixes ?? z.prefixes),
-        ...z.settings.extraPrefixes,
-      ].map(addressRange),
+      filtering: privateEndpointFiltering(subnet),
+      endpointIps: subnet?.privateEndpointIps?.map(addressRange),
+      mayHaveUnlocatedEndpoints:
+        !subnet?.privateEndpointIps?.length &&
+        inventoryFor(z).hasPrivateEndpoint !== false,
+      ranges: [...(subnet?.prefixes ?? z.prefixes), ...z.extraPrefixes].map(
+        addressRange,
+      ),
     };
   });
   const otherNsgs = new Set(
-    other.base.zones.map((z) => z.managedNsgId.toLowerCase()),
+    managedSubnets(other).map((z) => z.managedNsgId.toLowerCase()),
   );
-  function resolve(endpoint: FlowEndpoint): FlowEndpoint | null {
+  function resolve(endpoint: FlowEndpoint): FlowEndpoint[] {
     const address = addressRange(endpoint.address);
     const possible = zones.filter((z) =>
       z.ranges.some(
@@ -52,57 +87,68 @@ function pathVerdict(
     if (!possible.length) {
       // The other Version can introduce the first managed association for this address.
       return !nsg || (otherNsgs.has(nsg) && !zones.some((z) => z.id === nsg))
-        ? unmanaged
-        : null;
+        ? [unmanaged]
+        : [];
     }
     const [first, second] = possible;
     const selected = nsg
       ? possible.find((z) => z.id === nsg)
-      : first && !second && !otherNsgs.has(first.id)
+      : first && !second
         ? first
         : undefined;
-    if (!selected) return null;
-    const { subnet } = selected;
-    if (!subnet || !filtersPrivateEndpoints(subnet)) {
-      // A deny on an unfiltered private endpoint must never mask a closure on the other side.
-      if (selected.hasEndpoint && !subnet?.privateEndpointIps?.length)
-        return null;
-      if (
-        subnet?.privateEndpointIps?.some((ip) => {
-          const pe = addressRange(ip);
-          return pe.family === address.family && pe.first === address.first;
-        })
-      ) {
-        if (
-          !subnet.privateEndpointNetworkPolicies ||
-          (!subnet.region &&
-            ["Enabled", "NetworkSecurityGroupEnabled"].includes(
-              subnet.privateEndpointNetworkPolicies,
-            ))
-        )
-          return null;
-        return unmanaged;
-      }
+    if (!selected) return [];
+    const { filtering, endpointIps, mayHaveUnlocatedEndpoints } = selected;
+    const knownEndpoint = endpointIps?.some(
+      (ip) => ip.family === address.family && ip.first === address.first,
+    );
+    if (knownEndpoint && filtering === false) return [unmanaged];
+    // A stable Zone needs explicit attribution unless this address is known
+    // to bypass its NSG. Onboarding introduces an unambiguous association.
+    if (!nsg && otherNsgs.has(selected.id)) return [];
+    const managed = { ...endpoint, managedNsgId: selected.id };
+    // Legacy outside /32s can denote unfiltered private endpoints. Overlap
+    // alone cannot identify the subnet in estates with reused addresses.
+    if (
+      firstOverlap(address, outside) ||
+      (filtering !== true && (knownEndpoint || mayHaveUnlocatedEndpoints))
+    ) {
+      return [managed, unmanaged];
     }
-    return { ...endpoint, managedNsgId: selected.id };
+    return [managed];
   }
-  return (path: Flow) => {
-    const source = resolve(path.source),
-      destination = resolve(path.destination);
-    if (!source || !destination) return "unknown";
-    // With both endpoints unmanaged, this Instance adds no NSG restriction.
-    if (!source.managedNsgId && !destination.managedNsgId) return "allow";
+  return (path: Flow): Verdict => {
+    const sources = resolve(path.source),
+      destinations = resolve(path.destination);
+    let result: Verdict | undefined;
     try {
-      return evaluateFlow(
-        snapshot.nsgs,
-        { ...path, source, destination },
-        facts,
-      ).verdict;
+      for (const source of sources)
+        for (const destination of destinations) {
+          const verdict =
+            !source.managedNsgId && !destination.managedNsgId
+              ? "allow"
+              : evaluateFlow(
+                  snapshot.nsgs,
+                  { ...path, source, destination },
+                  facts,
+                ).verdict;
+          if (result !== undefined && result !== verdict) return "unknown";
+          result = verdict;
+        }
     } catch (error) {
       if (error instanceof RangeError) return "unknown";
       throw error;
     }
+    return result ?? "unknown";
   };
+}
+
+// Mixed means definite allow and deny on different source intervals. Unknown
+// or conditional evidence anywhere prevents confirmation of the whole prefix.
+function summarize(verdicts: Set<Verdict>) {
+  if (verdicts.size === 1) return [...verdicts][0] ?? "unknown";
+  return verdicts.size === 2 && verdicts.has("allow") && verdicts.has("deny")
+    ? "mixed"
+    : "unknown";
 }
 
 export function evaluateToolPaths(
@@ -113,15 +159,34 @@ export function evaluateToolPaths(
   const previous = before && pathVerdict(before, after);
   const candidate = pathVerdict(after, before ?? after);
   const results = paths.map((path) => {
-    const from = previous?.(path) ?? "unknown";
-    const to = candidate(path);
+    const from = new Set<Verdict>(),
+      to = new Set<Verdict>();
+    let closingSource: string | undefined;
+    for (const packet of sourcePackets(path, before, after)) {
+      const prior = previous?.(packet) ?? "unknown";
+      const next = candidate(packet);
+      from.add(prior);
+      to.add(next);
+      if (prior === "allow" && next === "deny")
+        closingSource ??= packet.source.address;
+    }
+    const prior = summarize(from),
+      next = summarize(to);
+    const verifiable = (v: ReturnType<typeof summarize>) =>
+      v === "allow" || v === "deny" || v === "mixed";
     const status =
-      (from !== "allow" && from !== "deny") || (to !== "allow" && to !== "deny")
+      !verifiable(prior) || !verifiable(next)
         ? ("unverifiable" as const)
-        : from === "allow" && to === "deny"
+        : closingSource
           ? ("closing" as const)
           : ("safe" as const);
-    return { path, before: from, after: to, status };
+    return {
+      path,
+      before: prior,
+      after: next,
+      status,
+      ...(closingSource && (from.size > 1 || to.size > 1) && { closingSource }),
+    };
   });
   const hold = !results.length
     ? ("missingToolPaths" as const)

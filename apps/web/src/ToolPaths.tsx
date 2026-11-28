@@ -49,6 +49,8 @@ export function PathImpact({
                   : "pathUnverifiable",
             )}{" "}
             ({r.before} → {r.after})
+            {r.closingSource &&
+              " · " + t("pathClosingSource", { address: r.closingSource })}
           </li>
         ))}
       </ul>
@@ -85,7 +87,7 @@ function PathFields({
           <fieldset key={side}>
             <legend>{t(side)}</legend>
             <label>
-              {t("pathAddress")}
+              {t(side === "source" ? "pathSourceAddress" : "pathAddress")}
               <input
                 required
                 value={e.address}
