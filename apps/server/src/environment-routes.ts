@@ -1,4 +1,4 @@
-import { environmentCatalog } from "@nsgfw/db";
+import { environmentCatalog, type AccessActor } from "@nsgfw/db";
 import { environmentInput } from "@nsgfw/model/environments";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { onboard, type EnvironmentContext } from "./environment-service.js";
@@ -6,12 +6,14 @@ import { onboard, type EnvironmentContext } from "./environment-service.js";
 export function environmentRoutes(
   app: FastifyInstance,
   context: EnvironmentContext | undefined,
-  authorize: (req: FastifyRequest) => Promise<200 | 401 | 403>,
+  authorize: (req: FastifyRequest) => Promise<AccessActor | 401 | 403>,
 ) {
   app.register((router, _options, done) => {
+    const actors = new WeakMap<FastifyRequest, AccessActor>();
     router.addHook("onRequest", async (req, res) => {
-      const status = await authorize(req);
-      if (status !== 200) return res.code(status).send();
+      const actor = await authorize(req);
+      if (typeof actor === "number") return res.code(actor).send();
+      actors.set(req, actor);
       if (!context) return res.code(503).send();
     });
     router.get("/api/environments", async () => {
@@ -32,7 +34,9 @@ export function environmentRoutes(
             code: "invalid",
             fields: input.error.issues.map((issue) => issue.path.join(".")),
           });
-        const result = await onboard(context, input.data, preview);
+        const actor = actors.get(req);
+        if (!actor) return res.code(401).send();
+        const result = await onboard(context, input.data, preview, actor);
         return res.code(result.status).send(result.body);
       });
     }

@@ -91,9 +91,10 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     token: string;
     base: number;
     editCount: number;
+    affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       coalesce((p.summary->>'edits')::integer,(
         (select count(*) from rule_operation where set_id=s.id)+
         (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
@@ -108,6 +109,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
         revision: row.revision,
         editCount: row.editCount,
         summary: row.summary,
+        affectedZoneIds: row.affectedZoneIds,
         token: JSON.stringify([row.token, row.base]),
       }
     : null;

@@ -52,11 +52,16 @@ const options = {
     },
   },
 };
+const subscriptionId = randomUUID(),
+  vnetId =
+    "/subscriptions/" +
+    subscriptionId +
+    "/resourcegroups/test/providers/microsoft.network/virtualnetworks/estate";
 const zone = zoneSchema.parse({
   id: "edge",
   name: "Edge",
   environmentId: envId,
-  vnetId: "vnet-a",
+  vnetId,
   subnetId: "subnet-a",
   managedNsgId: "nsg-a",
   prefixes: ["10.0.0.0/24"],
@@ -103,6 +108,13 @@ beforeEach(async () => {
       inventory: "verified",
       checked_at: new Date(),
       next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: "/subscriptions/" + subscriptionId,
     })
     .execute();
   await db
@@ -607,6 +619,221 @@ it("publishes one Version across two replicas, preserves a stale private draft a
     { first_version: 1, end_version: 2 },
     { first_version: 2, end_version: null },
   ]);
+}, 30000);
+
+it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
+  const root = await session("bootstrap"),
+    id = randomUUID(),
+    delegated = await session(id, false),
+    editorId = randomUUID(),
+    editor = await session(editorId, false);
+  const otherId = randomUUID();
+  const assign = (
+    cookies: Cookies,
+    scope: string,
+    principalId: string,
+    role?: string,
+  ) =>
+    app.inject({
+      method: role ? "PUT" : "DELETE",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies,
+      payload: { scope, principalId, kind: "user", ...(role && { role }) },
+    });
+  expect(
+    (await assign(root, "environment:" + envId, id, "admin")).statusCode,
+  ).toBe(204);
+  const tree = (
+    await app.inject({ url: "/api/access", cookies: delegated })
+  ).json<{
+    nodes: { key: string; parent: string | null; manageable: boolean }[];
+  }>();
+  expect(tree.nodes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ key: "instance", manageable: false }),
+      expect.objectContaining({
+        key: "environment:" + envId,
+        parent: "instance",
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "subscription:" + subscriptionId,
+        parent: "environment:" + envId,
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "vnet:" + vnetId,
+        parent: "subscription:" + subscriptionId,
+        manageable: true,
+      }),
+      expect.objectContaining({
+        key: "zone:" + zone.id,
+        parent: "vnet:" + vnetId,
+        manageable: true,
+      }),
+    ]),
+  );
+  expect(
+    (await assign(delegated, "instance", editorId, "admin")).statusCode,
+  ).toBe(403);
+  expect(
+    (await assign(delegated, "zone:" + zone.id, editorId, "editor")).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/instance/approval",
+        headers: { origin },
+        cookies: delegated,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(403);
+  await app.inject({
+    method: "PUT",
+    url: "/api/instance/approval",
+    headers: { origin },
+    cookies: root,
+    payload: { level: "none" },
+  });
+  const otherZone = {
+    ...zone,
+    id: otherId,
+    name: "Second",
+    subnetId: "subnet-b",
+    managedNsgId: "nsg-b",
+    prefixes: ["10.0.1.0/24"],
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: otherId,
+      kind: "zone",
+      value: JSON.stringify(otherZone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const facts = {
+    ...inventory,
+    subnets: [
+      ...inventory.subnets,
+      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
+    ],
+  };
+  const snapshot = createTranslationSnapshot(
+    { ...base, zones: [zone, otherZone] },
+    facts,
+  );
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(facts),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const actual = versionWriteState(snapshot);
+  await db
+    .insertInto("deployed_state")
+    .values([
+      ...actual.nsgs
+        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
+        .map((n) => ({
+          kind: "nsg" as const,
+          resource_id: n.managedNsgId,
+          value: JSON.stringify(n),
+          environment_id: envId,
+        })),
+      ...actual.subnets
+        .filter((s) => s.subnetId === otherZone.subnetId)
+        .map((s) => ({
+          kind: "subnet" as const,
+          resource_id: s.subnetId,
+          value: JSON.stringify(s),
+          environment_id: envId,
+        })),
+    ])
+    .execute();
+  const draft = await edit(editor, "scope-test", "Across both Zones", "create");
+  expect((await post(app, editor, draft)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: ["zone:" + otherId],
+  });
+  expect(
+    (
+      await assign(
+        delegated,
+        "subscription:" + subscriptionId,
+        editorId,
+        "approver",
+      )
+    ).statusCode,
+  ).toBe(204);
+  expect((await post(replica, editor, draft)).statusCode).toBe(201);
+  const exportHead = () =>
+    app.inject({ url: "/api/versions/1/export", cookies: editor });
+  expect((await exportHead()).statusCode).toBe(403);
+  expect((await assign(root, "instance", editorId, "viewer")).statusCode).toBe(
+    204,
+  );
+  expect((await exportHead()).statusCode).toBe(200);
+  const workspace = (
+    await app.inject({ url: "/api/rule-base", cookies: editor })
+  ).json<RuleWorkspace>();
+  const response = await app.inject({
+    method: "PUT",
+    url: "/api/objects/services/unused",
+    cookies: editor,
+    headers: { origin },
+    payload: {
+      token: workspace.token,
+      verb: "create",
+      object: {
+        id: "unused",
+        kind: "service",
+        name: "Unused",
+        protocol: "tcp",
+        ports: { from: 443, to: 443 },
+      },
+    },
+  });
+  expect(response.statusCode).toBe(200);
+  const next = response.json<RuleWorkspace>();
+  if (!next.changeSet) throw new Error("Missing Object draft");
+  const unused = {
+    token: next.token,
+    setId: next.changeSet.id,
+    revision: next.changeSet.revision,
+    description: "Unused service",
+  };
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: editor,
+          })
+        ).json<{ missingEditorScopes?: string[] }>().missingEditorScopes,
+      { timeout: 10000 },
+    )
+    .toEqual(["instance"]);
+  expect((await post(replica, editor, unused)).json()).toEqual({
+    reason: "editorRequired",
+    scopes: ["instance"],
+  });
+  expect((await assign(root, "instance", editorId, "editor")).statusCode).toBe(
+    204,
+  );
+  expect((await post(replica, editor, unused)).statusCode).toBe(201);
+  expect((await assign(root, "environment:" + envId, id)).statusCode).toBe(204);
+  expect(
+    (await assign(delegated, "zone:" + zone.id, editorId, "admin")).statusCode,
+  ).toBe(403);
 }, 30000);
 
 it("gives one winner to two authors publishing on the same head", async () => {

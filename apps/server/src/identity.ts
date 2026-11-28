@@ -7,6 +7,7 @@ import {
 } from "@azure/msal-node";
 import { managedIdentityAssertion } from "@nsgfw/azure";
 import type { EntraConfig } from "./entra-config.js";
+import { graphDirectory, type Directory } from "./directory.js";
 
 interface LoginRequest {
   state: string;
@@ -14,6 +15,7 @@ interface LoginRequest {
   redirectUri: string;
 }
 export interface IdentityProvider {
+  directory?: Directory;
   authorizationUrl(
     request: LoginRequest & { codeChallenge: string },
   ): Promise<string>;
@@ -100,6 +102,14 @@ export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
   }
   const scopes = ["openid", "profile"];
   return {
+    directory: graphDirectory(async () => {
+      const msal = await client();
+      const result = await msal.acquireTokenByClientCredential({
+        scopes: ["https://graph.microsoft.com/.default"],
+      });
+      if (!result?.accessToken) throw new Error("Directory token unavailable");
+      return result.accessToken;
+    }),
     async authorizationUrl(request) {
       const msal = await client();
       return msal.getAuthCodeUrl({

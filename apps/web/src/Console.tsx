@@ -23,6 +23,9 @@ import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
 import { Environments } from "./Environments.js";
+import { Access } from "./Access.js";
+import { hasRole } from "@nsgfw/model/access";
+import { roleLabel } from "./access-messages.js";
 import type { Preferences, Session } from "./session.js";
 
 const RuleWorkspace = lazy(async () => ({
@@ -81,9 +84,13 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   return (
+    (window.location.hash === "#/admin/access"
+      ? sections.find((s) => s.id === "adminArea")
+      : undefined) ??
     sections.find(
       (section) => sectionLink(section.id) === window.location.hash,
-    ) ?? sections[0]
+    ) ??
+    sections[0]
   );
 }
 
@@ -105,7 +112,16 @@ export function ConsoleShell({
   feedback: ReactNode;
 }) {
   const t = useText();
-  const section = useSyncExternalStore(observeSection, currentSection);
+  const requested = useSyncExternalStore(observeSection, currentSection);
+  const canEdit = hasRole(session.grants, "editor"),
+    canAdmin = hasRole(session.grants, "admin"),
+    instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
+  const section =
+    requested.id === "adminArea" && !canAdmin ? sections[0] : requested;
+  const accessTab = useSyncExternalStore(
+    observeSection,
+    () => window.location.hash === "#/admin/access",
+  );
   const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
@@ -128,17 +144,19 @@ export function ConsoleShell({
           <BrandMark />
         </a>
         <nav aria-label={t("primary")} className="rail-sections">
-          {sections.map(({ id, Icon }) => (
-            <a
-              key={id}
-              className="rail-item"
-              href={sectionLink(id)}
-              aria-current={section.id === id ? "page" : undefined}
-            >
-              <Icon aria-hidden="true" />
-              <span>{t(id)}</span>
-            </a>
-          ))}
+          {sections
+            .filter((s) => s.id !== "adminArea" || canAdmin)
+            .map(({ id, Icon }) => (
+              <a
+                key={id}
+                className="rail-item"
+                href={sectionLink(id)}
+                aria-current={section.id === id ? "page" : undefined}
+              >
+                <Icon aria-hidden="true" />
+                <span>{t(id)}</span>
+              </a>
+            ))}
         </nav>
         <div className="rail-settings">
           <button
@@ -180,7 +198,14 @@ export function ConsoleShell({
           <div className="account">
             <div className="account-name">
               <strong>{session.displayName}</strong>
-              <small>{t("admin")}</small>
+              <small>
+                {t(
+                  session.role === "InstanceAdmin"
+                    ? "admin"
+                    : roleLabel[session.role],
+                )}
+                {!canEdit && " · " + t("accessReadOnly")}
+              </small>
             </div>
             <button
               className="icon-button"
@@ -202,21 +227,37 @@ export function ConsoleShell({
               <RuleWorkspace
                 key={section.id + String(reset)}
                 changes={section.id === "changes"}
+                readOnly={!canEdit}
               />
             </Suspense>
           ) : section.id === "objects" ? (
             <Suspense fallback={<p role="status">{t("loading")}</p>}>
-              <ObjectLibrary key={reset} />
+              <ObjectLibrary key={reset} readOnly={!canEdit} />
             </Suspense>
           ) : section.id === "zones" ? (
             <Zones />
           ) : section.id === "adminArea" ? (
             <>
-              <Environments />
-              <ApprovalSetting />
+              <nav className="rules-toolbar" aria-label={t("adminArea")}>
+                {instanceAdmin && (
+                  <a href="#/admin/environments">{t("environments")}</a>
+                )}
+                <a href="#/admin/access">{t("accessView")}</a>
+              </nav>
+              {accessTab || !instanceAdmin ? (
+                <Access />
+              ) : (
+                <>
+                  <Environments />
+                  <ApprovalSetting />
+                </>
+              )}
             </>
           ) : section.id === "versions" ? (
-            <Versions key={reset} />
+            <Versions
+              key={reset}
+              canExport={hasRole(session.grants, "viewer", ["instance"])}
+            />
           ) : (
             <section className="sheet" aria-label={t(section.title)}>
               <div className="empty-state">
@@ -226,11 +267,13 @@ export function ConsoleShell({
             </section>
           )}
         </main>
-        <DraftBar
-          onDiscard={() => {
-            setReset((n) => n + 1);
-          }}
-        />
+        {canEdit && (
+          <DraftBar
+            onDiscard={() => {
+              setReset((n) => n + 1);
+            }}
+          />
+        )}
       </div>
     </div>
   );

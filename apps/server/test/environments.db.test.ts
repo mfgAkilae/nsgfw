@@ -267,7 +267,58 @@ it("shares the ARG read quota and Retry-After cooldown across independent databa
   }
 });
 
-it("requires the InstanceAdmin session and same Origin before any Azure read", async () => {
+it("rechecks the administrator before saving an Environment after Azure I/O", async () => {
+  const delegated = await session(false),
+    token = delegated["__Host-nsgfw-session"];
+  const { object_id: principalId } = await db
+    .selectFrom("auth_session")
+    .select("object_id")
+    .where(
+      "session_hash",
+      "=",
+      createHash("sha256").update(token).digest("base64url"),
+    )
+    .executeTakeFirstOrThrow();
+  const assignment = { kind: "user", scope: "instance", principalId };
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        headers: { origin },
+        cookies: admin,
+        payload: { ...assignment, role: "admin" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  azure.verifySubscription.mockImplementationOnce(async () => {
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: "/api/access/assignments",
+          headers: { origin },
+          cookies: admin,
+          payload: assignment,
+        })
+      ).statusCode,
+    ).toBe(204);
+  });
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/environments",
+        headers: { origin },
+        cookies: delegated,
+        payload: input(randomUUID()),
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(await list()).toEqual([]);
+});
+
+it("requires the Instance admin Session and same Origin before any Azure read", async () => {
   const payload = input(randomUUID()),
     guest = await session(false);
   for (const path of ["/api/environments", "/api/environments/check"]) {

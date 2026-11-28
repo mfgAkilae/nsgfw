@@ -1,5 +1,6 @@
 import { expressionBuilder, sql, type Generated, type Kysely } from "kysely";
 import type { Database } from "./index.js";
+import { sessionGrants } from "./access.js";
 
 export interface Preferences {
   language: "en" | "de";
@@ -26,6 +27,8 @@ export interface SessionTables {
     object_id: string;
     display_name: string;
     instance_admin: boolean;
+    group_ids: string[] | null;
+    group_checked_at: Date | null;
     expires_at: Generated<Date>;
     idle_until: Generated<Date>;
   };
@@ -87,7 +90,11 @@ export function endSession(
 export async function replaceSession(
   db: Kysely<Database>,
   previousHash: string | undefined,
-  session: Omit<SessionTables["auth_session"], "expires_at" | "idle_until">,
+  session: Omit<
+    SessionTables["auth_session"],
+    "expires_at" | "idle_until" | "group_ids" | "group_checked_at"
+  >,
+  groups?: string[] | null,
 ) {
   await db.transaction().execute(async (trx) => {
     if (previousHash) await deleteSession(trx, previousHash);
@@ -98,7 +105,15 @@ export async function replaceSession(
         conflict.columns(["tenant_id", "object_id"]).doNothing(),
       )
       .execute();
-    await trx.insertInto("auth_session").values(session).execute();
+    await trx
+      .insertInto("auth_session")
+      .values({
+        ...session,
+        group_ids: groups ?? null,
+        group_checked_at:
+          groups === undefined ? null : sql<Date>`clock_timestamp()`,
+      })
+      .execute();
   });
 }
 
@@ -109,6 +124,7 @@ export function accessSession(
   tenantId: string,
   sessionHash: string,
   preferences?: Preferences,
+  groups?: (id: string) => Promise<string[]>,
 ) {
   return db.transaction().execute(async (trx) => {
     const session = await trx
@@ -118,11 +134,30 @@ export function accessSession(
       .where("tenant_id", "=", tenantId)
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .where("idle_until", ">", sql<Date>`clock_timestamp()`)
-      .returning(["object_id", "display_name", "instance_admin"])
+      .returning([
+        "object_id",
+        "display_name",
+        "instance_admin",
+        sql<boolean>`group_checked_at is null or group_checked_at <= clock_timestamp() - case when group_ids is null then interval '30 seconds' else interval '15 minutes' end`.as(
+          "refresh",
+        ),
+      ])
       .executeTakeFirst();
     if (!session) return undefined;
     const displayName = session.display_name;
-    if (!session.instance_admin) return { displayName, preferences: null };
+    if (session.refresh && groups) {
+      const ids = await groups(session.object_id).catch(() => null);
+      await trx
+        .updateTable("auth_session")
+        .set({ group_ids: ids, group_checked_at: sql<Date>`clock_timestamp()` })
+        .where("session_hash", "=", sessionHash)
+        .execute();
+    }
+    const grants = await sessionGrants(trx, tenantId, {
+      id: session.object_id,
+      sessionHash,
+    });
+    if (!grants.length) return { displayName, preferences: null, grants };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
@@ -139,6 +174,13 @@ export function accessSession(
           .where(owner)
           .select(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
-    return { displayName, objectId: session.object_id, preferences: saved };
+    return {
+      displayName,
+      objectId: session.object_id,
+      sessionHash,
+      instanceAdmin: session.instance_admin,
+      grants,
+      preferences: saved,
+    };
   });
 }

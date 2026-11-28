@@ -16,7 +16,9 @@ import type { Database } from "./index.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 
-type Author = { tenant: string; id: string };
+import { hasRole } from "@nsgfw/model/access";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+type Author = AccessActor & { tenant: string };
 type Edit = { token: string } & (
   { verb: "discard" } | ObjectEdit | RuleEdit | TableAction
 );
@@ -67,6 +69,11 @@ export function ruleWorkspace(
   edit?: Edit,
 ) {
   return db.transaction().execute(async (trx) => {
+    if (edit) {
+      await lockAccess(trx);
+      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
+        return { status: 403 } as const;
+    }
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
     await trx

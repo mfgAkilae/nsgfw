@@ -11,12 +11,14 @@ import {
   type CommitRequest,
   type commitVersion,
   type CommitSettings,
+  type AccessActor,
 } from "@nsgfw/db";
 import type { SessionOptions } from "./session-routes.js";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 
 export interface CommitJob {
   url: string;
-  actor: { id: string; name: string };
+  actor: AccessActor & { name: string };
   settings: CommitSettings;
   request: CommitRequest;
 }
@@ -25,7 +27,9 @@ type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
 export function versionRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  actor: (req: FastifyRequest) => CommitJob["actor"],
+  actor: (
+    req: FastifyRequest,
+  ) => CommitJob["actor"] & { grants: AccessGrant[] },
 ) {
   if (!options) return;
   const { db, tenantId } = options;
@@ -47,6 +51,8 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
+      if (!hasRole(actor(req).grants, "viewer", ["instance"]))
+        return reply.code(403).send();
       const result = await exportVersion(db, tenantId, req.params.number);
       if (!result) return reply.code(404).send();
       return reply
@@ -94,8 +100,13 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      await setApprovalLevel(db, req.body.level, tenantId, actor(req).id);
-      return reply.code(204).send();
+      const status = await setApprovalLevel(
+        db,
+        req.body.level,
+        tenantId,
+        actor(req),
+      );
+      return reply.code(status).send();
     },
   );
   app.post<{ Body: CommitRequest }>(
@@ -127,9 +138,10 @@ export function versionRoutes(
           .header("Retry-After", "1")
           .code(503)
           .send({ reason: "busy" });
+      const { id, name, sessionHash } = actor(req);
       const job: CommitJob = {
         url: databaseUrlForWorker(db),
-        actor: actor(req),
+        actor: { id, name, sessionHash },
         request: req.body,
         settings: {
           tenantId,

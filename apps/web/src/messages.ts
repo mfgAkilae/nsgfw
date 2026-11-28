@@ -1,10 +1,12 @@
 import { useIntl } from "react-intl";
+import { accessMessages } from "./access-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...environmentMessages.en,
+  ...accessMessages.en,
   newObject: "New Object",
   editObject: "Edit Object",
   objectKind: "Object type",
@@ -128,6 +130,7 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...environmentMessages.de,
+  ...accessMessages.de,
   newObject: "Neues Object",
   editObject: "Object bearbeiten",
   objectKind: "Object-Typ",

@@ -1,5 +1,12 @@
 import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
+import { hasRole } from "@nsgfw/model/access";
+import {
+  missingEditorScopes,
+  type accessSession,
+  type AccessActor,
+} from "@nsgfw/db";
+import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
 import { versionRoutes } from "./version-routes.js";
@@ -7,11 +14,7 @@ import { versionRoutes } from "./version-routes.js";
 export function ruleRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  session: (
-    req: FastifyRequest,
-  ) => Promise<
-    { objectId?: string; displayName: string; preferences: unknown } | undefined
-  >,
+  session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
@@ -33,22 +36,46 @@ export function ruleRoutes(
       if (!options || !active) return reply.code(401).send();
       if (!active.preferences || !active.objectId)
         return reply.code(403).send();
-      authors.set(req, { id: active.objectId, name: active.displayName });
+      if (
+        !["GET", "HEAD"].includes(req.method) &&
+        !hasRole(active.grants, "editor")
+      )
+        return reply.code(403).send({ reason: "editorRequired" });
+      authors.set(req, {
+        id: active.objectId,
+        name: active.displayName,
+        sessionHash: active.sessionHash,
+        grants: active.grants,
+      });
     });
-    const authors = new WeakMap<FastifyRequest, { id: string; name: string }>();
-    versionRoutes(scope, options, (req) => {
+    const authors = new WeakMap<
+      FastifyRequest,
+      AccessActor & { name: string; grants: AccessGrant[] }
+    >();
+    function actor(req: FastifyRequest) {
       const who = authors.get(req);
       if (!who) throw new Error("Missing authenticated committer");
       return who;
-    });
+    }
+    versionRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");
       return [options.db, options.tenantId, id] as const;
     }
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
-      const result = await currentPreview(...author(req));
-      return reply.header("Cache-Control", "no-store").send(result);
+      const [db, tenant, id] = author(req);
+      const result = await currentPreview(db, tenant, id);
+      if (!result || !result.affectedZoneIds) return result;
+      const missing = await missingEditorScopes(
+        db,
+        tenant,
+        actor(req).grants,
+        result.affectedZoneIds,
+      );
+      return reply
+        .header("Cache-Control", "no-store")
+        .send({ ...result, missingEditorScopes: missing });
     });
     scope.get<{ Params: { id: string; revision: number } }>(
       "/api/change-sets/:id/previews/:revision",
@@ -86,7 +113,11 @@ export function ruleRoutes(
       const id = authors.get(req)?.id;
       if (!options || !id)
         throw new Error("Missing authenticated Rule workspace");
-      return ruleWorkspace(options.db, { tenant: options.tenantId, id }, edit);
+      return ruleWorkspace(
+        options.db,
+        { tenant: options.tenantId, id, sessionHash: actor(req).sessionHash },
+        edit,
+      );
     }
     scope.get("/api/rule-base", async (req, reply) => {
       const result = await workspace(req);

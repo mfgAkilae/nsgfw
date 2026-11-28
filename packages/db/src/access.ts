@@ -1,0 +1,149 @@
+import { sql, type Kysely } from "kysely";
+import {
+  hasRole,
+  scopePath,
+  type ScopeNode,
+  type Assignment,
+  type AccessGrant,
+  type PrincipalKind,
+  type AccessRole,
+} from "@nsgfw/model/access";
+import type { Database } from "./index.js";
+
+type Db = Kysely<Database>;
+export interface AccessActor {
+  id: string;
+  sessionHash: string;
+}
+
+// Every access mutation and publication takes the same transaction-scoped lock.
+// This orders a revocation against both a delegated assignment and a Commit.
+export async function lockAccess(db: Db, write = false) {
+  // The Environment catalog uses this exclusive lock when a subscription changes parent.
+  if (write)
+    await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(db);
+  else
+    await sql`select pg_advisory_xact_lock_shared(1314080582, 66)`.execute(db);
+}
+
+export async function scopeNodes(db: Db, tenant: string) {
+  const { rows } =
+    await sql<ScopeNode>`select key,kind,name,parent from access_scope where tenant_id=${tenant}
+    union all select 'instance','instance','Instance',null order by name,key`.execute(
+      db,
+    );
+  return new Map(rows.map((row) => [row.key, row]));
+}
+
+export async function sessionGrants(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+) {
+  const { rows } = await sql<AccessGrant>`
+    with active as (
+      select object_id,instance_admin,
+        case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
+      from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
+        and least(expires_at,idle_until)>clock_timestamp() for share
+    )
+    select 'instance' as scope,'admin' as role from active where instance_admin
+    union all select a.scope,a.role from scope_assignment a join active s on
+      (a.kind='user' and a.principal_id::text=lower(s.object_id)) or
+      (a.kind='group' and a.principal_id::text=any(s.groups))
+    where a.tenant_id=${tenant} and (a.scope='instance' or exists
+      (select 1 from access_scope n where n.tenant_id=a.tenant_id and n.key=a.scope))`.execute(
+    db,
+  );
+  return rows;
+}
+
+export async function missingEditorScopes(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  zoneIds: readonly string[],
+  candidates: readonly {
+    id: string;
+    vnetId: string;
+    environmentId: string;
+  }[] = [],
+) {
+  if (hasRole(grants, "editor", ["instance"])) return [];
+  if (!zoneIds.length) return ["instance"];
+  const nodes = await scopeNodes(db, tenant);
+  const staged = new Map(candidates.map((z) => [z.id, z]));
+  return zoneIds
+    .filter((id) => {
+      const path = scopePath(nodes, "zone:" + id);
+      if (!path.length) {
+        const zone = staged.get(id);
+        if (zone) {
+          const parents = scopePath(nodes, "vnet:" + zone.vnetId.toLowerCase());
+          if (parents.includes("environment:" + zone.environmentId))
+            path.push(...parents);
+        }
+      }
+      return !hasRole(grants, "editor", path);
+    })
+    .map((id) => "zone:" + id);
+}
+
+export async function readAccess(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const nodes = await scopeNodes(db, tenant);
+  const admin = new Set<string>();
+  const visible = new Set<string>();
+  for (const key of nodes.keys()) {
+    const path = scopePath(nodes, key);
+    if (hasRole(grants, "admin", path)) {
+      admin.add(key);
+      for (const ancestor of path) visible.add(ancestor);
+    }
+  }
+  const { rows } =
+    await sql<Assignment>`select scope,role,kind,principal_id::text as "principalId",
+    assigned_by as "assignedBy", assigned_at as "assignedAt" from scope_assignment where tenant_id=${tenant}
+    order by scope,kind,principal_id`.execute(db);
+  return {
+    nodes: [...nodes.values()]
+      .filter((n) => visible.has(n.key))
+      .map((n) => ({ ...n, manageable: admin.has(n.key) })),
+    assignments: rows.filter((a) => visible.has(a.scope)),
+  };
+}
+
+export async function changeAssignment(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  change: {
+    scope: string;
+    principalId: string;
+    kind: PrincipalKind;
+    role?: AccessRole;
+  },
+) {
+  return db.transaction().execute(async (trx) => {
+    await lockAccess(trx, true);
+    const grants = await sessionGrants(trx, tenant, actor);
+    const path = scopePath(await scopeNodes(trx, tenant), change.scope);
+    if (!path.length || !hasRole(grants, "admin", path)) return 403;
+    if (change.role) {
+      await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+        values (${tenant},${change.scope},${change.kind},${change.principalId}::uuid,${change.role},${actor.id})
+        on conflict(tenant_id,scope,kind,principal_id) do update set
+        role=excluded.role,assigned_by=excluded.assigned_by,assigned_at=clock_timestamp()
+        where scope_assignment.role<>excluded.role`.execute(trx);
+    } else {
+      await sql`delete from scope_assignment where tenant_id=${tenant} and scope=${change.scope}
+        and kind=${change.kind} and principal_id=${change.principalId}::uuid`.execute(
+        trx,
+      );
+    }
+    return 204;
+  });
+}
