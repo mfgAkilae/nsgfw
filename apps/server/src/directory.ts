@@ -1,7 +1,7 @@
 import type { DirectoryPrincipal, PrincipalKind } from "@nsgfw/model/access";
 
 export interface Directory {
-  groups: (userId: string) => Promise<string[]>;
+  groups: (id: string, kind?: "user" | "servicePrincipal") => Promise<string[]>;
   search(kind: PrincipalKind, query: string): Promise<DirectoryPrincipal[]>;
 }
 const graph = "https://graph.microsoft.com";
@@ -43,10 +43,14 @@ export function graphDirectory(
     };
   }
   return {
-    async groups(userId) {
+    async groups(userId, kind = "user") {
       if (!uuid.test(userId)) throw new Error("Invalid Entra user ID");
       const path =
-        "/v1.0/users/" + userId + "/transitiveMemberOf/microsoft.graph.group";
+        "/v1.0/" +
+        (kind === "user" ? "users" : "servicePrincipals") +
+        "/" +
+        userId +
+        "/transitiveMemberOf/microsoft.graph.group";
       let url = new URL(path, graph);
       url.search = new URLSearchParams({
         $select: "id,visibility,securityEnabled",
@@ -103,7 +107,12 @@ export function graphDirectory(
     },
     async search(kind, query) {
       const url = new URL(
-        "/v1.0/" + (kind === "user" ? "users" : "groups"),
+        "/v1.0/" +
+          {
+            user: "users",
+            group: "groups",
+            servicePrincipal: "servicePrincipals",
+          }[kind],
         graph,
       );
       url.search = new URLSearchParams({

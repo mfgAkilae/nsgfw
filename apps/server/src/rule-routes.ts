@@ -1,3 +1,5 @@
+import type { PrepareStepUp } from "./step-up.js";
+import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import {
   ruleWorkspace,
   personalPreviewSummary,
@@ -11,7 +13,7 @@ import {
 } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
-import { type accessSession, type AccessActor } from "@nsgfw/db";
+import type { AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
@@ -22,7 +24,8 @@ import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 export function ruleRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
+  session: ResolvePrincipal,
+  prepareStepUp: PrepareStepUp,
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
@@ -37,22 +40,19 @@ export function ruleRoutes(
       if (
         req.method !== "GET" &&
         req.method !== "HEAD" &&
-        (!options || req.headers.origin !== options.origin)
+        (!options || !acceptsOrigin(req, options.origin))
       )
         return reply.code(403).send();
       const active = await session(req);
       if (!options || !active) return reply.code(401).send();
-      if (!active.preferences || !active.objectId)
-        return reply.code(403).send();
+      if (!active.grants.length) return reply.code(403).send();
       if (
         !["GET", "HEAD"].includes(req.method) &&
         !hasRole(active.grants, "editor")
       )
         return reply.code(403).send({ reason: "editorRequired" });
       authors.set(req, {
-        id: active.objectId,
-        name: active.displayName,
-        sessionHash: active.sessionHash,
+        ...active.actor,
         grants: active.grants,
       });
     });
@@ -69,7 +69,7 @@ export function ruleRoutes(
       auditRoutes(scope, options.db, options.tenantId, (req) =>
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
-    versionRoutes(scope, options, actor);
+    versionRoutes(scope, options, actor, prepareStepUp);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {
@@ -230,9 +230,7 @@ export function ruleRoutes(
         options.db,
         {
           tenant: options.tenantId,
-          id: actor.id,
-          name: actor.name,
-          sessionHash: actor.sessionHash,
+          ...actor,
         },
         edit,
       );
@@ -345,51 +343,54 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
-    scope.route<{
-      Params: {
-        collection: "addresses" | "services" | "serviceGroups";
-        id: string;
-      };
-      Body: { token: string; verb?: "create" | "edit"; object?: unknown };
-    }>({
-      method: ["PUT", "DELETE"],
-      url: "/api/objects/:collection/:id",
-      schema: {
-        params: {
-          type: "object",
-          required: ["collection", "id"],
-          properties: {
-            collection: { enum: ["addresses", "services", "serviceGroups"] },
-            id: { type: "string" },
+    for (const method of ["PUT", "DELETE"] as const) {
+      scope.route<{
+        Params: {
+          collection: "addresses" | "services" | "serviceGroups";
+          id: string;
+        };
+        Body: { token: string; verb?: "create" | "edit"; object?: unknown };
+      }>({
+        method,
+        url: "/api/objects/:collection/:id",
+        schema: {
+          params: {
+            type: "object",
+            required: ["collection", "id"],
+            properties: {
+              collection: { enum: ["addresses", "services", "serviceGroups"] },
+              id: { type: "string" },
+            },
+          },
+          body: {
+            type: "object",
+            required:
+              method === "PUT" ? ["token", "verb", "object"] : ["token"],
+            additionalProperties: false,
+            properties: {
+              token: { type: "string" },
+              verb: { enum: ["create", "edit"] },
+              object: { type: "object" },
+            },
           },
         },
-        body: {
-          type: "object",
-          required: ["token"],
-          additionalProperties: false,
-          properties: {
-            token: { type: "string" },
-            verb: { enum: ["create", "edit"] },
-            object: { type: "object" },
-          },
+        async handler(req, reply) {
+          const action = req.method === "DELETE" ? "delete" : req.body.verb;
+          if (!action || (action !== "delete" && !req.body.object))
+            return reply.code(400).send();
+          const result = await workspace(req, {
+            ...req.params,
+            token: req.body.token,
+            verb: "object",
+            action,
+            value: req.body.object,
+          });
+          return reply
+            .code(result.status)
+            .send("body" in result ? result.body : undefined);
         },
-      },
-      async handler(req, reply) {
-        const action = req.method === "DELETE" ? "delete" : req.body.verb;
-        if (!action || (action !== "delete" && !req.body.object))
-          return reply.code(400).send();
-        const result = await workspace(req, {
-          ...req.params,
-          token: req.body.token,
-          verb: "object",
-          action,
-          value: req.body.object,
-        });
-        return reply
-          .code(result.status)
-          .send("body" in result ? result.body : undefined);
-      },
-    });
+      });
+    }
     type Action = Extract<
       NonNullable<Parameters<typeof ruleWorkspace>[2]>,
       { ids: string[] }

@@ -7,6 +7,7 @@ import {
   translateDraft,
   type Flow,
 } from "@nsgfw/engine";
+import { lockDraftAuthor } from "./draft-author.js";
 import { lockDraftPublication } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import {
@@ -22,6 +23,7 @@ import { editScopes } from "./edit-audit-scopes.js";
 import { hasRole, scopePath } from "@nsgfw/model/access";
 import {
   lockAccess,
+  activePrincipal,
   missingEditorScopes,
   scopeNodes,
   sessionGrants,
@@ -430,27 +432,26 @@ export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
 export async function expiryNoticesFor(
   db: Db,
   tenant: string,
-  sessionHash: string,
+  actor: AccessActor,
 ) {
   return (
     await sql`with recursive principal as (
-    select object_id, instance_admin, case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups from auth_session where tenant_id=${tenant}
-    and session_hash=${sessionHash} and least(expires_at,idle_until)>clock_timestamp()
+    ${activePrincipal(tenant, actor)}
   ), editors(scope,role) as (
     select a.scope,a.role from scope_assignment a cross join principal p
       where a.tenant_id=${tenant} and a.role in ('editor','approver','admin')
       and (a.scope='instance' or exists(select 1 from access_scope n where n.key=a.scope and n.tenant_id=a.tenant_id))
-      and ((a.kind='user' and a.principal_id::text=lower(p.object_id))
+      and ((a.kind=p.kind and a.principal_id::text=lower(p.object_id))
         or (a.kind='group' and a.principal_id::text=any(p.groups)))
     union select n.key,e.role from access_scope n join editors e on e.scope=n.parent where n.tenant_id=${tenant}
   )
-    select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",kind,reason
-    from rule_expiry_notice cross join principal p where tenant_id=${tenant} and (
-      (audience='user' and lower(recipient_id)=lower(p.object_id))
+    select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",notice.kind,reason
+    from rule_expiry_notice notice cross join principal p where tenant_id=${tenant} and (
+      (audience='user' and p.kind='user' and lower(recipient_id)=lower(p.object_id))
       or (audience='group' and lower(recipient_id)=any(p.groups))
       or (audience='zoneEditors' and (p.instance_admin or exists(select 1 from editors where scope='instance') or 'zone:'||recipient_id in (select scope from editors)))
       or (audience='instanceAdmins' and (p.instance_admin or exists(select 1 from editors where scope='instance' and role='admin')))
-    ) order by "expiryDate","ruleId",kind`.execute(db)
+    ) order by "expiryDate","ruleId",notice.kind`.execute(db)
   ).rows;
 }
 
@@ -467,13 +468,7 @@ export async function claimExpiryProposal(
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenant, actor);
     if (!hasRole(grants, "editor")) return 403;
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", tenant)
-      .where("object_id", "=", user)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
+    await lockDraftAuthor(trx, tenant, actor);
     await lockDraftPublication(trx);
     const current = await trx
       .selectFrom("current_change_set")

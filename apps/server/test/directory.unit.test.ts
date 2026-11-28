@@ -1,45 +1,53 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { graphDirectory } from "../src/directory.js";
-it("collects all transitive group pages and excludes hidden and unreadable groups", async () => {
-  const user = randomUUID(),
-    group = randomUUID(),
-    nested = randomUUID();
-  const path =
-    "https://graph.microsoft.com/v1.0/users/" +
-    user +
-    "/transitiveMemberOf/microsoft.graph.group";
-  const fetchPage = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(
-      Response.json({
-        "@odata.count": 4,
-        value: [
-          { id: group, visibility: "Private", securityEnabled: true },
-          {
-            id: randomUUID(),
-            visibility: "HiddenMembership",
-            securityEnabled: false,
-          },
-        ],
-        "@odata.nextLink": path + "?$skiptoken=two",
-      }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({
-        value: [
-          { id: nested, visibility: null, securityEnabled: true },
-          { id: randomUUID(), visibility: null, securityEnabled: null },
-        ],
-      }),
+it.each([
+  ["user", "users"],
+  ["servicePrincipal", "servicePrincipals"],
+] as const)(
+  "collects all transitive group pages for a %s and excludes hidden and unreadable groups",
+  async (kind, collection) => {
+    const user = randomUUID(),
+      group = randomUUID(),
+      nested = randomUUID();
+    const path =
+      "https://graph.microsoft.com/v1.0/" +
+      collection +
+      "/" +
+      user +
+      "/transitiveMemberOf/microsoft.graph.group";
+    const fetchPage = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          "@odata.count": 4,
+          value: [
+            { id: group, visibility: "Private", securityEnabled: true },
+            {
+              id: randomUUID(),
+              visibility: "HiddenMembership",
+              securityEnabled: false,
+            },
+          ],
+          "@odata.nextLink": path + "?$skiptoken=two",
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          value: [
+            { id: nested, visibility: null, securityEnabled: true },
+            { id: randomUUID(), visibility: null, securityEnabled: null },
+          ],
+        }),
+      );
+    const directory = graphDirectory(
+      () => Promise.resolve("test-token"),
+      fetchPage,
     );
-  const directory = graphDirectory(
-    () => Promise.resolve("test-token"),
-    fetchPage,
-  );
-  expect(await directory.groups(user)).toEqual([group, nested]);
-  expect(fetchPage).toHaveBeenCalledTimes(2);
-});
+    expect(await directory.groups(user, kind)).toEqual([group, nested]);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  },
+);
 it("searches users and groups by a quoted display-name prefix with object ID fallback", async () => {
   const id = randomUUID(),
     pages = vi

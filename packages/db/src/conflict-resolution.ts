@@ -1,8 +1,8 @@
-import { auditTransaction, changeSetScopes } from "./audit-log.js";
+import { changeSetScopes } from "./audit-log.js";
 import { rebaseScopes } from "./edit-audit-scopes.js";
 import type { AccessActor } from "./access.js";
 import { hasRole } from "@nsgfw/model/access";
-import { coverageAccess, type CoverageAccess } from "./coverage-access.js";
+import { withCoverage, type CoverageAccess } from "./coverage-access.js";
 import { currentSet, draftVisibility } from "./draft-visibility.js";
 import { versionVisibility } from "./version-visibility.js";
 import { sql } from "kysely";
@@ -258,8 +258,8 @@ export function resolveConflict(
   conflictId: string,
   request: Resolution,
 ) {
-  return auditTransaction(db, async (trx, record) => {
-    const access = await coverageAccess(trx, owner.tenant, owner, true);
+  const scope = { db, tenant: owner.tenant, actor: owner };
+  return withCoverage(scope, "existing", async (trx, access, record) => {
     if (!hasRole(access.grants, "editor")) return 403;
     const set = await currentSet(trx, owner);
     if (!set) return 404;

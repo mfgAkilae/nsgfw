@@ -17,7 +17,7 @@ interface LoginRequest {
 export interface IdentityProvider {
   directory?: Directory;
   authorizationUrl(
-    request: LoginRequest & { codeChallenge: string },
+    request: LoginRequest & { codeChallenge: string; stepUp?: boolean },
   ): Promise<string>;
   redeem(
     request: LoginRequest & { code: string; codeVerifier: string },
@@ -26,6 +26,7 @@ export interface IdentityProvider {
     objectId: string;
     displayName: string;
     roles: string[];
+    authTime?: number;
   }>;
 }
 
@@ -54,6 +55,10 @@ function principal(claims: IdTokenClaims, config: EntraConfig, nonce: string) {
       typeof claims.name === "string" && claims.name.trim()
         ? claims.name
         : "Microsoft Entra user",
+    ...(typeof claims.auth_time === "number" &&
+      Number.isSafeInteger(claims.auth_time) &&
+      claims.auth_time > 0 &&
+      claims.auth_time <= now && { authTime: claims.auth_time }),
     roles: Array.isArray(claims.roles)
       ? claims.roles.filter((role): role is string => typeof role === "string")
       : [],
@@ -110,11 +115,15 @@ export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
       if (!result?.accessToken) throw new Error("Directory token unavailable");
       return result.accessToken;
     }),
-    async authorizationUrl(request) {
+    async authorizationUrl({ stepUp, ...request }) {
       const msal = await client();
       return msal.getAuthCodeUrl({
         ...request,
         scopes,
+        ...(stepUp && {
+          prompt: "login",
+          extraQueryParameters: { max_age: "900" },
+        }),
         codeChallengeMethod: "S256",
         responseMode: ResponseMode.QUERY,
       });

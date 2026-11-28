@@ -1,6 +1,6 @@
 import { pastExpiry } from "./rule-operations.js";
+import { sql, type Transaction, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
-import { sql, type Kysely, type Transaction } from "kysely";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { versionSettingsSchema } from "@nsgfw/model";
@@ -27,6 +27,8 @@ import type { Database } from "./index.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
   lockAccess,
+  freshAdmin,
+  type SessionActor,
   sessionGrants,
   missingEditorScopes,
   type AccessActor,
@@ -118,23 +120,73 @@ export async function approvalLevel(
     .approval_level;
 }
 
+export interface ApprovalIntent {
+  level: ApprovalLevel;
+  previousLevel: ApprovalLevel;
+  policyVersion: string;
+}
+
 export function setApprovalLevel(
   db: Db,
   level: ApprovalLevel,
   tenant: string,
-  actor: AccessActor & { name: string },
+  actor: SessionActor & { name: string },
 ) {
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
-    if (
-      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
-    )
-      return 403;
-    const before = await approvalLevel(trx, true);
-    if (before === level) return 204;
-    await sql`update instance_commit_policy set approval_level=${level} where singleton`.execute(
-      trx,
-    );
+    return applyApprovalLevel(trx, record, tenant, actor, level);
+  });
+}
+
+export async function applyApprovalLevel(
+  trx: Transaction<Database>,
+  record: (event: AuditEvent) => void,
+  tenant: string,
+  actor: SessionActor & { name: string },
+  level: ApprovalLevel,
+  expected?: ApprovalIntent,
+) {
+  // Lock first so a blocked request samples the Admin grant and auth_time at the write.
+  await trx
+    .selectFrom("auth_session")
+    .select("session_hash")
+    .where("session_hash", "=", actor.sessionHash)
+    .where("tenant_id", "=", tenant)
+    .where("object_id", "=", actor.id)
+    .forShare()
+    .executeTakeFirst();
+  // The row version also detects another administrator changing and restoring the level during sign-in.
+  const policy = await trx
+    .selectFrom("instance_commit_policy")
+    .select(["approval_level", sql<string>`xmin::text`.as("version")])
+    .where("singleton", "=", true)
+    .forUpdate()
+    .executeTakeFirstOrThrow();
+  const before = policy.approval_level;
+  const matches =
+    !expected ||
+    (before === expected.previousLevel &&
+      policy.version === expected.policyVersion);
+  const {
+    rows: [result],
+  } = await sql<{
+    authorized: boolean;
+    fresh: boolean;
+    changed: boolean;
+  }>`with ${freshAdmin(tenant, actor, ["instance"])},
+    changed as (update instance_commit_policy set approval_level=${level} from fresh
+      where singleton and approval_level<>${level} and ${matches} returning 1)
+    select exists(select from authorized) as authorized, exists(select from fresh) as fresh, exists(select from changed) as changed`.execute(
+    trx,
+  );
+  if (!result?.authorized) return { status: 403 } as const;
+  if (!matches) return { status: 409 } as const;
+  if (!result.fresh)
+    return {
+      status: 428,
+      intent: { previousLevel: before, policyVersion: policy.version, level },
+    } as const;
+  if (result.changed) {
     await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
       values(${tenant},${actor.id},${before},${level})`.execute(trx);
     record({
@@ -144,12 +196,12 @@ export function setApprovalLevel(
       kind: "settings",
       action: "setApprovalLevel",
       subject: "Instance Approval level",
-      reason: before + " â†’ " + level,
+      reason: before + " → " + level,
       result: "success",
       scopes: ["instance"],
     });
-    return 204;
-  });
+  }
+  return { status: 204 } as const;
 }
 
 export async function versionList(db: Db, tenant: string, number?: number) {

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import {
   accessRoles,
   scopePath,
@@ -8,14 +8,24 @@ import {
   type AccessRole,
   type DirectoryPrincipal,
 } from "@nsgfw/model/access";
+import { LockClosed16Regular } from "@fluentui/react-icons";
+import {
+  StepUpDialog,
+  type StepUpOutcome,
+  type StepUpChallenge,
+} from "./StepUpDialog.js";
 import { request } from "./session.js";
 import { useText } from "./messages.js";
 import { roleLabel } from "./access-messages.js";
 import "./access.css";
 type Node = ScopeNode & { manageable: boolean };
 type Tree = { nodes: Node[]; assignments: Assignment[] };
-export function Access() {
+export function Access({ fresh }: { fresh: boolean }) {
   const t = useText();
+  const [challenge, setChallenge] = useState<StepUpChallenge>();
+  const [signInError, setSignInError] = useState<
+    "stepUpFailed" | "stepUpClaimFailed"
+  >();
   const [data, setData] = useState<Tree>(),
     [revision, setRevision] = useState(0),
     [selected, setSelected] = useState("instance"),
@@ -29,6 +39,17 @@ export function Access() {
     [role, setRole] = useState<AccessRole>("viewer"),
     [results, setResults] = useState<DirectoryPrincipal[]>([]),
     [lookupFailed, setLookupFailed] = useState(false);
+  const finishStepUp = useCallback((outcome: StepUpOutcome) => {
+    setChallenge(undefined);
+    if (outcome === "done") {
+      setId("");
+      setName("");
+    } else if (outcome !== "cancelled")
+      setSignInError(
+        outcome === "claim" ? "stepUpClaimFailed" : "stepUpFailed",
+      );
+    if (outcome !== "cancelled") setRevision((n) => n + 1);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void request("/api/access", { signal: controller.signal })
@@ -98,12 +119,37 @@ export function Access() {
   ) {
     setBusy(true);
     setError(false);
+    setSignInError(undefined);
     try {
-      await request("/api/access/assignments", {
+      const response = await fetch("/api/access/assignments", {
         method,
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", prefer: "interactive" },
         body: JSON.stringify({ ...assignment, scope: selected }),
       });
+      if (response.status === 428) {
+        const { state, location } = (await response.json()) as {
+          state: string;
+          location: string;
+        };
+        const target = nodes.get(selected);
+        const description = [
+          assignment.role ? t(roleLabel[assignment.role]) : t("accessRemove"),
+          t(
+            (
+              {
+                user: "accessUser",
+                group: "accessGroup",
+                servicePrincipal: "accessServicePrincipal",
+              } as const
+            )[assignment.kind],
+          ),
+          assignment.principalId,
+          target ? label(target) : selected,
+        ].join(" · ");
+        setChallenge({ state, location, description });
+        return;
+      }
+      if (!response.ok) throw new Error("Role assignment failed");
       setId("");
       setName("");
       setRevision((n) => n + 1);
@@ -158,6 +204,10 @@ export function Access() {
     assignments = data?.assignments.filter((a) => path.includes(a.scope)) ?? [];
   return (
     <section className="sheet access-view">
+      {signInError && <p role="alert">{t(signInError)}</p>}
+      {challenge && (
+        <StepUpDialog challenge={challenge} finish={finishStepUp} />
+      )}
       {error && (
         <p role="alert">
           {t("accessFailure")}{" "}
@@ -193,8 +243,16 @@ export function Access() {
               {assignments.map((a) => (
                 <li key={[a.scope, a.kind, a.principalId].join("|")}>
                   <strong>{t(roleLabel[a.role])}</strong> ·{" "}
-                  {t(a.kind === "user" ? "accessUser" : "accessGroup")} ·{" "}
-                  {a.principalId}
+                  {t(
+                    (
+                      {
+                        user: "accessUser",
+                        group: "accessGroup",
+                        servicePrincipal: "accessServicePrincipal",
+                      } as const
+                    )[a.kind],
+                  )}{" "}
+                  · {a.principalId}
                   <small>
                     {a.scope === selected
                       ? t("accessDirect")
@@ -214,6 +272,7 @@ export function Access() {
                         })
                       }
                     >
+                      {!fresh && <LockClosed16Regular aria-hidden="true" />}{" "}
                       {t("accessRemove")}
                     </button>
                   )}
@@ -236,6 +295,9 @@ export function Access() {
                 }}
               >
                 <option value="user">{t("accessUser")}</option>
+                <option value="servicePrincipal">
+                  {t("accessServicePrincipal")}
+                </option>
                 <option value="group">{t("accessGroup")}</option>
               </select>
               <label>
@@ -290,6 +352,7 @@ export function Access() {
                 </select>
               </label>
               <button className="primary-button" disabled={busy}>
+                {!fresh && <LockClosed16Regular aria-hidden="true" />}{" "}
                 {t("accessAdd")}
               </button>
             </form>
