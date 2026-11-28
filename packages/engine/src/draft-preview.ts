@@ -53,7 +53,7 @@ export interface DraftInput {
 }
 
 /** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.1.1";
+export const engineVersion = "1.2.0";
 
 export function translateDraft(
   input: Pick<

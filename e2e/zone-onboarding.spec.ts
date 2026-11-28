@@ -3,13 +3,19 @@ import { expect, test } from "@playwright/test";
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
 });
-for (const language of ["en", "de"] as const) {
+for (const [language, subnet] of [
+  ["en", "blue"],
+  ["de", "green"],
+  ["en", "dual"],
+] as const) {
   test(
     "onboards a subnet, reviews and commits its Managed NSG, and picks the Zone in " +
-      language,
+      language +
+      " (" +
+      subnet +
+      ")",
     async ({ page }) => {
       const german = language === "de",
-        subnet = german ? "green" : "blue",
         name = "Workload " + subnet;
       await page.goto("/");
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
@@ -25,7 +31,14 @@ for (const language of ["en", "de"] as const) {
           exact: true,
         })
         .click();
-      await page.getByRole("button", { name: subnet, exact: true }).click();
+      const candidate = page.getByRole("row").filter({
+        has: page.getByRole("button", { name: subnet, exact: true }),
+      });
+      if (subnet === "dual")
+        await expect(candidate).toContainText("10.26.4.0/24, fd00:26:0:4::/64");
+      await candidate
+        .getByRole("button", { name: subnet, exact: true })
+        .click();
       const form = page.getByRole("dialog");
       await expect(form.getByRole("checkbox")).toBeChecked();
       await expect(form).toContainText("UDP/TCP 53 → 10.26.0.4, 10.26.0.5");
@@ -56,6 +69,13 @@ for (const language of ["en", "de"] as const) {
         "nsgfw-platform-lb",
         "nsgfw-denyall-in",
         "nsgfw-denyall-out",
+        ...(subnet === "dual"
+          ? [
+              "nsgfw-platform-lb-v6",
+              "nsgfw-intrazone-in-v4",
+              "nsgfw-intrazone-in-v6",
+            ]
+          : []),
       ])
         await expect(review).toContainText(sys);
       await expect(review).toContainText(name + " DNS");

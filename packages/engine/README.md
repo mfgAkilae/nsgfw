@@ -1,11 +1,11 @@
 # @nsgfw/engine
 
-`translate(base, inventory, previous?)` takes a validated IPv4 `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
+`translate(base, inventory, previous?)` takes a validated `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. IPv4 and IPv6 prefixes occupy separate NSG rules. The built-in any Address object matches both families. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
 
 Pass the Version's pinned facts as `PlacementInventory`.
 
 - `applicationGatewayV2SubnetIds` lists Application Gateway v2 subnet IDs.
-- `outsideZonePrefixes` lists known exceptions to inbound Zone filtering. Include a /32 for each private endpoint without inbound NSG filtering. Callers using the original two-field inventory also supply all unmanaged subnet prefixes here.
+- `outsideZonePrefixes` lists known exceptions to inbound Zone filtering. Include a host address (/32 or /128) for each private endpoint without inbound NSG filtering. Callers using the original two-field inventory also supply all unmanaged subnet prefixes here.
 - `vnets` records each VNet's resource ID, address spaces and direct peerings. A VNet selector expands to its own address spaces and covers Zones in that VNet. Peering does not extend containment or a selected IP object's explicit VNet binding.
 - `subnets` records each subnet's resource ID, parent VNet ID and prefixes. Supply the entire collection, including unmanaged subnets. Its prefixes drive Zone coverage, address expansion and the Intra-zone default. When the collection is omitted, direct Zones use their Rule base prefixes. An active VNet or subnet object requires its inventory record.
 
@@ -22,6 +22,8 @@ For a subnet with private endpoints, also supply the subnet's ARM location as `r
 After placement and packing, call `prepareEgress(internalAddressSpace, placements, inventory)` once. Each Zone contributes its effective prefixes (including Extra prefixes) and its inbound rows. For each source Zone call `effectiveOutbound(packedRows, zone, gateway, facts)` before assigning priorities. It retains the original packed rows in Rule base order. A deny needs inbound enforcement of its own Rule ID over the matching addresses in every overlapping Zone. This matters for bound objects where another Zone reuses the prefix. An internal allow stays when a later retained deny overlaps its source, destination, protocol and ports. Wildcards and service tags cannot prove containment. `frame(zone, prefixes, gateway, internalAddressSpace)` returns the fixed rows in each direction.
 
 Pass the last committed Version as `previous`, an array of `{ managedNsgId, inbound, outbound }` records with `{ name, priority }` entries per direction. A previous `translate` result can be passed directly. Omitting it performs an initial translation. Each Rule's output carries its name, description and partition keys. [Naming and priority algorithm](../../docs/design/translation-engine.md#step-7-nsg-rule-names)
+
+Engine 1.2.0 keeps existing IPv4 partition keys. Adding IPv6 prefixes adds sibling rows where both sides permit IPv6. For IPv6 literals with a dotted suffix, `::192.0.2.1` means `::c000:201`. Earlier translations treated this spelling as the IPv4-mapped address `::ffff:c000:201`. Use `::ffff:192.0.2.1` to select the mapped address explicitly.
 
 `translateWithDiagnostics` takes the same inputs and adds per-NSG usage, findings from 90% of a quota, Rule costs and the limits data version to the target NSGs. Both entry points throw `TranslationValidationError` on a quota breach, a name collision or an immutable Rule ID that produces an invalid Azure rule name. Its `findings` identify all affected NSGs and include the count, limit and largest contributing Rules for each quota breach. [Version 1 limits and sources](src/limits.v1.json)
 

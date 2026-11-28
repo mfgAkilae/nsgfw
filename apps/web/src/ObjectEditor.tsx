@@ -107,12 +107,18 @@ export function ObjectEditor({
       setBusy(false);
     }
   }
-  function input(label: string, text: string, update: (text: string) => void) {
+  function input(
+    label: string,
+    text: string,
+    update: (text: string) => void,
+    placeholder?: string,
+  ) {
     return (
       <label className="rule-field">
         {label}
         <input
           value={text}
+          placeholder={placeholder}
           onChange={(e) => {
             update(e.target.value);
           }}
@@ -185,13 +191,23 @@ export function ObjectEditor({
             set({ ...value, name });
           })}
           {value.kind === "ip" &&
-            input(t("ip"), value.address, (address) => {
-              set({ ...value, address });
-            })}
+            input(
+              t("ip"),
+              value.address,
+              (address) => {
+                set({ ...value, address });
+              },
+              t("ipExample"),
+            )}
           {value.kind === "cidr" &&
-            input(t("cidr"), value.prefix, (prefix) => {
-              set({ ...value, prefix });
-            })}
+            input(
+              t("cidr"),
+              value.prefix,
+              (prefix) => {
+                set({ ...value, prefix });
+              },
+              t("cidrExample"),
+            )}
           {(value.kind === "cidr" || value.kind === "ip") && (
             <label className="rule-field">
               {t("vnetBinding")}

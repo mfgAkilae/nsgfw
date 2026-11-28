@@ -1,4 +1,5 @@
 import ipaddr from "ipaddr.js";
+import { parseAddress, parseCidr } from "@nsgfw/model";
 import { portRanges } from "./packing.js";
 import type {
   Direction,
@@ -134,12 +135,12 @@ export const azureDefaults = {
   ],
 };
 
-type Address = ReturnType<typeof ipaddr.parse>;
+type Address = ReturnType<typeof parseAddress>;
 
 function within(address: Address, prefix: string) {
   if (!prefix.includes("/"))
-    return address.toString() === ipaddr.parse(prefix).toString();
-  const [network, bits] = ipaddr.parseCIDR(prefix);
+    return address.toString() === parseAddress(prefix).toString();
+  const [network, bits] = parseCidr(prefix);
   return address.kind() === network.kind() && address.match(network, bits);
 }
 
@@ -168,7 +169,7 @@ export function vnetSpaces(managedNsgId: string, facts: EvaluationFacts) {
 
 function parseEndpoint(input: FlowEndpoint) {
   return {
-    address: ipaddr.parse(input.address),
+    address: parseAddress(input.address),
     asgs: input.asgIds && new Set(input.asgIds.map((id) => id.toLowerCase())),
   };
 }
@@ -323,6 +324,8 @@ export function evaluateFlow(
     throw new RangeError("Invalid destination port");
   const source = parseEndpoint(flow.source);
   const destination = parseEndpoint(flow.destination);
+  if (source.address.kind() !== destination.address.kind())
+    throw new RangeError("Flow endpoints must use the same IP family");
   const tags = new Map<string, TagFact>();
   function side(id: string | undefined, direction: Direction) {
     if (id === undefined) return null;
