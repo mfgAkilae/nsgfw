@@ -87,7 +87,7 @@ export function ObjectEditor({
           errors?: FieldError[];
         };
         setError(
-          body.usedBy
+          body.usedBy?.length === 0 ? t("objectReferenced") : body.usedBy
             ? t("usedBy", {
                 names: body.usedBy
                   .map((o) => o.name + " (" + o.kind + ")")

@@ -10,6 +10,7 @@ import { CommitDialog } from "./Versions.js";
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
+  scoped?: boolean;
   missingEditorScopes?: string[];
   history?: HistoryTarget;
   editCount: number;
@@ -136,6 +137,7 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
         </p>
       )}
       {set.summary?.status === "blocked" && <Blocker summary={set.summary} />}
+      {set.scoped && <p>{t("previewScopes")}</p>}
       {error ? (
         <p role="alert">{t("workspaceFailure")}</p>
       ) : !set.summary || !artifact ? (

@@ -67,11 +67,11 @@ export function ObjectPicker({
         </optgroup>
         {!service && (
           <optgroup label={t("zones")}>
-            {data.zones
+            {data.zoneNames
               .filter(
                 (z) =>
                   selection.includes(z.id) ||
-                  match(z.name + " " + z.prefixes.join(" ")),
+                  match(z.name + " " + (data.zones.find(detail => detail.id === z.id)?.prefixes.join(" ") ?? "")),
               )
               .map((z) => (
                 <option key={z.id} value={z.id}>

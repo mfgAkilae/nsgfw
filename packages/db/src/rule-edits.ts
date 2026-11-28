@@ -7,6 +7,7 @@ import {
 import {
   anyAddress,
   anyService,
+  defaultInternalAddressSpace,
   type Rule,
   type RuleBase,
   type TableAction,
@@ -28,7 +29,9 @@ import {
 } from "./zone-onboarding.js";
 
 import { hasRole } from "@nsgfw/model/access";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import type { AccessActor } from "./access.js";
+import { coverageAccess, authoredRules } from "./coverage-access.js";
+import { readableRules } from "@nsgfw/engine";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
@@ -151,11 +154,9 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
-    if (edit) {
-      await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
-        return { status: 403 } as const;
-    }
+    const access = await coverageAccess(trx, author.tenant, author);
+    if (!hasRole(access.grants, edit ? "editor" : "viewer"))
+      return { status: 403 } as const;
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
     await trx
@@ -208,13 +209,14 @@ export function ruleWorkspace(
     const operations = set
       ? await trx
           .selectFrom("rule_operation")
-          .select(["verb", "value", "previous_id", "next_id"])
+          .select(["verb", "value", "previous_id", "next_id", "author_id", "author_tenant"])
           .where("set_id", "=", set.id)
           .orderBy("revision")
           .execute()
       : [];
     let rules = replayRules(base.rules, operations);
     const changed = new Set(operations.map((op) => op.value.id));
+    const ownEdits = new Set(operations.filter(op => op.verb !== "delete" && op.author_id === author.id && op.author_tenant === author.tenant).map(op => op.value.id));
     const objectOps = set
       ? await trx
           .selectFrom("object_operation")
@@ -272,7 +274,18 @@ export function ruleWorkspace(
     const serviceTags = [
       ...new Set(catalog.flatMap((row) => row.names)),
     ].sort();
-    function workspace() {
+    const publishedAuthors = access.instance ? new Set<string>() : await authoredRules(trx, author.tenant, author.id, set?.base_version ?? head);
+    async function visibility() {
+      if (access.instance) return { visible: new Set(rules.map(r => r.id)), throughChangeSet: new Set<string>() };
+      return readableRules(
+        { ...base, rules, internalAddressSpace: [...defaultInternalAddressSpace] },
+        await draftInventory(),
+        new Set(base.zones.filter(access.canReadZone).map(z => z.id)),
+        publishedAuthors, ownEdits,
+      );
+    }
+    async function workspace() {
+      const { visible, throughChangeSet } = await visibility();
       const option = ({ id, name }: { id: string; name: string }) => ({
         id,
         name,
@@ -280,7 +293,11 @@ export function ruleWorkspace(
       return {
         status: 200,
         body: {
-          rules,
+          rules: rules.filter(r => visible.has(r.id)),
+          totalRules: rules.length,
+          ruleNumbers: Object.fromEntries(rules.flatMap((r,i) => visible.has(r.id) ? [[r.id, i+1]] : [])) as Record<string,number>,
+          throughChangeSet: [...throughChangeSet],
+          scoped: !access.instance,
           token,
           authorId: author.id,
           changeSet: set
@@ -288,12 +305,13 @@ export function ruleWorkspace(
                 id: set.id,
                 revision: set.revision,
                 baseVersion: set.base_version,
-                changedRuleIds: [...changed],
+                changedRuleIds: [...changed].filter(id => visible.has(id)),
                 changedObjectIds: [...changedObjects],
               }
             : null,
           objects: [...base.addresses, ...base.services, ...base.serviceGroups],
-          zones: base.zones,
+          zones: base.zones.filter(access.canReadZone),
+          zoneNames: base.zones.map(option),
           serviceTags,
           addresses: [anyAddress, ...base.addresses, ...base.zones].map(option),
           services: [anyService, ...base.services, ...base.serviceGroups].map(
@@ -398,6 +416,7 @@ export function ruleWorkspace(
         })
         .execute();
       base.zones.push(plan.zone);
+      zoneOps.push({ value: plan.zone, verb: "onboard", pins: plan.pins, revision: active.revision });
       for (const kind of ["addresses", "services"] as const) {
         for (const value of plan[kind]) {
           await trx
@@ -430,6 +449,7 @@ export function ruleWorkspace(
           .execute();
         rules.push(plan.rule);
         changed.add(plan.rule.id);
+        ownEdits.add(plan.rule.id);
       }
       await updatePointer(active);
       record({
@@ -444,6 +464,10 @@ export function ruleWorkspace(
     }
     if (edit.verb === "object") {
       const result = prepareObject({ ...base, rules }, edit, serviceTags);
+      if (result.status === 422 && result.body.usedBy && !access.instance) {
+        const { visible } = await visibility();
+        return { status: 422, body: { usedBy: result.body.usedBy.filter(ref => ref.kind !== "rule" || visible.has(ref.id)) } } as const;
+      }
       if (result.status !== 200) return result;
       if (result.unchanged) return workspace();
       const active = await ensureChangeSet();
@@ -481,6 +505,13 @@ export function ruleWorkspace(
       await updatePointer(active);
       return workspace();
     }
+    if (!access.instance) {
+      const { visible } = await visibility();
+      const targets = "ids" in edit
+        ? [...edit.ids, ...(edit.verb === "move" ? [edit.target] : [])]
+        : [...(edit.verb === "edit" ? [edit.id] : []), ...(edit.after !== undefined ? [edit.after] : [])];
+      if (targets.some(id => !visible.has(id))) return { status: 404 } as const;
+    }
     const plan = planRuleOperations(rules, base, changed, edit);
     if ("status" in plan) return plan;
     const pending = plan.operations;
@@ -508,7 +539,10 @@ export function ruleWorkspace(
       ticket: pending.length === 1 ? first.ticketReference : null,
       scopes: editScopes(base, scopeRules, await draftInventory()),
     });
-    for (const op of pending) changed.add(op.value.id);
+    for (const op of pending) {
+      changed.add(op.value.id);
+      if (op.verb !== "delete") ownEdits.add(op.value.id);
+    }
     rules = replayRules(rules, pending);
     return workspace();
   });

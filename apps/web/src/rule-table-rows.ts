@@ -7,6 +7,7 @@ export interface TableRow {
   rule: Rule;
   number: number;
   changed: boolean;
+  throughChangeSet: boolean;
   source: string;
   destination: string;
   service: string;
@@ -21,9 +22,11 @@ export function tableRows(
   const addresses = new Map(data.addresses.map((o) => [o.id, o.name]));
   const services = new Map(data.services.map((o) => [o.id, o.name]));
   const changed = new Set(data.changeSet?.changedRuleIds);
+  const widened = new Set(data.throughChangeSet);
   const counts = { deny: 0, disabled: 0, expiring: 0, changed: 0 };
-  const rows = data.rules.map((rule, i) => {
-    const number = i + 1;
+  const rows = data.rules.map((rule) => {
+    const number = data.ruleNumbers[rule.id]!;
+    const throughChangeSet = widened.has(rule.id);
     const names = (ids: string[], catalog: Map<string, string>) =>
       ids.map((id) => catalog.get(id) ?? id).join(", ");
     const source = names(rule.source, addresses),
@@ -43,6 +46,7 @@ export function tableRows(
       old.signature === signature &&
       old.number === number &&
       old.changed === edited &&
+      old.throughChangeSet === throughChangeSet &&
       old.source === source &&
       old.destination === destination &&
       old.service === service
@@ -73,6 +77,7 @@ export function tableRows(
       search,
       signature,
       changed: edited,
+      throughChangeSet,
     };
   });
   return { rows, counts };

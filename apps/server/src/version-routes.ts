@@ -8,7 +8,7 @@ import {
   setApprovalLevel,
   versionList,
   exportVersion,
-  compareVersions,
+  compareVisibleVersions,
   databaseUrlForWorker,
   type ApprovalLevel,
   type CommitRequest,
@@ -78,13 +78,14 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      const result = await compareVersions(
+      const result = await compareVisibleVersions(
         db,
         tenantId,
+        actor(req),
         req.query.from,
         req.query.to,
       );
-      return result ? result : reply.code(404).send();
+      return reply.header("Cache-Control","no-store").code(result.status).send(result.body);
     },
   );
   const historyParams = {

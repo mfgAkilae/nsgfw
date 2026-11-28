@@ -72,7 +72,7 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
               .map(
                 (id) =>
                   objects.get(id)?.name ??
-                  data.zones.find((z) => z.id === id)?.name ??
+                  data.zoneNames.find((z) => z.id === id)?.name ??
                   id,
               )
               .join(", ")
@@ -81,11 +81,11 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
         setDraft({ creating: false, object: o });
       },
     })),
-    ...data.zones.map((z) => ({
+    ...data.zoneNames.map((z) => ({
       id: z.id,
       name: z.name,
       kind: "Zone",
-      detail: z.prefixes.join(", "),
+      detail: data.zones.find(detail => detail.id === z.id)?.prefixes.join(", ") ?? "",
       open: undefined,
     })),
     ...data.serviceTags

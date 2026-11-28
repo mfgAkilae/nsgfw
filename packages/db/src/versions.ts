@@ -31,6 +31,23 @@ import {
 import { hasRole } from "@nsgfw/model/access";
 
 type Db = Kysely<Database>;
+import { scopedRead } from "./coverage-access.js";
+import { versionVisibility } from "./version-visibility.js";
+
+export function compareVisibleVersions(db: Db, tenant: string, actor: AccessActor, from: number, to: number) {
+  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
+    const result = await compareVersions(trx, tenant, from, to);
+    if (!result || access.instance || !result.changes.length) return result;
+    const left = await versionVisibility(trx, access, tenant, actor.id, from);
+    const right = await versionVisibility(trx, access, tenant, actor.id, to);
+    return { from, to, changes: result.changes.flatMap(row => {
+      const before = row.change !== "added" && left.allows({...row, value: row.before});
+      const after = row.change !== "removed" && right.allows({...row, value: row.after});
+      return before || after ? [{ kind: row.kind, id: row.id, change: before ? (after ? "changed" : "removed") : "added",
+        ...(before && {before: row.before}), ...(after && {after: row.after}) }] : [];
+    }) };
+  });
+}
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
 export interface CommitRequest {
   setId: string;

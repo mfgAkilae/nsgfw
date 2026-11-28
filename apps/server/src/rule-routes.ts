@@ -1,8 +1,7 @@
-import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
+import { ruleWorkspace, personalPreview, personalPreviewSummary } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import {
-  missingEditorScopes,
   type accessSession,
   type AccessActor,
 } from "@nsgfw/db";
@@ -65,24 +64,12 @@ export function ruleRoutes(
       );
     versionRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
-      const id = authors.get(req)?.id;
-      if (!id || !options) throw new Error("Missing Preview author");
-      return [options.db, options.tenantId, id] as const;
+      if (!options) throw new Error("Missing Preview configuration");
+      return [options.db, options.tenantId, actor(req)] as const;
     }
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
-      const [db, tenant, id] = author(req);
-      const result = await currentPreview(db, tenant, id);
-      if (!result || !result.affectedZoneIds) return result;
-      const missing = await missingEditorScopes(
-        db,
-        tenant,
-        actor(req).grants,
-        result.affectedZoneIds,
-        result,
-      );
-      return reply
-        .header("Cache-Control", "no-store")
-        .send({ ...result, missingEditorScopes: missing });
+      const result = await personalPreviewSummary(...author(req));
+      return reply.header("Cache-Control","no-store").code(result.status).send(result.body);
     });
     scope.get<{ Params: { id: string; revision: number } }>(
       "/api/change-sets/:id/previews/:revision",
@@ -99,18 +86,12 @@ export function ruleRoutes(
         },
       },
       async (req, reply) => {
-        const row = await readDraftPreview(
+        const row = await personalPreview(
           ...author(req),
           req.params.id,
           req.params.revision,
         );
-        return row
-          ? reply.header("Cache-Control", "no-store").send({
-              setId: row.id,
-              revision: row.revision,
-              artifact: row.result,
-            })
-          : reply.code(404).send();
+        return reply.header("Cache-Control","no-store").code(row.status).send(row.body);
       },
     );
     function workspace(
@@ -199,6 +180,7 @@ export function ruleRoutes(
     scope.get("/api/rule-base", async (req, reply) => {
       const result = await workspace(req);
       return reply
+        .header("Cache-Control", "no-store")
         .code(result.status)
         .send("body" in result ? result.body : undefined);
     });
