@@ -7,18 +7,23 @@ import {
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
 import { importFixture } from "./onboarding-fixture.ts";
+import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
+import type { Zone } from "../packages/model/dist/index.js";
 
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
-const appPort = onboarding
-  ? Number(process.env.ONBOARDING_PORT ?? 18086)
-  : versionFixture
-    ? 18084
-    : Number(
-        process.env.NSGFW_ACCESS_TEST_PORT ??
-          process.env.IDENTITY_FIXTURE_PORT ??
-          18082,
-      );
+const coverage = process.argv.includes("--coverage");
+const appPort = coverage
+  ? Number(process.env.COVERAGE_PORT ?? "18088")
+  : onboarding
+    ? Number(process.env.ONBOARDING_PORT ?? 18086)
+    : versionFixture
+      ? 18084
+      : Number(
+          process.env.NSGFW_ACCESS_TEST_PORT ??
+            process.env.IDENTITY_FIXTURE_PORT ??
+            18082,
+        );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -28,7 +33,7 @@ const identities = new Map(
     (path) => [path, randomUUID()] as const,
   ),
 );
-const viewerGroup = randomUUID();
+const viewerGroup = coverage ? coverageGroup : randomUUID();
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
@@ -87,7 +92,7 @@ const provider = createServer((req, res) => {
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
 const isolated =
-  versionFixture || onboarding
+  versionFixture || onboarding || coverage
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -111,11 +116,11 @@ await db
   })
   .onConflict((oc) => oc.column("region").doNothing())
   .execute();
-const zone = {
+const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: "vnet-a",
+  vnetId: coverage ? homeVnet : "vnet-a",
   subnetId: "subnet-a",
   managedNsgId: "nsg-a",
   prefixes: ["10.0.0.0/24"],
@@ -177,8 +182,25 @@ await db
   })
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
+if (coverage) await seedCoverage(db, zone);
 if (onboarding) {
-  await saveNetworkRead(db, zone.environmentId, 1, importFixture());
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: zone.environmentId,
+      resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
+    })
+    .execute();
+  const snapshot = importFixture();
+  for (const subnet of snapshot.subnets) {
+    if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
+    if (subnet.name === "green") {
+      subnet.privateEndpointNetworkPolicies = "Disabled";
+      subnet.privateEndpointIps = ["10.26.3.4"];
+      snapshot.privateEndpointSubnetIds.push(subnet.id);
+    }
+  }
+  await saveNetworkRead(db, zone.environmentId, 1, snapshot);
   await db
     .updateTable("instance_commit_policy")
     .set({ approval_level: "none" })
@@ -247,6 +269,30 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+// Simulate a later complete inventory read on this isolated browser fixture.
+if (onboarding)
+  app.post<{ Params: { name: string } }>(
+    "/fixture/drop-subnet/:name",
+    async (req) => {
+      const { snapshot } = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", zone.environmentId)
+        .executeTakeFirstOrThrow();
+      if (!snapshot) throw new Error("Missing fixture observation");
+      const removed = snapshot.subnets.find((s) => s.name === req.params.name);
+      if (!removed) throw new Error("Missing fixture subnet");
+      await saveNetworkRead(db, zone.environmentId, 1, {
+        ...snapshot,
+        subnets: snapshot.subnets.filter((s) => s.id !== removed.id),
+        privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+          (id) => id !== removed.id,
+        ),
+      });
+      return {};
+    },
+  );
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });

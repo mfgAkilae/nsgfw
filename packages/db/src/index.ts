@@ -21,6 +21,7 @@ import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
+export { scopedRead } from "./coverage-access.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -28,9 +29,12 @@ export {
   objectOperations,
   lockDraftPublication,
 } from "./effective-operations.js";
+import * as expiry from "./migrations/015-rule-expiry.js";
+export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
+export { zoneRules } from "./zone-rules.js";
 export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
@@ -43,8 +47,9 @@ import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
-export { exportVersion } from "./version-export.js";
+export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,
@@ -116,6 +121,7 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "021-zone-import": zoneImport,
+  "015-rule-expiry": expiry,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

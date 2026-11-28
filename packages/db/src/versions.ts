@@ -10,6 +10,7 @@ import {
   translateDraft,
   computeDraftPreview,
   type DraftPreview,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
 import {
   currentPreview,
@@ -35,7 +36,47 @@ import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
+import { scopedRead } from "./coverage-access.js";
+import { versionVisibility } from "./version-visibility.js";
+
 type Db = Kysely<Database>;
+
+export function compareVisibleVersions(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  from: number,
+  to: number,
+) {
+  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
+    const result = await compareVersions(trx, tenant, from, to);
+    if (!result || access.instance || !result.changes.length) return result;
+    const left = await versionVisibility(trx, access, tenant, actor.id, from);
+    const right = await versionVisibility(trx, access, tenant, actor.id, to);
+    return {
+      from,
+      to,
+      changes: result.changes.flatMap((row) => {
+        const before =
+          row.change !== "added" && left.allows({ ...row, value: row.before });
+        const after =
+          row.change !== "removed" &&
+          right.allows({ ...row, value: row.after });
+        return before || after
+          ? [
+              {
+                kind: row.kind,
+                id: row.id,
+                change: before ? (after ? "changed" : "removed") : "added",
+                ...(before && { before: row.before }),
+                ...(after && { after: row.after }),
+              },
+            ]
+          : [];
+      }),
+    };
+  });
+}
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
 export interface CommitRequest {
   setId: string;
@@ -176,6 +217,81 @@ async function replaceValues(
   );
 }
 
+export function commitSettingValues(
+  settings: CommitSettings,
+  level: ApprovalLevel,
+  internalAddressSpace: readonly string[],
+): VersionValue[] {
+  return Object.entries(
+    versionSettingsSchema.parse({
+      approvalLevel: level,
+      accessContact: settings.accessContact,
+      tenantId: settings.tenantId,
+      publicOrigin: settings.publicOrigin,
+      toolClientId: settings.toolClientId ?? null,
+      toolSubnetIds: settings.toolSubnetIds ?? [],
+      internalAddressSpace: internalAddressSpace,
+      ...defaultWarningSettings,
+      settleSeconds: 10,
+      privateEndpointSettleSeconds: 30,
+      alertChannel: null,
+    }),
+  ).map(([id, value]) => ({ kind: "setting", id, value }));
+}
+
+/** Caller holds the instance publication lock and has verified the base Version. */
+export async function publishVersion(
+  trx: Transaction<Database>,
+  number: number,
+  actor: { id: string; name: string },
+  request: CommitRequest,
+  baseValues: VersionValue[],
+  facts: VersionValue[],
+  snapshot: TranslationSnapshot,
+  record: (event: AuditEvent) => void,
+) {
+  await trx.insertInto("rule_base_version").values({ number }).execute();
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+    trx,
+  );
+  await replaceValues(trx, "rule_base_value", number, baseValues);
+  await replaceValues(trx, "version_fact", number, facts);
+  await rebaseOpenSets(
+    trx,
+    number,
+    snapshot.base,
+    snapshot.inventory,
+    actor,
+    record,
+  );
+}
+
+/** Acquire after the policy lock. A previous replica can still hold an author row first. */
+export async function lockPublicationAuthors(
+  db: Db,
+  tenantId: string,
+  authorId: string,
+) {
+  await sql`select p.object_id from user_preferences p
+      where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or exists (
+        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
+        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
+      order by p.tenant_id,p.object_id for update nowait`.execute(db);
+}
+function publicationBusy(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "55P03";
+}
+export async function retryPublication<T>(attempt: () => Promise<T>) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!publicationBusy(error) || retry === 3) throw error;
+      await delay(25 * 2 ** retry);
+    }
+  }
+}
 async function withPublicationLocks<T>(
   db: Db,
   tenantId: string,
@@ -191,36 +307,26 @@ async function withPublicationLocks<T>(
   // Older publishers own their author row before requesting the policy lock.
   // Never queue behind an author while holding that policy lock. Roll back
   // the entire attempt so the older publisher can finish and issue its receipt.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await auditTransaction(db, async (trx, record) => {
+  try {
+    return await retryPublication(() =>
+      auditTransaction(db, async (trx, record) => {
         await lockAccess(trx);
         const grants = await sessionGrants(trx, tenantId, actor);
         if (!hasRole(grants, "editor"))
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
-        await sql`select p.object_id from user_preferences p
-      where (p.tenant_id,p.object_id)=(${tenantId},${actor.id}) or exists (
-        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
-        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
-      order by p.tenant_id,p.object_id for update nowait`.execute(trx);
+        await lockPublicationAuthors(trx, tenantId, actor.id);
         const replay = await receipt(trx, tenantId, actor.id, request);
         if (replay) return replay;
         return publish(trx, level, grants, record);
-      });
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "55P03"
-      ))
-        throw error;
-      const replay = await receipt(db, tenantId, actor.id, request);
-      if (replay) return replay;
-      if (attempt === 3)
-        return { status: 503, body: { reason: "busy" } } as const;
-      await delay(25 * 2 ** attempt);
-    }
+      }),
+    );
+  } catch (error) {
+    if (!publicationBusy(error)) throw error;
+    return (
+      (await receipt(db, tenantId, actor.id, request)) ??
+      ({ status: 503, body: { reason: "busy" } } as const)
+    );
   }
 }
 
@@ -386,29 +492,24 @@ export async function commitVersion(
       } as const;
     const baseValues = ruleBaseValues(translated.snapshot.base);
     const facts = translationValues(translated.snapshot);
-    const historicalSettings = versionSettingsSchema.parse({
-      approvalLevel: "none",
-      accessContact: settings.accessContact,
-      tenantId: settings.tenantId,
-      publicOrigin: settings.publicOrigin,
-      toolClientId: settings.toolClientId ?? null,
-      toolSubnetIds: settings.toolSubnetIds ?? [],
-      internalAddressSpace: draft.candidate.internalAddressSpace,
-      ...defaultWarningSettings,
-      settleSeconds: 10,
-      privateEndpointSettleSeconds: 30,
-      alertChannel: null,
-    });
-    for (const [id, value] of Object.entries(historicalSettings))
-      facts.push({ kind: "setting", id, value });
-    const number = head.number + 1;
-    await trx.insertInto("rule_base_version").values({ number }).execute();
-    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
-      trx,
+    facts.push(
+      ...commitSettingValues(
+        settings,
+        level,
+        draft.candidate.internalAddressSpace,
+      ),
     );
-    await replaceValues(trx, "rule_base_value", number, baseValues);
-    await replaceValues(trx, "version_fact", number, facts);
+    const number = head.number + 1;
+    await publishVersion(
+      trx,
+      number,
+      actor,
+      request,
+      baseValues,
+      facts,
+      translated.snapshot,
+      record,
+    );
     // Seed the first Deployment with the association and the exact pre-Import policy.
     // The API may insert original observations, while only the worker writes arm_state.
     for (const entry of source.imports) {
@@ -462,14 +563,6 @@ export async function commitVersion(
           )
           .execute();
     }
-    await rebaseOpenSets(
-      trx,
-      number,
-      translated.snapshot.base,
-      translated.snapshot.inventory,
-      actor,
-      record,
-    );
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
@@ -529,7 +622,7 @@ async function historicalValues(db: Db, version: number) {
   return rows;
 }
 
-export async function compareVersions(
+async function storedVersionDifferences(
   db: Db,
   tenant: string,
   from: number,
@@ -602,4 +695,44 @@ export async function compareVersions(
     });
   }
   return { from, to, changes };
+}
+
+/** Project each recorded setting through the export schema before detecting a
+ * public difference. Unknown keys and malformed legacy sides disclose no value. */
+export async function compareVersions(
+  db: Db,
+  tenant: string,
+  from: number,
+  to: number,
+) {
+  const result = await storedVersionDifferences(db, tenant, from, to);
+  if (!result) return;
+  return {
+    ...result,
+    changes: result.changes.flatMap((row) => {
+      if (row.kind !== "setting") return [row];
+      const shape = versionSettingsSchema.shape;
+      if (!Object.hasOwn(shape, row.id)) return [];
+      const field = shape[row.id as keyof typeof shape];
+      const before =
+        row.change !== "added" ? field.safeParse(row.before).data : undefined;
+      const after =
+        row.change !== "removed" ? field.safeParse(row.after).data : undefined;
+      if (isDeepStrictEqual(before, after)) return [];
+      return [
+        {
+          kind: row.kind,
+          id: row.id,
+          change:
+            before === undefined
+              ? "added"
+              : after === undefined
+                ? "removed"
+                : "changed",
+          before,
+          after,
+        },
+      ];
+    }),
+  };
 }

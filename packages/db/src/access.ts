@@ -61,6 +61,19 @@ export async function sessionGrants(
 
 type CandidateZone = { id: string; vnetId: string; environmentId: string };
 
+export function zonePath(
+  nodes: ReadonlyMap<string, ScopeNode>,
+  id: string,
+  candidate?: CandidateZone,
+) {
+  const path = scopePath(nodes, "zone:" + id);
+  if (path.length || !candidate) return path;
+  const parents = scopePath(nodes, "vnet:" + candidate.vnetId.toLowerCase());
+  return parents.includes("environment:" + candidate.environmentId)
+    ? parents
+    : [];
+}
+
 export async function missingEditorScopes(
   db: Db,
   tenant: string,
@@ -92,15 +105,7 @@ export async function missingEditorScopes(
   const staged = new Map(stagedZones.map((z) => [z.id, z]));
   return zoneIds
     .filter((id) => {
-      const path = scopePath(nodes, "zone:" + id);
-      if (!path.length) {
-        const zone = staged.get(id);
-        if (zone) {
-          const parents = scopePath(nodes, "vnet:" + zone.vnetId.toLowerCase());
-          if (parents.includes("environment:" + zone.environmentId))
-            path.push(...parents);
-        }
-      }
+      const path = zonePath(nodes, id, staged.get(id));
       return !hasRole(grants, "editor", path);
     })
     .map((id) => "zone:" + id);

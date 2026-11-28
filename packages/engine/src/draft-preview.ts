@@ -62,7 +62,12 @@ export interface DraftInput {
 /** Persist this identifier with the generated Rules. Change it when translation semantics change. */
 export const engineVersion = "1.1.1";
 
-export function translateDraft(input: DraftInput) {
+export function translateDraft(
+  input: Pick<
+    DraftInput,
+    "baseline" | "candidate" | "stored" | "candidateInventory" | "edits"
+  >,
+) {
   const { baseline, candidate, edits } = input;
   // Installations predating persisted translations contain the genesis Version.
   const previous = input.stored

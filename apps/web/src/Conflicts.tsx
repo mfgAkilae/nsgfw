@@ -18,6 +18,7 @@ interface Conflict {
   base_version: number;
   theirs_version: number;
   committer: string;
+  restricted?: ("base" | "theirs" | "ours")[];
   base: Value;
   theirs: Value;
   ours: Value;
@@ -114,8 +115,12 @@ function Detail({
     if (!v || typeof v !== "object" || !(k in v)) return t("absentValue");
     return typeof v[k] === "string" ? v[k] : JSON.stringify(v[k]);
   }
-  const result =
-    choice === "ours" ? item.ours : choice === "theirs" ? item.theirs : null;
+  const sides = [
+    "base",
+    "theirs",
+    "ours",
+    ...(choice === "ours" || choice === "theirs" ? [choice] : []),
+  ] as const;
   return (
     <section>
       <h3>
@@ -181,24 +186,33 @@ function Detail({
                 </tr>
               </thead>
               <tbody>
+                {item.restricted?.length && (
+                  <tr>
+                    <th></th>
+                    {sides.map((side, i) => (
+                      <td key={i}>
+                        {item.restricted?.includes(side)
+                          ? t("restrictedConflictValue")
+                          : ""}
+                      </td>
+                    ))}
+                  </tr>
+                )}
                 {fields.map((k) => (
                   <tr key={k}>
                     <th scope="row">{k}</th>
-                    {[
-                      item.base,
-                      item.theirs,
-                      item.ours,
-                      ...(choice && choice !== "edit" ? [result] : []),
-                    ].map((v, i) => (
+                    {sides.map((side, i) => (
                       <td
                         key={i}
                         className={
-                          i > 0 && field(v, k) !== field(item.base, k)
+                          i > 0 && field(item[side], k) !== field(item.base, k)
                             ? "changed"
                             : undefined
                         }
                       >
-                        {field(v, k)}
+                        {item.restricted?.includes(side)
+                          ? t("restrictedConflictValue")
+                          : field(item[side], k)}
                       </td>
                     ))}
                   </tr>

@@ -90,13 +90,13 @@ export async function finishPreview(
   // Match the revision trigger's lock order so publication can race edits or
   // Rebase. A stale worker cannot delete the current revision's request.
   const result = await sql`with current_set as materialized (
-    select id from change_set where id=${claim.set_id} and revision=${claim.revision} and not discarded for share
+    select id,base_version from change_set where id=${claim.set_id} and revision=${claim.revision} and not discarded for share
   ), owned as (
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
   ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary) select set_id,revision,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
-    from owned on conflict do nothing returning set_id`.execute(db);
+    || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(db);
   return result.rows.length === 1;
 }
 
@@ -113,7 +113,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(

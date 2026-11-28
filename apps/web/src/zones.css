@@ -8,6 +8,29 @@
   display: flex;
   gap: 0.5rem;
 }
+.zone-rules .zone-tabs {
+  border-bottom: 1px solid var(--line);
+  margin: 1rem 0;
+}
+.zone-tabs [role="tab"] {
+  background: var(--surface);
+  color: var(--ink);
+  border: 0;
+  border-bottom: 3px solid var(--accent);
+  padding: 0.6rem 1rem;
+  font: inherit;
+}
+.zone-rules details {
+  border-bottom: 1px solid var(--line);
+  padding: 0.8rem 0;
+}
+.zone-rules summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.zone-rules .zone-columns td {
+  overflow-wrap: anywhere;
+}
 .zone-controls [aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-ink);

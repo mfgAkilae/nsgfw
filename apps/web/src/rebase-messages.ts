@@ -11,6 +11,8 @@ export const rebaseMessages = {
     keepOurs: "Keep yours",
     reapply: "Edit from theirs",
     applyChoice: "Apply resolution",
+    restrictedConflicts: "A conflict outside your Scopes blocks Commit.",
+    restrictedConflictValue: "Outside your Scopes",
     absentValue: "Absent",
     otherSetWarning: "Another open Change set changes this item.",
     conflictList: "Conflicts",
@@ -41,6 +43,9 @@ export const rebaseMessages = {
     keepOurs: "Eigene Änderung behalten",
     reapply: "Neue Version bearbeiten",
     applyChoice: "Lösung anwenden",
+    restrictedConflicts:
+      "Ein Konflikt außerhalb deiner Scopes blockiert den Commit.",
+    restrictedConflictValue: "Außerhalb deiner Scopes",
     absentValue: "Nicht vorhanden",
     otherSetWarning: "Ein anderes offenes Change set ändert diesen Eintrag.",
     conflictList: "Konflikte",

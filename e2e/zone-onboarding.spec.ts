@@ -1,13 +1,161 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import type { ZoneOverview } from "../packages/model/dist/inventory.js";
+import type { EvaluationRow } from "../packages/engine/dist/index.js";
+
+async function readCommittedZone(
+  page: Page,
+  browser: Browser,
+  name: string,
+  german: boolean,
+) {
+  const origin = new URL(page.url()).origin;
+  const zones = (await (
+    await page.request.get("/api/zones")
+  ).json()) as ZoneOverview[];
+  const zoneId = zones
+    .flatMap((env) => env.subnets)
+    .find((s) => s.zoneName === name)?.zoneId;
+  if (!zoneId) throw new Error("Missing committed Zone");
+  const removal = await page.request.post(
+    "/fixture/drop-subnet/" + (german ? "green" : "blue"),
+  );
+  expect(removal.ok()).toBe(true);
+  const [group] = (await (
+    await page.request.get("/api/access/principals?kind=group&q=Network")
+  ).json()) as { id: string }[];
+  if (!group) throw new Error("Missing Viewer group");
+  const assignment = {
+    scope: "zone:" + zoneId,
+    principalId: group.id,
+    kind: "group",
+    role: "viewer",
+  };
+  expect(
+    (
+      await page.request.put("/api/access/assignments", {
+        headers: { origin },
+        data: assignment,
+      })
+    ).status(),
+  ).toBe(204);
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const viewer = await context.newPage();
+    await viewer.goto("/auth/login");
+    await viewer.getByRole("link", { name: "Scoped viewer" }).click();
+    await expect(
+      viewer.getByText(/Viewer · Read only|Leser · Nur lesen/),
+    ).toBeVisible();
+    const languageSwitch = viewer.getByRole("button", {
+      name: german ? "Deutsch" : "English",
+      exact: true,
+    });
+    if (await languageSwitch.isVisible()) await languageSwitch.click();
+    await viewer.goto("/#/zones");
+    const link = viewer.getByRole("link", { name, exact: true });
+    const path = "/#/zones/" + zoneId + "/rules";
+    await expect(link).toHaveAttribute("href", path.slice(1));
+    await expect(
+      viewer.locator('a[href^="#/zones/"][href$="/rules"]'),
+    ).toHaveCount(1);
+    await link.click();
+    const warning = german
+      ? { en: /Only source Zones can enforce/, de: /Nur Source Zones können/ }
+      : {
+          en: /omits outbound deny rules/,
+          de: /lässt ausgehende Deny-Regeln weg/,
+        };
+    for (const de of [!german, german]) {
+      await viewer
+        .getByRole("button", { name: de ? "Deutsch" : "English", exact: true })
+        .click();
+      await expect(
+        viewer.getByText(de ? warning.de : warning.en),
+      ).toBeVisible();
+    }
+    await expect(
+      viewer.getByRole("tab", { name: "Rules", selected: true }),
+    ).toBeVisible();
+    await viewer.goto("about:blank");
+    const requests: string[] = [];
+    viewer.on("request", (request) => {
+      requests.push(new URL(request.url()).pathname);
+    });
+    await viewer.goto(path);
+    await expect(
+      viewer.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+    const panel = viewer.getByRole("tabpanel", { name: "Rules" });
+    await panel
+      .getByText(
+        german ? "Platform Exceptions (1)" : "Platform exceptions (1)",
+        { exact: true },
+      )
+      .click();
+    await expect(
+      panel.getByRole("row").filter({ hasText: "nsgfw-platform-lb" }),
+    ).toContainText("100");
+    await panel.getByRole("button", { name: "Outbound", exact: true }).click();
+    const detail = (await (
+      await viewer.request.get("/api/zones/" + zoneId + "/rules")
+    ).json()) as {
+      rules: { id: string; name: string; number: number }[];
+      directions: { outbound: EvaluationRow[] };
+    };
+    const rule = detail.rules.find((r) => r.name === name + " DNS");
+    if (!rule) throw new Error("Missing DNS Rule");
+    const dns = detail.directions.outbound.filter(
+      (r) => r.origin.kind === "rule" && r.origin.ruleId === rule.id,
+    );
+    expect(dns.map((r) => r.protocol).sort()).toEqual(["Tcp", "Udp"]);
+    for (const row of dns) {
+      const compiled = panel
+        .getByRole("row")
+        .filter({ has: viewer.getByText(row.name, { exact: true }) });
+      await expect(compiled.getByRole("rowheader")).toHaveText(
+        `#${String(rule.number)} · ${rule.name}`,
+      );
+      await expect(
+        compiled.getByRole("cell", { name: String(row.priority), exact: true }),
+      ).toBeVisible();
+    }
+    await panel
+      .getByText(
+        german ? "Azure Default Rules (3)" : "Azure default rules (3)",
+        { exact: true },
+      )
+      .click();
+    await expect(
+      panel.getByRole("row").filter({ hasText: "DenyAllOutBound" }),
+    ).toContainText("65500");
+    await expect(panel.getByRole("textbox")).toHaveCount(0);
+    expect(requests).toContain("/api/zones/" + zoneId + "/rules");
+    expect(requests).not.toContain("/api/rule-base");
+  } finally {
+    await context.close();
+    expect(
+      (
+        await page.request.delete("/api/access/assignments", {
+          headers: { origin },
+          data: {
+            scope: assignment.scope,
+            principalId: group.id,
+            kind: "group",
+          },
+        })
+      ).status(),
+    ).toBe(204);
+  }
+}
 
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
 });
 for (const language of ["en", "de"] as const) {
   test(
-    "onboards a subnet, reviews and commits its Managed NSG, and picks the Zone in " +
+    "onboards a subnet, reads its committed Rules as a scoped Viewer, and picks the Zone in " +
       language,
-    async ({ page }) => {
+    async ({ page, browser }) => {
       const german = language === "de",
         subnet = german ? "green" : "blue",
         name = "Workload " + subnet;
@@ -30,8 +178,11 @@ for (const language of ["en", "de"] as const) {
       await expect(form.getByRole("checkbox")).toBeChecked();
       await expect(form).toContainText("UDP/TCP 53 → 10.26.0.4, 10.26.0.5");
       await expect(form).toContainText(
-        german ? "explizite Allow Rules" : "explicit allow Rules",
+        german ? "explizite Allow Rules" : "Application Gateway v2",
       );
+      // Internal DNS is elided on a destination-enforced source. Strict egress
+      // makes both protocol rows observable in the committed Zone lens.
+      await form.getByLabel("Egress posture").selectOption("strict");
       await form
         .getByLabel(german ? "Zone-Name" : "Zone name", { exact: true })
         .fill(name);
@@ -55,7 +206,7 @@ for (const language of ["en", "de"] as const) {
       for (const sys of [
         "nsgfw-platform-lb",
         "nsgfw-denyall-in",
-        "nsgfw-denyall-out",
+        ...(german ? ["nsgfw-denyall-out"] : []),
       ])
         await expect(review).toContainText(sys);
       await expect(review).toContainText(name + " DNS");
@@ -72,6 +223,7 @@ for (const language of ["en", "de"] as const) {
         })
         .click();
       await expect(page).toHaveURL(/#\/versions$/);
+      await readCommittedZone(page, browser, name, german);
       await page.goto("/#/rules");
       await page
         .getByRole("button", {

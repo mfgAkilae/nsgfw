@@ -251,6 +251,7 @@ beforeAll(async () => {
     "013c-arm-deployment",
     "014-rebase",
     "021-zone-import",
+    "015-rule-expiry",
   ]);
   expect(
     (

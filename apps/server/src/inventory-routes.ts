@@ -2,10 +2,11 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   observedNetwork,
   zoneOverview,
+  scopedRead,
+  type AccessActor,
   type accessSession,
   type openDatabase,
 } from "@nsgfw/db";
-import { hasRole } from "@nsgfw/model/access";
 
 export function inventoryRoutes(
   app: FastifyInstance,
@@ -14,35 +15,47 @@ export function inventoryRoutes(
   session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
 ) {
   app.register((router, _opts, done) => {
-    const editors = new WeakSet<FastifyRequest>();
+    const actors = new WeakMap<FastifyRequest, AccessActor>();
     router.addHook("onRequest", async (req, res) => {
       const active = await session(req);
       if (!active || !options) return res.code(401).send();
-      if (!active.preferences) return res.code(403).send();
-      if (hasRole(active.grants, "editor")) editors.add(req);
+      if (!active.preferences || !active.objectId) return res.code(403).send();
+      actors.set(req, { id: active.objectId, sessionHash: active.sessionHash });
     });
     router.get("/api/zones", async (req, res) => {
-      if (!options) return res.code(401).send();
-      const environments = await zoneOverview(options.db, options.tenantId);
-      if (editors.has(req)) return environments;
-      return environments.map((env) => ({
-        ...env,
-        subnets: env.subnets.filter((s) => s.classification === "zone"),
-      }));
+      const actor = actors.get(req);
+      if (!options || !actor) return res.code(401).send();
+      const result = await scopedRead(
+        options.db,
+        options.tenantId,
+        actor,
+        "viewer",
+        (trx, access) => zoneOverview(trx, options.tenantId, access),
+      );
+      return res
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send(result.body);
     });
     router.get<{ Params: { id: string } }>(
       "/api/environments/:id/inventory",
       async (req, res) => {
-        if (!options) return res.code(401).send();
-        if (!editors.has(req)) return res.code(403).send();
+        const actor = actors.get(req);
+        if (!options || !actor) return res.code(401).send();
         if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(req.params.id))
           return res.code(404).send();
-        const view = await observedNetwork(
+        const result = await scopedRead(
           options.db,
           options.tenantId,
-          req.params.id,
+          actor,
+          "editor",
+          (trx, access) =>
+            observedNetwork(trx, options.tenantId, req.params.id, access),
         );
-        return view ?? res.code(404).send();
+        return res
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send(result.body);
       },
     );
     done();

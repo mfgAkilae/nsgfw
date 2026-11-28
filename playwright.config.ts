@@ -12,6 +12,15 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/identity-server.ts --coverage",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.COVERAGE_PORT ?? "18088") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --onboarding",
       url:
         "http://127.0.0.1:" +
