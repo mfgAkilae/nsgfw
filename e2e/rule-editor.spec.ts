@@ -1,0 +1,96 @@
+import { expect, test } from "@playwright/test";
+test.use({ baseURL: "http://127.0.0.1:18082" });
+for (const language of ["en", "de"] as const) {
+  test(`create, validate, edit and discard a Rule in ${language}`, async ({
+    page,
+  }) => {
+    const german = language === "de";
+    if (german) await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("link", { name: "Test Rule editor" }).click();
+    if (german) await page.getByRole("button", { name: "Deutsch" }).click();
+    await expect(page.locator(".ag-overlay-no-rows-center")).toHaveText(
+      german ? "Noch keine Rules." : "No Rules yet.",
+    );
+    await page
+      .getByRole("button", { name: german ? "Neue Rule" : "New Rule" })
+      .click();
+    const dialog = page.getByRole("dialog");
+    const submit = dialog.getByRole("button", {
+      name: german ? "Rule hinzufügen" : "Add Rule",
+    });
+    const source = dialog.getByLabel("Source", { exact: true });
+    await source.selectOption([]);
+    await submit.click();
+    await expect(source).toHaveAccessibleDescription(
+      german ? "Wähle mindestens einen Eintrag." : "Select at least one entry.",
+    );
+    await source.selectOption("builtin:any-address");
+    const name = dialog.getByLabel("Name", { exact: true });
+    await expect(name).toHaveAccessibleDescription(
+      german ? "Gib einen gültigen Wert ein." : "Enter a valid value.",
+    );
+    await name.fill("DNS policy");
+    await dialog.getByLabel("Action", { exact: true }).selectOption("allow");
+    for (const label of ["Source", "Destination", "Service"])
+      await expect(
+        dialog.getByLabel(label, { exact: true }).locator("option:checked"),
+      ).toHaveText("any");
+    await dialog
+      .getByLabel(german ? "Owner-Typ" : "Owner type")
+      .selectOption("group");
+    await dialog
+      .getByLabel(german ? "Owner-Objekt-ID" : "Owner object ID")
+      .fill("ops");
+    await dialog
+      .getByLabel(german ? "Ticket-Referenz" : "Ticket reference")
+      .fill("INC-474");
+    await dialog
+      .getByLabel(german ? "Ablaufdatum" : "Expiry date")
+      .fill("2099-02-01");
+    await submit.click();
+    await expect(dialog).toHaveCount(0);
+    const cell = page.getByRole("gridcell", {
+      name: /^DNS policy/,
+    });
+    await expect(cell).toBeVisible();
+    if (!german)
+      await expect(
+        page.getByRole("gridcell", { name: "—", exact: true }),
+      ).toBeVisible();
+    await cell.click();
+    await expect(
+      dialog.getByLabel(german ? "Ticket-Referenz" : "Ticket reference"),
+    ).toHaveValue("INC-474");
+    await expect(
+      dialog.getByLabel(german ? "Owner-Objekt-ID" : "Owner object ID"),
+    ).toHaveValue("ops");
+    await name.fill("DNS policy revised");
+    await dialog
+      .getByLabel(german ? "Kommentar" : "Comment")
+      .fill("Scoped edit");
+    await dialog
+      .getByRole("button", { name: german ? "Fertig" : "Done" })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await page.reload();
+    await expect(
+      page.getByRole("gridcell", { name: /^DNS policy revised/ }),
+    ).toBeVisible();
+    await page.getByRole("link", { name: "Change sets" }).click();
+    page.once("dialog", (alert) => alert.accept());
+    await page
+      .getByRole("button", { name: german ? "Verwerfen" : "Discard" })
+      .click();
+    await expect(
+      page.getByText(
+        german ? "Kein aktuelles Change set." : "No current Change set.",
+      ),
+    ).toBeVisible();
+    await page.getByRole("link", { name: "Rules", exact: true }).click();
+    await expect(page.locator(".ag-overlay-no-rows-center")).toHaveText(
+      german ? "Noch keine Rules." : "No Rules yet.",
+    );
+  });
+}

@@ -9,7 +9,9 @@
   "dependencies": {
     "@fluentui/react-icons": "2.0.347",
     "@fontsource-variable/atkinson-hyperlegible-next": "5.3.0",
+    "@nsgfw/model": "workspace:*",
     "@tanstack/react-query": "5.108.4",
+    "ag-grid-community": "36.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-intl": "12.2.2"

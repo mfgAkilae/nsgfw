@@ -9,10 +9,14 @@ import {
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
 import { useIntl } from "react-intl";
 import type { MessageId } from "./messages.js";
 import type { Preferences, Session } from "./session.js";
+
+const RuleWorkspace = lazy(async () => ({
+  default: (await import("./RuleWorkspace.js")).RuleWorkspace,
+}));
 
 export function useText() {
   const intl = useIntl();
@@ -34,7 +38,7 @@ const sections = [
   {
     id: "rules",
     title: "ruleBase",
-    notice: "ruleEditorPending",
+
     Icon: List24Regular,
   },
   { id: "zones", title: "zones", notice: "zonePending", Icon: Layer24Regular },
@@ -47,7 +51,7 @@ const sections = [
   {
     id: "changes",
     title: "changes",
-    notice: "changePending",
+
     Icon: Branch24Regular,
   },
   { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
@@ -172,22 +176,21 @@ export function ConsoleShell({
         <main className="page" id="content" tabIndex={-1}>
           <h1>{t(section.title)}</h1>
           {feedback}
-          <section className="sheet" aria-label={t(section.title)}>
-            {section.id === "rules" && (
-              <div className="rule-columns" aria-hidden="true">
-                <span>#</span>
-                <span>Rule</span>
-                <span>{t("source")}</span>
-                <span>{t("destination")}</span>
-                <span>{t("service")}</span>
-                <span>{t("action")}</span>
+          {section.id === "rules" || section.id === "changes" ? (
+            <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
+              <RuleWorkspace
+                key={section.id}
+                changes={section.id === "changes"}
+              />
+            </Suspense>
+          ) : (
+            <section className="sheet" aria-label={t(section.title)}>
+              <div className="empty-state">
+                <section.Icon aria-hidden="true" />
+                <p>{t(section.notice)}</p>
               </div>
-            )}
-            <div className="empty-state">
-              <section.Icon aria-hidden="true" />
-              <p>{t(section.notice)}</p>
-            </div>
-          </section>
+            </section>
+          )}
         </main>
       </div>
     </div>
