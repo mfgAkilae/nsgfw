@@ -213,7 +213,7 @@ async function deliver(
           live &&
           step.target &&
           state === "succeeded"
-            ? "Changed by Azure Policy on write."
+            ? "Written resource differs from the requested fields."
             : "Drift",
         resolved:
           terminal || (step.recovering && !step.operation && !step.accepted),
@@ -323,6 +323,8 @@ async function deliver(
             delay: permit.waitMs,
             deferred: true,
           });
+        if (permit === "precheckRequired")
+          throw new DispatchHeld({ status: "retry", recheck: true, delay: 0 });
         if (permit === "unknownRegion")
           throw new DispatchHeld({
             status: "failed",

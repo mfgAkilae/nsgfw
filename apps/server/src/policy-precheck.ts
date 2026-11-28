@@ -2,9 +2,17 @@ import { checkPolicyRestrictions, type PolicyFinding } from "@nsgfw/azure";
 import type { ArmTarget } from "@nsgfw/model/environments";
 
 interface PlannedWrite {
+  kind: string;
   resourceId: string;
   target: ArmTarget | null;
 }
+
+const targetKinds = new Map<string, ArmTarget["kind"] | null>([
+  ["createNsg", "nsg"],
+  ["updateNsg", "nsg"],
+  ["associateSubnet", "subnet"],
+  ["deleteNsg", null],
+]);
 
 export interface ResourcePolicyFinding extends PolicyFinding {
   resourceId: string;
@@ -16,19 +24,25 @@ export function policyPrecheck(
 ) {
   return async (writes: readonly PlannedWrite[]) => {
     const findings: ResourcePolicyFinding[] = [];
-    for (const { resourceId, target } of writes) {
+    for (const { resourceId, target, kind } of writes) {
+      if (targetKinds.get(kind) !== (target?.kind ?? null))
+        throw new Error(
+          "Policy check requires the planned target for this write.",
+        );
       const live = await arm.get(resourceId);
       const result = await checkPolicyRestrictions(
         read,
         resourceId,
         live,
-        target,
+        target ? { method: "PUT", target } : { method: "DELETE" },
       );
       findings.push(...result.map((finding) => ({ ...finding, resourceId })));
     }
     return {
       findings,
-      blocked: findings.some((f) => f.effect.toLowerCase() === "deny"),
+      blocked: findings.some((f) =>
+        ["deny", "denyaction"].includes(f.effect.toLowerCase()),
+      ),
     };
   };
 }

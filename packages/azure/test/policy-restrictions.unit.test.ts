@@ -71,7 +71,7 @@ describe("subnet Policy pre-check", () => {
         read,
         subnet,
         { properties: { defaultOutboundAccess: false } },
-        { kind: "subnet", nsgId: null },
+        { method: "PUT", target: { kind: "subnet", nsgId: null } },
       );
       expect(read.mock.calls[0]?.[0].pathname).toBe(
         group + "/providers/Microsoft.PolicyInsights/checkPolicyRestrictions",
@@ -104,4 +104,99 @@ describe("subnet Policy pre-check", () => {
       else expect(findings).toEqual([]);
     },
   );
+});
+
+it.each([
+  ["Deny", ["delete"], false],
+  ["DenyAction", [], false],
+  ["DenyAction", ["delete"], true],
+] as const)(
+  "checks deletion with effect %s and actionNames %j",
+  async (effect, actionNames, blocked) => {
+    const id =
+      group + "/providers/Microsoft.Network/networkSecurityGroups/retired";
+    const definition =
+      "/providers/Microsoft.Authorization/policyDefinitions/protect";
+    const read = vi.fn<Parameters<typeof checkPolicyRestrictions>[0]>(
+      (url, body) => {
+        if (url.pathname === definition)
+          return Promise.resolve({
+            properties: {
+              policyRule: { then: { effect, details: { actionNames } } },
+            },
+          });
+        if (url.pathname === assignment)
+          return Promise.resolve({
+            properties: {
+              nonComplianceMessages: [{ message: "Critical NSG is protected" }],
+            },
+          });
+        if (url.pathname.endsWith("/policyExemptions"))
+          return Promise.resolve({ value: [] });
+        expect(body).toMatchObject({
+          resourceDetails: {
+            resourceContent: { name: "retired", tags: { protected: "yes" } },
+          },
+        });
+        expect(body).not.toHaveProperty("operation");
+        return Promise.resolve({
+          contentEvaluationResult: {
+            policyEvaluations: [
+              {
+                evaluationResult: "NonCompliant",
+                policyInfo: {
+                  policyAssignmentId: assignment,
+                  policyDefinitionId: definition,
+                },
+                effectDetails: { policyEffect: effect },
+              },
+            ],
+          },
+        });
+      },
+    );
+    const result = await checkPolicyRestrictions(
+      read,
+      id,
+      { tags: { protected: "yes" } },
+      { method: "DELETE" },
+    );
+    expect(result.map((f) => [f.effect, f.reason])).toEqual(
+      blocked ? [["DenyAction", "Critical NSG is protected"]] : [],
+    );
+  },
+);
+
+it("describes the evaluated field when the provider omits its reason and assignment message", async () => {
+  const read = vi
+    .fn<Parameters<typeof checkPolicyRestrictions>[0]>()
+    .mockResolvedValueOnce({
+      contentEvaluationResult: {
+        policyEvaluations: [
+          {
+            policyInfo: { policyAssignmentId: assignment },
+            effectDetails: { policyEffect: "Deny" },
+            evaluationDetails: {
+              evaluatedExpressions: [
+                {
+                  expression: "type",
+                  operator: "Equals",
+                  expressionValue: "sensitive-value",
+                  result: "True",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({ value: [] })
+    .mockResolvedValueOnce({ properties: {} });
+  const result = await checkPolicyRestrictions(
+    read,
+    subnet,
+    { properties: {} },
+    { method: "PUT", target: { kind: "subnet", nsgId: null } },
+  );
+  expect(result[0]?.reason).toBe("Policy evaluated type (Equals = true).");
 });

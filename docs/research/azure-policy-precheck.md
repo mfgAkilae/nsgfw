@@ -26,6 +26,12 @@ Assumption: nsgfw sends individual resource PUTs (NSG, `securityRules` child, su
 - The ALZ custom NSG flow-log DINE policies are deprecated in favour of a built-in (`e920df7f-…`). NSG flow logs no longer accept new creations and retire on 2027-09-30; virtual network flow log DINE built-ins exist. Flow-log DINE policies create `Microsoft.Network/networkWatchers/flowLogs` resources and do not change the NSG.
 - Drift sources: `Modify-NSG` (if enabled) adds a `DenyAnyInternetOutbound` rule at priority 1000 to any NSG created or updated with zero security rules; `append` and `modify` change the request before it is stored; `deployIfNotExists` creates related resources after a default delay of 10 minutes.
 
+## Interpreting pre-checks and write readback
+
+The restriction request accepts resource content, scope and API version. It has no HTTP operation field. For a DELETE, nsgfw checks the live resource content. A returned Deny applies to create/update. For a positive deletion finding, nsgfw requires a content evaluation reporting the effective denyAction and a definition whose actionNames includes delete. Otherwise Review reports deletion protection as unverified and ARM decides on the actual DELETE. [Policy Restrictions REST API](https://learn.microsoft.com/en-us/rest/api/policyinsights/policy-restrictions/check-at-resource-group-scope?view=rest-policyinsights-2024-10-01), [denyAction evaluation](https://learn.microsoft.com/en-us/azure/governance/policy/concepts/effect-deny-action).
+
+A successful write followed by different tool-owned fields establishes a readback mismatch. Pre-check expressions describe what a policy evaluated before the write. The documented Activity Log Policy event identifies the resource, operation, correlation and policy, but does not enumerate the fields that the policy changed in that write. The worker therefore records a neutral mismatch. [Activity Log Policy event schema](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/activity-log-schema#policy-category).
+
 ## 1. `checkPolicyRestrictions`
 
 ### Endpoints and scopes

@@ -84,6 +84,7 @@ function ruleLine(rule: PolicyRow) {
   ].join(" · ");
 }
 interface PolicyResult {
+  unverifiedDeletes?: string[];
   blocked: boolean;
   findings: {
     resourceId: string;
@@ -147,6 +148,11 @@ function PolicyCheck({ set }: { set: Summary }) {
             )}
           </p>
           <ul>
+            {result.unverifiedDeletes?.map((id) => (
+              <li key={id}>
+                {t("policyDeleteUnknown")} · {id}
+              </li>
+            ))}
             {result.findings.map((f, i) => (
               <li key={i}>
                 <strong>

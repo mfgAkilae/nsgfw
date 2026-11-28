@@ -30,8 +30,9 @@ export async function checkPolicyRestrictions(
   read: AzureRead,
   resourceId: string,
   live: Document | null,
-  target: ArmTarget | null,
+  operation: { method: "PUT"; target: ArmTarget } | { method: "DELETE" },
 ): Promise<PolicyFinding[]> {
+  const target = operation.method === "PUT" ? operation.target : null;
   const match =
     /^(\/subscriptions\/[\da-f-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+)\/providers\/Microsoft\.Network\/(networkSecurityGroups\/([\w.-]+)|virtualNetworks\/[\w.-]+\/subnets\/([\w.-]+))$/iu.exec(
       resourceId,
@@ -45,7 +46,7 @@ export async function checkPolicyRestrictions(
     ? resourceId.slice(0, resourceId.toLowerCase().lastIndexOf("/subnets/"))
     : match[1];
   const content = {
-    ...(target ? armWritePayload(live, target) : {}),
+    ...(target ? armWritePayload(live, target) : (live ?? {})),
     name: match[3] ?? match[4],
     type:
       "Microsoft.Network/" +
@@ -70,8 +71,31 @@ export async function checkPolicyRestrictions(
     record(response.contentEvaluationResult ?? {}).policyEvaluations,
   ).map((item) => {
     const details = record(item.evaluationDetails ?? {});
+    const fields: string[] = [];
     const names = new Set<string>();
     for (const expr of entries(details.evaluatedExpressions)) {
+      const field = expr.path ?? expr.expression;
+      if (
+        typeof field === "string" &&
+        /^[a-z][a-z0-9_./[\]*-]{0,199}$/i.test(field)
+      ) {
+        const operator =
+          typeof expr.operator === "string" &&
+          /^(equals|notequals|in|notin|exists|contains|notcontains|like|notlike|match|notmatch|greater|greaterorequals|less|lessorequals)$/i.test(
+            expr.operator,
+          )
+            ? expr.operator
+            : null;
+        const result =
+          typeof expr.result === "string" && /^(true|false)$/i.test(expr.result)
+            ? expr.result.toLowerCase()
+            : null;
+        fields.push(
+          operator
+            ? field + " (" + operator + (result ? " = " + result : "") + ")"
+            : field,
+        );
+      }
       const index =
         typeof expr.path === "string" &&
         /^properties\.securityRules\[(\d+)\](?:\.|$)/.exec(expr.path);
@@ -87,6 +111,8 @@ export async function checkPolicyRestrictions(
       policy: record(item.policyInfo),
       effect: record(item.effectDetails).policyEffect,
       reason: details.reason,
+      field: fields.join(", "),
+      content: item.evaluationResult === "NonCompliant",
       ruleName: names.size === 1 ? ([...names][0] ?? null) : null,
     };
   });
@@ -96,6 +122,8 @@ export async function checkPolicyRestrictions(
         policy: record(item.policy),
         effect: item.policyEffect,
         reason: item.reason,
+        field: typeof field.field === "string" ? field.field : "",
+        content: false,
         ruleName: null,
       });
   }
@@ -127,7 +155,14 @@ export async function checkPolicyRestrictions(
     /* Missing metadata permissions leave findings enforced. */
   }
   const assignments = new Map<string, Document>();
-  for (const { policy, effect, reason, ruleName } of candidates) {
+  for (const {
+    policy,
+    effect,
+    reason,
+    ruleName,
+    field,
+    content,
+  } of candidates) {
     const id = policy.policyAssignmentId;
     if (
       typeof id !== "string" ||
@@ -138,7 +173,40 @@ export async function checkPolicyRestrictions(
       !effect
     )
       throw new Error("Incomplete policy evaluation.");
-    if (effect.toLowerCase() === "disabled") continue;
+    const action = effect.toLowerCase();
+    if (action === "disabled") continue;
+    if (operation.method === "DELETE") {
+      // The restrictions request models resource content, not the HTTP verb.
+      // Only a live content evaluation plus a definition targeting DELETE can block it.
+      if (
+        !live ||
+        !content ||
+        action !== "denyaction" ||
+        typeof policy.policyDefinitionId !== "string" ||
+        !/\/providers\/Microsoft\.Authorization\/policyDefinitions\/[\w.-]+$/i.test(
+          policy.policyDefinitionId,
+        )
+      )
+        continue;
+      try {
+        const definition = record(
+          (await read(readUrl(policy.policyDefinitionId, "2023-04-01")))
+            .properties,
+        );
+        const details = record(
+          record(record(definition.policyRule).then).details,
+        );
+        if (
+          !Array.isArray(details.actionNames) ||
+          !details.actionNames.some(
+            (a) => typeof a === "string" && a.toLowerCase() === "delete",
+          )
+        )
+          continue;
+      } catch {
+        continue;
+      } // Unknown protection is reported in Review; ARM enforces the DELETE.
+    } else if (action === "denyaction") continue;
     if (!assignments.has(id)) {
       let props: Document = {};
       try {
@@ -177,6 +245,14 @@ export async function checkPolicyRestrictions(
       })
     )
       continue;
+    const messages = entries(assignment.nonComplianceMessages);
+    const message =
+      messages.find(
+        (m) =>
+          m.policyDefinitionReferenceId &&
+          m.policyDefinitionReferenceId === policy.policyDefinitionReferenceId,
+      )?.message ??
+      messages.find((m) => !m.policyDefinitionReferenceId)?.message;
     findings.push({
       assignmentId: id,
       displayName:
@@ -184,7 +260,16 @@ export async function checkPolicyRestrictions(
           ? assignment.displayName
           : (id.split("/").at(-1) ?? id),
       effect,
-      reason: typeof reason === "string" ? reason : "",
+      reason:
+        typeof reason === "string" && reason.trim()
+          ? reason
+          : typeof message === "string" && message.trim()
+            ? message
+            : field
+              ? "Policy evaluated " + field + "."
+              : "The assignment applies the " +
+                effect +
+                " effect to this resource.",
       ruleName,
     });
   }

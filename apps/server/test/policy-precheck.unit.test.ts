@@ -48,6 +48,7 @@ it("collects every planned write even after a Deny, and attributes an indexed NS
   const retired = network + "networkSecurityGroups/retired";
   const result = await gate([
     {
+      kind: "createNsg",
       resourceId: nsg,
       target: {
         kind: "nsg",
@@ -57,8 +58,12 @@ it("collects every planned write even after a Deny, and attributes an indexed NS
         flushConnection: false,
       },
     },
-    { resourceId: subnet, target: { kind: "subnet", nsgId: nsg } },
-    { resourceId: retired, target: null },
+    {
+      kind: "associateSubnet",
+      resourceId: subnet,
+      target: { kind: "subnet", nsgId: nsg },
+    },
+    { kind: "deleteNsg", resourceId: retired, target: null },
   ]);
   expect(seen).toEqual(["new", "private", "retired"]);
   expect(result.blocked).toBe(true);
@@ -67,6 +72,14 @@ it("collects every planned write even after a Deny, and attributes an indexed NS
   ).toEqual([
     [nsg, "Deny", "management"],
     [subnet, "Modify", null],
-    [retired, "Modify", null],
   ]);
+});
+
+it("rejects a missing PUT target before contacting ARM", async () => {
+  const read = vi.fn();
+  const check = policyPrecheck(read, { get: vi.fn() });
+  await expect(
+    check([{ kind: "updateNsg", resourceId: "nsg", target: null }]),
+  ).rejects.toThrow("planned target");
+  expect(read).not.toHaveBeenCalled();
 });

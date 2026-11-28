@@ -19,7 +19,11 @@ import { retiredZones } from "./retired-zones.js";
 import { plannedArmTarget } from "./deployment-plan.js";
 
 export type CheckPlannedPolicies = (
-  writes: readonly { resourceId: string; target: ArmTarget | null }[],
+  writes: readonly {
+    kind: string;
+    resourceId: string;
+    target: ArmTarget | null;
+  }[],
 ) => Promise<{
   blocked: boolean;
   findings: (PolicyFinding & { resourceId: string })[];
@@ -146,6 +150,7 @@ export async function draftPolicyCheck(
       (s) => s.id.toLowerCase() === zone?.subnetId.toLowerCase(),
     )?.region;
     return {
+      kind: w.kind,
       resourceId: w.resourceId,
       target: plannedArmTarget(
         value,
@@ -159,6 +164,16 @@ export async function draftPolicyCheck(
   const result = await check(writes).catch(() => null);
   const after = await scopes();
   if (after.status !== 200) return { status: 403 };
+  if (
+    writes.some(
+      ({ resourceId, target }) =>
+        target?.kind === "nsg" &&
+        target.flushConnection !==
+          after.body.verified.get(resourceId.split("/")[2]?.toLowerCase() ?? "")
+            ?.flush,
+    )
+  )
+    return { status: 409 };
   if (!result) return { status: 503 };
   const findings = result.findings.map((f) => {
     const nsg = snapshot.nsgs.find(
@@ -172,5 +187,23 @@ export async function draftPolicyCheck(
       ? { ...f, ruleId }
       : { resourceId: f.resourceId, effect: f.effect };
   });
-  return { status: 200, body: { blocked: result.blocked, findings } };
+  const unverifiedDeletes = writes
+    .filter(
+      (w) =>
+        !w.target &&
+        !findings.some(
+          (f) =>
+            f.resourceId === w.resourceId &&
+            f.effect.toLowerCase() === "denyaction",
+        ),
+    )
+    .map((w) => w.resourceId);
+  return {
+    status: 200,
+    body: {
+      blocked: result.blocked,
+      findings,
+      ...(unverifiedDeletes.length && { unverifiedDeletes }),
+    },
+  };
 }

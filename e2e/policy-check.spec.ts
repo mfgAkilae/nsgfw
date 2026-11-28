@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.POLICY_FIXTURE_PORT ?? "18106"),
 });
@@ -7,14 +7,7 @@ test("shows the Azure assignment, effective Deny and reason in Review", async ({
 }) => {
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Test Rule editor" }).click();
-  await page.getByRole("link", { name: "Zones", exact: true }).click();
-  await page.getByRole("button", { name: "Candidates", exact: true }).click();
-  await page.getByRole("button", { name: "blue", exact: true }).click();
-  const form = page.getByRole("dialog");
-  await form.getByLabel("Zone name", { exact: true }).fill("Policy check");
-  await form.getByRole("button", { name: "Add Zone to Change set" }).click();
-  await expect(form).toHaveCount(0);
-  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await openPolicyReview(page);
   const review = page.getByRole("dialog", { name: "Review" });
   const response = page.waitForResponse((r) =>
     r.url().endsWith("/policy-check"),
@@ -73,4 +66,73 @@ test("shows the Azure assignment, effective Deny and reason in Review", async ({
   await expect(review).toContainText(
     "Management access requires an exception.",
   );
+});
+
+async function openPolicyReview(page: Page) {
+  await page.getByRole("link", { name: "Zones", exact: true }).click();
+  await page.getByRole("button", { name: "Candidates", exact: true }).click();
+  await page.getByRole("button", { name: "blue", exact: true }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Zone name", { exact: true }).fill("Policy check");
+  await form.getByRole("button", { name: "Add Zone to Change set" }).click();
+  await expect(form).toHaveCount(0);
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+}
+
+test("shows scoped Policy evidence to the Environment editor", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test administrator" }).click();
+  await expect(
+    page.getByRole("link", { name: "Zones", exact: true }),
+  ).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  const [group] = (await (
+    await page.request.get("/api/access/principals?kind=group&q=Network")
+  ).json()) as { id: string }[];
+  if (!group) throw new Error("Missing local editor group");
+  const grant = await page.request.put("/api/access/assignments", {
+    headers: { origin },
+    data: {
+      scope: "environment:aaa00000-0000-4000-8000-000000000001",
+      principalId: group.id,
+      kind: "group",
+      role: "editor",
+    },
+  });
+  expect(grant.status()).toBe(204);
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const editor = await context.newPage();
+    await editor.goto("/auth/login");
+    await editor.getByRole("link", { name: "Scoped viewer" }).click();
+    await openPolicyReview(editor);
+    const review = editor.getByRole("dialog", { name: "Review" });
+    const pending = editor.waitForResponse((r) =>
+      r.url().endsWith("/policy-check"),
+    );
+    await review.getByRole("button", { name: "Check Azure Policy" }).click();
+    const response = await pending;
+    expect(response.status()).toBe(200);
+    const result = (await response.json()) as {
+      findings: { effect: string; resourceId: string }[];
+    };
+    expect(result.findings).toEqual([
+      {
+        effect: "Deny",
+        resourceId: expect.stringMatching(
+          /networkSecurityGroups\/nsg-blue$/i,
+        ) as unknown,
+      },
+    ]);
+    await expect(review).toContainText("Azure Policy blocks this Commit.");
+    await expect(review).not.toContainText("Subnet guardrail");
+    await expect(review).not.toContainText(
+      "Management access requires an exception.",
+    );
+  } finally {
+    await context.close();
+  }
 });

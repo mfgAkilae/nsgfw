@@ -265,7 +265,16 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("021b-import-review");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant insert on rule_base_version to ${identifiers.role}`.execute(
+    owner,
+  );
   await migrateThrough("022-deployment-prechecks");
+  expect(
+    await writer.selectFrom("nsgfw_instance").select("id").execute(),
+  ).toHaveLength(1);
+  await expect(
+    writer.selectFrom("nsgfw_instance").select("singleton").execute(),
+  ).rejects.toThrow(/permission denied/);
   expect(await hasRequiredSchema(owner)).toBe(false);
   const crossingOwner = randomUUID();
   await owner.transaction().execute(async (trx) => {

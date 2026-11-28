@@ -1,5 +1,7 @@
 export const previewMessages = {
   en: {
+    policyDeleteUnknown:
+      "Deletion protection unverified. Azure enforces it on DELETE.",
     policyFindings: "Policy findings",
     checkPolicies: "Check Azure Policy",
     policyDenied: "Azure Policy blocks this Commit.",
@@ -37,6 +39,7 @@ export const previewMessages = {
     previewAfter: "After",
   },
   de: {
+    policyDeleteUnknown: "Löschschutz ungeklärt. Azure prüft ihn beim DELETE.",
     policyFindings: "Policy Findings",
     checkPolicies: "Azure Policy prüfen",
     policyDenied: "Azure Policy blockiert diesen Commit.",
