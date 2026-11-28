@@ -1,15 +1,62 @@
 import type { Rule } from "@nsgfw/model";
 
-/** Pinned facts for this IPv4 Zone-to-Zone translation. */
+export interface InventoryVnet {
+  readonly id: string;
+  readonly addressSpaces: readonly string[];
+  readonly peerings: readonly {
+    readonly remoteVnetId: string;
+    readonly connected: boolean;
+    readonly allowVirtualNetworkAccess: boolean;
+    readonly coversWholeVnet: boolean;
+  }[];
+}
+
+/** Subnet and private endpoint facts pinned in the Version's inventory. */
+export interface InventorySubnet {
+  readonly id: string;
+  readonly vnetId: string;
+  readonly prefixes: readonly string[];
+  readonly region?: string;
+  readonly privateEndpointIps?: readonly string[];
+  readonly privateEndpointNetworkPolicies?:
+    | "Enabled"
+    | "NetworkSecurityGroupEnabled"
+    | "Disabled"
+    | "RouteTableEnabled";
+}
+
+/** Supplied collections represent a complete inventory snapshot. */
 export interface PlacementInventory {
+  readonly vnets?: readonly InventoryVnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** IPv4 CIDRs of unmanaged subnets and /32s of private endpoints without NSG filtering. */
   readonly outsideZonePrefixes: readonly string[];
+  readonly subnets?: readonly InventorySubnet[];
+  /** Presence regardless of NSG filtering. Endpoint IPs, when available, are in subnets. */
+  readonly privateEndpointSubnetIds?: readonly string[];
+  readonly projectedUsage?: readonly ProjectedUsage[];
 }
 
+export interface ProjectedUsage {
+  managedNsgId: string;
+  resourceId: string;
+  limit:
+    | "nsgsPerRegion"
+    | "asgsPerRegion"
+    | "asgsPerIpConfiguration"
+    | "ipConfigurationsPerAsg";
+  /** Projected total including resources outside tool management. */
+  count: number;
+}
+
+export type Direction = "inbound" | "outbound";
+export interface PortRange {
+  from: number;
+  to: number;
+}
 export interface ServiceMatch {
   protocol: "*" | "Tcp" | "Udp" | "Icmp" | "Esp" | "Ah";
-  destinationPorts: "*" | { from: number; to: number };
+  destinationPorts: "*" | PortRange | readonly PortRange[];
 }
 
 export interface RuleMatch extends ServiceMatch {
@@ -24,8 +71,38 @@ export interface RulePlacement extends RuleMatch {
   origin: { kind: "rule"; ruleId: Rule["id"] };
 }
 
+export type PartitionKey =
+  | readonly ["any"]
+  | readonly ["prefix", 4 | 6]
+  | readonly ["fallback", string, 4 | 6]
+  | readonly ["tag", string]
+  | readonly ["asg", number];
+
+export interface PackedRule extends RulePlacement {
+  name: string;
+  description: string;
+  sourcePartition: PartitionKey;
+  destinationPartition: PartitionKey;
+}
+
+export interface PreviousRule {
+  readonly name: string;
+  readonly priority: number;
+}
+export interface PreviousNsg {
+  readonly managedNsgId: string;
+  readonly inbound: readonly PreviousRule[];
+  readonly outbound: readonly PreviousRule[];
+}
+
 type PostureElement =
-  "platformException" | "intraZoneDefault" | "egressAllow" | "denyAll";
+  | "platformException"
+  | "intraZoneDefault"
+  | "inboundFromVirtualNetwork"
+  | "outboundToVirtualNetwork"
+  | "outboundToInternet"
+  | "egressAllow"
+  | "denyAll";
 
 export interface FrameRule extends RuleMatch {
   origin: { kind: "system"; element: PostureElement };
@@ -33,7 +110,7 @@ export interface FrameRule extends RuleMatch {
   priority: number;
 }
 
-export type NsgRule = FrameRule | (RulePlacement & { priority: number });
+export type NsgRule = FrameRule | (PackedRule & { priority: number });
 
 export interface ManagedNsg {
   zoneId: string;

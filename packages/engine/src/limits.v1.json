@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "warningFraction": 0.9,
+  "limits": {
+    "rulesPerNsg": {
+      "value": 1994,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09",
+      "basis": "2,000 rules less six Azure default rules."
+    },
+    "prefixesPerSide": {
+      "value": 6000,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "asgsPerNsg": {
+      "value": 100,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "asgChunkSize": {
+      "value": 10,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "nsgsPerRegion": {
+      "value": 5000,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "asgsPerRegion": {
+      "value": 3000,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "asgsPerIpConfiguration": {
+      "value": 20,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "ipConfigurationsPerAsg": {
+      "value": 4000,
+      "url": "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-networking-limits",
+      "retrieved": "2026-11-09"
+    },
+    "privateEndpointProduct": {
+      "value": 250000,
+      "url": "https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview",
+      "retrieved": "2026-11-12"
+    },
+    "ruleNameLength": {
+      "value": 80,
+      "url": "https://learn.microsoft.com/en-us/azure/virtual-network/manage-network-security-group",
+      "retrieved": "2026-11-09"
+    },
+    "descriptionLength": {
+      "value": 140,
+      "url": "https://learn.microsoft.com/en-us/azure/virtual-network/manage-network-security-group",
+      "retrieved": "2026-11-09"
+    }
+  }
+}
