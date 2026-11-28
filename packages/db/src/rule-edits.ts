@@ -20,6 +20,7 @@ import {
   ruleOperations,
   objectOperations,
   ownRuleEdits,
+  archiveOperations,
 } from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
@@ -47,11 +48,16 @@ import { readableRules } from "@nsgfw/engine";
 import { changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 import {
+  policySettings,
+  type PolicySettingsRequest,
+} from "./policy-settings.js";
+import {
   readEditorWarningInputs,
   editorRuleWarnings,
 } from "./editor-rule-warnings.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
+  | PolicySettingsRequest
   | ({ token: string } & (
       | { verb: "discard" }
       | { verb: "removeZone"; id: string; removeReferences: boolean }
@@ -167,11 +173,15 @@ export async function ruleWorkspace(
   ownSubnets: readonly string[] = [],
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
+  const readsSettings =
+    (edit?.verb === "zoneSettings" || edit?.verb === "internalSpace") &&
+    !("token" in edit);
   const mode =
     !edit ||
     edit.verb === "proposeZone" ||
     edit.verb === "inspectRemoval" ||
-    edit.verb === "warnings"
+    edit.verb === "warnings" ||
+    readsSettings
       ? "read"
       : "draft";
   const result = await withCoverage(
@@ -185,7 +195,7 @@ export async function ruleWorkspace(
         kind: "changeSets",
         result: "success",
       };
-      const needsEditor = !!edit && edit.verb !== "warnings";
+      const needsEditor = !!edit && edit.verb !== "warnings" && !readsSettings;
       if (!hasRole(access.grants, needsEditor ? "editor" : "viewer"))
         return { status: 403 } as const;
       const owner = { tenant_id: author.tenant, owner_id: author.id };
@@ -215,6 +225,69 @@ export async function ruleWorkspace(
       ]);
       if (edit && "token" in edit && edit.token !== token)
         return { status: 409 } as const;
+      if (
+        edit &&
+        (edit.verb === "zoneSettings" || edit.verb === "internalSpace")
+      ) {
+        const result = await policySettings(
+          trx,
+          access,
+          author.tenant,
+          set?.base_version ?? head,
+          set?.id,
+          edit,
+          async (change, audit) => {
+            const active = await ensureChangeSet();
+            const stamp = {
+              set_id: active.id,
+              revision: ++active.revision,
+              author_id: author.id,
+              author_tenant: author.tenant,
+            };
+            if ("zone" in change) {
+              // One effective operation per Zone. Keep earlier reviewed revisions readable.
+              await archiveOperations(
+                trx,
+                "zone",
+                active.id,
+                active.base_version,
+                stamp.revision,
+                change.zone.id,
+              );
+              await trx
+                .insertInto("zone_operation")
+                .values({
+                  ...stamp,
+                  zone_id: change.zone.id,
+                  verb: "edit",
+                  value: JSON.stringify(change.zone),
+                  pins: "{}",
+                })
+                .execute();
+            } else {
+              await trx
+                .insertInto("internal_space_operation")
+                .values({ ...stamp, prefixes: change.prefixes })
+                .execute();
+            }
+            await updatePointer(active);
+            const action =
+              "zone" in change
+                ? "editZoneSettings"
+                : "editInternalAddressSpace";
+            record({
+              ...identity,
+              ...audit,
+              action,
+              setId: active.id,
+              reason: "Edited settings in Change set",
+            });
+          },
+        );
+        return result.status === 200
+          ? ({ status: 200, body: { ...result.body, token } } as const)
+          : result;
+      }
       const committed = await baseline(trx, set?.base_version ?? head);
       const base =
         edit?.verb === "discard"
