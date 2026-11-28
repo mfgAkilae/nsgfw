@@ -90,6 +90,12 @@ Migration 010 schedules a fresh network observation for existing Environments. A
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
 
+#### ARM Deployment
+
+Migration 016 dispatches ARM Deployments in the Version publication transaction. The worker sweeps pending Environments at startup and every minute. Configure `flushConnection` in the Environment settings to reevaluate existing connections on whole-NSG updates. Its default is off. Each accepted write remains in flight until the worker confirms the target through ARM GET.
+
+Grant API roles UPDATE(flush_connection) on `environment`. Grant API and worker roles SELECT and INSERT(environment_id, version) on `arm_deployment`. Workers additionally need UPDATE on that table, SELECT, INSERT and UPDATE on `arm_resource_write` and `arm_write_budget`, SELECT on `nsgfw_instance`, and SELECT, INSERT, UPDATE and DELETE on `deployed_state`. For API-only roles replace the table-wide INSERT grant on `deployed_state` with INSERT(environment_id, kind, resource_id, value) for onboarding. Apply these grants with the migration before restarting workers.
+
 ## Checks
 
 ```sh

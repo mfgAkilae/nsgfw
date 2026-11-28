@@ -151,6 +151,7 @@ export async function onboard(
 
   const env: Environment = {
     ...input,
+    flushConnection: input.flushConnection ?? false,
     id: randomUUID(),
     subscriptionIds: candidate.subscriptionIds,
     check,

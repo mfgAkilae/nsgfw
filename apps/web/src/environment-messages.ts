@@ -11,6 +11,7 @@ export const environmentMessages = {
     subscriptionIds: "Subscription IDs (one per line)",
     mode: "Deployment mode",
     fixedMode: "ARM · fixed at onboarding",
+    flushConnection: "Reevaluate existing connections when NSG rules change",
     naming: "Naming patterns",
     nsgPattern: "Managed NSG name pattern",
     resourceGroupPattern: "Resource group pattern",
@@ -54,6 +55,8 @@ export const environmentMessages = {
     subscriptionIds: "Subscription IDs (eine pro Zeile)",
     mode: "Deployment Mode",
     fixedMode: "ARM · beim Onboarding festgelegt",
+    flushConnection:
+      "Bestehende Connections bei Änderungen der NSG Rules erneut prüfen",
     naming: "Naming Patterns",
     nsgPattern: "Name Pattern für Managed NSGs",
     resourceGroupPattern: "Resource Group Pattern",

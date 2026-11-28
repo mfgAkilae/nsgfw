@@ -1,0 +1,244 @@
+import {
+  createDefaultHttpClient,
+  createPipelineRequest,
+} from "@azure/core-rest-pipeline";
+import type { TokenCredential } from "@azure/identity";
+import type { AzureReadBudget } from "@nsgfw/model/inventory";
+import { arm, armPipeline, record, retryDelay } from "./read.js";
+import { isDeepStrictEqual } from "node:util";
+
+import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
+
+type Document = Record<string, unknown>;
+const markers = ["nsgfw-managed-by", "nsgfw-zone", "nsgfw-version"];
+const key = (value: unknown) =>
+  typeof value === "string" ? value.toLowerCase() : value;
+function normalizeRules(value: unknown) {
+  if (!Array.isArray(value)) throw new Error("Invalid ARM security rules.");
+  return value
+    .map((item: unknown) => {
+      const rule = record(item),
+        properties = { ...record(rule.properties) };
+      delete properties.provisioningState;
+      for (const [name, entry] of Object.entries(properties)) {
+        if (Array.isArray(entry)) {
+          if (!entry.length) Reflect.deleteProperty(properties, name);
+          else
+            properties[name] = entry
+              .map((v: unknown) =>
+                typeof v === "object" ? key(record(v).id) : key(v),
+              )
+              .sort();
+        } else if (entry == null || entry === "")
+          Reflect.deleteProperty(properties, name);
+        else if (name !== "description") properties[name] = key(entry);
+      }
+      return { name: String(rule.name).toLowerCase(), properties };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+export function armMatches(
+  resource: Document | null,
+  target: ArmBaseline | null,
+) {
+  if (!resource || !target) return resource === target;
+  const props = record(resource.properties);
+  if (target.kind === "subnet")
+    return (
+      key(
+        props.networkSecurityGroup == null
+          ? null
+          : record(props.networkSecurityGroup).id,
+      ) === key(target.nsgId)
+    );
+  const tags = Object.fromEntries(
+    Object.entries(record(resource.tags ?? {})).map(([name, value]) => [
+      name.toLowerCase(),
+      value,
+    ]),
+  );
+  const rulesMatch = isDeepStrictEqual(
+    normalizeRules(props.securityRules ?? []),
+    normalizeRules(target.rules),
+  );
+  if (target.kind === "adoptedNsg")
+    return rulesMatch && markers.every((name) => !Object.hasOwn(tags, name));
+  return (
+    rulesMatch &&
+    markers.every((name) => tags[name] === target.tags[name]) &&
+    typeof resource.location === "string" &&
+    (target.location === null ||
+      key(resource.location) === key(target.location)) &&
+    (props.flushConnection ?? false) === target.flushConnection
+  );
+}
+
+function payload(live: Document | null, target: ArmTarget) {
+  const properties = { ...(live ? record(live.properties) : {}) };
+  for (const name of ["provisioningState", "resourceGuid"])
+    Reflect.deleteProperty(properties, name);
+  if (target.kind === "subnet") {
+    if (!live) throw new Error("Missing subnet.");
+    for (const name of [
+      "ipConfigurations",
+      "privateEndpoints",
+      "resourceNavigationLinks",
+      "serviceAssociationLinks",
+      "ipConfigurationProfiles",
+      "purpose",
+    ])
+      Reflect.deleteProperty(properties, name);
+    properties.networkSecurityGroup = target.nsgId && { id: target.nsgId };
+    return { properties };
+  }
+  for (const name of [
+    "subnets",
+    "networkInterfaces",
+    "defaultSecurityRules",
+    "flowLogs",
+  ])
+    Reflect.deleteProperty(properties, name);
+  return {
+    ...(live?.extendedLocation != null && {
+      extendedLocation: live.extendedLocation,
+    }),
+    location: target.location ?? live?.location,
+    tags: {
+      ...Object.fromEntries(
+        Object.entries(record(live?.tags ?? {})).filter(
+          ([name]) => !markers.includes(name.toLowerCase()),
+        ),
+      ),
+      ...target.tags,
+    },
+    properties: {
+      ...properties,
+      securityRules: target.rules,
+      flushConnection: target.flushConnection,
+    },
+  };
+}
+
+export class ArmFailure extends Error {
+  constructor(
+    message: string,
+    readonly retryMs?: number,
+    readonly writeRejected = false,
+  ) {
+    super(message);
+  }
+}
+
+export function deploymentArm(
+  credential: TokenCredential,
+  budget: AzureReadBudget,
+  transport = createDefaultHttpClient(),
+) {
+  const pipeline = armPipeline(credential);
+  function resourceUrl(id: string) {
+    if (
+      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:networkSecurityGroups\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
+        id,
+      ) ||
+      id.split("/").some((p) => p === "." || p === "..")
+    )
+      throw new Error("Invalid network resource ID.");
+    return new URL(arm + id + "?api-version=2026-01-01");
+  }
+  async function request(
+    url: URL,
+    method: "GET" | "PUT" | "DELETE",
+    body?: object,
+    etag?: string,
+    create = false,
+  ) {
+    if (url.origin !== arm || url.username || url.password || url.hash)
+      throw new Error("Invalid ARM operation URL.");
+    const req = createPipelineRequest({
+      url: url.href,
+      method,
+      abortSignal: AbortSignal.timeout(15000),
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    if (body) req.headers.set("Content-Type", "application/json");
+    if (etag) req.headers.set("If-Match", etag);
+    else if (create) req.headers.set("If-None-Match", "*");
+    async function send() {
+      const response = await pipeline.sendRequest(transport, req);
+      const delay = retryDelay(response.headers.get("retry-after"), 0);
+      return {
+        value: { response, delay },
+        cooldownMs: response.status === 429 ? delay : 0,
+      };
+    }
+    const { response, delay } =
+      method === "GET"
+        ? await budget.run(
+            "arm:" +
+              (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
+            send,
+          )
+        : (await send()).value;
+    if (
+      response.status !== 404 &&
+      (response.status < 200 || response.status >= 300)
+    ) {
+      const transient =
+        response.status === 429 ||
+        response.status >= 500 ||
+        (response.status === 409 &&
+          response.bodyAsText?.includes("AnotherOperationInProgress"));
+      throw new ArmFailure(
+        "ARM HTTP " + String(response.status),
+        transient ? delay : undefined,
+        method !== "GET" &&
+          (response.status === 429 || response.status === 409),
+      );
+    }
+    return { response, delay };
+  }
+  return {
+    async get(id: string) {
+      const { response } = await request(resourceUrl(id), "GET");
+      if (response.status === 404) return null;
+      const doc = record(JSON.parse(response.bodyAsText ?? "null"));
+      if (key(doc.id) !== key(id)) throw new Error("Unexpected ARM resource.");
+      return doc;
+    },
+    async write(id: string, live: Document | null, target: ArmTarget | null) {
+      const { response, delay } = await request(
+        resourceUrl(id),
+        target ? "PUT" : "DELETE",
+        target ? payload(live, target) : undefined,
+        typeof live?.etag === "string" ? live.etag : undefined,
+        !live && !!target,
+      );
+      if (response.status === 404 && target)
+        throw new ArmFailure("ARM resource missing.");
+      const operation =
+        response.headers.get("azure-asyncoperation") ??
+        response.headers.get("location");
+      return {
+        operation: operation ?? null,
+        delay: response.headers.get("retry-after") ? delay : 0,
+      };
+    },
+    async poll(operation: string) {
+      const { response, delay } = await request(new URL(operation, arm), "GET");
+      if (response.status === 404) return { done: true, delay: 0 }; // expired monitor: verify the resource
+      const doc = response.bodyAsText
+        ? record(JSON.parse(response.bodyAsText))
+        : {};
+      const status = key(
+        doc.status ??
+          (doc.properties && record(doc.properties).provisioningState),
+      );
+      if (status === "failed" || status === "canceled")
+        return { done: true, failed: true, delay: 0 };
+      return {
+        done: status === "succeeded" || (!status && response.status !== 202),
+        delay,
+      };
+    },
+  };
+}

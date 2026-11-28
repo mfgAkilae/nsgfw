@@ -9,6 +9,7 @@ import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
+import * as deployment from "./migrations/016-arm-deployment.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -65,6 +66,7 @@ const migrations = {
   "008-draft-preview": preview,
   "009-versions": versions,
   "010-zone-onboarding": onboarding,
+  "016-arm-deployment": deployment,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -127,3 +129,4 @@ export async function hasRequiredSchema(
     throw error;
   }
 }
+export * from "./arm-deployments.js";

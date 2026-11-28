@@ -20,6 +20,28 @@ export function environmentRoutes(
         (row) => row.environment,
       );
     });
+    router.put<{ Params: { id: string } }>(
+      "/api/environments/:id/flush-connection",
+      async (req, res) => {
+        if (!context) return res.code(503).send();
+        const input = environmentInput
+          .pick({ flushConnection: true })
+          .required()
+          .safeParse(req.body);
+        if (
+          !input.success ||
+          !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(req.params.id)
+        )
+          return res.code(400).send();
+        const result = await context.db
+          .updateTable("environment")
+          .set({ flush_connection: input.data.flushConnection })
+          .where("id", "=", req.params.id)
+          .where("tenant_id", "=", context.tenantId)
+          .executeTakeFirst();
+        return res.code(result.numUpdatedRows === 1n ? 204 : 404).send();
+      },
+    );
     for (const [path, preview] of [
       ["/api/environments", false],
       ["/api/environments/check", true],
