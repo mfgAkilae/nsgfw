@@ -1,4 +1,4 @@
-import { ClientAssertionCredential } from "@azure/identity";
+import { nightlyCredential, nightlyContext } from "./nightly-context.js";
 import {
   NetworkManagementClient,
   type NetworkInterface,
@@ -55,8 +55,7 @@ describe.skipIf(process.env.NSGFW_AZURE_LINKED_ACCESS !== "1")(
       nic = "linked-nic";
 
     beforeAll(async () => {
-      const sub = subscriptionId.parse(required("NSGFW_TEST_SUBSCRIPTION_ID"));
-      const tenant = subscriptionId.parse(required("AZURE_TENANT_ID"));
+      const { tenant, subscription: sub } = nightlyContext(process.env);
       const expectedClient = subscriptionId.parse(
         required("NSGFW_TEST_TOOL_CLIENT_ID"),
       );
@@ -65,29 +64,7 @@ describe.skipIf(process.env.NSGFW_AZURE_LINKED_ACCESS !== "1")(
         throw new Error("Unexpected nightly group");
       outside = group + "-nojoin";
       root = "/subscriptions/" + sub + "/resourceGroups/";
-      const credential = new ClientAssertionCredential(
-        tenant,
-        expectedClient,
-        async () => {
-          const url = new URL(required("ACTIONS_ID_TOKEN_REQUEST_URL"));
-          if (url.protocol !== "https:")
-            throw new Error("GitHub OIDC requires HTTPS");
-          url.searchParams.set("audience", "api://AzureADTokenExchange");
-          const response = await fetch(url, {
-            headers: {
-              Authorization:
-                "Bearer " + required("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-            },
-            redirect: "error",
-            signal: AbortSignal.timeout(15000),
-          });
-          if (!response.ok) throw new Error("GitHub OIDC token request failed");
-          const body = (await response.json()) as { value?: unknown };
-          if (typeof body.value !== "string" || !body.value)
-            throw new Error("Missing GitHub OIDC assertion");
-          return body.value;
-        },
-      );
+      const credential = nightlyCredential(tenant, expectedClient);
       client = new NetworkManagementClient(credential, sub);
       const reader = azureEnvironmentAccess(
         tenant,
