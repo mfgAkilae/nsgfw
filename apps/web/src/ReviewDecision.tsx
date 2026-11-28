@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useState } from "react";
+import { useText } from "./messages.js";
+import { request } from "./session.js";
+import {
+  StepUpDialog,
+  type StepUpChallenge,
+  type StepUpOutcome,
+} from "./StepUpDialog.js";
+import { draftChanged } from "./draft-events.js";
+
+export interface ReviewEntry {
+  id: string;
+  revision: number;
+  state: "submitted" | "approved";
+  canApprove: boolean;
+  canReject: boolean;
+  canWithdraw: boolean;
+  scopes: {
+    scope: string;
+    level: "none" | "approver" | "four-eyes";
+    missing: boolean;
+  }[];
+}
+export function useReviews() {
+  const [entries, setEntries] = useState<ReviewEntry[]>([]);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let active: AbortController | undefined;
+    const load = () => {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      void request("/api/change-sets/reviews", { signal: controller.signal })
+        .then((r) => r.json() as Promise<ReviewEntry[]>)
+        .then((rows) => {
+          if (!controller.signal.aborted) {
+            setEntries(rows);
+            setReady(true);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setReady(false);
+        });
+    };
+    load();
+    window.addEventListener(draftChanged, load);
+    const timer = setInterval(load, 5000);
+    return () => {
+      active?.abort();
+      window.removeEventListener(draftChanged, load);
+      clearInterval(timer);
+    };
+  }, []);
+  return { entries, ready };
+}
+export function ReviewDecision({
+  id,
+  revision,
+  owned,description:initialDescription,ticket,closing,
+}: {
+  id: string;
+  revision: number;
+  owned: boolean;description:string;ticket:string;closing:boolean;
+}) {
+  const t = useText(),
+    { entries, ready } = useReviews(),
+    entry = entries.find((e) => e.id === id && e.revision === revision);
+  const [description,setDescription]=useState(initialDescription);
+  const [comment, setComment] = useState(""),
+    [busy, setBusy] = useState(false),
+    [failed, setFailed] = useState(false),
+    [challenge, setChallenge] = useState<StepUpChallenge>();
+  const finish = useCallback((outcome: StepUpOutcome) => {
+    setChallenge(undefined);
+    setFailed(outcome === "claim" || outcome === "failed");
+    window.dispatchEvent(new Event(draftChanged));
+  }, []);
+  async function decide(
+    decision: "submit" | "approve" | "withdraw" | "reject",
+  ) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      if(decision==="submit" && !initialDescription.trim()){
+        const list=await request("/api/change-sets");
+        const {token}=await list.json() as {token:string};
+        await request("/api/change-sets/"+id+"/details",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({token,description,ticket})});
+      }
+      const response = await fetch("/api/change-sets/" + id + "/decision", {
+        method: "POST",
+        headers: { "content-type": "application/json", prefer: "interactive" },
+        body: JSON.stringify({ decision, revision, comment }),
+      });
+      if (response.status === 428) {
+        const data = (await response.json()) as {
+          state: string;
+          location: string;
+        };
+        setChallenge({ ...data, description: t("approveReview") });
+      } else if (!response.ok) setFailed(true);
+      else window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section>
+      {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
+      {failed && <p role="alert">{t("workspaceFailure")}</p>}
+      {ready && !entry && owned && (<>
+        {!initialDescription.trim() && <label>{t("commitDescription")}<input value={description} maxLength={2000} onChange={e=>setDescription(e.target.value)}/></label>}
+        {closing && <label>{t("pathReason")}<input value={comment} maxLength={2000} onChange={e=>setComment(e.target.value)}/></label>}
+        <button
+          className="primary-button"
+          disabled={busy || !description.trim() || (closing && !comment.trim())}
+          onClick={() => void decide("submit")}
+        >
+          {t("submitReview")}
+        </button></>
+      )}
+      {entry && (
+        <>
+          <h3>
+            {t(
+              entry.state === "approved" ? "approvedReview" : "submittedReview",
+            )}
+          </h3>
+          <ul>
+            {entry.scopes.map((r) => (
+              <li key={r.scope}>
+                {r.scope} ·{" "}
+                {t(
+                  r.level === "none"
+                    ? "versionNone"
+                    : r.level === "four-eyes"
+                      ? "versionFourEyes"
+                      : "versionApprover",
+                )}{" "}
+                ·{" "}
+                {t(
+                  r.missing
+                    ? "missingApproval"
+                    : r.level === "none"
+                      ? "versionNone"
+                      : "approvedReview",
+                )}
+              </li>
+            ))}
+          </ul>
+          {entry.canApprove && (
+            <button
+              className="primary-button"
+              disabled={busy}
+              onClick={() => void decide("approve")}
+            >
+              {t("approveReview")}
+            </button>
+          )}
+          {entry.canWithdraw && (
+            <button
+              className="basic-button"
+              disabled={busy}
+              onClick={() => void decide("withdraw")}
+            >
+              {t("withdrawReview")}
+            </button>
+          )}
+          {entry.canReject && (
+            <label>
+              {t("reviewComment")}
+              <input
+                value={comment}
+                maxLength={2000}
+                onChange={(e) => setComment(e.target.value)}
+              />
+              <button
+                className="basic-button"
+                disabled={busy || !comment.trim()}
+                onClick={() => void decide("reject")}
+              >
+                {t("rejectReview")}
+              </button>
+            </label>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

@@ -25,6 +25,7 @@ function contributions(setId: RawBuilder<unknown>) {
     union all select author_id,1 from object_operation where set_id=${setId}
     union all select author_id,1 from zone_operation where set_id=${setId}
     union all select author_id,1 from internal_space_operation where set_id=${setId}
+    union all select distinct resolver_id,0 from rebase_conflict where set_id=${setId} and resolver_id is not null
     union all select distinct operation->>'author_id',0 from superseded_operation where set_id=${setId} and operation ? 'author_id'
     union all select "actorId",0 from audit_entry where "setId"=${setId} and action='claimExpiredDeny' and result='success'`;
 }
@@ -35,7 +36,7 @@ export async function isChangeSetAuthor(
   actorId: string,
 ) {
   const result =
-    await sql`select from (${contributions(sql`${setId}::uuid`)}) e where author_id=${actorId} limit 1`.execute(
+    await sql`select from (${contributions(sql`${setId}::uuid`)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
       db,
     );
   return result.rows.length > 0;

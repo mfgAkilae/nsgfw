@@ -1,3 +1,6 @@
+import { translateDraft } from "@nsgfw/engine";
+import { loadPreviewSource, materializePreview } from "./draft-previews.js";
+import { approvalRequirements } from "./approval-review.js";
 import {
   addressRange,
   addressUnion,
@@ -236,7 +239,7 @@ export function personalPreview(
   revision: number,
 ) {
   return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const row = await readDraftPreview(
+    let row = await readDraftPreview(
       trx,
       tenant,
       actor.id,
@@ -244,6 +247,40 @@ export function personalPreview(
       revision,
       hasRole(access.grants, "editor"),
     );
+    if (!row && hasRole(access.grants, "approver")) {
+      const submission = await sql<{
+        id: string;
+        revision: number;
+        result: DraftPreview;
+      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+        join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded and s.revision=${revision} and p.result is not null and not exists(select from version_commit where set_id=s.id)`.execute(
+        trx,
+      );
+      const submitted = submission.rows[0];
+      if (submitted) {
+        const source = await loadPreviewSource(trx, {
+          set_id: setId,
+          revision,
+        });
+        if (source) {
+          const draft = materializePreview(source);
+          const requirements = await approvalRequirements(
+            trx,
+            tenant,
+            draft,
+            translateDraft(draft),
+          );
+          if (
+            requirements.some(
+              (r) =>
+                r.level !== "none" &&
+                hasRole(access.grants, "approver", r.path),
+            )
+          )
+            row = submitted;
+        }
+      }
+    }
     if (!row) return;
     return {
       setId,
@@ -302,6 +339,31 @@ export function personalPreviewSummary(
         ],
         current,
       ));
+    if (missing?.length) {
+      const source = await loadPreviewSource(trx, {
+        set_id: current.setId,
+        revision: current.revision,
+      });
+      if (source) {
+        const draft = materializePreview(source);
+        const required = await approvalRequirements(
+          trx,
+          tenant,
+          draft,
+          translateDraft(draft),
+        );
+        missing.splice(
+          0,
+          missing.length,
+          ...required
+            .filter(
+              (r) =>
+                r.level === "none" && !hasRole(access.grants, "editor", r.path),
+            )
+            .map((r) => r.scope),
+        );
+      }
+    }
     const result = {
       ...current,
       ...(missing && { missingEditorScopes: missing }),

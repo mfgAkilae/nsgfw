@@ -1,3 +1,7 @@
+import {
+  scopeApprovalLevels,
+  effectiveApprovalLevel,
+} from "./scoped-approval.js";
 import { sql, type Kysely, type Transaction } from "kysely";
 import {
   hasRole,
@@ -174,10 +178,19 @@ export async function readAccess(
     await sql<Assignment>`select scope,role,kind,principal_id::text as "principalId",
     assigned_by as "assignedBy", assigned_at as "assignedAt" from scope_assignment where tenant_id=${tenant}
     order by scope,kind,principal_id`.execute(db);
+  const levels = await scopeApprovalLevels(db, tenant);
   return {
     nodes: [...nodes.values()]
       .filter((n) => visible.has(n.key))
-      .map((n) => ({ ...n, manageable: admin.has(n.key) })),
+      .map((n) => ({
+        ...n,
+        manageable: admin.has(n.key),
+        approvalLevel: levels.get(n.key) ?? null,
+        effectiveApprovalLevel: effectiveApprovalLevel(
+          levels,
+          scopePath(nodes, n.key),
+        ),
+      })),
     assignments: rows.filter((a) => visible.has(a.scope)),
   };
 }

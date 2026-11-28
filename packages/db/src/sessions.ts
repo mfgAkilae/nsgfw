@@ -16,7 +16,10 @@ import {
 } from "./access.js";
 
 import { applyApprovalLevel, type ApprovalIntent } from "./versions.js";
-export type StepUpIntent = AssignmentIntent | ApprovalIntent;
+import { applyScopedLevel, type ScopedLevelIntent } from "./scoped-approval.js";
+import { applyReview, type ReviewIntent } from "./approval-review.js";
+export type StepUpIntent =
+  ReviewIntent | AssignmentIntent | ApprovalIntent | ScopedLevelIntent;
 
 export interface Preferences {
   language: "en" | "de";
@@ -199,23 +202,45 @@ export async function replaceSession(
     };
     const result =
       intent &&
-      ("level" in intent
-        ? await applyApprovalLevel(
+      ("setId" in intent
+        ? await applyReview(
             trx,
             record,
             session.tenant_id,
             actor,
-            intent.level,
+            intent.setId,
+            intent.revision,
+            "approve",
+            "",
             intent,
           )
-        : await applyAssignment(
-            trx,
-            record,
-            session.tenant_id,
-            actor,
-            intent.change,
-            intent,
-          ));
+        : "scope" in intent
+          ? await applyScopedLevel(
+              trx,
+              record,
+              session.tenant_id,
+              actor,
+              intent.scope,
+              intent.level,
+              intent,
+            )
+          : "level" in intent
+            ? await applyApprovalLevel(
+                trx,
+                record,
+                session.tenant_id,
+                actor,
+                intent.level,
+                intent,
+              )
+            : await applyAssignment(
+                trx,
+                record,
+                session.tenant_id,
+                actor,
+                intent.change,
+                intent,
+              ));
     return { rotated: true, status: result?.status ?? 204 } as const;
   });
 }

@@ -10,6 +10,18 @@ import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
+  scopeApproval: "Scope approval level",
+  inheritedApproval: "Inherited",
+  submitReview: "Submit",
+  submittedReview: "Submitted",
+  approvedReview: "Approved",
+  approveReview: "Approve",
+  rejectReview: "Reject",
+  withdrawReview: "Withdraw approval",
+  reviewComment: "Rejection reason",
+  missingApproval: "Approval required",
+  reviewInbox: "Approval requests",
+
   beforeSubmit: "Before you submit",
   saveAndCheckWarnings: "Save and check warnings",
   warningsAfterSave:
@@ -211,6 +223,18 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...adminMessages.de,
+  scopeApproval: "Freigabestufe des Scopes",
+  inheritedApproval: "Geerbt",
+  submitReview: "Einreichen",
+  submittedReview: "Eingereicht",
+  approvedReview: "Freigegeben",
+  approveReview: "Freigeben",
+  rejectReview: "Ablehnen",
+  withdrawReview: "Freigabe zurückziehen",
+  reviewComment: "Ablehnungsgrund",
+  missingApproval: "Freigabe erforderlich",
+  reviewInbox: "Freigabeanfragen",
+
   beforeSubmit: "Vor dem Einreichen",
   saveAndCheckWarnings: "Speichern und Warnungen prüfen",
   warningsAfterSave:

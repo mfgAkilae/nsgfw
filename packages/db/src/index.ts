@@ -48,6 +48,7 @@ import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
 import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 import * as coeditors from "./migrations/023-change-set-coeditors.js";
+import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -69,6 +70,8 @@ export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
+export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
+export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
 export { verifiedPrecheckScopes } from "./precheck.js";
 export type {
@@ -168,6 +171,7 @@ const migrations = {
   "022-deployment-prechecks": prechecks,
   "022a-regional-write-attempts": writeAttempts,
   "023-change-set-coeditors": coeditors,
+  "029-change-set-approval": approvals,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

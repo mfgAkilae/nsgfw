@@ -42,7 +42,6 @@ import {
   freshAdmin,
   type SessionActor,
   sessionGrants,
-  missingEditorScopes,
   type AccessActor,
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
@@ -54,6 +53,7 @@ import { participant, selectRemainingDraft } from "./change-sets.js";
 import { scopedRead } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
 
+import { approvalRequirements, missingApprovals } from "./approval-review.js";
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
 type Db = Kysely<Database>;
@@ -518,8 +518,6 @@ export async function commitVersion(
   }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
-  if ((await approvalLevel(db)) !== "none")
-    return { status: 403, body: { reason: "approvalRequired" } } as const;
   const source = await loadPreview(
     db,
     {
@@ -532,24 +530,33 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
+  const requirements = await approvalRequirements(
+    db,
+    tenantId,
+    reviewedDraft,
+    reviewedTranslation,
+  );
+  if (
+    (
+      await missingApprovals(
+        db,
+        tenantId,
+        request.setId,
+        request.revision,
+        requirements,
+      )
+    ).length
+  )
+    return { status: 403, body: { reason: "approvalRequired" } } as const;
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
   const checkedIds = new Set<string>();
   const checkedFlush = new Map<string, boolean>();
   let precheckFailure: string | null = null;
   if (reviewed.status === "ready" && reviewed.plan.writes.length) {
     const grants = await sessionGrants(db, tenantId, actor);
-    const missing = await missingEditorScopes(
-      db,
-      tenantId,
-      grants,
-      [
-        ...new Set([
-          ...reviewedTranslation.preview.affectedZoneIds,
-          ...source.imports.map((entry) => entry.zoneId),
-        ]),
-      ],
-      reviewedDraft.candidate.zones,
-    );
+    const missing = requirements
+      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+      .map((r) => r.scope);
     if (missing.length)
       return {
         status: 403,
@@ -663,8 +670,6 @@ export async function commitVersion(
     grants: AccessGrant[],
     record: (event: AuditEvent) => void,
   ) => {
-    if (level !== "none")
-      return { status: 403, body: { reason: "approvalRequired" } } as const;
     const set = (
       await sql<{
         base: number;
@@ -712,19 +717,28 @@ export async function commitVersion(
       ? materializePreview({ ...source, ...observed })
       : reviewedDraft;
     const translated = changed ? translateDraft(draft) : reviewedTranslation;
-    const actual = computeDraftPreview(draft, translated);
-    const missing = await missingEditorScopes(
+    const requirements = await approvalRequirements(
       trx,
       tenantId,
-      grants,
-      [
-        ...new Set([
-          ...translated.preview.affectedZoneIds,
-          ...source.imports.map((i) => i.zoneId),
-        ]),
-      ],
-      draft.candidate.zones,
+      draft,
+      translated,
     );
+    if (
+      (
+        await missingApprovals(
+          trx,
+          tenantId,
+          request.setId,
+          request.revision,
+          requirements,
+        )
+      ).length
+    )
+      return { status: 403, body: { reason: "approvalRequired" } } as const;
+    const actual = computeDraftPreview(draft, translated);
+    const missing = requirements
+      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+      .map((r) => r.scope);
     if (missing.length)
       return {
         status: 403,

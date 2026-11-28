@@ -413,7 +413,7 @@ for (const language of ["en", "de"] as const) {
         ).authorId;
         const level = await page.request.put("/api/instance/approval", {
           headers: { origin: baseURL },
-          data: { level: "none" },
+          data: { level: "four-eyes" },
         });
         expect(level.ok()).toBe(true);
         await page.goto("/#/changes");
@@ -526,6 +526,36 @@ for (const language of ["en", "de"] as const) {
         await dialog
           .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
           .click();
+        await page.goto("/#/rules");
+        await page.getByRole("button", { name: "Review", exact: true }).click();
+        const review = page.getByRole("dialog", {
+          name: "Review",
+          exact: true,
+        });
+        await review
+          .getByRole("button", {
+            name: de ? "Einreichen" : "Submit",
+            exact: true,
+          })
+          .click();
+        await review
+          .getByRole("button", {
+            name: de ? "Freigeben" : "Approve",
+            exact: true,
+          })
+          .click();
+        await expect(
+          review.getByRole("heading", {
+            name: de ? "Freigegeben" : "Approved",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await review
+          .getByRole("button", {
+            name: de ? "Review schließen" : "Close Review",
+          })
+          .click();
+        await page.goto("/#/changes");
         await editor
           .getByRole("button", { name: "Commit", exact: true })
           .click();

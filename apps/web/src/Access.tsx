@@ -18,7 +18,12 @@ import { request } from "./session.js";
 import { useText } from "./messages.js";
 import { roleLabel } from "./access-messages.js";
 import "./access.css";
-type Node = ScopeNode & { manageable: boolean };
+type Level = "none" | "approver" | "four-eyes";
+type Node = ScopeNode & {
+  manageable: boolean;
+  approvalLevel: Level | null;
+  effectiveApprovalLevel: Level;
+};
 type Tree = { nodes: Node[]; assignments: Assignment[] };
 export function Access({ fresh }: { fresh: boolean }) {
   const t = useText();
@@ -113,6 +118,33 @@ export function Access({ fresh }: { fresh: boolean }) {
         for (const key of scopePath(nodes, n.key)) matching.add(key);
     return matching;
   }, [query, nodes]);
+  async function changeLevel(level: string) {
+    setBusy(true);
+    setError(false);
+    setSignInError(undefined);
+    try {
+      const response = await fetch("/api/access/approval-level", {
+        method: "PUT",
+        headers: { "content-type": "application/json", prefer: "interactive" },
+        body: JSON.stringify({ scope: selected, level: level || null }),
+      });
+      if (response.status === 428) {
+        const data = (await response.json()) as {
+          state: string;
+          location: string;
+        };
+        setChallenge({
+          ...data,
+          description: t("scopeApproval") + " · " + selected,
+        });
+      } else if (!response.ok) setError(true);
+      else setRevision((n) => n + 1);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function save(
     method: "PUT" | "DELETE",
     assignment: { principalId: string; kind: PrincipalKind; role?: AccessRole },
@@ -237,6 +269,30 @@ export function Access({ fresh }: { fresh: boolean }) {
           <section>
             <h2>{label(node)}</h2>
             <h3>{t("accessAssignments")}</h3>
+            {selected !== "instance" && node.manageable && (
+              <label>
+                {t("scopeApproval")}
+                <select
+                  value={node.approvalLevel ?? ""}
+                  disabled={busy}
+                  onChange={(e) => void changeLevel(e.target.value)}
+                >
+                  <option value="">
+                    {t("inheritedApproval")} ·{" "}
+                    {t(
+                      node.effectiveApprovalLevel === "none"
+                        ? "versionNone"
+                        : node.effectiveApprovalLevel === "four-eyes"
+                          ? "versionFourEyes"
+                          : "versionApprover",
+                    )}
+                  </option>
+                  <option value="none">{t("versionNone")}</option>
+                  <option value="approver">{t("versionApprover")}</option>
+                  <option value="four-eyes">{t("versionFourEyes")}</option>
+                </select>
+              </label>
+            )}
             {selected === "instance" && <p>{t("accessDirectoryAdmin")}</p>}
             {!assignments.length && <p>{t("accessEmpty")}</p>}
             <ul>

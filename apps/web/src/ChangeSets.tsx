@@ -1,3 +1,5 @@
+import { useReviews, type ReviewEntry } from "./ReviewDecision.js";
+import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
@@ -242,8 +244,35 @@ export function ChangeSets({
 }) {
   const t = useText(),
     { list, busy, select } = management;
+  const { entries } = useReviews(),
+    [review, setReview] = useState<ReviewEntry>();
   return (
     <section className="sheet sets-page">
+      {entries.length > 0 && (
+        <section>
+          <h2>{t("reviewInbox")}</h2>
+          {entries.map((entry) => (
+            <p key={entry.id}>
+              {entry.id.slice(0, 8)} ·{" "}
+              {t(
+                entry.state === "approved"
+                  ? "approvedReview"
+                  : "submittedReview",
+              )}{" "}
+              <button className="basic-button" onClick={() => setReview(entry)}>
+                {t("reviewDraft")}
+              </button>
+            </p>
+          ))}
+        </section>
+      )}
+      {review && (
+        <Review
+          set={{ setId: review.id, revision: review.revision, owned: false }}
+          close={() => setReview(undefined)}
+        />
+      )}
+
       {canEdit && (
         <button
           className="primary-button"

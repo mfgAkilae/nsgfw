@@ -8,6 +8,10 @@ import {
   approvalLevel,
   approvalChosen,
   setApprovalLevel,
+  setScopedLevel,
+  reviewInbox,
+  decideReview,
+  type Decision,
   versionList,
   exportVisibleVersion,
   compareVisibleVersions,
@@ -177,10 +181,98 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
+  app.post<{
+    Params: { id: string };
+    Body: { decision: Decision; revision: number; comment?: string };
+  }>(
+    "/api/change-sets/:id/decision",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["id"],
+          properties: { id: { type: "string", format: "uuid" } },
+        },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["decision", "revision"],
+          properties: {
+            decision: { enum: ["submit", "approve", "reject", "withdraw"] },
+            revision: integer,
+            comment: { type: "string", maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = actor(req);
+      if (req.body.decision === "approve" && !("sessionHash" in who))
+        return reply.code(403).send();
+      const result = await decideReview(
+        db,
+        tenantId,
+        who,
+        req.params.id,
+        req.body.revision,
+        req.body.decision,
+        req.body.comment ?? "",
+      );
+      if (!("sessionHash" in who)) return reply.code(result.status).send();
+      return replyToCriticalChange(
+        req,
+        reply,
+        who.sessionHash,
+        prepareStepUp,
+        result,
+      );
+    },
+  );
+  app.get("/api/change-sets/reviews", async (req, reply) => {
+    const result = await reviewInbox(db, tenantId, actor(req));
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
   app.get("/api/instance/approval", async () => ({
     level: await approvalLevel(db),
     chosen: await approvalChosen(db, tenantId),
   }));
+  app.put<{ Body: { scope: string; level: ApprovalLevel | null } }>(
+    "/api/access/approval-level",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["scope", "level"],
+          properties: {
+            scope: { type: "string", minLength: 1 },
+            level: { enum: ["none", "approver", "four-eyes", null] },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await setScopedLevel(
+        db,
+        tenantId,
+        who,
+        req.body.scope,
+        req.body.level,
+      );
+      return replyToCriticalChange(
+        req,
+        reply,
+        who.sessionHash,
+        prepareStepUp,
+        result,
+      );
+    },
+  );
   app.put<{ Body: { level: ApprovalLevel } }>(
     "/api/instance/approval",
     {

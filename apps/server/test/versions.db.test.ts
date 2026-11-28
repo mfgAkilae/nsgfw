@@ -7088,6 +7088,12 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     .execute();
   // These fixture operations are private. Restore their original owner FKs
   // before replaying the complete ordered migration suffix.
+  await sql`drop function expire_zone_approval_levels(),update_review_revision() cascade`.execute(
+    db,
+  );
+  await sql`drop table change_set_approval, change_set_submission, scope_approval_level`.execute(
+    db,
+  );
   await sql`drop function check_selected_participant(), invalidate_shared_draft(), record_draft_committer() cascade`.execute(
     db,
   );
@@ -7158,6 +7164,7 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
       "022-deployment-prechecks",
       "022a-regional-write-attempts",
       "023-change-set-coeditors",
+      "029-change-set-approval",
     ])
     .execute();
   await migrate(db);
