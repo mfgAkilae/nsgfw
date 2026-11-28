@@ -33,6 +33,9 @@ export async function withDeploymentLease(
     try {
       const acquired = await conn.transaction().execute(async (trx) => {
         await publicationLock.execute(trx);
+        await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+          trx,
+        );
         const existing = await sql<{
           owner: string | null;
         }>`select owner from arm_environment_lease where environment_id=${env} for update`.execute(

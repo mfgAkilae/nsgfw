@@ -217,8 +217,32 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("018-admin-settings");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  const leaseEnv = randomUUID(),
+    oldLease = randomUUID();
+  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+    values(${leaseEnv},'upgrade-fixture','Workload','{}','ARM','nsg','rg','verified',now(),now())`.execute(
+    owner,
+  );
+  await sql`insert into arm_environment_lease values(${leaseEnv},${oldLease},clock_timestamp()+interval '1 hour')`.execute(
+    owner,
+  );
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
+  const former = await sql<{
+    owner: string;
+    expired: boolean;
+  }>`select owner,expires_at<=clock_timestamp() expired from arm_environment_lease where environment_id=${leaseEnv}`.execute(
+    owner,
+  );
+  expect(former.rows).toEqual([{ owner: oldLease, expired: true }]);
+  const oldClaim =
+    await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+    on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+    where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+      owner,
+    );
+  expect(oldClaim.rows).toEqual([]);
+  await sql`delete from environment where id=${leaseEnv}`.execute(owner);
   const access = await sql<{
     can_dispatch: boolean;
     can_read_error: boolean;
