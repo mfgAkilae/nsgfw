@@ -394,6 +394,22 @@ it("replays interleaved private Rule and Object operations and names every direc
   });
   await object("serviceGroups", "edit", { ...services, name: "Web" });
   await object("addresses", "edit", { ...group, members: [] });
+  async function action(verb: "clone" | "delete", id: string) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      cookies: editor,
+      headers: { origin },
+      payload: { token: view.token, verb, ids: [id] },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    view = response.json<RuleWorkspace>();
+  }
+  await action("clone", rule.id);
+  const clone = view.rules.find(
+    (r) => r.id !== rule.id && r.source.includes(address.id),
+  );
+  if (!clone) throw new Error("Missing private clone");
   const detach = await put(
     editor,
     view.token,
@@ -402,12 +418,16 @@ it("replays interleaved private Rule and Object operations and names every direc
   );
   expect(detach.statusCode).toBe(200);
   view = detach.json<RuleWorkspace>();
+  expect(
+    (await object("serviceGroups", "delete", services, 422)).json<unknown>(),
+  ).toEqual({ usedBy: [{ kind: "rule", id: clone.id, name: clone.name }] });
+  await action("delete", clone.id);
   await object("serviceGroups", "delete", services);
   await object("services", "delete", service);
   await object("addresses", "delete", group);
   await object("addresses", "delete", address);
   expect(view.changeSet).toMatchObject({
-    revision: 14,
+    revision: 16,
     changedObjectIds: [address.id, group.id, service.id, services.id],
   });
   expect((await get(editor)).json<RuleWorkspace>()).toEqual(view);
