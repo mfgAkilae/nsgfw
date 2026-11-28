@@ -101,6 +101,9 @@ export interface Database
   kysely_migration: { name: string; timestamp: string };
 }
 
+export { cachedZoneFlows } from "./zone-flows.js";
+import * as zoneFlows from "./migrations/024-zone-flows.js";
+
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
@@ -120,6 +123,7 @@ const migrations = {
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
+  "024-zone-flows": zoneFlows,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

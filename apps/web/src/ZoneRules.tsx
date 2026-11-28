@@ -1,3 +1,4 @@
+import { ZoneFlowsPanel } from "./ZoneFlows.js";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EvaluationRow } from "@nsgfw/engine";
@@ -6,7 +7,7 @@ import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import { formatPorts } from "./format-ports.js";
 
-export const zoneRulesPath = /^#\/zones\/([^/]+)\/rules$/;
+export const zoneRulesPath = /^#\/zones\/([^/]+)\/(rules|flows)$/;
 type Direction = "inbound" | "outbound";
 interface RuleLabel {
   id: string;
@@ -87,7 +88,7 @@ function RuleTable({
             const rule =
               row.origin.kind === "rule" && labels?.get(row.origin.ruleId);
             return (
-              <tr key={row.priority}>
+              <tr key={row.priority} tabIndex={-1} data-nsg-rule={row.name}>
                 {labels && (
                   <th scope="row">
                     {rule ? `#${String(rule.number)} · ${rule.name}` : row.name}
@@ -111,11 +112,28 @@ function RuleTable({
   );
 }
 
-export function ZoneRules({ encodedId }: { encodedId: string }) {
+export function ZoneRules({
+  encodedId,
+  flows,
+}: {
+  encodedId: string;
+  flows: boolean;
+}) {
   const t = useText();
   const client = useQueryClient();
   const [viewKey] = useState(() => crypto.randomUUID());
   const [direction, setDirection] = useState<Direction>("inbound");
+  const [focusRule, setFocusRule] = useState<string | null>(null);
+  useEffect(() => {
+    if (!flows && focusRule) {
+      document
+        .querySelector<HTMLElement>(
+          '[data-nsg-rule="' + CSS.escape(focusRule) + '"]',
+        )
+        ?.focus();
+      setFocusRule(null);
+    }
+  }, [flows, focusRule]);
   const query = useQuery({
     queryKey: ["zone-rules", encodedId, viewKey],
     gcTime: 0,
@@ -174,61 +192,96 @@ export function ZoneRules({ encodedId }: { encodedId: string }) {
           role="tab"
           id="zone-rules-tab"
           aria-controls="zone-rules-panel"
-          aria-selected="true"
+          aria-selected={!flows}
+          onClick={() => {
+            window.location.hash = "/zones/" + encodedId + "/rules";
+          }}
         >
           {t("rules")}
         </button>
+        <button
+          role="tab"
+          id="zone-flows-tab"
+          aria-controls="zone-flows-panel"
+          aria-selected={flows}
+          onClick={() => {
+            window.location.hash = "/zones/" + encodedId + "/flows";
+          }}
+        >
+          {t("flows")}
+        </button>
       </div>
-      <div
-        role="tabpanel"
-        id="zone-rules-panel"
-        aria-labelledby="zone-rules-tab"
-      >
-        {!directions ? (
-          <p role="status">{t("zoneNoTranslation")}</p>
-        ) : (
-          <>
-            <div
-              className="zone-controls"
-              role="group"
-              aria-label={t("zoneDirection")}
-            >
-              {(["inbound", "outbound"] as const).map((d) => (
-                <button
-                  className="basic-button"
-                  key={d}
-                  aria-pressed={d === direction}
-                  onClick={() => {
-                    setDirection(d);
-                  }}
-                >
-                  {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
-                </button>
-              ))}
-            </div>
-            {order
-              .filter((key) => key !== "zoneEgress" || direction === "outbound")
-              .map((key) => {
-                const rows = directions[direction].filter(
-                  (row) => band(row) === key,
-                );
-                return key === "rules" ? (
-                  <section key={key}>
-                    <h3>{t(key)}</h3>
-                    <RuleTable rows={rows} labels={labels} />
-                  </section>
-                ) : (
-                  <details key={key}>
-                    <summary>
-                      {t(key)} ({rows.length})
-                    </summary>
-                    <RuleTable rows={rows} />
-                  </details>
-                );
-              })}
-          </>
-        )}
-      </div>
+      {flows ? (
+        <div
+          role="tabpanel"
+          id="zone-flows-panel"
+          aria-labelledby="zone-flows-tab"
+        >
+          <ZoneFlowsPanel
+            encodedId={encodedId}
+            zoneName={zone.name}
+            vnet={zone.vnetId}
+            onRule={(next, name) => {
+              setDirection(next);
+              window.location.hash = "/zones/" + encodedId + "/rules";
+              setFocusRule(name);
+            }}
+          />
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          id="zone-rules-panel"
+          aria-labelledby="zone-rules-tab"
+        >
+          {!directions ? (
+            <p role="status">{t("zoneNoTranslation")}</p>
+          ) : (
+            <>
+              <div
+                className="zone-controls"
+                role="group"
+                aria-label={t("zoneDirection")}
+              >
+                {(["inbound", "outbound"] as const).map((d) => (
+                  <button
+                    className="basic-button"
+                    key={d}
+                    aria-pressed={d === direction}
+                    onClick={() => {
+                      setDirection(d);
+                    }}
+                  >
+                    {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
+                  </button>
+                ))}
+              </div>
+              {order
+                .filter(
+                  (key) => key !== "zoneEgress" || direction === "outbound",
+                )
+                .map((key) => {
+                  const rows = directions[direction].filter(
+                    (row) => band(row) === key,
+                  );
+                  return key === "rules" ? (
+                    <section key={key}>
+                      <h3>{t(key)}</h3>
+                      <RuleTable rows={rows} labels={labels} />
+                    </section>
+                  ) : (
+                    <details key={key}>
+                      <summary>
+                        {t(key)} ({rows.length})
+                      </summary>
+                      <RuleTable rows={rows} />
+                    </details>
+                  );
+                })}
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }

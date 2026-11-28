@@ -131,6 +131,49 @@ async function readCommittedZone(
     await expect(panel.getByRole("textbox")).toHaveCount(0);
     expect(requests).toContain("/api/zones/" + zoneId + "/rules");
     expect(requests).not.toContain("/api/rule-base");
+    expect(requests).not.toContain("/api/zones/" + zoneId + "/flows");
+    await viewer.getByRole("tab", { name: "Flows" }).click();
+    const flows = viewer.getByRole("tabpanel", { name: "Flows" });
+    await expect(
+      flows.getByRole("row").filter({ hasText: "203.0.113.5" }),
+    ).toContainText("DenyAllInBound");
+    await expect(flows).toContainText(german ? "Neuester Flow" : "Newest flow");
+    await expect(flows).toContainText(german ? "Diese Zone" : "This Zone");
+    await flows
+      .getByRole("button", {
+        name: german ? "Erlaubt" : "Allowed",
+        exact: true,
+      })
+      .click();
+    await expect(flows).toContainText(
+      german ? "Keine Flows entsprechen" : "No flows match",
+    );
+    await flows
+      .getByRole("button", {
+        name: german ? "Abgelehnt" : "Denied",
+        exact: true,
+      })
+      .click();
+    await flows.getByRole("button", { name: "Outbound", exact: true }).click();
+    await expect(
+      flows.getByRole("row").filter({ hasText: "203.0.113.5" }),
+    ).toContainText("DenyAllOutBound");
+    const window = flows.getByRole("combobox");
+    await window.selectOption("7");
+    await expect(flows).toContainText(
+      german ? "Kein Zugriff auf Flow-Daten" : "No access to flow data",
+    );
+    await expect(flows.getByRole("table")).toHaveCount(0);
+    await window.selectOption("30");
+    await expect(flows).toContainText(
+      german ? "Keine Flows in diesem Zeitfenster" : "No flows in this window",
+    );
+    await window.selectOption("1");
+    await flows.getByRole("button", { name: new RegExp(rule.name) }).click();
+    await expect(
+      viewer.getByRole("tab", { name: "Rules", selected: true }),
+    ).toBeVisible();
+    await expect(viewer.locator("tr:focus")).toContainText(rule.name);
   } finally {
     await context.close();
     expect(

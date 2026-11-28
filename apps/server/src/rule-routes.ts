@@ -9,6 +9,7 @@ import {
   type Resolution,
   zoneRules,
 } from "@nsgfw/db";
+import { flowRoutes } from "./flow-routes.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import { type accessSession, type AccessActor } from "@nsgfw/db";
@@ -70,6 +71,7 @@ export function ruleRoutes(
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
     versionRoutes(scope, options, actor);
+    flowRoutes(scope, options, actor);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {

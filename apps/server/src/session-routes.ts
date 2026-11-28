@@ -25,6 +25,8 @@ import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
 export interface SessionOptions {
+  flows?: import("@nsgfw/model").FlowReader;
+  flowIdentity?: string;
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;

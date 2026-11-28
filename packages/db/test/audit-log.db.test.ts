@@ -251,6 +251,7 @@ beforeAll(async () => {
     "013c-arm-deployment",
     "014-rebase",
     "015-rule-expiry",
+    "024-zone-flows",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,

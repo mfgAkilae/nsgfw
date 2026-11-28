@@ -2,6 +2,7 @@ import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
 import { rebaseMessages } from "./rebase-messages.js";
+import { flowMessages } from "./flow-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
@@ -69,6 +70,7 @@ const en = {
   noMatches: "No matching Rules.",
 
   ...zoneMessages.en,
+  ...flowMessages.en,
   ...auditMessages.en,
   ...previewMessages.en,
   ...versionMessages.en,
@@ -202,6 +204,7 @@ const de: Record<keyof typeof en, string> = {
   noMatches: "Keine passenden Rules.",
 
   ...zoneMessages.de,
+  ...flowMessages.de,
   ...auditMessages.de,
   ...previewMessages.de,
   ...versionMessages.de,

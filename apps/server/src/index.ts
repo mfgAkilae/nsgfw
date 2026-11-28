@@ -64,6 +64,7 @@ async function main(): Promise<void> {
     const {
       armCredential,
       azureRead,
+      trafficAnalytics,
       deploymentArm,
       azureEnvironmentAccess,
       readNetworkInventory,
@@ -98,6 +99,12 @@ async function main(): Promise<void> {
           process.env.NSGFW_TOOL_SUBNET_IDS,
         ),
         ...(azure && { azure }),
+        ...(identity &&
+          credential &&
+          read && {
+            flows: trafficAnalytics(credential, read),
+            flowIdentity: identity.clientId,
+          }),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
         ),

@@ -251,7 +251,11 @@ export function ConsoleShell({
             </Suspense>
           ) : section.id === "zones" ? (
             zoneId ? (
-              <ZoneRules key={zoneId} encodedId={zoneId} />
+              <ZoneRules
+                key={zoneId}
+                encodedId={zoneId}
+                flows={page.endsWith("/flows")}
+              />
             ) : (
               <Zones key={String(canEdit)} canEdit={canEdit} />
             )
