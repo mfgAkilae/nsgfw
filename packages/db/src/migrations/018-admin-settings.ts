@@ -4,10 +4,13 @@ export async function up(db: Kysely<unknown>) {
   await sql`create table instance_settings (
     tenant_id text primary key, overrides jsonb not null default '{}', bootstrap_seen boolean not null default false
   )`.execute(db);
+  // Sessions disappear at logout. A grant or a successful console sign-in
+  // also implies that an administrator already bootstrapped this tenant.
   await sql`insert into instance_settings(tenant_id, bootstrap_seen)
-    select distinct tenant_id,true from auth_session where instance_admin`.execute(
-    db,
-  );
+    select tenant_id,true from auth_session where instance_admin
+    union select tenant_id,true from scope_assignment
+    union select "tenantId",true from audit_entry
+      where kind='access' and action='signIn' and result='success'`.execute(db);
   // ARM deployments and the console use the same Environment column.
   await sql`alter table environment add column if not exists flush_connection boolean not null default false`.execute(
     db,
