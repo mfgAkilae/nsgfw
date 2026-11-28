@@ -1,5 +1,18 @@
 export const zoneMessages = {
   en: {
+    formerZoneAssignments:
+      "The new Zone starts without its former Role assignments and Approval level.",
+    retired: "Retired NSG",
+    removeZone: "Remove Zone",
+    stageRemoval: "Add removal to Change set",
+    removeFromAll: "Remove from all Rules and add removal to Change set",
+    removalReferences: "Rules and Address groups using this Zone",
+    removesRule: "Delete Rule (empty source or destination)",
+    retirementEffect:
+      "At Commit the subnet keeps its NSG with only Platform exceptions and Deny-all rules.",
+    removalUnavailable:
+      "Removal is unavailable for this Change set. Review the current draft.",
+
     zoneGatewayException:
       "Azure requires open outbound access for Application Gateway v2. The managed NSG omits outbound deny rules.",
     zoneGatewayUnknown:
@@ -74,6 +87,20 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    formerZoneAssignments:
+      "Die neue Zone beginnt ohne ihre früheren Rollenzuweisungen und ihre frühere Freigabestufe.",
+    retired: "Retired NSG",
+    removeZone: "Zone entfernen",
+    stageRemoval: "Entfernung zum Change set hinzufügen",
+    removeFromAll:
+      "Aus allen Rules entfernen und Entfernung zum Change set hinzufügen",
+    removalReferences: "Rules und Address Groups mit dieser Zone",
+    removesRule: "Rule löschen (Source oder Destination leer)",
+    retirementEffect:
+      "Beim Commit behält das Subnet seine NSG mit den Platform Exceptions und Deny-all Rules.",
+    removalUnavailable:
+      "Entfernung für dieses Change set nicht verfügbar. Aktuellen Entwurf prüfen.",
+
     zoneGatewayException:
       "Azure verlangt offenen ausgehenden Zugriff für Application Gateway v2. Die Managed NSG lässt ausgehende Deny-Regeln weg.",
     zoneGatewayUnknown:

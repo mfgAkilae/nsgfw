@@ -427,6 +427,7 @@ export async function commitVersion(
       tenantId,
       request.setId,
       request.revision + 1,
+      head.number,
       source,
     );
     if (pins === "candidateUnavailable")

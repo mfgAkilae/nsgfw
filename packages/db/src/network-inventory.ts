@@ -1,4 +1,5 @@
-import type { Zone } from "@nsgfw/model";
+import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
+import { scopeNodes, committedZonePath } from "./access.js";
 import { auditTransaction } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
@@ -155,10 +156,15 @@ export async function observedNetwork(
   if (!row) return;
   if (!row.snapshot || access.instance)
     return { ...state(row), snapshot: row.snapshot };
-  const zones = await inventoryZones(db, access);
-  const restricted = zones.filter(
-    (z) => !z.readable && z.value.environmentId === environmentId,
-  );
+  const zones = await inventoryZones(db, tenantId, access);
+  return { ...state(row), snapshot: readableObservation(row.snapshot, zones) };
+}
+
+function readableObservation(
+  snapshot: NetworkObservation,
+  zones: Awaited<ReturnType<typeof inventoryZones>>,
+): NetworkObservation {
+  const restricted = zones.filter((z) => !z.readable);
   const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
   const hiddenNsgs = new Set(
     restricted.map((z) => z.value.managedNsgId.toLowerCase()),
@@ -166,36 +172,45 @@ export async function observedNetwork(
   const hiddenVnets = new Set(
     restricted.map((z) => z.value.vnetId.toLowerCase()),
   );
-  const snapshot = row.snapshot;
+  for (const subnet of snapshot.subnets)
+    if (hidden.has(subnet.id.toLowerCase()) && subnet.nsgId)
+      hiddenNsgs.add(subnet.nsgId.toLowerCase());
   const subnets = snapshot.subnets.filter((s) => {
-    if (!hidden.has(s.id.toLowerCase())) {
-      hiddenVnets.delete(s.vnetId.toLowerCase());
-      return true;
-    }
-    if (s.nsgId) hiddenNsgs.add(s.nsgId.toLowerCase());
-    return false;
+    if (s.nsgId && hiddenNsgs.has(s.nsgId.toLowerCase()))
+      hidden.add(s.id.toLowerCase());
+    if (hidden.has(s.id.toLowerCase())) return false;
+    hiddenVnets.delete(s.vnetId.toLowerCase());
+    return true;
   });
   return {
-    ...state(row),
-    snapshot: {
-      ...snapshot,
-      subnets,
-      vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
-      privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
-        (id) => !hidden.has(id.toLowerCase()),
-      ),
-      ...(snapshot.naming && {
-        naming: {
-          ...snapshot.naming,
-          nsgIds: snapshot.naming.nsgIds.filter(
-            (id) => !hiddenNsgs.has(id.toLowerCase()),
-          ),
-        },
-      }),
-    },
+    ...snapshot,
+    subnets,
+    vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
+    networkInterfaces: snapshot.networkInterfaces.filter(
+      (nic) =>
+        !nic.ipConfigurations.some((c) => hidden.has(c.subnetId.toLowerCase())),
+    ),
+    privateEndpoints: snapshot.privateEndpoints.filter(
+      (pe) => !hidden.has(pe.subnetId.toLowerCase()),
+    ),
+    privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+      (id) => !hidden.has(id.toLowerCase()),
+    ),
+    ...(snapshot.naming && {
+      naming: {
+        ...snapshot.naming,
+        nsgIds: snapshot.naming.nsgIds.filter(
+          (id) => !hiddenNsgs.has(id.toLowerCase()),
+        ),
+      },
+    }),
   };
 }
-async function inventoryZones(db: Kysely<Database>, access: CoverageAccess) {
+async function inventoryZones(
+  db: Kysely<Database>,
+  tenantId: string,
+  access: CoverageAccess,
+) {
   const head = await db
     .selectFrom("rule_base_version")
     .select("number")
@@ -204,37 +219,69 @@ async function inventoryZones(db: Kysely<Database>, access: CoverageAccess) {
   const zones = await versionEntities(db, head.number)
     .where("kind", "=", "zone")
     .execute();
-  return zones.flatMap((row) =>
-    row.kind === "zone"
-      ? [{ value: row.value, readable: access.canReadZone(row.value) }]
-      : [],
-  );
+  const managed = [
+    ...zones.flatMap((row) =>
+      row.kind === "zone" ? [{ value: row.value, retired: false }] : [],
+    ),
+    ...(await retiredZones(db, tenantId, head.number)).map((value) => ({
+      value,
+      retired: true,
+    })),
+  ];
+  const nodes = await scopeNodes(db, tenantId);
+  return managed.map(({ value, retired }) => {
+    const path = committedZonePath(nodes, value, retired);
+    return {
+      value,
+      retired,
+      readable: retired
+        ? hasRole(access.grants, "viewer", path)
+        : access.canReadZone(value),
+      editable: hasRole(access.grants, "editor", path),
+    };
+  });
 }
 // Match observed ARM IDs case-insensitively. Reserve unreadable managed subnets
 // too, so they cannot reappear as onboarding candidates.
 function overviewSubnets(
   observed: NetworkObservation["subnets"],
-  zones: { value: Zone; readable: boolean }[],
+  zones: Awaited<ReturnType<typeof inventoryZones>>,
   canSeeCandidates: boolean,
 ): ZoneOverview["subnets"] {
   const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
   const result: ZoneOverview["subnets"] = [];
-  for (const { value, readable } of zones) {
+  for (const { value, readable, retired, editable } of zones) {
     const key = value.subnetId.toLowerCase();
     const subnet = remaining.get(key);
     remaining.delete(key);
-    if (readable)
+    if (!readable) continue;
+    const summary = subnet ?? {
+      id: value.subnetId,
+      name: value.subnetId.split("/").at(-1) ?? value.subnetId,
+      vnetId: value.vnetId,
+      prefixes: value.prefixes,
+      reasons: [],
+    };
+    if (retired)
       result.push({
-        ...(subnet ?? {
-          id: value.subnetId,
-          name: value.subnetId.split("/").at(-1) ?? value.subnetId,
-          vnetId: value.vnetId,
-          prefixes: value.prefixes,
-          reasons: [],
-        }),
+        ...summary,
+        classification: "retired",
+        zoneId: null,
+        zoneName: null,
+        managedNsgId: value.managedNsgId,
+        canOnboard:
+          editable &&
+          !!subnet &&
+          !subnet.reasons.length &&
+          canReuseRetiredNsg(value, subnet, observed),
+      });
+    else
+      result.push({
+        ...summary,
         classification: "zone",
         zoneId: value.id,
         zoneName: value.name,
+        ...(editable && { canRemove: true }),
       });
   }
   if (canSeeCandidates) {
@@ -255,11 +302,11 @@ export async function zoneOverview(
   access: CoverageAccess,
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
-  const zones = await inventoryZones(db, access);
+  const zones = await inventoryZones(db, tenantId, access);
   const candidates = hasRole(access.grants, "editor");
   return rows.flatMap((row) => {
     const subnets = overviewSubnets(
-      row.snapshot?.subnets ?? [],
+      row.snapshot ? readableObservation(row.snapshot, zones).subnets : [],
       zones.filter((z) => z.value.environmentId === row.id),
       candidates,
     );
