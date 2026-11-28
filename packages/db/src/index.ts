@@ -8,6 +8,9 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
+import * as auditVerification from "./migrations/013b-audit-verification.js";
+import type { AuditVerificationTable } from "./audit-verification.js";
+export * from "./audit-verification.js";
 import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
@@ -19,6 +22,13 @@ import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
 import * as toolPaths from "./migrations/017-tool-paths.js";
 export { readToolPaths, setToolPaths } from "./tool-paths.js";
+export { zoneOperations } from "./zone-onboarding.js";
+import * as rebase from "./migrations/014-rebase.js";
+export {
+  ruleOperations,
+  objectOperations,
+  lockDraftPublication,
+} from "./effective-operations.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -39,6 +49,12 @@ export * from "./draft-previews.js";
 export * from "./versions.js";
 export { exportVersion } from "./version-export.js";
 export * from "./history-drafts.js";
+export {
+  readConflicts,
+  resolveConflict,
+  editingElsewhere,
+  type Resolution,
+} from "./conflict-resolution.js";
 export {
   accessSession,
   endSession,
@@ -65,7 +81,16 @@ export interface Database
     author_tenant: string;
     author_id: string;
   };
+  superseded_operation: {
+    set_id: string;
+    kind: string;
+    revision: number;
+    base_version: number;
+    superseded_at_revision: number;
+    operation: Record<string, unknown>;
+  };
   legacy_version_translation: PreviewTables["version_translation"];
+  audit_verification: AuditVerificationTable;
   instance_commit_policy: {
     singleton: boolean;
     approval_level: import("./versions.js").ApprovalLevel;
@@ -89,6 +114,8 @@ const migrations = {
   "012-history-zone-operations": historyZones,
   "012b-history-retirement-guard": historyGuards,
   "013-scope-assignments": access,
+  "013b-audit-verification": auditVerification,
+  "014-rebase": rebase,
   "015-rule-expiry": expiry,
   "017-tool-paths": toolPaths,
 } satisfies Record<string, Migration>;

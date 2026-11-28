@@ -1,0 +1,592 @@
+import { sql, type Kysely, type Selectable } from "kysely";
+import { changeSetScopes } from "./audit-log.js";
+import { rebaseScopes } from "./edit-audit-scopes.js";
+import type { AuditEvent, Rule, RuleBase } from "@nsgfw/model";
+import {
+  placementOverlap,
+  resolveCoverage,
+  type PlacementInventory,
+} from "@nsgfw/engine";
+import type { Database } from "./index.js";
+import { replayRules } from "./rule-operations.js";
+import { baseline } from "./rule-edits.js";
+import {
+  zoneOperations,
+  replayZones,
+  pinnedInventory,
+} from "./zone-onboarding.js";
+import {
+  effectiveKeys,
+  ruleOperations,
+  objectOperations,
+  archiveOperations,
+} from "./effective-operations.js";
+import {
+  applyObject,
+  type Collection,
+  type LibraryObject,
+} from "./object-edits.js";
+import {
+  rebaseRules,
+  disputedPositions,
+  interactingPositions,
+  pairKey,
+  type AuthoredOperation,
+} from "./rebase-rules.js";
+
+export type Db = Kysely<Database>;
+export type OpenSet = Selectable<Database["change_set"]>;
+export type ConflictKind = "rule" | "object" | "zone" | "position";
+export type ConflictValue =
+  | Rule
+  | RuleBase["addresses" | "services" | "serviceGroups" | "zones"][number]
+  | boolean
+  | null;
+export interface Conflict {
+  id: string;
+  kind: ConflictKind;
+  entity_id: string;
+  peer: string;
+  base_version: number;
+  theirs_version: number;
+  committer: string;
+  base: ConflictValue;
+  theirs: ConflictValue;
+  ours: ConflictValue;
+}
+type Base = Awaited<ReturnType<typeof baseline>>;
+const json = (v: ConflictValue) => (v === null ? null : JSON.stringify(v));
+export function entity(
+  base: Base,
+  kind: ConflictKind,
+  id: string,
+): ConflictValue {
+  const rows =
+    kind === "zone"
+      ? base.zones
+      : kind === "object"
+        ? [...base.addresses, ...base.services, ...base.serviceGroups]
+        : base.rules;
+  return rows.find((r) => r.id === id) ?? null;
+}
+
+export async function conflictsFor(db: Db, setId: string) {
+  return (
+    await sql<Conflict>`select f.id,f.kind,f.entity_id,f.peer,f.base_version,f.theirs_version,c.actor_name as committer,
+    f.base,f.theirs,f.ours from rebase_conflict f join version_commit c on c.number=f.theirs_version
+    where f.set_id=${setId} and f.resolved_revision is null order by f.kind,f.entity_id,f.peer`.execute(
+      db,
+    )
+  ).rows;
+}
+async function record(
+  db: Db,
+  set: Pick<OpenSet, "id" | "base_version">,
+  version: number,
+  kind: ConflictKind,
+  id: string,
+  peer: string,
+  base: ConflictValue,
+  theirs: ConflictValue,
+  ours: ConflictValue,
+) {
+  await sql`insert into rebase_conflict(set_id,kind,entity_id,peer,base_version,theirs_version,base,theirs,ours)
+    values(${set.id},${kind},${id},${peer},${set.base_version},${version},${json(base)}::jsonb,${json(theirs)}::jsonb,${json(ours)}::jsonb)
+    on conflict(set_id,kind,entity_id,peer) where resolved_revision is null do update
+    set theirs_version=excluded.theirs_version,theirs=excluded.theirs,ours=excluded.ours`.execute(
+    db,
+  );
+}
+
+export async function replaceRuleOperations(
+  db: Db,
+  set: OpenSet,
+  ops: AuthoredOperation[],
+) {
+  await archiveOperations(
+    db,
+    "rule",
+    set.id,
+    set.base_version,
+    set.revision + 1,
+  );
+  for (let at = 0; at < ops.length; at += 500) {
+    const rows = ops.slice(at, at + 500).map((op) => ({
+      set_id: set.id,
+      revision: ++set.revision,
+      verb: op.verb,
+      rule_id: op.value.id,
+      previous_id: op.previous_id,
+      next_id: op.next_id,
+      author_id: op.author_id,
+      author_tenant: op.author_tenant,
+      value: JSON.stringify(op.value),
+    }));
+    await db.insertInto("rule_operation").values(rows).execute();
+  }
+}
+
+export async function advanceDraft(db: Db, set: OpenSet, version: number) {
+  await db
+    .updateTable("change_set")
+    .set({
+      revision: ++set.revision,
+      base_version: version,
+      rebase_positions: JSON.stringify(set.rebase_positions),
+    })
+    .where("id", "=", set.id)
+    .execute();
+  await db
+    .updateTable("current_change_set")
+    .set({ token: sql<string>`gen_random_uuid()` })
+    .where("set_id", "=", set.id)
+    .execute();
+}
+
+async function rebaseObject(
+  db: Db,
+  set: OpenSet,
+  head: Base,
+  ours: Base,
+  id: string,
+  ops: Awaited<ReturnType<typeof objectOperations>>,
+) {
+  const latest = ops.findLast((op) => op.object_id === id);
+  if (!latest) return;
+  const { author_tenant, author_id } = latest;
+  const kinds: Collection[] = ["addresses", "services", "serviceGroups"];
+  const local = kinds.find((k) => ours[k].some((o) => o.id === id));
+  const remote = kinds.find((k) => head[k].some((o) => o.id === id));
+  // A locally edited Object deleted at head is now a create. Revert reads this
+  // intent on the new base, including a replacement across Object collections.
+  await archiveOperations(
+    db,
+    "object",
+    set.id,
+    set.base_version,
+    set.revision + 1,
+    id,
+  );
+  async function write(
+    kind: Collection,
+    value: LibraryObject | null,
+    verb: "create" | "edit" | "delete",
+  ) {
+    await db
+      .insertInto("object_operation")
+      .values({
+        author_tenant,
+        author_id,
+        kind,
+        object_id: id,
+        set_id: set.id,
+        revision: ++set.revision,
+        value: value ? JSON.stringify(value) : null,
+        verb,
+      })
+      .execute();
+  }
+  if (remote && local !== remote) await write(remote, null, "delete");
+  const localValue = local && ours[local].find((o) => o.id === id);
+  if (local && localValue)
+    await write(local, localValue, local === remote ? "edit" : "create");
+  else if (!remote) await write(latest.kind, null, "delete");
+}
+
+async function publishedTouches(db: Db, after: number, through: number) {
+  return (
+    await sql<{
+      kind: ConflictKind;
+      id: string;
+      version: number;
+    }>`select case when kind in ('addresses','services','serviceGroups') then 'object'
+        when kind='rule' and verb='move' then 'position' else kind end as kind,id,max(number) as version
+      from version_commit c cross join lateral (${effectiveKeys(sql.ref("c.set_id"), sql.ref("c.revision"))}) ops
+      where c.number>${after} and c.number<=${through} and kind<>'setting' group by 1,2`.execute(
+      db,
+    )
+  ).rows;
+}
+
+/** A draft Rule can lose an Object to another publication. The full Preview
+ * reports the missing reference. Other Rules still participate in order checks. */
+function draftOverlap(candidate: RuleBase, pins: PlacementInventory) {
+  const subnets =
+    pins.subnets &&
+    new Map(
+      pins.subnets.map((s) => [s.id.toLowerCase(), s.vnetId.toLowerCase()]),
+    );
+  const base = {
+    ...candidate,
+    zones: subnets
+      ? candidate.zones.filter(
+          (z) =>
+            subnets.get(z.subnetId.toLowerCase()) === z.vnetId.toLowerCase(),
+        )
+      : candidate.zones,
+  };
+  const coverage = resolveCoverage(base, pins);
+  try {
+    return placementOverlap(base, pins, coverage.zonePrefixes);
+  } catch (error) {
+    if (!(error instanceof RangeError) || !error.message.startsWith("Missing "))
+      throw error;
+    const rules = base.rules.filter((rule) => {
+      try {
+        Array.from(coverage.candidates(rule));
+        return true;
+      } catch (e) {
+        if (e instanceof RangeError && e.message.startsWith("Missing "))
+          return false;
+        throw e;
+      }
+    });
+    return placementOverlap({ ...base, rules }, pins, coverage.zonePrefixes);
+  }
+}
+
+export async function rebaseCandidate(
+  db: Db,
+  set: OpenSet,
+  head: RuleBase,
+  inventory: PlacementInventory,
+) {
+  const rules = await ruleOperations(db, set.id),
+    zones = await zoneOperations(db, set.id);
+  const candidate = {
+    ...head,
+    rules: replayRules(head.rules, rules),
+    zones: replayZones(head.zones, zones),
+    addresses: [...head.addresses],
+    services: [...head.services],
+    serviceGroups: [...head.serviceGroups],
+  };
+  for (const op of await objectOperations(db, set.id))
+    applyObject(candidate, op.kind, op.object_id, op.value);
+  const space = await db
+    .selectFrom("internal_space_operation")
+    .select("prefixes")
+    .where("set_id", "=", set.id)
+    .orderBy("revision", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (space) candidate.internalAddressSpace = space.prefixes;
+  const onboard = zones.filter((z) => z.verb === "onboard");
+  const pins = onboard.length
+    ? pinnedInventory(
+        inventory,
+        head.zones,
+        onboard.map((z) => z.pins),
+      )
+    : inventory;
+  const placed = new Set(
+    rules
+      .filter((r) => r.verb === "move" || r.verb === "create")
+      .map((r) => r.rule_id),
+  );
+  return { candidate, pins, placed };
+}
+
+/** Each decision is checked against the actual candidate, including earlier
+ * choices. Keep the original order evidence until this round of review ends. */
+export async function reviewPositions(
+  db: Db,
+  set: OpenSet,
+  { candidate, pins, placed }: Awaited<ReturnType<typeof rebaseCandidate>>,
+) {
+  let intersects: ReturnType<typeof draftOverlap> | undefined;
+  const active = interactingPositions(
+    set.rebase_positions,
+    candidate.rules,
+    placed,
+    (a, b) => {
+      intersects ??= draftOverlap(candidate, pins);
+      return intersects(a, b);
+    },
+  );
+  const required = new Set<string>();
+  const open = await conflictsFor(db, set.id);
+  const existing = new Map(
+    open
+      .filter((c) => c.kind === "position")
+      .map((c) => [JSON.stringify([c.entity_id, c.peer]), c]),
+  );
+  for (const { position: p, above } of active) {
+    if (p.confirmed === above) continue;
+    delete p.confirmed;
+    const key = JSON.stringify([p.id, p.peer]);
+    required.add(key);
+    const current = existing.get(key);
+    if (
+      current?.theirs_version === p.theirsVersion &&
+      current.theirs === p.theirs &&
+      current.ours === p.ours
+    )
+      continue;
+    await record(
+      db,
+      { id: set.id, base_version: p.baseVersion },
+      p.theirsVersion,
+      "position",
+      p.id,
+      p.peer,
+      p.base,
+      p.theirs,
+      p.ours,
+    );
+  }
+  for (const c of open) {
+    if (
+      c.kind === "position" &&
+      !required.has(JSON.stringify([c.entity_id, c.peer]))
+    ) {
+      await sql`update rebase_conflict set resolved_revision=${set.revision + 1},
+        resolution='{"choice":"noLongerApplicable"}'::jsonb where id=${c.id}`.execute(
+        db,
+      );
+    }
+  }
+  if (!required.size && !open.some((c) => c.kind !== "position"))
+    set.rebase_positions = [];
+}
+
+type ZoneOperation = Awaited<ReturnType<typeof zoneOperations>>[number];
+async function replaceZoneOperation(
+  db: Db,
+  set: OpenSet,
+  op: ZoneOperation,
+  verb: ZoneOperation["verb"],
+  value: ZoneOperation["value"],
+) {
+  await archiveOperations(
+    db,
+    "zone",
+    set.id,
+    set.base_version,
+    set.revision + 1,
+    op.value.id,
+  );
+  op.verb = verb;
+  op.value = value;
+  op.pins = {};
+  op.revision = ++set.revision;
+  await db
+    .insertInto("zone_operation")
+    .values({
+      set_id: set.id,
+      zone_id: value.id,
+      verb,
+      revision: op.revision,
+      author_id: op.author_id,
+      author_tenant: op.author_tenant,
+      value: JSON.stringify(value),
+      pins: "{}",
+    })
+    .execute();
+}
+async function coalesceZones(
+  db: Db,
+  set: OpenSet,
+  head: RuleBase,
+  zones: ZoneOperation[],
+) {
+  // A Restore retains a historical ID. Normal onboarding after removal
+  // allocates a fresh one. Once one publishes, its ID and Azure binding are
+  // canonical for that subnet. Rebind only this draft's desired changes.
+  const aliases = new Map<string, string>();
+  const headSubnets = new Map(
+    head.zones.map((z) => [z.subnetId.toLowerCase(), z]),
+  );
+  for (const op of zones) {
+    if (op.verb !== "onboard" && op.verb !== "reinstate") continue;
+    const remote = headSubnets.get(op.value.subnetId.toLowerCase());
+    if (
+      !remote ||
+      remote.id === op.value.id ||
+      zones.some((z) => z.value.id === remote.id)
+    )
+      continue;
+    aliases.set(op.value.id, remote.id);
+    await replaceZoneOperation(db, set, op, "edit", {
+      ...remote,
+      name: op.value.name,
+      settings: op.value.settings,
+    });
+  }
+  return aliases;
+}
+
+/** Runs inside publication's exclusive lock, including sets that are not current. */
+export async function rebaseOpenSets(
+  db: Db,
+  version: number,
+  head: RuleBase,
+  inventory: PlacementInventory,
+  publisher: { id: string; name: string },
+  audit: (event: AuditEvent) => void,
+) {
+  const open = sql`not s.discarded and s.base_version<${version} and not exists(select 1 from version_commit c where c.set_id=s.id)`;
+  const sets = (
+    await sql<OpenSet>`select s.* from change_set s where ${open} order by s.id for update`.execute(
+      db,
+    )
+  ).rows;
+  for (const set of sets) {
+    const base = await baseline(db, set.base_version);
+    const rules = await ruleOperations(db, set.id),
+      objects = await objectOperations(db, set.id);
+    const zones = await zoneOperations(db, set.id);
+    const aliases = await coalesceZones(db, set, head, zones);
+    const reboundObjects = new Set<string>();
+    if (aliases.size) {
+      const references = (ids: string[]) => [
+        ...new Set(ids.map((id) => aliases.get(id) ?? id)),
+      ];
+      for (const op of rules)
+        op.value = {
+          ...op.value,
+          source: references(op.value.source),
+          destination: references(op.value.destination),
+        };
+      for (const op of objects) {
+        if (
+          op.value?.kind !== "addressGroup" ||
+          !op.value.members.some((id) => aliases.has(id))
+        )
+          continue;
+        op.value = { ...op.value, members: references(op.value.members) };
+        reboundObjects.add(op.object_id);
+      }
+    }
+    const merged = rebaseRules(base.rules, head.rules, rules);
+    const ours = {
+      ...structuredClone(base),
+      rules: merged.ours,
+      zones: replayZones(base.zones, zones),
+    };
+    for (const op of objects)
+      applyObject(ours, op.kind, op.object_id, op.value);
+    const editedRules = new Set(
+      rules.filter((r) => r.verb !== "move").map((r) => r.rule_id),
+    );
+    const editedObjects = new Set(objects.map((o) => o.object_id));
+    const touched = {
+      rule: editedRules,
+      object: editedObjects,
+      zone: new Set(zones.map((z) => z.value.id)),
+    };
+    const changes = await publishedTouches(db, set.base_version, version);
+    const moved = new Set(
+      changes.filter((c) => c.kind === "position").map((c) => c.id),
+    );
+    for (const touch of changes) {
+      if (touch.kind === "position" || !touched[touch.kind].has(touch.id))
+        continue;
+      await record(
+        db,
+        set,
+        touch.version,
+        touch.kind,
+        touch.id,
+        "",
+        entity(base, touch.kind, touch.id),
+        entity(head, touch.kind, touch.id),
+        entity(ours, touch.kind, touch.id),
+      );
+      if (touch.kind === "object") {
+        await rebaseObject(db, set, head, ours, touch.id, objects);
+        reboundObjects.delete(touch.id);
+      }
+      if (touch.kind === "zone") {
+        const op = zones.find((z) => z.value.id === touch.id),
+          remote = head.zones.find((z) => z.id === touch.id);
+        if (!op) continue;
+        const verb =
+          op.verb === "remove"
+            ? "remove"
+            : remote
+              ? "edit"
+              : op.verb === "onboard"
+                ? "onboard"
+                : "reinstate";
+        if (verb !== op.verb) {
+          await replaceZoneOperation(db, set, op, verb, {
+            ...op.value,
+            prefixes: remote?.prefixes ?? op.value.prefixes,
+          });
+        }
+      }
+    }
+    for (const id of reboundObjects)
+      await rebaseObject(db, set, head, ours, id, objects);
+    const evidence = new Map(
+      set.rebase_positions.map((p) => [pairKey(p.id, p.peer), p]),
+    );
+    const unresolvedRules = merged.placed.size
+      ? new Set(
+          (await conflictsFor(db, set.id))
+            .filter((c) => c.kind === "rule")
+            .map((c) => c.entity_id),
+        )
+      : undefined;
+    for (const p of disputedPositions(
+      merged.ours,
+      merged.rules,
+      merged.placed,
+      {
+        base: base.rules,
+        head: head.rules,
+        moved,
+      },
+      unresolvedRules,
+    )) {
+      evidence.set(pairKey(p.id, p.peer), {
+        ...p,
+        baseVersion: set.base_version,
+        theirsVersion: version,
+      });
+    }
+    set.rebase_positions = [...evidence.values()];
+    if (rules.length) await replaceRuleOperations(db, set, merged.normalized);
+    if (set.rebase_positions.length)
+      await reviewPositions(
+        db,
+        set,
+        await rebaseCandidate(db, set, head, inventory),
+      );
+    await advanceDraft(db, set, version);
+    const conflicts = await conflictsFor(db, set.id);
+    const ruleIds = new Set([
+      ...rules.map((r) => r.rule_id),
+      ...conflicts.filter((f) => f.kind === "position").map((f) => f.peer),
+    ]);
+    const zoneIds = new Set([
+      ...touched.zone,
+      ...aliases.keys(),
+      ...aliases.values(),
+    ]);
+    audit({
+      tenantId: set.tenant_id,
+      actorId: publisher.id,
+      actor: publisher.name,
+      kind: "changeSets",
+      action: "rebaseChangeSet",
+      setId: set.id,
+      subject: set.id,
+      result: "success",
+      reason:
+        "V" +
+        String(set.base_version) +
+        " → V" +
+        String(version) +
+        " · " +
+        String(conflicts.length) +
+        " open conflicts",
+      scopes: [
+        ...(await changeSetScopes(db, set.id)),
+        ...rebaseScopes(ours, inventory, ruleIds, editedObjects, zoneIds),
+        ...rebaseScopes(head, inventory, ruleIds, editedObjects, zoneIds),
+      ],
+    });
+  }
+}

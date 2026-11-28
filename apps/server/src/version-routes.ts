@@ -238,6 +238,7 @@ export function versionRoutes(
           );
         });
       });
+      if (result.status === 503) reply.header("Retry-After", "1");
       return reply.code(result.status).send(result.body);
     },
   );

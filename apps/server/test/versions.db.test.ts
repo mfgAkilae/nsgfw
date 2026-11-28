@@ -1,9 +1,7 @@
-import { randomUUID, randomBytes, createHash } from "node:crypto";
-import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { randomUUID, createHash } from "node:crypto";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
 import {
-  openDatabase,
-  migrate,
-  replaceSession,
   approvalLevel,
   runRuleExpiry,
   startInstanceWorker,
@@ -15,14 +13,7 @@ import {
   type CommitRequest,
   type VersionHeader,
 } from "@nsgfw/db";
-import {
-  ruleBaseSchema,
-  zoneSchema,
-  anyAddress,
-  anyService,
-  type Rule,
-  type ToolPath,
-} from "@nsgfw/model";
+import { anyAddress, anyService, type ToolPath, type Rule } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
   versionWriteState,
@@ -34,7 +25,6 @@ import {
   expiryAccessFixture,
   revokeExpiryAccess,
 } from "../../../packages/db/test/expiry-access-fixture.js";
-import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
 import {
@@ -46,174 +36,31 @@ import {
 vi.mock("@nsgfw/azure", () => ({}));
 vi.mock("@nsgfw/git", () => ({}));
 
-const url = process.env.DATABASE_URL;
-if (!url)
-  throw new Error("DATABASE_URL required for the Version integration test");
-const root = openDatabase(url, "migrate"),
-  schema = "versions_" + randomUUID().replaceAll("-", "");
-const address = new URL(url);
-address.searchParams.set("options", "-c search_path=" + schema);
-const db = openDatabase(address.href);
-const tenantId = randomUUID(),
-  origin = "https://versions.example.test",
-  envId = randomUUID();
-const ownerGroup = randomUUID();
-const editorId = randomUUID();
-const options = {
-  paths: [
-    {
-      source: { address: "192.0.2.4" },
-      destination: { address: "198.51.100.53" },
-      protocol: "udp" as const,
-      port: 53,
-    },
-  ],
+import {
+  base,
+  app,
+  replica,
   db,
   tenantId,
   origin,
-  accessContact: "contact-one",
-  identityProvider: {
-    credential: "fixture-only-identity-credential",
-    authorizationUrl() {
-      throw new Error("Unused");
-    },
-    redeem() {
-      throw new Error("Unused");
-    },
-  },
-};
-const subscriptionId = randomUUID(),
-  vnetId =
-    "/subscriptions/" +
-    subscriptionId +
-    "/resourcegroups/test/providers/microsoft.network/virtualnetworks/estate";
-const zone = zoneSchema.parse({
-  id: "edge",
-  name: "Edge",
-  environmentId: envId,
+  envId,
+  inventory,
+  zone,
+  session,
+  edit,
+  post,
   vnetId,
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
-  prefixes: ["10.0.0.0/24"],
-  settings: {
-    egressPosture: "strict",
-    extraPrefixes: [],
-    inheritedDefaults: {
-      inboundFromVirtualNetwork: false,
-      outboundToVirtualNetwork: false,
-      outboundToInternet: false,
-    },
-  },
-});
-const base = ruleBaseSchema.parse({
-  zones: [zone],
-  rules: [],
-  addresses: [],
-  services: [],
-  serviceGroups: [],
-});
-const inventory = {
-  applicationGatewayV2SubnetIds: [],
-  outsideZonePrefixes: [],
-  subnets: [
-    { id: zone.subnetId, vnetId: zone.vnetId, prefixes: zone.prefixes },
-  ],
-  vnets: [{ id: zone.vnetId, addressSpaces: ["10.0.0.0/16"], peerings: [] }],
-  privateEndpointSubnetIds: [],
-};
-let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
-beforeEach(async () => {
-  await root.schema.createSchema(schema).execute();
-  await migrate(db);
-  await db
-    .insertInto("environment")
-    .values({
-      id: envId,
-      name: "Versions",
-      tenant_id: tenantId,
-      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
-      deployment_mode: "ARM",
-      nsg_pattern: "safe",
-      resource_group_pattern: "test",
-      inventory: "verified",
-      checked_at: new Date(),
-      next_check_at: new Date(),
-    })
-    .execute();
-  await db
-    .insertInto("environment_member")
-    .values({
-      environment_id: envId,
-      resource: "/subscriptions/" + subscriptionId,
-    })
-    .execute();
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      kind: "zone",
-      id: zone.id,
-      value: JSON.stringify(zone),
-      first_version: 0,
-      end_version: null,
-    })
-    .execute();
-  const initial = createTranslationSnapshot(base, inventory);
-  await db
-    .insertInto("legacy_version_translation")
-    .values({
-      version: 0,
-      inventory: JSON.stringify(inventory),
-      nsgs: JSON.stringify(initial.nsgs),
-      usage: JSON.stringify(initial.usage),
-    })
-    .execute();
-  const actual = versionWriteState(initial);
-  for (const value of actual.nsgs)
-    await db
-      .insertInto("deployed_state")
-      .values({
-        environment_id: envId,
-        kind: "nsg",
-        resource_id: value.managedNsgId,
-        value: JSON.stringify(value),
-      })
-      .execute();
-  for (const value of actual.subnets)
-    await db
-      .insertInto("deployed_state")
-      .values({
-        environment_id: envId,
-        kind: "subnet",
-        resource_id: value.subnetId,
-        value: JSON.stringify(value),
-      })
-      .execute();
-  app = await buildAppServer(undefined, options);
-  replica = await buildAppServer(undefined, {
-    ...options,
-    accessContact: "contact-two",
-  });
-  await Promise.all([app.ready(), replica.ready()]);
-});
-afterEach(async () => {
-  await Promise.all([app.close(), replica.close()]);
-  await root.schema.dropSchema(schema).cascade().execute();
-});
-afterAll(async () => {
-  await db.destroy();
-  await root.destroy();
-});
-async function session(id: string, admin = true) {
-  const token = randomBytes(32).toString("base64url");
-  await replaceSession(db, undefined, {
-    session_hash: createHash("sha256").update(token).digest("base64url"),
-    tenant_id: tenantId,
-    object_id: id,
-    display_name: "Editor " + id,
-    instance_admin: admin,
-  });
-  return { "__Host-nsgfw-session": token };
-}
+  subscriptionId,
+  readyPreview,
+  address,
+  schema,
+  root,
+  options,
+  restartServer,
+  type Cookies,
+} from "./publication-fixture.js";
+const ownerGroup = randomUUID(),
+  editorId = randomUUID();
 async function withoutAudit(work: () => Promise<unknown>) {
   await db.schema
     .alterTable("audit_entry")
@@ -229,77 +76,6 @@ async function withoutAudit(work: () => Promise<unknown>) {
   }
 }
 
-type Cookies = Awaited<ReturnType<typeof session>>;
-async function readyPreview(cookies: Cookies) {
-  await expect
-    .poll(
-      async () =>
-        (
-          await app.inject({ url: "/api/change-sets/current/preview", cookies })
-        ).json<{ summary: { status: string } | null }>().summary?.status,
-      { timeout: 10000 },
-    )
-    .toBe("ready");
-}
-async function edit(
-  cookies: Cookies,
-  id: string,
-  name: string,
-  verb: "create" | "edit",
-  fields: Partial<Rule> = {},
-  waitForPreview = true,
-) {
-  const workspace = (
-    await app.inject({ url: "/api/rule-base", cookies })
-  ).json<RuleWorkspace>();
-  const response = await app.inject({
-    url: "/api/rules/" + id,
-    method: "PUT",
-    cookies,
-    headers: { origin },
-    payload: {
-      verb,
-      token: workspace.token,
-      rule: {
-        id,
-        name,
-        action: "deny",
-        source: [zone.id],
-        destination: [anyAddress.id],
-        service: [anyService.id],
-        owner: { kind: "group", id: "net" },
-        enabled: true,
-        ticketReference: "",
-        comment: "",
-        ...fields,
-      },
-    },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const result = response.json<RuleWorkspace>();
-  if (!result.changeSet) throw new Error("Missing draft");
-  if (waitForPreview) await readyPreview(cookies);
-  return {
-    setId: result.changeSet.id,
-    revision: result.changeSet.revision,
-    token: result.token,
-    description: name + " publication",
-    ticket: "NET-4",
-  };
-}
-const post = (
-  server: typeof app,
-  cookies: Cookies,
-  payload: CommitRequest,
-  requestOrigin = origin,
-) =>
-  server.inject({
-    url: "/api/versions",
-    method: "POST",
-    cookies,
-    headers: { origin: requestOrigin },
-    payload,
-  });
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -1085,7 +861,7 @@ it("publishes one Version across two replicas, preserves a stale private draft a
     (await post(app, owner, { ...first, ticket: "changed" })).statusCode,
   ).toBe(409);
   expect((await post(app, other, second)).json()).toEqual({
-    reason: "rebaseRequired",
+    reason: "staleRevision",
   });
   expect(
     (
@@ -1536,12 +1312,28 @@ it("applies the same inherited VNet grant in Preview and Commit for a new Zone",
   expect((await setGrant(vnetScope, "viewer")).statusCode).toBe(204);
   const missing = ["zone:" + pendingZone.id];
   expect((await current()).missingEditorScopes).toEqual(missing);
-  expect((await post(app, editor, request)).json()).toEqual({
-    reason: "editorRequired",
-    scopes: missing,
-  });
+  // Simulate an older worker's ready artifact omitting the private candidate.
+  await sql`update change_set_preview set result=jsonb_set(result,'{preview,affectedZoneIds}',${JSON.stringify([zone.id])}::jsonb)
+    where set_id=${request.setId} and revision=${request.revision}`.execute(db);
+  expect((await current()).missingEditorScopes).toEqual([]);
+  const denied = await post(app, editor, request);
+  expect(denied.statusCode).toBe(403);
+  expect(denied.json()).toEqual({ reason: "editorRequired", scopes: missing });
   expect((await setGrant(vnetScope, "editor")).statusCode).toBe(204);
-  expect((await post(app, editor, request)).statusCode).toBe(201);
+  const refresh = await post(app, editor, request);
+  expect(refresh.statusCode).toBe(409);
+  expect(refresh.json()).toEqual({ reason: "previewChanged" });
+  await readyPreview(editor);
+  const refreshed = await current();
+  expect(
+    (
+      await post(app, editor, {
+        ...request,
+        revision: refreshed.revision,
+        token: refreshed.token,
+      })
+    ).statusCode,
+  ).toBe(201);
 
   const history = "/api/versions/1/revert";
   expect(
@@ -1603,7 +1395,7 @@ it("gives one winner to two authors publishing on the same head", async () => {
   ]);
   expect(outcomes.map((r) => r.statusCode).sort()).toEqual([201, 409]);
   expect(outcomes.map((r) => r.json<unknown>())).toContainEqual({
-    reason: "rebaseRequired",
+    reason: "staleRevision",
   });
   const history = (
     await app.inject({ url: "/api/versions", cookies: left })
@@ -2118,7 +1910,22 @@ it("discovers and claims an expired deny using every currently affected Zone", a
       ].sort(),
     },
   ]);
+  // A claimed proposal is now an editor's private Change set. An unrelated publication
+  // rotates its token, while replaying the claim still returns the same workspace.
+  const beforeRebase = await workspace(editor);
+  expect(
+    (
+      await post(
+        app,
+        admin,
+        await edit(admin, "independent", "Independent", "create"),
+      )
+    ).statusCode,
+  ).toBe(201);
   const claimed = await workspace(editor);
+  expect(claimed.changeSet).toMatchObject({ id: setId, baseVersion: 3 });
+  expect(claimed.token).not.toBe(beforeRebase.token);
+  expect((await claim(editor)).status).toBe(200);
   if (!claimed.changeSet) throw Error("Missing claimed Change set");
   await readyPreview(editor);
   const commit = {
@@ -2136,17 +1943,65 @@ it("discovers and claims an expired deny using every currently affected Zone", a
   for (const [version, enabled] of [
     [1, true],
     [2, true],
-    [3, false],
+    [3, true],
+    [4, false],
   ] as const) {
     const historical = await app.inject({
       url: "/api/versions/" + String(version) + "/export",
       cookies: admin,
     });
     expect(historical.json()).toMatchObject({
-      rules: [{ id: "temporary-deny", enabled }],
+      rules: expect.arrayContaining([
+        expect.objectContaining({ id: "temporary-deny", enabled }),
+      ]) as unknown,
     });
   }
 }, 30000);
+
+it("allows only one editor to claim a prepared deny across replicas", async () => {
+  const owner = await session("proposal-publisher");
+  await policy(owner, "none");
+  const request = await edit(
+    owner,
+    "expiring-deny",
+    "Temporary deny",
+    "create",
+    { expiryDate: "2099-03-15" },
+  );
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await sweep("2099-03-16");
+  const [proposal] = (await report(owner)).prepared;
+  if (!proposal) throw new Error("Missing prepared deny");
+  const editors = await Promise.all([
+    session("claimant-a"),
+    session("claimant-b"),
+  ]);
+  const claim = (replica: typeof app, cookies: Cookies) =>
+    replica.inject({
+      method: "POST",
+      url: "/api/instance/rule-expiry/" + proposal.setId + "/claim",
+      headers: { origin },
+      cookies,
+    });
+  const responses = await Promise.all([
+    claim(app, editors[0]),
+    claim(replica, editors[1]),
+  ]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+  const [winner, other] =
+    responses[0].statusCode === 200 ? editors : [editors[1], editors[0]];
+  expect((await workspace(winner)).changeSet?.id).toBe(proposal.setId);
+  expect((await workspace(other)).changeSet).toBeNull();
+  expect((await claim(app, winner)).statusCode).toBe(200);
+  const entries = await db
+    .selectFrom("audit_entry")
+    .select("id")
+    .where("action", "=", "claimExpiredDeny")
+    .where("setId", "=", proposal.setId)
+    .where("result", "=", "success")
+    .execute();
+  expect(entries).toHaveLength(1);
+}, 20000);
 
 it("invalidates a prepared deny proposal and a held allow when a later human Commit extends their expiry", async () => {
   const admin = await session("admin");
@@ -2209,6 +2064,98 @@ it("invalidates a prepared deny proposal and a held allow when a later human Com
       .json<VersionHeader[]>()
       .map((v) => v.number),
   ).toEqual([4, 3, 2, 1, 0]);
+}, 20000);
+
+it("rebases private drafts and reports whole-Rule conflicts when the tool publishes expiry", async () => {
+  const publisher = await session("expiry-publisher");
+  const independent = await session("independent-author");
+  const overlapping = await session("overlapping-author");
+  await policy(publisher, "none");
+  const temporary: Partial<Rule> = {
+    source: [anyAddress.id],
+    destination: [zone.id],
+    action: "allow",
+    expiryDate: "2099-03-15",
+  };
+  const initial = await edit(
+    publisher,
+    "temporary",
+    "Temporary",
+    "create",
+    temporary,
+  );
+  expect((await post(app, publisher, initial)).statusCode).toBe(201);
+  const unrelated = await edit(independent, "separate", "Separate", "create");
+  const related = await edit(
+    overlapping,
+    "temporary",
+    "Private rename",
+    "edit",
+    temporary,
+  );
+
+  // A preceding replica may already own the author row before it requests the policy lock.
+  await db.transaction().execute(async (older) => {
+    await older
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", tenantId)
+      .where("object_id", "=", "independent-author")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    await expect(sweep("2099-03-15")).rejects.toMatchObject({
+      errors: [{ code: "55P03" }],
+    });
+    expect(
+      (
+        await sql<{
+          number: number;
+        }>`select number from version_commit order by number`.execute(older)
+      ).rows,
+    ).toEqual([{ number: 1 }]);
+  });
+  await sweep("2099-03-15");
+  await sweep("2099-03-15");
+
+  const rebased = await workspace(independent);
+  expect(rebased.changeSet).toMatchObject({
+    id: unrelated.setId,
+    baseVersion: 2,
+  });
+  expect(rebased.token).not.toBe(unrelated.token);
+  expect(rebased.rules.find((r) => r.id === "temporary")).toMatchObject({
+    enabled: false,
+  });
+  expect(rebased.rules.find((r) => r.id === "separate")).toMatchObject({
+    name: "Separate",
+  });
+  expect((await post(app, independent, unrelated)).statusCode).toBe(409);
+  const conflict = await app.inject({
+    url: "/api/change-sets/current/conflicts",
+    cookies: overlapping,
+  });
+  expect(conflict.statusCode).toBe(200);
+  expect(conflict.json()).toMatchObject({
+    setId: related.setId,
+    baseVersion: 2,
+    conflicts: [
+      {
+        kind: "rule",
+        entity_id: "temporary",
+        ours: { name: "Private rename", enabled: true },
+        theirs: { name: "Temporary", enabled: false },
+      },
+    ],
+  });
+  await readyPreview(independent);
+  if (!rebased.changeSet) throw new Error("Missing rebased draft");
+  const committed = await post(app, independent, {
+    ...unrelated,
+    revision: rebased.changeSet.revision,
+    token: rebased.token,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  expect(committed.json()).toMatchObject({ number: 3 });
 }, 20000);
 
 it("serializes an expiry Commit with an administrator extending the same Rule", async () => {
@@ -2901,10 +2848,12 @@ it("requires a fresh Tool path confirmation after a concurrent Commit rebases an
   expect(audit.entries[0]).toMatchObject({
     setId: disable.setId,
     reason: confirmation.reason,
-    result: JSON.stringify(
-      reviewed.impact.results.filter((r) => r.status === "closing"),
-    ),
   });
+  const entry = audit.entries[0];
+  if (!entry) throw new Error("Missing confirmation audit entry");
+  expect(JSON.parse(entry.result)).toEqual(
+    reviewed.impact.results.filter((r) => r.status === "closing"),
+  );
 }, 30000);
 
 it("holds unverifiable Tool paths for manual and automatic Commits until the settings are corrected", async () => {
@@ -3003,9 +2952,7 @@ it("rechecks configured own subnets at listing, proposal, staging and publicatio
     egressPosture: "strict",
     includeDns: false,
   };
-  await replica.close();
-  replica = await buildAppServer(undefined, {
-    ...options,
+  await restartServer("replica", {
     toolSubnetIds: [blue.toUpperCase()],
   });
   const overview = (
@@ -3063,9 +3010,8 @@ it("rechecks configured own subnets at listing, proposal, staging and publicatio
 });
 
 it("requires a configured dependency before publishing a manual Commit", async () => {
-  await Promise.all([app.close(), replica.close()]);
-  app = await buildAppServer(undefined, { ...options, paths: [] });
-  replica = await buildAppServer(undefined, { ...options, paths: [] });
+  await restartServer("app", { paths: [] });
+  await restartServer("replica", { paths: [] });
   const owner = await session("unconfigured");
   await policy(owner, "none");
   const request = await edit(owner, "r", "Deny", "create");
@@ -3923,9 +3869,7 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
     reason: "candidateUnavailable",
   });
   await saveNetworkRead(db, envId, 1, observed);
-  await replica.close();
-  replica = await buildAppServer(undefined, {
-    ...options,
+  await restartServer("replica", {
     toolSubnetIds: [zone.subnetId.toUpperCase()],
   });
   expect(

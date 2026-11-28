@@ -9,6 +9,7 @@ import { sql } from "kysely";
 import { anyAddress, anyService, ruleBaseSchema } from "@nsgfw/model";
 import { createTranslationSnapshot } from "@nsgfw/engine";
 import {
+  auditTransaction,
   migrate,
   migrateJobQueue,
   openDatabase,
@@ -77,6 +78,15 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       owner,
     );
     for (const grant of [
+      "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
+      "update(theme) on user_preferences",
+      "update(base_version,revision,rebase_positions) on change_set",
+      "update(set_id,token) on current_change_set",
+      "insert,update on rebase_conflict",
+      "insert on superseded_operation",
+      "insert,delete on rule_operation,object_operation",
+      "delete on zone_operation,zone_pin_revision",
+      "select,update(request_id,checked_at,through_id,checked,broken_id,recovery_id,anchor_id,anchor_hash) on audit_verification",
       "update(delivered) on audit_stdout",
       "update(end_version) on version_fact,rule_base_value",
       "update(approval_level) on instance_commit_policy",
@@ -86,7 +96,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     ]) {
       await sql`grant ${sql.raw(grant)} to ${sql.id(role)}`.execute(owner);
     }
-    await requireAuditRuntime(writer);
+    await requireAuditRuntime(writer, true);
     await replaceSession(owner, undefined, {
       session_hash: createHash("sha256").update(cookie).digest("base64url"),
       tenant_id: tenant,
@@ -137,11 +147,11 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         port: 443,
       },
     ] as const;
-    await owner.transaction().execute((trx) =>
+    await auditTransaction(owner, (trx, record) =>
       publishVersion(
         trx,
         1,
-        "Operator",
+        { id: actor, name: "Operator" },
         {
           setId: set.id,
           revision: 1,
@@ -152,8 +162,39 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         translationValues(snapshot),
         reviewToolPaths(set.id, 1, { revision: 0, additions: [] }, paths)
           .reviewKey,
+        snapshot,
+        record,
       ),
     );
+    // An editor opened this private edit before the fixture's expiry date.
+    const draft = await owner
+      .insertInto("change_set")
+      .values({
+        tenant_id: tenant,
+        owner_id: actor,
+        base_version: 1,
+        revision: 1,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await owner
+      .insertInto("current_change_set")
+      .values({ tenant_id: tenant, owner_id: actor, set_id: draft.id })
+      .execute();
+    await owner
+      .insertInto("rule_operation")
+      .values({
+        set_id: draft.id,
+        revision: 1,
+        rule_id: "allow",
+        author_tenant: tenant,
+        author_id: actor,
+        verb: "edit",
+        value: JSON.stringify({ ...base.rules[0], name: "Private name" }),
+        previous_id: null,
+        next_id: null,
+      })
+      .execute();
     await sql`revoke insert on audit_entry from ${sql.id(role)}`.execute(owner);
     const failure: unknown = await runRuleExpiry(writer, { paths }).catch(
       (error: unknown) => error,
@@ -174,6 +215,20 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     expect(
       (await sql`select set_id from rule_expiry_action`.execute(owner)).rows,
     ).toEqual([]);
+    expect(
+      await owner
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "=", draft.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ base_version: 1 });
+    expect(
+      (
+        await sql`select id from rebase_conflict where set_id=${draft.id}`.execute(
+          owner,
+        )
+      ).rows,
+    ).toHaveLength(0);
     await sql`grant insert on audit_entry to ${sql.id(role)}`.execute(owner);
     app = await buildAppServer(undefined, {
       db: writer,
@@ -275,8 +330,28 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     expect(entries.map((e) => e.action).sort()).toEqual([
       "commit",
       "prepareExpiredDeny",
+      "rebaseChangeSet",
     ]);
     expect(entries[0]?.previousHash).toBe(entries[1]?.hash);
+    expect(entries[1]?.previousHash).toBe(entries[2]?.hash);
+    expect(entries.find((e) => e.action === "rebaseChangeSet")).toMatchObject({
+      actorId: "tool:rule-expiry",
+      setId: draft.id,
+    });
+    expect(
+      await owner
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "=", draft.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ base_version: 2 });
+    expect(
+      (
+        await sql`select entity_id, theirs->>'enabled' as enabled,ours->>'name' as name from rebase_conflict where set_id=${draft.id} and resolved_revision is null`.execute(
+          writer,
+        )
+      ).rows,
+    ).toEqual([{ entity_id: "allow", enabled: "false", name: "Private name" }]);
   } finally {
     if (worker && worker.exitCode === null && worker.signalCode === null) {
       const stopped = once(worker, "exit");

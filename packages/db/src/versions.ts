@@ -1,6 +1,7 @@
 import { pastExpiry } from "./rule-operations.js";
-import { sql, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { versionSettingsSchema } from "@nsgfw/model";
@@ -11,10 +12,12 @@ import {
   computeDraftPreview,
   type DraftPreview,
   type Flow,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
 import {
   currentPreview,
   loadPreview,
+  observedPreviewState,
   materializePreview,
 } from "./draft-previews.js";
 import {
@@ -30,7 +33,9 @@ import {
   missingEditorScopes,
   type AccessActor,
 } from "./access.js";
-import { hasRole } from "@nsgfw/model/access";
+import type { AuditEvent } from "@nsgfw/model";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { rebaseOpenSets } from "./rebase.js";
 
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
@@ -191,13 +196,15 @@ export function commitSettingValues(
 
 /** Caller holds the instance publication lock and has verified the base Version. */
 export async function publishVersion(
-  trx: Db,
+  trx: Transaction<Database>,
   number: number,
-  actorName: string,
+  actor: { id: string; name: string },
   request: CommitRequest,
   baseValues: VersionValue[],
   facts: VersionValue[],
   reviewKey: string,
+  snapshot: TranslationSnapshot,
+  record: (event: AuditEvent) => void,
 ) {
   const review = {
     reviewKey,
@@ -207,11 +214,82 @@ export async function publishVersion(
   };
   await trx.insertInto("rule_base_version").values({ number }).execute();
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review)
-      values(${number},${request.setId},${request.revision},${request.token},${actorName},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
+      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
     trx,
   );
   await replaceValues(trx, "rule_base_value", number, baseValues);
   await replaceValues(trx, "version_fact", number, facts);
+  await rebaseOpenSets(
+    trx,
+    number,
+    snapshot.base,
+    snapshot.inventory,
+    actor,
+    record,
+  );
+}
+
+/** Acquire after the policy lock. A previous replica can still hold an author row first. */
+export async function lockPublicationAuthors(
+  db: Db,
+  tenantId: string,
+  authorId: string,
+) {
+  await sql`select p.object_id from user_preferences p
+      where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or exists (
+        select 1 from change_set s where (s.tenant_id,s.owner_id)=(p.tenant_id,p.object_id)
+        and not s.discarded and not exists(select 1 from version_commit c where c.set_id=s.id))
+      order by p.tenant_id,p.object_id for update nowait`.execute(db);
+}
+function publicationBusy(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "55P03";
+}
+export async function retryPublication<T>(attempt: () => Promise<T>) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!publicationBusy(error) || retry === 3) throw error;
+      await delay(25 * 2 ** retry);
+    }
+  }
+}
+async function withPublicationLocks<T>(
+  db: Db,
+  tenantId: string,
+  actor: AccessActor,
+  request: CommitRequest,
+  publish: (
+    trx: Transaction<Database>,
+    level: ApprovalLevel,
+    grants: AccessGrant[],
+    record: (event: AuditEvent) => void,
+  ) => Promise<T>,
+) {
+  // Older publishers own their author row before requesting the policy lock.
+  // Never queue behind an author while holding that policy lock. Roll back
+  // the entire attempt so the older publisher can finish and issue its receipt.
+  try {
+    return await retryPublication(() =>
+      auditTransaction(db, async (trx, record) => {
+        await lockAccess(trx);
+        const grants = await sessionGrants(trx, tenantId, actor);
+        if (!hasRole(grants, "editor"))
+          return { status: 403, body: { reason: "editorRequired" } } as const;
+        const level = await approvalLevel(trx, true);
+        await lockPublicationAuthors(trx, tenantId, actor.id);
+        const replay = await receipt(trx, tenantId, actor.id, request);
+        if (replay) return replay;
+        return publish(trx, level, grants, record);
+      }),
+    );
+  } catch (error) {
+    if (!publicationBusy(error)) throw error;
+    return (
+      (await receipt(db, tenantId, actor.id, request)) ??
+      ({ status: 503, body: { reason: "busy" } } as const)
+    );
+  }
 }
 
 /** The HTTP worker performs materialization ahead of the Instance publication lock.
@@ -233,6 +311,8 @@ export async function commitVersion(
     );
   if (current.revision !== request.revision || current.token !== request.token)
     return { status: 409, body: { reason: "staleRevision" } } as const;
+  if (current.conflicts)
+    return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -247,43 +327,14 @@ export async function commitVersion(
   );
   if (!source)
     return { status: 409, body: { reason: "staleRevision" } } as const;
-  const draft = materializePreview(source);
-  const translated = translateDraft(draft);
-  const actual = computeDraftPreview(draft, translated);
-  const baseValues = ruleBaseValues(translated.snapshot.base);
-  const facts = translationValues(translated.snapshot);
-  facts.push(
-    ...commitSettingValues(
-      settings,
-      "none",
-      draft.candidate.internalAddressSpace,
-    ),
-  );
-  return auditTransaction(db, async (trx, record) => {
-    await lockAccess(trx);
-    const grants = await sessionGrants(trx, tenantId, actor);
-    const missing = await missingEditorScopes(
-      trx,
-      tenantId,
-      grants,
-      translated.preview.affectedZoneIds,
-      draft.candidate.zones,
-    );
-    if (missing.length)
-      return {
-        status: 403,
-        body: { reason: "editorRequired", scopes: missing },
-      } as const;
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", tenantId)
-      .where("object_id", "=", actor.id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    const level = await approvalLevel(trx, true);
-    const replay = await receipt(trx, tenantId, actor.id, request);
-    if (replay) return replay;
+  const reviewedDraft = materializePreview(source);
+  const reviewedTranslation = translateDraft(reviewedDraft);
+  const publish = async (
+    trx: Transaction<Database>,
+    level: ApprovalLevel,
+    grants: AccessGrant[],
+    record: (event: AuditEvent) => void,
+  ) => {
     if (level !== "none")
       return { status: 403, body: { reason: "approvalRequired" } } as const;
     const set = (
@@ -313,6 +364,29 @@ export async function commitVersion(
       .executeTakeFirstOrThrow();
     if (head.number !== set.base)
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
+    // Operations and the base are fixed by the locked revision. Deployment
+    // and peering observations can change while the worker waits to publish.
+    const observed = await observedPreviewState(trx, tenantId);
+    const changed =
+      !isDeepStrictEqual(observed.resources, source.resources) ||
+      !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
+    const draft = changed
+      ? materializePreview({ ...source, ...observed })
+      : reviewedDraft;
+    const translated = changed ? translateDraft(draft) : reviewedTranslation;
+    const actual = computeDraftPreview(draft, translated);
+    const missing = await missingEditorScopes(
+      trx,
+      tenantId,
+      grants,
+      translated.preview.affectedZoneIds,
+      draft.candidate.zones,
+    );
+    if (missing.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missing },
+      } as const;
     const pins = await refreshOnboardingPins(
       trx,
       tenantId,
@@ -407,15 +481,26 @@ export async function commitVersion(
         body: { reason: "staleToolPathConfirmation" },
       } as const;
     }
+    const baseValues = ruleBaseValues(translated.snapshot.base);
+    const facts = translationValues(translated.snapshot);
+    facts.push(
+      ...commitSettingValues(
+        settings,
+        level,
+        draft.candidate.internalAddressSpace,
+      ),
+    );
     const number = head.number + 1;
     await publishVersion(
       trx,
       number,
-      actor.name,
+      actor,
       request,
       baseValues,
       facts,
       impact.reviewKey,
+      translated.snapshot,
+      record,
     );
     // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
     for (const { verb, value: zone } of source.zones) {
@@ -490,7 +575,8 @@ export async function commitVersion(
       scopes: affectedScopes,
     });
     return { status: 201, body: { number } } as const;
-  });
+  };
+  return withPublicationLocks(db, tenantId, actor, request, publish);
 }
 
 async function historicalValues(db: Db, version: number) {

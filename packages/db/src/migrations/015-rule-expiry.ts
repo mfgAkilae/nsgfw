@@ -18,4 +18,19 @@ export async function up(db: Kysely<unknown>) {
     where kind='rule' and end_version is null and value->>'enabled'='true' and value ? 'expiryDate'`.execute(
     db,
   );
+  // A pending proposal is pinned to the source Rule interval and has no private workspace.
+  // Keep its original operation available to claim, including when a 014 binary publishes.
+  // Once claimed, the regular publisher rebases it and records whole-Rule conflicts.
+  await sql`create function advance_unclaimed_expiry_proposals() returns trigger language plpgsql as $$
+    begin
+      update change_set s set base_version=new.number, revision=s.revision+1
+      where s.owner_id='tool:rule-expiry' and not s.discarded and s.base_version<new.number
+        and not exists(select from version_commit c where c.set_id=s.id)
+        and exists(select from rule_operation o where o.set_id=s.id and o.revision=1 and o.value->>'action'='deny');
+      return null;
+    end $$`.execute(db);
+  await sql`create trigger advance_unclaimed_expiry_proposals after insert on version_commit
+    for each row execute function advance_unclaimed_expiry_proposals()`.execute(
+    db,
+  );
 }
