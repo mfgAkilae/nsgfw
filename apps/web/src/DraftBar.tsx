@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { DraftPreview, PreviewSummary, NsgRule } from "@nsgfw/engine";
+import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
+import { ImportNote } from "./ImportNote.js";
 import { draftChanged } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
 import { request } from "./session.js";
@@ -51,18 +52,22 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
             </span>
           ))
         : t(
-            summary.reason === "notOrderable"
-              ? "previewCycle"
-              : summary.reason === "missingDeployedState"
-                ? "previewMissing"
-                : summary.reason === "handoverRequired"
-                  ? "historyHandover"
-                  : "previewInvalid",
+            summary.reason === "importBaselineChanged"
+              ? "importBaselineChanged"
+              : summary.reason === "importNotes"
+                ? "openImport"
+                : summary.reason === "notOrderable"
+                  ? "previewCycle"
+                  : summary.reason === "missingDeployedState"
+                    ? "previewMissing"
+                    : summary.reason === "handoverRequired"
+                      ? "historyHandover"
+                      : "previewInvalid",
           )}
     </div>
   );
 }
-function ruleLine(rule: NsgRule) {
+function ruleLine(rule: PolicyRow) {
   const ports = rule.destinationPorts;
   const list =
     ports === "*"
@@ -85,6 +90,18 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
     dialog = useRef<HTMLDialogElement>(null);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
+  async function acknowledge(zoneId: string, index: number) {
+    try {
+      const response = await request("/api/zones/onboarding/acknowledgments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zoneId, index, token: set.token }),
+      });
+      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setError(true);
+    }
+  }
   const writes = new Map(
     artifact?.status === "ready"
       ? artifact.plan.writes.map((w) => [w.id, w])
@@ -144,6 +161,92 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
         <p role="status">{t("computingPreview")}</p>
       ) : (
         <>
+          {"imports" in artifact &&
+            artifact.imports.map((entry) => (
+              <section key={entry.zoneId}>
+                <h3>
+                  {t("importSnapshot")} · {entry.snapshot.name}
+                </h3>
+                <p>
+                  {t(entry.disposition === "adopt" ? "adoptNsg" : "swapNsg")}
+                </p>
+                {entry.changes === null ? (
+                  <p>{t("trafficUnknown")}</p>
+                ) : !entry.changes.length ? (
+                  <p>{t("trafficUnchanged")}</p>
+                ) : (
+                  <details open>
+                    <summary>{t("trafficChanges")}</summary>
+                    <ul>
+                      {entry.changes.map((c, i) => (
+                        <li key={i}>
+                          {c.direction} · {c.access} · {c.witness.protocol} ·{" "}
+                          {c.witness.source} ({c.witness.sourcePort}) →{" "}
+                          {c.witness.destination} ({c.witness.destinationPort})
+                          · {c.before} → {c.after}
+                          {c.witness.insideTags.map(({ address, tag }) => (
+                            <small key={address + tag}>
+                              {" "}
+                              · {t("insideServiceTag", { address, tag })}
+                            </small>
+                          ))}
+                          {c.witness.outsideTags.map(({ address, tag }) => (
+                            <small key={address + tag}>
+                              {" "}
+                              · {t("outsideServiceTag", { address, tag })}
+                            </small>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <details>
+                  <summary>{t("legacyRules")}</summary>
+                  <pre>{JSON.stringify(entry.snapshot.rules, null, 2)}</pre>
+                </details>
+                {entry.provenance.length > 0 && (
+                  <details>
+                    <summary>{t("importRules")}</summary>
+                    <ul>
+                      {entry.provenance.map((p) => (
+                        <li key={p.ruleId}>
+                          {p.origin.name} · {p.origin.direction} ·{" "}
+                          {p.origin.priority} → <code>{p.ruleId}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <h4>{t("importNotes")}</h4>
+                {entry.notes.map((note, index) => {
+                  const ack = entry.acknowledgments.find(
+                    (a) => a.index === index,
+                  );
+                  return (
+                    <div key={index}>
+                      <ImportNote note={note} />
+                      {ack ? (
+                        <span>
+                          {ack.author} · <time dateTime={ack.at}>{ack.at}</time>
+                        </span>
+                      ) : (
+                        <button
+                          className="basic-button"
+                          onClick={() => void acknowledge(entry.zoneId, index)}
+                        >
+                          {t(
+                            note.severity === "blocking"
+                              ? "resolveImport"
+                              : "ackImport",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            ))}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>
             {artifact.edits.map((e) => (

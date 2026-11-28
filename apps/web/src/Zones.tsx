@@ -153,6 +153,11 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
       })}
       {detail && (
         <dialog
+          className={
+            detail.nsgId && detail.classification === "notZone"
+              ? "wide-import"
+              : undefined
+          }
           ref={dialog}
           aria-labelledby="subnet-title"
           onClose={() => {
@@ -163,8 +168,7 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
           <p>{t(detail.classification)}</p>
           <code>{detail.id}</code>
           {environment?.status === "complete" &&
-            detail.classification === "notZone" &&
-            detail.nsgId === null && (
+            detail.classification === "notZone" && (
               <ZoneOnboarding
                 target={{
                   environmentId: environment.environmentId,

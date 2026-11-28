@@ -1,3 +1,5 @@
+import type { ZoneSettings } from "./schemas.js";
+
 export function reservedZoneSubnet(name: string) {
   return ["gatewaysubnet", "routeserversubnet", "azurefirewallsubnet"].includes(
     name.toLowerCase(),
@@ -37,7 +39,18 @@ export interface ObservedSubnet {
   privateEndpointIps: string[];
   reasons: InventoryReason[];
 }
+/** An ARG snapshot of the legacy NSG, including both directions of association. */
+export interface ObservedNsg {
+  id: string;
+  name: string;
+  subnetIds: string[];
+  nicIds: string[];
+  /** Membership of ASGs referenced by these rules at capture time. */
+  asgMembers?: Record<string, string[]>;
+  rules: { id: string; name: string; properties: Record<string, unknown> }[];
+}
 export interface NetworkObservation {
+  nsgs?: ObservedNsg[];
   /** Absent in observations made before Zone onboarding was introduced. */
   naming?: {
     subscriptions: Record<string, string>;
@@ -81,8 +94,22 @@ export interface ZoneOnboardingInput {
   egressPosture: "destination-enforced" | "strict";
   includeDns: boolean;
   nsgName?: string;
+  importMode?: "import" | "empty";
+  preserveBehaviour?: boolean;
 }
 export interface ZoneProposal {
+  existing?: {
+    snapshot: ObservedNsg;
+    disposition: "adopt" | "swap";
+    notes: { code: string; severity: string; origin?: { name: string } }[];
+    importedRules: string[];
+    defaults: ZoneSettings["inheritedDefaults"] | null;
+    problem?:
+      | "invalidNsgName"
+      | "zoneValidation"
+      | "missingResourceGroup"
+      | "zoneNameTaken";
+  };
   gateway: boolean;
   unfilteredEndpoints: boolean;
   proposalKey: string;

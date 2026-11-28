@@ -121,6 +121,12 @@ Under **Zones → Candidates**, select an eligible subnet without an associated 
 
 On upgrade, apply the updated Instance Terraform module (or add `Microsoft.Network/applicationGateways/read` to the existing custom Reader role). The Tool identity uses it to verify the SKU for subnets with an Application Gateway. An unknown SKU blocks onboarding that subnet.
 
+For a subnet with an existing NSG, the wide Import screen shows the original rules, sharing and proposed mappings. An exclusively attached NSG keeps its name and resource group. If another subnet or NIC uses it, the worker creates the Managed NSG before switching the subnet association in one write. Choose **Import Rules** or **Start empty**, and set **Preserve behaviour** for each Zone. Switching it off clears the three Inherited defaults.
+
+Review compares the translated first-match policy with the retained snapshot and shows traffic changes with a witness. An unsupported selector leaves its legacy rule out of the staged mapping. Review requires the Author to explicitly accept each omission before Commit. The Change set and Audit log retain the Author and time. A new inventory observation that changes the source NSG or its associations invalidates the proposal.
+
+Migration 021 adds `zone_import_snapshot` with one immutable row per Change set and source NSG. Grant the API and combined database roles SELECT and INSERT on this table. Migration 021 copies existing Zone operation grants on upgrade.
+
 Migration 010 schedules a fresh network observation for existing Environments. API and combined database roles need SELECT and INSERT on `zone_operation` and `zone_pin_revision`, INSERT on `deployed_state`, and their existing network observation permissions.
 
 Migration 014 adds Rebase conflicts and an archive of superseded operations. API and combined roles need SELECT, INSERT and UPDATE on `rebase_conflict`, INSERT on `superseded_operation`, DELETE on operation and Zone pin tables, and the draft write grants in `scripts/test-image.sh`. Each publication advances all open Change sets and queues a new revision-scoped Preview. The current operation tables are the effective input for Preview and Revert. The archive retains prior operations, their base Version and Authors. The conflict record retains the whole-entity or placement choice and its Author.
@@ -133,7 +139,7 @@ The Rebase screen reads `GET /api/change-sets/current/conflicts`. Posting a choi
 
 To test a rolling update locally, set `NSGFW_PREVIOUS_COMMIT_WORKER` to the absolute path of the built `apps/server/dist/commit-worker.js` from the preceding release. Run `pnpm exec vitest run --project db packages/db/test/rolling-publication.db.test.ts --maxWorkers=1` with a disposable PostgreSQL database. The checks use real policy and author locks and verify the receipt from both binaries.
 
-The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
+The first Commit records the observed association in Deployed state for subsequent write plans. A changed inventory pin requires another Review. Commit stops if the candidate disappears or its source NSG changes.
 
 #### ARM Deployment
 

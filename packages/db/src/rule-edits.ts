@@ -34,19 +34,34 @@ import {
 } from "./zone-onboarding.js";
 
 import { hasRole } from "@nsgfw/model/access";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import {
+  lockAccess,
+  sessionGrants,
+  missingEditorScopes,
+  type AccessActor,
+} from "./access.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
       | { verb: "discard" }
+      | { verb: "ackImport"; zoneId: string; index: number }
       | ObjectEdit
       | RuleEdit
       | TableAction
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
-  | { verb: "proposeZone"; environmentId: string; subnetId: string };
+  | ({ verb: "proposeZone" } & Pick<
+      ZoneOnboardingInput,
+      "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+    > &
+      Partial<
+        Pick<
+          ZoneOnboardingInput,
+          "name" | "nsgName" | "includeDns" | "egressPosture"
+        >
+      >);
 
 export async function baseline(
   db: Kysely<Database>,
@@ -157,10 +172,10 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
+    if (edit) await lockAccess(trx);
+    const grants = edit ? await sessionGrants(trx, author.tenant, author) : [];
     if (edit) {
-      await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
-        return { status: 403 } as const;
+      if (!hasRole(grants, "editor")) return { status: 403 } as const;
     }
     // The preference row exists before any edits. Lock it even for the very
     // first write so two sessions cannot both create this person's first set.
@@ -204,6 +219,7 @@ export function ruleWorkspace(
       set &&
       edit.verb !== "discard" &&
       edit.verb !== "proposeZone" &&
+      edit.verb !== "ackImport" &&
       edit.verb !== "onboard"
     ) {
       const ids = "ids" in edit ? edit.ids : [edit.id];
@@ -341,6 +357,53 @@ export function ruleWorkspace(
         zoneOps.map((o) => o.pins),
       );
     }
+    if (edit.verb === "ackImport") {
+      const op = zoneOps.find(
+        (o) => o.verb === "onboard" && o.value.id === edit.zoneId,
+      );
+      const decision = op?.pins.import;
+      const note = decision?.notes[edit.index];
+      if (!set || !op || !decision || !note) return { status: 404 } as const;
+      if (
+        (
+          await missingEditorScopes(
+            trx,
+            author.tenant,
+            grants,
+            [op.value.id],
+            [op.value],
+          )
+        ).length
+      )
+        return { status: 403 } as const;
+      if (decision.acknowledgments.some((a) => a.index === edit.index))
+        return workspace();
+      const at = new Date().toISOString();
+      decision.acknowledgments.push({
+        index: edit.index,
+        author: author.id,
+        at,
+      });
+      await trx
+        .insertInto("zone_pin_revision")
+        .values({
+          set_id: set.id,
+          zone_id: op.value.id,
+          revision: ++set.revision,
+          pins: JSON.stringify(op.pins),
+        })
+        .execute();
+      await updatePointer(set);
+      record({
+        ...identity,
+        action: "acknowledgeImport",
+        setId: set.id,
+        subject: op.value.name,
+        reason: JSON.stringify({ nsg: decision.nsgId, note, at }),
+        scopes: zoneScopes([op.value]),
+      });
+      return workspace();
+    }
     if (edit.verb === "proposeZone" || edit.verb === "onboard") {
       if (
         base.zones.some(
@@ -348,12 +411,13 @@ export function ruleWorkspace(
         )
       )
         return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
+      const inventory = await draftInventory();
       const candidate = await onboardingCandidate(
         trx,
         author.tenant,
         edit.environmentId,
         edit.subnetId,
-        await draftInventory(),
+        inventory,
       );
       if (!candidate)
         return {
@@ -364,38 +428,106 @@ export function ruleWorkspace(
         Boolean(candidate.targetGroup) &&
         !availableNsgId(candidate, base.zones, candidate.nsgName);
       const key = proposalKey(candidate, needsNsgName);
-      if (edit.verb === "proposeZone") {
-        const name = base.zones.some(
-          (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
-        )
-          ? candidate.vnetName + "-" + candidate.subnet.name
-          : candidate.subnet.name;
-        return {
-          status: 200,
-          body: {
-            name,
-            nsgName: candidate.nsgName,
-            needsNsgName,
-            resourceGroup: candidate.resourceGroup,
-            dnsServers: candidate.dnsServers,
-            gateway: candidate.gateway,
-            unfilteredEndpoints: candidate.unfilteredEndpoints,
-            token,
-            proposalKey: key,
-          },
-        } as const;
-      }
-      if (edit.proposalKey !== key)
+      if (edit.verb === "onboard" && edit.proposalKey !== key)
         return { status: 409, body: { reason: "staleZoneProposal" } } as const;
+      const name = base.zones.some(
+        (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
+      )
+        ? candidate.vnetName + "-" + candidate.subnet.name
+        : candidate.subnet.name;
+      const proposal = {
+        name,
+        nsgName: candidate.nsgName,
+        needsNsgName,
+        resourceGroup: candidate.resourceGroup,
+        dnsServers: candidate.dnsServers,
+        gateway: candidate.gateway,
+        unfilteredEndpoints: candidate.unfilteredEndpoints,
+        token,
+        proposalKey: key,
+      };
+      if (edit.verb === "proposeZone" && !candidate.snapshot)
+        return { status: 200, body: proposal } as const;
+      const zoneId = await onboardingZoneId(trx, author.tenant, edit.subnetId);
+      const input = {
+        name,
+        includeDns: true,
+        egressPosture: "destination-enforced" as const,
+        proposalKey: key,
+        ...edit,
+      };
+      const storedSpace =
+        candidate.snapshot &&
+        (await trx
+          .selectFrom("version_translation")
+          .select("internal_address_space")
+          .where("version", "=", set?.base_version ?? head)
+          .executeTakeFirst());
+      const draftSpace =
+        candidate.snapshot &&
+        set &&
+        (await trx
+          .selectFrom("internal_space_operation")
+          .select("prefixes")
+          .where("set_id", "=", set.id)
+          .orderBy("revision", "desc")
+          .limit(1)
+          .executeTakeFirst());
       const plan = planOnboarding(
         candidate,
         { ...base, rules },
-        edit,
+        input,
         author.id,
-        await onboardingZoneId(trx, author.tenant, edit.subnetId),
+        zoneId,
+        pinnedInventory(inventory, base.zones, [candidate.pins]),
+        draftSpace?.prefixes ??
+          storedSpace?.internal_address_space ??
+          undefined,
       );
+      if (edit.verb === "proposeZone") {
+        const decision = plan.status === 200 && plan.pins.import;
+        return {
+          status: 200,
+          body: {
+            ...(candidate.snapshot && {
+              existing: {
+                snapshot: candidate.snapshot,
+                disposition: candidate.disposition,
+                ...(plan.status !== 200 && { problem: plan.body.reason }),
+                notes: decision ? decision.notes : [],
+                importedRules: decision
+                  ? decision.provenance.map((p) => p.origin.name)
+                  : [],
+                defaults:
+                  plan.status === 200
+                    ? plan.zone.settings.inheritedDefaults
+                    : null,
+              },
+            }),
+            ...proposal,
+          },
+        } as const;
+      }
       if (plan.status !== 200) return plan;
       const active = await ensureChangeSet();
+      if (candidate.snapshot) {
+        const id = candidate.snapshot.id.toLowerCase();
+        const result =
+          await sql`insert into zone_import_snapshot(set_id,nsg_id,snapshot) values(${active.id},${id},${JSON.stringify(candidate.snapshot)}::jsonb) on conflict do nothing`.execute(
+            trx,
+          );
+        if (!result.numAffectedRows) {
+          const matches =
+            await sql`select 1 from zone_import_snapshot where set_id=${active.id} and nsg_id=${id} and snapshot=${JSON.stringify(candidate.snapshot)}::jsonb`.execute(
+              trx,
+            );
+          if (!matches.rows.length)
+            return {
+              status: 409,
+              body: { reason: "staleZoneProposal" },
+            } as const;
+        }
+      }
       const stamp = {
         set_id: active.id,
         author_tenant: author.tenant,
@@ -430,29 +562,39 @@ export function ruleWorkspace(
           changedObjects.add(value.id);
         }
       }
-      if (plan.rule) {
-        await trx
-          .insertInto("rule_operation")
-          .values({
-            ...stamp,
-            revision: ++active.revision,
-            verb: "create",
-            rule_id: plan.rule.id,
-            previous_id: rules.at(-1)?.id ?? null,
-            next_id: null,
-            value: JSON.stringify(plan.rule),
-          })
-          .execute();
-        rules.push(plan.rule);
-        changed.add(plan.rule.id);
+      const old = new Set(rules.map((r) => r.id));
+      const added: Operation[] = [];
+      let nextExisting: string | null = null;
+      for (const [index, value] of [...plan.rules.entries()].reverse()) {
+        if (old.has(value.id)) {
+          nextExisting = value.id;
+          continue;
+        }
+        added.push({
+          value,
+          verb: "create",
+          previous_id: plan.rules[index - 1]?.id ?? null,
+          next_id: nextExisting,
+        });
+        changed.add(value.id);
       }
+      await appendRuleOperations(trx, active, author, added.reverse());
+      rules = plan.rules;
       await updatePointer(active);
       record({
         ...identity,
         action: "onboardZone",
         setId: active.id,
         subject: plan.zone.name + " [" + plan.zone.id + "]",
-        reason: "Onboarded subnet " + plan.zone.subnetId,
+        reason: plan.pins.import
+          ? [
+              plan.pins.import.disposition,
+              plan.pins.import.nsgId,
+              plan.zone.subnetId,
+              plan.pins.import.mode,
+              "preserveBehaviour=" + String(plan.pins.import.preserveBehaviour),
+            ].join(" · ")
+          : "Onboarded subnet " + plan.zone.subnetId,
         scopes: zoneScopes([plan.zone]),
       });
       return workspace();

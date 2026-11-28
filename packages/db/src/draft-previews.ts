@@ -1,3 +1,4 @@
+import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { ruleBaseSchema } from "@nsgfw/model";
 import type {
@@ -86,12 +87,15 @@ export async function finishPreview(
   claim: PreviewClaim,
   artifact: DraftPreview,
 ) {
-  // Revision changes and completion contend on the same request row. Stale
-  // computations cannot publish or remove a newer request on another API.
-  const result = await sql`with owned as (
-    delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
-    returning set_id,revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,result,summary) select set_id,revision,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  // Match the revision trigger's lock order so publication can race edits or
+  // Rebase. A stale worker cannot delete the current revision's request.
+  const result = await sql`with current_set as materialized (
+    select id from change_set where id=${claim.set_id} and revision=${claim.revision} and not discarded for share
+  ), owned as (
+    delete from preview_request q using current_set s
+    where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
+    returning q.set_id,q.revision
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary) select set_id,revision,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     from owned on conflict do nothing returning set_id`.execute(db);
   return result.rows.length === 1;
 }
@@ -177,6 +181,24 @@ export function loadPreview(
       if (!set) return;
       const base = await baseline(trx, set.base_version);
       const zones = await zoneOperations(trx, claim.set_id);
+      const imports: ReviewedImport[] = [];
+      if (zones.some((z) => z.pins.import)) {
+        const snapshots = await sql<{
+          nsg_id: string;
+          snapshot: ReviewedImport["snapshot"];
+        }>`select nsg_id,snapshot from zone_import_snapshot where set_id=${claim.set_id}`.execute(
+          trx,
+        );
+        for (const op of zones) {
+          const decision = op.pins.import;
+          if (op.verb !== "onboard" || !decision) continue;
+          const snapshot = snapshots.rows.find(
+            (n) => n.nsg_id === decision.nsgId.toLowerCase(),
+          )?.snapshot;
+          if (!snapshot) throw new Error("Missing Import snapshot");
+          imports.push({ ...decision, zoneId: op.value.id, snapshot });
+        }
+      }
       const spaceEdits = await trx
         .selectFrom("internal_space_operation")
         .select(["revision", "prefixes"])
@@ -193,6 +215,7 @@ export function loadPreview(
         .executeTakeFirst();
       return {
         base,
+        imports,
         zones,
         rules,
         objects,
@@ -293,7 +316,11 @@ export function materializePreview(source: PreviewSource): DraftInput {
             : "create",
       id: op.value.id,
       name: op.value.name,
-      pins: op.pins,
+      pins: {
+        ...(op.pins.subnet && { subnet: op.pins.subnet }),
+        ...(op.pins.vnet && { vnet: op.pins.vnet }),
+        ...(op.pins.applicationGatewayV2 && { applicationGatewayV2: true }),
+      },
     });
     if (
       op.verb === "onboard" &&
@@ -306,10 +333,20 @@ export function materializePreview(source: PreviewSource): DraftInput {
         subnetId: op.value.subnetId,
         vnetId: op.value.vnetId,
         prefixes: op.value.prefixes,
-        nsgId: null,
+        nsgId: op.pins.import?.nsgId ?? null,
       });
   }
+  for (const entry of source.imports) {
+    if (
+      deployed.nsgs.some(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      )
+    )
+      continue;
+    deployed.nsgs.push(snapshotPolicy(entry.snapshot));
+  }
   return {
+    ...(source.imports.length && { imports: source.imports }),
     baseline,
     ...(source.zones.some((op) => op.verb === "onboard") && {
       candidateInventory: pinnedInventory(

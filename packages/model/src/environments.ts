@@ -93,4 +93,11 @@ export type ArmTarget =
       location: string | null;
     };
 
-export type ArmBaseline = ArmTarget | { kind: "adoptedNsg"; rules: unknown[] };
+export type ArmBaseline =
+  | ArmTarget
+  | {
+      kind: "adoptedNsg";
+      rules: unknown[];
+      subnetIds?: string[];
+      nicIds?: string[];
+    };

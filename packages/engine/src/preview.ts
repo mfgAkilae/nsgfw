@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as equal } from "node:util";
+import type { PolicyRow, PlanPolicy } from "./flow-space.js";
 import type { RuleBase } from "@nsgfw/model";
-import type { Direction, ManagedNsg, NsgRule } from "./types.js";
+import type { Direction, ManagedNsg } from "./types.js";
 
 type Change<T> =
   | { kind: "added"; after: T }
@@ -9,14 +10,14 @@ type Change<T> =
 
 export interface LocatedRule {
   direction: Direction;
-  rule: NsgRule;
+  rule: PolicyRow;
 }
 
 type RuleChange =
   | Change<LocatedRule>
   | { kind: "renumbered"; before: LocatedRule; after: LocatedRule };
 
-function located(nsg?: ManagedNsg) {
+function located(nsg?: PlanPolicy) {
   const entries = new Map<string, LocatedRule>();
   for (const direction of ["inbound", "outbound"] as const)
     for (const rule of nsg?.[direction] ?? [])
@@ -24,7 +25,7 @@ function located(nsg?: ManagedNsg) {
   return entries;
 }
 
-function ruleDiff(before?: ManagedNsg, after?: ManagedNsg) {
+export function ruleDiff(before?: PlanPolicy, after?: PlanPolicy) {
   const left = located(before);
   const right = located(after);
   const changes: RuleChange[] = [];

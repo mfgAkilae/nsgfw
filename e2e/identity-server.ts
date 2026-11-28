@@ -6,7 +6,7 @@ import {
   openDatabase,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
-import { onboardingFixture } from "./onboarding-fixture.ts";
+import { importFixture } from "./onboarding-fixture.ts";
 
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
@@ -178,7 +178,7 @@ await db
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
 if (onboarding) {
-  await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
+  await saveNetworkRead(db, zone.environmentId, 1, importFixture());
   await db
     .updateTable("instance_commit_policy")
     .set({ approval_level: "none" })

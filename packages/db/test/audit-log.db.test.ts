@@ -250,7 +250,18 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014-rebase",
+    "021-zone-import",
   ]);
+  expect(
+    (
+      await sql`select
+    has_table_privilege(current_user,'zone_import_snapshot','SELECT') as can_read,
+    has_table_privilege(current_user,'zone_import_snapshot','INSERT') as can_stage,
+    has_table_privilege(current_user,'zone_import_snapshot','UPDATE') as can_change`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_stage: false, can_change: false }]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
   );

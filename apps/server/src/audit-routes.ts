@@ -63,6 +63,7 @@ export async function recordFailedRequest(
   const body = fields(request.body);
   const committing = path === "/api/versions";
   const onboarding = path === "/api/zones/onboarding";
+  const acknowledgment = path === "/api/zones/onboarding/acknowledgments";
   const flush = path === "/api/environments/:id/flush-connection";
   const params = fields(request.params);
   const history =
@@ -92,6 +93,7 @@ export async function recordFailedRequest(
   const workspace =
     !!history ||
     onboarding ||
+    acknowledgment ||
     /^\/api\/(?:rules|objects|change-sets)\//.test(path);
   // Domain handlers send reason codes. Ignore validation details and all request text.
   const response =
@@ -119,17 +121,19 @@ export async function recordFailedRequest(
       actorId: actor.id,
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
-      action: flush
-        ? "setFlushConnection"
-        : history
-          ? history.action === "restore"
-            ? "restoreVersion"
-            : "revertCommit"
-          : onboarding
-            ? "onboardZone"
-            : committing
-              ? "commit"
-              : "attemptMutation",
+      action: acknowledgment
+        ? "acknowledgeImport"
+        : flush
+          ? "setFlushConnection"
+          : history
+            ? history.action === "restore"
+              ? "restoreVersion"
+              : "revertCommit"
+            : onboarding
+              ? "onboardZone"
+              : committing
+                ? "commit"
+                : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +

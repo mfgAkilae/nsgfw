@@ -61,3 +61,36 @@
 .zone-onboarding p {
   margin: 0;
 }
+
+.import-options {
+  display: grid;
+  gap: 0.7rem;
+}
+.zone-overview dialog.wide-import {
+  width: min(92vw, 90rem);
+  max-width: 96vw;
+  height: auto;
+  max-height: 92vh;
+  margin: auto;
+  padding: 1.5rem;
+}
+.wide-import .zone-onboarding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: 1.4rem;
+}
+.wide-import pre,
+.preview-review pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wide-import .zone-onboarding > button,
+.wide-import .zone-onboarding > [role="alert"] {
+  grid-column: 1 / -1;
+}
+@media (max-width: 800px) {
+  .wide-import .zone-onboarding {
+    grid-template-columns: 1fr;
+  }
+}

@@ -96,6 +96,7 @@ export interface Database
   kysely_migration: { name: string; timestamp: string };
 }
 
+import * as zoneImport from "./migrations/021-zone-import.js";
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
@@ -114,6 +115,7 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
+  "021-zone-import": zoneImport,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -409,8 +409,36 @@ export async function commitVersion(
     );
     await replaceValues(trx, "rule_base_value", number, baseValues);
     await replaceValues(trx, "version_fact", number, facts);
-    // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { verb, value: zone } of source.zones) {
+    // Seed the first Deployment with the association and the exact pre-Import policy.
+    // The API may insert original observations, while only the worker writes arm_state.
+    for (const entry of source.imports) {
+      const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
+      const policy = draft.deployed.nsgs.find(
+        (n) => n.managedNsgId.toLowerCase() === entry.nsgId.toLowerCase(),
+      );
+      if (!zone || !policy) throw new Error("Missing reviewed Import baseline");
+      await trx
+        .insertInto("deployed_state")
+        .values({
+          environment_id: zone.environmentId,
+          kind: "nsg",
+          resource_id: entry.nsgId,
+          value: JSON.stringify({
+            ...policy,
+            importBaseline: {
+              kind: "adoptedNsg",
+              rules: entry.snapshot.rules,
+              subnetIds: entry.snapshot.subnetIds,
+              nicIds: entry.snapshot.nicIds,
+            },
+          }),
+        })
+        .onConflict((c) =>
+          c.columns(["environment_id", "kind", "resource_id"]).doNothing(),
+        )
+        .execute();
+    }
+    for (const { verb, value: zone, pins } of source.zones) {
       if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
@@ -422,7 +450,12 @@ export async function commitVersion(
             environment_id: zone.environmentId,
             kind: "subnet",
             resource_id: zone.subnetId,
-            value: JSON.stringify(value),
+            value: JSON.stringify({
+              ...value,
+              ...(pins.import?.disposition === "swap" && {
+                importSource: pins.import.nsgId,
+              }),
+            }),
           })
           .onConflict((c) =>
             c.columns(["environment_id", "kind", "resource_id"]).doNothing(),

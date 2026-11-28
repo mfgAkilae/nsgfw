@@ -109,7 +109,10 @@ function onboardingCheck(
     observed.name.toLowerCase() !== name ||
     observed.vnetId.toLowerCase() !== pin.vnetId.toLowerCase() ||
     observed.region.toLowerCase() !== pin.region.toLowerCase() ||
-    observed.nsgId !== null ||
+    observed.nsgId?.toLowerCase() !==
+      (step.previous?.kind === "subnet"
+        ? step.previous.nsgId?.toLowerCase()
+        : undefined) ||
     !sameSet(observed.prefixes, pin.prefixes)
   )
     return {

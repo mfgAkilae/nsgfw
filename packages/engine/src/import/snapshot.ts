@@ -1,0 +1,193 @@
+import type { ObservedNsg } from "@nsgfw/model/inventory";
+import type { RuleBase } from "@nsgfw/model";
+import type { ManagedNsg, PlacementInventory } from "../types.js";
+import { legacyPolicy } from "./legacy.js";
+import { winningWitness } from "./witness.js";
+import type { ImportResult, LegacyRule, ImportFlowWitness } from "./types.js";
+
+function strings(value: unknown): string[] {
+  if (typeof value === "string" && value) return [value];
+  if (
+    Array.isArray(value) &&
+    value.every((v: unknown) => typeof v === "string" && v)
+  )
+    return value as string[];
+  throw new Error("Invalid legacy NSG selector");
+}
+function ports(values: string[]): LegacyRule["sourcePorts"] {
+  if (values.length === 1 && values[0] === "*") return "*";
+  return values.map((s) => {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(s);
+    if (!m) throw new Error("Invalid legacy port");
+    const from = Number(m[1]),
+      to = Number(m[2] ?? m[1]);
+    if (to < from || to > 65535) throw new Error("Invalid legacy port range");
+    return { from, to };
+  });
+}
+export function snapshotRules(snapshot: ObservedNsg): LegacyRule[] {
+  return snapshot.rules.map(({ id, name, properties: p }) => {
+    const ranges = (side: string) => {
+      const ranges = p[side + "PortRanges"];
+      return ports(
+        strings(
+          Array.isArray(ranges) && ranges.length
+            ? ranges
+            : p[side + "PortRange"],
+        ),
+      );
+    };
+    const addresses = (side: string) => {
+      const groups = p[side + "ApplicationSecurityGroups"];
+      if (Array.isArray(groups) && groups.length) {
+        return groups.map((g: unknown) => {
+          if (
+            !g ||
+            typeof g !== "object" ||
+            !("id" in g) ||
+            typeof g.id !== "string" ||
+            !g.id.startsWith("/")
+          )
+            throw new Error("Invalid legacy ASG reference");
+          return g.id;
+        });
+      }
+      const prefixes = p[side + "AddressPrefixes"];
+      return strings(
+        Array.isArray(prefixes) && prefixes.length
+          ? prefixes
+          : p[side + "AddressPrefix"],
+      );
+    };
+    const direction = String(p.direction).toLowerCase(),
+      access = String(p.access).toLowerCase();
+    const protocol = (["*", "Tcp", "Udp", "Icmp", "Ah", "Esp"] as const).find(
+      (v) => v.toLowerCase() === String(p.protocol).toLowerCase(),
+    );
+    if (
+      !protocol ||
+      (direction !== "inbound" && direction !== "outbound") ||
+      (access !== "allow" && access !== "deny") ||
+      typeof p.priority !== "number" ||
+      !Number.isInteger(p.priority)
+    )
+      throw new Error("Invalid legacy NSG rule");
+    return {
+      id,
+      name,
+      priority: p.priority,
+      protocol,
+      access,
+      direction,
+      source: addresses("source"),
+      destination: addresses("destination"),
+      sourcePorts: ranges("source"),
+      destinationPorts: ranges("destination"),
+    };
+  });
+}
+
+/** Write planning and traffic comparison use the observed ASG memberships. The
+ * importer receives the original selectors so unsupported ASGs are explicit. */
+export function snapshotPolicyRules(snapshot: ObservedNsg): LegacyRule[] {
+  function expand(values: readonly string[]) {
+    return values.flatMap((value) => {
+      if (!value.startsWith("/")) return [value];
+      const members = snapshot.asgMembers?.[value.toLowerCase()];
+      if (!members) throw new Error("Missing Import ASG membership");
+      return members;
+    });
+  }
+  return snapshotRules(snapshot).map((row) => ({
+    ...row,
+    source: expand(row.source),
+    destination: expand(row.destination),
+  }));
+}
+export function snapshotPolicy(snapshot: ObservedNsg) {
+  const rules = snapshotPolicyRules(snapshot);
+  return {
+    managedNsgId: snapshot.id,
+    managed: false,
+    inbound: rules.filter((r) => r.direction === "inbound"),
+    outbound: rules.filter((r) => r.direction === "outbound"),
+  };
+}
+export interface ImportDecision {
+  nsgId: string;
+  disposition: "adopt" | "swap";
+  preserveBehaviour: boolean;
+  mode: "import" | "empty";
+  provenance: ImportResult["provenance"];
+  notes: ImportResult["notes"];
+  acknowledgments: { index: number; author: string; at: string }[];
+}
+export interface ReviewedImport extends ImportDecision {
+  zoneId: string;
+  snapshot: ObservedNsg;
+}
+export function compareImport(
+  entry: ReviewedImport,
+  after: ManagedNsg,
+  base: RuleBase,
+  inventory: PlacementInventory,
+) {
+  const zone = base.zones.find((z) => z.id === entry.zoneId);
+  if (!zone) throw new Error("Missing Import Zone");
+  const old = legacyPolicy(
+    {
+      zoneId: zone.id,
+      preserveDefaults: false,
+      nsg: { id: entry.nsgId, rules: snapshotPolicyRules(entry.snapshot) },
+    },
+    zone,
+    zone.prefixes,
+    inventory,
+    base.zones,
+  );
+  const rows = (["inbound", "outbound"] as const).flatMap((direction) =>
+    after[direction].map((row) => ({ ...row, id: row.name, direction })),
+  );
+  const next = legacyPolicy(
+    {
+      zoneId: zone.id,
+      preserveDefaults: false,
+      nsg: { id: after.managedNsgId, rules: rows },
+    },
+    zone,
+    zone.prefixes,
+    inventory,
+    base.zones,
+  );
+  const changes: {
+    direction: LegacyRule["direction"];
+    access: LegacyRule["access"];
+    before: string;
+    after: string;
+    witness: ImportFlowWitness;
+  }[] = [];
+  for (const direction of ["inbound", "outbound"] as const) {
+    const before = old[direction],
+      target = next[direction];
+    for (const [i, a] of before.entries())
+      for (const [j, b] of target.entries()) {
+        if (a.row.access === b.row.access) continue;
+        const witness = winningWitness(
+          [a.match, b.match],
+          [...before.slice(0, i), ...target.slice(0, j)].map((r) => r.match),
+          old.scope,
+          old.local,
+          direction === "inbound",
+        );
+        if (witness)
+          changes.push({
+            direction,
+            access: b.row.access,
+            before: a.row.name,
+            after: b.row.name,
+            witness,
+          });
+      }
+  }
+  return changes;
+}

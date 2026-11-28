@@ -84,10 +84,12 @@ async function runWrites(
       scopes: string[];
       previous_id: string | null;
       has_prior: boolean;
+      imported_subnet: boolean;
       legacy_policy: PlanPolicy | null;
     }
   >`select w.*,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
-    case when s.kind='nsg' and s.arm_state is null then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
+    coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
+    case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
     where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running'))
@@ -166,7 +168,7 @@ async function runWrites(
     if (
       step.target?.kind === "subnet" &&
       step.previous?.kind === "subnet" &&
-      step.previous.nsgId === null
+      (step.previous.nsgId === null || step.imported_subnet)
     ) {
       const { inventory } = await db
         .selectFrom("version_translation")
@@ -255,6 +257,19 @@ async function runWrites(
           await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${step.resource_id})`.execute(
             trx,
           );
+      }
+      if (
+        outcome.status === "confirmed" &&
+        step.imported_subnet &&
+        step.previous?.kind === "subnet" &&
+        step.previous.nsgId
+      ) {
+        // After the last swap the legacy NSG is outside management again. A later
+        // onboarding must seed its policy and associations from a fresh snapshot.
+        await sql`delete from deployed_state d where d.environment_id=${env} and d.kind='nsg'
+          and lower(d.resource_id)=lower(${step.previous.nsgId}) and d.value->>'managed'='false'
+          and not exists(select from deployed_state s where s.environment_id=d.environment_id and s.kind='subnet'
+            and lower(s.value->>'nsgId')=lower(d.resource_id))`.execute(trx);
       }
       await sql`update arm_resource_write set status=${status},confirmed_at=case when ${status}='confirmed' then clock_timestamp() end,
         error=${reason ?? null} where ${where}`.execute(trx);

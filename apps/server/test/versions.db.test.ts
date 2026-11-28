@@ -14,6 +14,7 @@ import {
 import { anyAddress, anyService, type Rule } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
+  evaluateFlow,
   versionWriteState,
   engineVersion,
   type ManagedNsg,
@@ -27,6 +28,7 @@ import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
 import {
   onboardingFixture,
+  importFixture,
   vnetId as onboardingVnetId,
 } from "../../../e2e/onboarding-fixture.js";
 
@@ -3069,3 +3071,452 @@ it.each([
   },
   20000,
 );
+
+it("reviews and commits existing NSG imports, acknowledges an omitted rule and deploys the adoption and atomic swap", async () => {
+  const actor = "import-author",
+    owner = await session(actor);
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  await db.deleteFrom("legacy_version_translation").execute();
+  const observed = importFixture();
+  const [solo, shared] = observed.nsgs ?? [];
+  if (!solo || !shared) throw new Error("Missing snapshots");
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
+    })
+    .execute();
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, observed);
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    cookies: owner,
+    headers: { origin },
+    payload: { level: "none" },
+  });
+  async function stage(name: string, preserveBehaviour: boolean) {
+    const target = {
+      environmentId: envId,
+      subnetId: onboardingVnetId + "/subnets/" + name,
+    };
+    const proposal = (
+      await app.inject({
+        url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+        cookies: owner,
+      })
+    ).json<ZoneProposal>();
+    expect(proposal.existing?.disposition).toBe(name);
+    expect(proposal.resourceGroup).toBe(
+      name === "adopt" ? "Legacy" : "Networks",
+    );
+    const response = await app.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      headers: { origin },
+      cookies: owner,
+      payload: {
+        ...target,
+        proposalKey: proposal.proposalKey,
+        token: proposal.token,
+        name,
+        includeDns: false,
+        egressPosture: "strict",
+        preserveBehaviour,
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<RuleWorkspace>();
+  }
+  function request(work: RuleWorkspace) {
+    const set = work.changeSet;
+    if (!set) throw new Error("Missing Import draft");
+    return {
+      setId: set.id,
+      revision: set.revision,
+      token: work.token,
+      description: "Import existing NSGs",
+    };
+  }
+  async function artifact(work: RuleWorkspace, status: string) {
+    const current = () =>
+      app.inject({
+        url:
+          "/api/change-sets/" +
+          request(work).setId +
+          "/previews/" +
+          String(request(work).revision),
+        cookies: owner,
+      });
+    await expect
+      .poll(
+        async () =>
+          (await current()).json<{ artifact: DraftPreview | null }>().artifact
+            ?.status,
+        { timeout: 10000 },
+      )
+      .toBe(status);
+    return (await current()).json<{ artifact: DraftPreview }>().artifact;
+  }
+  const adopt = await stage("adopt", true);
+  const draft = request(adopt);
+  await expect(
+    sql`insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,result,summary)
+    values (${draft.setId},${draft.revision},true,true,'{"status":"ready"}','{}') on conflict do nothing`.execute(
+      db,
+    ),
+  ).rejects.toThrow("Preview worker skipped NSG Import");
+  const first = await artifact(adopt, "ready");
+  if (first.status !== "ready" || !first.imports)
+    throw new Error("Missing Import Preview");
+  expect(first.imports[0]?.changes).toEqual([]);
+  expect(first.plan.writes.map((w) => w.kind)).toEqual(["updateNsg"]);
+  expect(first.preview.associations).toEqual([]);
+  expect(first.preview.nsgs).toMatchObject([
+    { kind: "changed", managedNsgId: solo.id },
+  ]);
+  expect(adopt.rules.map((r) => r.name)).toContain("Allow-Web");
+  expect(adopt.zones[0]?.managedNsgId).toBe(solo.id);
+  const swap = await stage("swap", false);
+  const blocked = await artifact(swap, "blocked");
+  expect(blocked).toMatchObject({ reason: "importNotes" });
+  expect((await post(app, owner, request(swap))).statusCode).toBe(409);
+  const entry =
+    "imports" in blocked && blocked.imports.find((i) => i.nsgId === shared.id);
+  if (!entry) throw new Error("Missing swap snapshot");
+  expect(entry.changes?.length).toBeGreaterThan(0);
+  expect(
+    swap.zones.find((z) => z.id === entry.zoneId)?.settings.inheritedDefaults,
+  ).toEqual({
+    inboundFromVirtualNetwork: false,
+    outboundToVirtualNetwork: false,
+    outboundToInternet: false,
+  });
+  const index = entry.notes.findIndex((n) => n.severity === "blocking");
+  const acknowledgment = await app.inject({
+    url: "/api/zones/onboarding/acknowledgments",
+    method: "POST",
+    cookies: owner,
+    headers: { origin },
+    payload: { zoneId: entry.zoneId, index, token: swap.token },
+  });
+  expect(acknowledgment.statusCode, acknowledgment.body).toBe(200);
+  const work = acknowledgment.json<RuleWorkspace>(),
+    preview = await artifact(work, "ready");
+  if (preview.status !== "ready" || !preview.imports)
+    throw new Error("Missing reviewed Import");
+  const acknowledgments = preview.imports.find(
+    (i) => i.nsgId === shared.id,
+  )?.acknowledgments;
+  expect(acknowledgments).toMatchObject([{ index, author: actor }]);
+  expect(acknowledgments?.[0]?.at).toMatch(/^\d{4}-/);
+  expect(preview.plan.writes.map((w) => w.kind).sort()).toEqual([
+    "associateSubnet",
+    "createNsg",
+    "updateNsg",
+  ]);
+  const committed = await post(app, owner, request(work));
+  expect(committed.statusCode, committed.body).toBe(201);
+  const retained = await sql<{
+    snapshot: unknown;
+  }>`select snapshot from zone_import_snapshot where set_id=${request(work).setId}`.execute(
+    db,
+  );
+  expect(retained.rows.map((r) => r.snapshot)).toEqual(
+    expect.arrayContaining([solo, shared]),
+  );
+  const audit = (
+    await app.inject({ url: "/api/audit-log?kind=changeSets", cookies: owner })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(
+    audit.entries.filter((e) => e.action === "acknowledgeImport"),
+  ).toMatchObject([{ actorId: actor, setId: request(work).setId }]);
+  const translation = await db
+    .selectFrom("version_translation")
+    .select(["inventory", "nsgs"])
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  const facts = {
+    scopes: [{ managedNsgId: solo.id, vnetId: onboardingVnetId }],
+    vnets: translation.inventory.vnets,
+  };
+  for (const [source, port, verdict] of [
+    ["198.51.100.4", 443, "allow"],
+    ["10.26.2.4", 844, "allow"],
+    ["198.51.100.4", 844, "deny"],
+  ] as const) {
+    const decision = evaluateFlow(
+      translation.nsgs,
+      {
+        source: { address: source },
+        destination: { address: "10.26.10.5", managedNsgId: solo.id },
+        protocol: "tcp",
+        port,
+      },
+      facts,
+    );
+    expect(decision.verdict).toBe(verdict);
+  }
+  const [swapSubnet] = shared.subnetIds;
+  if (!swapSubnet) throw new Error("Missing shared subnet");
+  const fake = deploymentFixture(swapSubnet);
+  fake.control.completed = true;
+  fake.control.visible = true;
+  for (const snapshot of [solo, shared]) {
+    const id = snapshot.subnetIds[0];
+    if (!id) throw new Error("Missing associated subnet");
+    fake.resources.set(id, {
+      id,
+      etag: '"original"',
+      properties: {
+        addressPrefix: observed.subnets.find((s) => s.id === id)?.prefixes[0],
+        privateEndpointNetworkPolicies: "Enabled",
+        networkSecurityGroup: { id: snapshot.id },
+        provisioningState: "Succeeded",
+      },
+    });
+    fake.resources.set(snapshot.id, {
+      id: snapshot.id,
+      location: "eastus",
+      etag: '"legacy"',
+      tags: { owner: "network" },
+      properties: {
+        securityRules: snapshot.rules,
+        subnets: [{ id }],
+        networkInterfaces: snapshot.nicIds.map((id) => ({ id })),
+        provisioningState: "Succeeded",
+      },
+    });
+  }
+  const worker = armDeploymentJobs(
+    db,
+    tenantId,
+    deploymentAccess(),
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  await expect
+    .poll(
+      async () => {
+        await worker.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+            error: string | null;
+          }>`select status,error from arm_deployment where environment_id=${envId}`.execute(
+            db,
+          )
+        ).rows[0];
+      },
+      { timeout: 18000, intervals: [150, 300, 600] },
+    )
+    .toEqual({ status: "deployed", error: null });
+  expect(fake.writes.filter((id) => id === swapSubnet)).toHaveLength(1);
+  expect(
+    fake.writes.filter((id) => id === solo.subnetIds[0] || id === shared.id),
+  ).toHaveLength(0);
+  expect(fake.resources.get(solo.id)?.tags).toMatchObject({
+    "nsgfw-zone": adopt.zones[0]?.id,
+    owner: "network",
+  });
+  expect(fake.resources.get(shared.id)?.properties.securityRules).toEqual(
+    shared.rules,
+  );
+}, 40000);
+
+it("reports the winning changed flow when an existing Rule opens traffic despite Preserve behaviour", async () => {
+  const owner = await session("changed-flow");
+  const observation = importFixture(),
+    [legacy] = observation.nsgs ?? [];
+  if (!legacy?.subnetIds[0]) throw new Error("Missing fixture NSG");
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, observation);
+  await edit(
+    owner,
+    "broad",
+    "Allow all",
+    "create",
+    { action: "allow", source: [anyAddress.id], destination: [anyAddress.id] },
+    false,
+  );
+  const { request } = await stageDeploymentZone(
+    owner,
+    envId,
+    legacy.subnetIds[0],
+    "Legacy application",
+  );
+  const { artifact } = (
+    await app.inject({
+      url:
+        "/api/change-sets/" +
+        request.setId +
+        "/previews/" +
+        String(request.revision),
+      cookies: owner,
+    })
+  ).json<{ artifact: DraftPreview }>();
+  if (artifact.status !== "ready" || !artifact.imports)
+    throw new Error("Missing reviewed Import");
+  const [entry] = artifact.imports;
+  expect(entry?.preserveBehaviour).toBe(true);
+  expect(
+    entry?.notes.some(
+      (n) => n.code === "existingRuleOpens" && n.existingRuleId === "broad",
+    ),
+  ).toBe(true);
+  expect(
+    entry?.changes?.some(
+      (c) => c.access === "allow" && c.direction === "inbound",
+    ),
+  ).toBe(true);
+});
+
+it("retains one shared snapshot while two subnets choose independent Import settings", async () => {
+  const admin = await session("bootstrap"),
+    principalId = randomUUID(),
+    owner = await session(principalId, false),
+    observation = importFixture();
+  // Any editor may stage an Import. Commit and acknowledgement have their own Scope gates.
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        headers: { origin },
+        cookies: admin,
+        payload: {
+          scope: "zone:" + zone.id,
+          principalId,
+          kind: "user",
+          role: "editor",
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const [shared] =
+    observation.nsgs?.filter((n) => n.name === "Legacy-swap") ?? [];
+  const peer = observation.subnets.find((s) => s.name === "green");
+  if (!shared || !peer) throw new Error("Missing shared NSG");
+  const asg = shared.id.replace(
+    /networkSecurityGroups\/[^/]+$/,
+    "applicationSecurityGroups/web-clients",
+  );
+  const clientIp = "203.0.113.7";
+  const asgRule = shared.rules[1];
+  if (!asgRule) throw new Error("Missing second legacy rule");
+  delete asgRule.properties.sourceAddressPrefix;
+  asgRule.properties.sourceApplicationSecurityGroups = [{ id: asg }];
+  asgRule.properties.sourcePortRange = "*";
+  shared.asgMembers = { [asg.toLowerCase()]: [clientIp] };
+  peer.nsgId = shared.id;
+  shared.nicIds = [];
+  shared.subnetIds.push(peer.id);
+  await db
+    .updateTable("environment")
+    .set({
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+    })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, observation);
+  for (const [index, subnetId] of shared.subnetIds.entries()) {
+    const target = { environmentId: envId, subnetId };
+    const proposal = (
+      await app.inject({
+        url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+        cookies: owner,
+      })
+    ).json<ZoneProposal>();
+    expect(proposal.existing?.disposition).toBe("swap");
+    const response = await app.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      headers: { origin },
+      cookies: owner,
+      payload: {
+        ...target,
+        proposalKey: proposal.proposalKey,
+        token: proposal.token,
+        name: proposal.name,
+        includeDns: false,
+        egressPosture: "strict",
+        importMode: index ? "empty" : "import",
+        preserveBehaviour: !index,
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const staged = response.json<RuleWorkspace>();
+    expect(
+      staged.zones.find((z) => z.subnetId === subnetId)?.settings
+        .inheritedDefaults.outboundToInternet,
+    ).toBe(!index);
+    expect(staged.rules.filter((r) => r.name === "Allow-Web")).toHaveLength(1);
+    if (index === 0) {
+      const set = staged.changeSet;
+      if (!set) throw new Error("Missing staged Import");
+      const read = async () =>
+        (
+          await app.inject({
+            url:
+              "/api/change-sets/" +
+              set.id +
+              "/previews/" +
+              String(set.revision),
+            cookies: owner,
+          })
+        ).json<{ artifact: DraftPreview | null }>().artifact;
+      await expect
+        .poll(async () => (await read())?.status, { timeout: 10000 })
+        .toBe("blocked");
+      const artifact = await read();
+      const entry = artifact && "imports" in artifact && artifact.imports[0];
+      if (!entry) throw new Error("Missing Import Preview");
+      expect(
+        entry.changes?.some(
+          (c) =>
+            c.access === "deny" &&
+            c.witness.source === clientIp &&
+            c.witness.destinationPort === 8443,
+        ),
+      ).toBe(true);
+      expect(
+        (
+          await app.inject({
+            url: "/api/zones/onboarding/acknowledgments",
+            method: "POST",
+            headers: { origin },
+            cookies: owner,
+            payload: {
+              zoneId: entry.zoneId,
+              index: entry.notes.findIndex((n) => n.severity === "blocking"),
+              token: staged.token,
+            },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (
+        await sql`select from zone_import_snapshot where set_id=${staged.changeSet?.id}`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(1);
+  }
+});
