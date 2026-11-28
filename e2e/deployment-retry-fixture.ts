@@ -43,12 +43,14 @@ export async function startBrowserRecovery(
       arm_resource_write: {
         environment_id: string;
         id: string;
+        region: string;
         target: string;
         engine_value: string;
       };
     }>()
     .updateTable("arm_resource_write")
     .set({
+      region: "eastus",
       target: JSON.stringify(target),
       engine_value: JSON.stringify({
         subnetId: zone.subnetId,

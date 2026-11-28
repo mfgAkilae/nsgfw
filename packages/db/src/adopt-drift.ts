@@ -1,4 +1,4 @@
-import { mapForeignRule } from "./adopt-foreign-rule.js";
+import { mapObservedRule } from "./adopt-foreign-rule.js";
 import { defaultInternalAddressSpace } from "@nsgfw/model";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
@@ -8,7 +8,10 @@ import type { Database } from "./index.js";
 import { committedZonePath, scopeNodes, type AccessActor } from "./access.js";
 import { withCoverage } from "./coverage-access.js";
 import { driftReport } from "./drift.js";
-import { adoptRuleDifference } from "./adopt-rule-difference.js";
+import {
+  sourceRuleForDifference,
+  simpleRuleEdit,
+} from "./adopt-rule-difference.js";
 import {
   appendRuleOperations,
   baseline,
@@ -71,6 +74,7 @@ export async function adoptDrift(
         )
       )
         return 403;
+      if (zones.length !== 1) return 422;
       const owner = { tenant_id: tenant, owner_id: actor.id };
       const active = await trx
         .selectFrom("current_change_set")
@@ -95,17 +99,18 @@ export async function adoptDrift(
       );
       if (!isDeepStrictEqual(checkpoint.rows[0]?.rules, armSecurityRules(nsg)))
         return 409;
-      const value = adoptRuleDifference(
+      const existing = sourceRuleForDifference(
         state.nsgs,
         resourceId,
         change,
         base.rules,
       );
+      const value = existing && simpleRuleEdit(existing, change);
       const [zone] = zones;
-      const foreign =
+      const mapped =
         !value &&
         zone &&
-        mapForeignRule(
+        mapObservedRule(
           {
             ...base,
             internalAddressSpace: [
@@ -116,11 +121,12 @@ export async function adoptDrift(
           zone,
           change,
           actor.id,
+          existing,
         );
       const operation = value
         ? ruleOperation("edit", value)
-        : foreign
-          ? foreign.operation
+        : mapped
+          ? mapped.operation
           : undefined;
       if (!operation) return 422;
       const set = await trx
@@ -128,9 +134,9 @@ export async function adoptDrift(
         .values({ ...owner, base_version: head })
         .returning(["id", "revision"])
         .executeTakeFirstOrThrow();
-      if (foreign)
+      if (mapped)
         for (const kind of ["addresses", "services"] as const)
-          for (const object of foreign[kind]) {
+          for (const object of mapped[kind]) {
             await trx
               .insertInto("object_operation")
               .values({
@@ -156,15 +162,15 @@ export async function adoptDrift(
         setId: set.id,
         subject: resourceId,
         reason: field,
-        result: "prepared",
+        result: "success",
         scopes: [
           ...new Set([
             ...zoneScopes(zones),
             ...editScopes(
-              foreign
+              mapped
                 ? {
                     ...base,
-                    addresses: [...base.addresses, ...foreign.addresses],
+                    addresses: [...base.addresses, ...mapped.addresses],
                   }
                 : base,
               [operation.value],

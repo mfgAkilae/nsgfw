@@ -1,3 +1,5 @@
+import { checkRecovery } from "../src/index.js";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -59,6 +61,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     await sql`create role ${sql.id(role)}`.execute(root);
     await sql`grant ${sql.id(role)} to current_user`.execute(root);
     await migrate(owner);
+    await checkRecovery(owner, recoveryProbe);
     await migrateJobQueue(address.href);
     const queueGrants = await readFile(
       new URL("../../../scripts/grant-pgboss-runtime.sql", import.meta.url),
@@ -78,6 +81,8 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       owner,
     );
     for (const grant of [
+      "select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor) on instance_recovery",
+      "select(id) on nsgfw_instance",
       "select(tenant_id,overrides) on instance_settings",
       "select,insert(environment_id,version) on arm_deployment",
       "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
@@ -279,7 +284,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       process.execPath,
       [
         fileURLToPath(
-          new URL("../../../apps/server/dist/index.js", import.meta.url),
+          new URL("../../../scripts/test-recovery-probe.ts", import.meta.url),
         ),
         "--role",
         "worker",

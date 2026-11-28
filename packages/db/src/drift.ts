@@ -1,3 +1,4 @@
+import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
@@ -242,7 +243,7 @@ async function checkEnvironment(
     }
   }
 
-  const associations: { resourceId: string; checkedAt: string }[] = [];
+  const automaticCandidates: { resourceId: string; checkedAt: string }[] = [];
   await auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     await publicationLock.execute(trx);
@@ -287,10 +288,15 @@ async function checkEnvironment(
         await sql`delete from resource_drift where ${key}`.execute(trx);
       if (
         entry.environment.automaticOverwrite &&
-        kind === "subnet" &&
-        differences.some((d) => d.field === "networkSecurityGroup")
+        differences.length &&
+        ((kind === "subnet" &&
+          differences.every((d) => d.field === "networkSecurityGroup")) ||
+          (kind === "nsg" &&
+            differences.every(
+              (d) => d.field.startsWith("tags/") && d.azure === "null",
+            )))
       )
-        associations.push({
+        automaticCandidates.push({
           resourceId: id,
           checkedAt: checkedAt.toISOString(),
         });
@@ -335,7 +341,7 @@ async function checkEnvironment(
         reconciled_through=coalesce(excluded.reconciled_through,drift_check.reconciled_through),
         unavailable=excluded.unavailable`.execute(trx);
   });
-  for (const selected of associations)
+  for (const selected of automaticCandidates)
     await requestOverwrite(db, tenant, null, {
       environmentId: env,
       ...selected,
@@ -402,5 +408,16 @@ export async function driftReport(
       ? [{ ...row, canResolve, zones: scoped.map((zone) => zone.name) }]
       : [];
   });
-  return { unavailable, resources };
+  if (!resources.length) return { unavailable, resources };
+  const recovery = await recoveryStatus(db);
+  return {
+    unavailable,
+    resources,
+    overwriteMode:
+      !recovery.checkComplete || recovery.identityDecisionRequired
+        ? "held"
+        : recovery.mode === "recovery"
+          ? "recovery"
+          : "normal",
+  };
 }

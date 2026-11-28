@@ -1,3 +1,5 @@
+import { withDriftRoles } from "./drift-resolution-roles.js";
+import { buildAppServer } from "../src/http.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
@@ -14,6 +16,7 @@ import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fi
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import {
+  options,
   origin,
   address,
   app,
@@ -421,7 +424,8 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
   );
   const finding = (
     await app.inject({ url: endpoint, cookies })
-  ).json<DriftReport>().resources[0]!;
+  ).json<DriftReport>().resources[0];
+  if (!finding) throw Error("Missing Drift finding");
   const send = (checkedAt: string) =>
     app.inject({
       method: "POST",
@@ -473,17 +477,131 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
     url: "/api/deployments/" + envId + "/1",
     cookies,
   });
-  expect(detail.json().writes).toContainEqual(
-    expect.objectContaining({
-      id: expect.stringMatching(/^overwrite\//),
-      status: "confirmed",
-    }),
-  );
+  const overwrite = detail
+    .json<{ writes: { id: string; status: string }[] }>()
+    .writes.find((w) => w.id.startsWith("overwrite/"));
+  expect(overwrite?.status).toBe("confirmed");
   expect(
     (
-      await sql`select id from audit_entry where action='overwriteDrift' and "actorId"=${editor}`.execute(
+      await sql`select id from audit_entry where action='overwriteDrift' and result='queued' and "actorId"=${editor}`.execute(
         db,
       )
     ).rows,
   ).toHaveLength(1);
 });
+
+it.each(["automatic", "recovery"] as const)(
+  "fences %s Overwrite at ARM dispatch under serving roles",
+  async (mode) => {
+    const { fake, jobs, live } = await setup();
+    await seedDeploymentView(db, tenantId, envId, zone.id, zone.vnetId, {
+      nsg,
+      subnet,
+    });
+    await sql`update arm_deployment set status='deployed',error=null,write_order_recorded=true where environment_id=${envId}`.execute(
+      db,
+    );
+    await sql`update arm_resource_write set status='confirmed',region='eastus' where environment_id=${envId}`.execute(
+      db,
+    );
+    await sql`update environment set automatic_overwrite=${mode === "automatic"} where id=${envId}`.execute(
+      db,
+    );
+    const cookies = await session(randomUUID());
+    const id = mode === "automatic" ? subnet : nsg;
+    const resource = live(id);
+    resource.location = "eastus";
+    resource.etag = '"before"';
+    if (mode === "automatic") resource.properties.networkSecurityGroup = null;
+    else resource.properties.securityRules = [];
+    fake.control.synchronous = true;
+    await withDriftRoles(async (api, worker) => {
+      const runtime = await buildAppServer(undefined, { ...options, db: api });
+      try {
+        await jobs(worker).observe(tenantId, envId);
+        const report = await runtime.inject({ url: endpoint, cookies });
+        expect(report.statusCode, report.body).toBe(200);
+        const finding = report
+          .json<DriftReport>()
+          .resources.find((r) => r.resourceId === id);
+        if (!finding) throw Error("Missing Drift finding");
+        const send = (confirmed: boolean) =>
+          runtime.inject({
+            url: endpoint + "/overwrite",
+            method: "POST",
+            headers: { origin },
+            cookies,
+            payload: {
+              environmentId: envId,
+              resourceId: id,
+              checkedAt: finding.checkedAt,
+              recoveryConfirmed: confirmed,
+            },
+          });
+        const credential = {
+          getToken: () =>
+            Promise.resolve({
+              token: "offline",
+              expiresOnTimestamp: Date.now() + 60000,
+            }),
+        };
+        const budget = sharedReadBudget(worker);
+        const deployment = armDeploymentJobs(
+          worker,
+          tenantId,
+          azureEnvironmentAccess(
+            tenantId,
+            azureRead(credential, budget, fake.transport),
+          ),
+          deploymentArm(credential, budget, fake.writer),
+        );
+        await sql`update instance_recovery set since=now(), reason='test'`.execute(
+          db,
+        );
+        if (mode === "recovery") {
+          expect((await send(false)).statusCode).toBe(409);
+          const admitted = await send(true);
+          expect(admitted.statusCode, admitted.body).toBe(202);
+        }
+        if (mode === "automatic") {
+          await deployment.deploy(tenantId, envId);
+          expect(fake.writes).toEqual([]);
+          await sql`update instance_recovery set since=null`.execute(db);
+        }
+        for (const hold of [
+          "check_pending=true",
+          "identity_pending=true",
+          "checked_at=now()-interval '25 hours'",
+        ]) {
+          await sql.raw("update instance_recovery set " + hold).execute(db);
+          expect(await deployment.due()).toEqual([]);
+          await deployment.deploy(tenantId, envId);
+          expect(fake.writes).toEqual([]);
+          await sql`update instance_recovery set check_pending=false,identity_pending=false,checked_at=now()`.execute(
+            db,
+          );
+        }
+        expect(await deployment.due()).toContainEqual({
+          id: envId,
+          tenant_id: tenantId,
+        });
+        await deployment.deploy(tenantId, envId);
+        expect(fake.writes).toEqual([id]);
+        await sql`update arm_resource_write set due_at=now() where environment_id=${envId} and id like 'overwrite/%'`.execute(
+          db,
+        );
+        await deployment.deploy(tenantId, envId);
+        expect(
+          (
+            await sql`select id from arm_resource_write where environment_id=${envId} and id like 'overwrite/%' and status='confirmed'`.execute(
+              db,
+            )
+          ).rows,
+        ).toHaveLength(1);
+      } finally {
+        await runtime.close();
+      }
+    });
+  },
+  30000,
+);

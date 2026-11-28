@@ -5,7 +5,7 @@ import type { DriftDifference } from "@nsgfw/model/deployments";
 
 // Only change a source Rule when the complete translation of that Rule is
 // represented by this finding. A packed sibling may otherwise lose traffic.
-export function adoptRuleDifference(
+export function sourceRuleForDifference(
   nsgs: readonly ManagedNsg[],
   resourceId: string,
   difference: DriftDifference,
@@ -32,6 +32,9 @@ export function adoptRuleDifference(
     return;
   const rule = rules.find((item) => item.id === origin.ruleId);
   if (!rule?.enabled || difference.deployed === "null") return;
+  return rule;
+}
+export function simpleRuleEdit(rule: Rule, difference: DriftDifference) {
   if (difference.azure === "null") return { ...rule, enabled: false };
   const before = JSON.parse(difference.deployed) as Record<string, unknown>;
   const after = JSON.parse(difference.azure) as Record<string, unknown>;

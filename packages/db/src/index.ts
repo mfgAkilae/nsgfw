@@ -1,6 +1,8 @@
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
+import * as instanceRecovery from "./migrations/027-instance-recovery.js";
+export * from "./instance-recovery.js";
 import * as instance from "./migrations/001-instance.js";
 import * as driftResolution from "./migrations/030-drift-resolution.js";
 import * as driftDetection from "./migrations/026-drift-detection.js";
@@ -28,6 +30,8 @@ import * as writeOrderCycle from "./migrations/020b-write-order-cycle.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as deploymentReads from "./migrations/017a-deployment-reads.js";
 import * as recovery from "./migrations/017b-deployment-recovery.js";
+import * as prechecks from "./migrations/022-deployment-prechecks.js";
+import * as writeAttempts from "./migrations/022a-regional-write-attempts.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -69,6 +73,12 @@ export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
 export * from "./deployment-views.js";
+export { verifiedPrecheckScopes } from "./precheck.js";
+export type {
+  DeploymentPrecheck,
+  PrecheckResource,
+  PrecheckContext,
+} from "./precheck.js";
 export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
@@ -157,7 +167,10 @@ const migrations = {
   "020b-write-order-cycle": writeOrderCycle,
   "021-zone-import": zoneImport,
   "021b-import-review": importReview,
+  "022-deployment-prechecks": prechecks,
+  "022a-regional-write-attempts": writeAttempts,
   "026-drift-detection": driftDetection,
+  "027-instance-recovery": instanceRecovery,
   "030-drift-resolution": driftResolution,
 } satisfies Record<string, Migration>;
 
@@ -174,6 +187,7 @@ export function openDatabase(
 ) {
   const pool = new pg.Pool({
     connectionString,
+    application_name: "nsgfw-recovery-aware",
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });

@@ -32,6 +32,8 @@ Configure the following environment settings on the API process. Register the ex
 | `ENTRA_CERTIFICATE_PATH`                | For certificate authentication, the path to the read-only mounted PEM containing the certificate and private key. Register its public certificate with Entra.            |
 | `ENTRA_MANAGED_IDENTITY_CLIENT_ID`      | For managed identity authentication in Azure, the client ID of the user-assigned managed identity configured as a federated identity credential of the app registration. |
 
+A configured serving replica checks the Tool identity and the tenant's managed resource Version tags before serving. A worker requires the Tool credential to complete this check. After database recovery, pass the restore source and UTC time in `NSGFW_RESTORE_MARKER` on every replica. An upgrade carries existing serving-role grants forward. For fresh databases, grant SELECT and the listed UPDATE columns on `instance_recovery` to both serving roles, as shown in the [runtime grants](scripts/test-image-roles.sql). See the [recovery runbook](docs/runbooks/backup-recovery-exit.md).
+
 Choose one credential method. With sign-in unconfigured, the console shows its signed-out screen. After sign-in, the browser holds an HTTP-only Session cookie. Theme and language preferences are stored per user in PostgreSQL. See the [identity decision](docs/adr/0013-backend-sign-in-and-separate-directory-and-azure-principals.md) for the identity setup.
 
 ### Scoped access
@@ -213,9 +215,11 @@ Open **Deployments** to filter the history by Environment and follow a Version i
 
 Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or a Zone affected by the committed plan or Version changes before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
 
+In **Deployments > Drift**, an editor can confirm one resource for Overwrite or prepare a private Adopt Change set for a supported NSG rule difference. Overwrite uses the last confirmed checkpoint and checks the current provider values and ETag before dispatch. Deployment details label the resulting write **Overwrite**. Adopt uses the regular Review, Preview and Handover. In Recovery mode, an InstanceAdmin can confirm a single Overwrite once the Recovery check has completed.
+
 #### Drift runtime grants
 
-Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
+Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. Migration 030 adds the Overwrite queue. The API role can read Drift findings and submit a resource-specific Overwrite. Only the ARM worker consumes the request and records the provider readback. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
 
 ```sh
 psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql

@@ -101,6 +101,7 @@ const driftDifference = z.object({
   azure: z.string(),
 });
 export const driftReportSchema = z.object({
+  overwriteMode: z.enum(["held", "normal", "recovery"]).optional(),
   unavailable: z.array(
     z.object({ environmentId: z.string(), environmentName: z.string() }),
   ),

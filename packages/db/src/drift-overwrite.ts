@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
-import type { DriftDifference } from "@nsgfw/model/deployments";
+import { recoveryStatus } from "./instance-recovery.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import {
   lockAccess,
@@ -32,6 +32,13 @@ export async function requestOverwrite(
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     await publicationLock.execute(trx);
+    const recovery = await recoveryStatus(trx);
+    if (
+      !recovery.checkComplete ||
+      recovery.identityDecisionRequired ||
+      (recovery.mode === "recovery") !== !!selection.recoveryConfirmed
+    )
+      return 409;
     const zones = (
       await sql<{
         value: Zone;
@@ -84,10 +91,10 @@ export async function requestOverwrite(
       join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
       cross join lateral(select version,status from arm_deployment where environment_id=e.id order by version desc limit 1) j
       where e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
-      and j.status='deployed' and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
+      and j.status in ('deployed','failed') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
       and ${deployedArmCheckpoint}=d.baseline and d.baseline->>'kind' in ('subnet','nsg')
       and (d.kind<>'subnet' or d.differences->0->>'field'='networkSecurityGroup')
-      and (${!!actor} or (e.automatic_overwrite and d.kind='subnet' and not exists(select from drift_overwrite old
+      and (${!!actor} or (e.automatic_overwrite and (d.kind='subnet' or not exists(select from jsonb_array_elements(d.differences) diff where diff->>'field' not like 'tags/%' or diff->>'azure'<>'null')) and not exists(select from drift_overwrite old
         where old.environment_id=e.id and old.resource_id=d.resource_id and old.automatic and old.requested_at>now()-interval '24 hours')))
       and not exists(select from arm_resource_write w where w.environment_id=e.id and lower(w.resource_id)=d.resource_id and w.status in ('pending','inflight','uncertain'))
       on conflict do nothing returning id`.execute(trx);
@@ -111,28 +118,82 @@ export async function dispatchOverwrites(
   db: Db,
   env: string,
   guard: LeaseGuard,
+  recoveryOnly: boolean,
 ) {
-  await db.transaction().execute(async (trx) => {
+  await auditTransaction(db, async (trx, record) => {
     await publicationLock.execute(trx);
     await guard(trx);
     const pending = await sql<{
       id: string;
-    }>`select id from drift_overwrite where environment_id=${env} and not consumed order by requested_at for update`.execute(
+      tenant: string;
+      resource: string;
+      scopes: string[];
+    }>`select q.id,e.tenant_id tenant,q.resource_id resource,q.scopes from drift_overwrite q join environment e on e.id=q.environment_id where environment_id=${env} and not consumed and (not ${recoveryOnly} or recovery_confirmed) order by requested_at for update of q`.execute(
       trx,
     );
-    for (const { id } of pending.rows) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,previous_value,dependencies,scopes)
+    for (const { id, tenant, resource, scopes } of pending.rows) {
+      const result =
+        await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,previous_value,dependencies,scopes,region)
         select q.environment_id,q.version,'overwrite/'||q.id,1+coalesce((select max(position) from arm_resource_write where environment_id=q.environment_id and version=q.version),-1),
-        q.resource_id,case d.kind when 'subnet' then 'associateSubnet' else 'updateNsg' end,q.baseline,s.value,s.value,'[]',q.scopes
+        q.resource_id,case d.kind when 'subnet' then 'associateSubnet' else 'updateNsg' end,q.baseline,s.value,s.value,'[]',q.scopes,(select w.region from arm_resource_write w where w.environment_id=e.id and lower(w.resource_id)=q.resource_id and w.status='confirmed' and w.region is not null order by w.confirmed_at desc nulls last limit 1)
         from drift_overwrite q join resource_drift d using(environment_id,resource_id) join environment e on e.id=q.environment_id
         join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=q.resource_id
         join arm_deployment j on j.environment_id=e.id and j.version=q.version
         where q.id=${id} and d.baseline=q.baseline and d.differences=q.differences and ${deployedArmCheckpoint}=q.baseline
-        and j.status='deployed' and (not q.automatic or e.automatic_overwrite) and not exists(select from arm_deployment where environment_id=e.id and version>j.version)
-        `.execute(trx);
+        and j.status in ('deployed','failed') and (not q.automatic or e.automatic_overwrite) and not exists(select from arm_deployment where environment_id=e.id and version>j.version)
+        returning id`.execute(trx);
+      if (!result.rows.length)
+        record({
+          tenantId: tenant,
+          actorId: "nsgfw",
+          actor: "nsgfw",
+          kind: "failed",
+          action: "overwriteDrift",
+          subject: resource,
+          reason:
+            "The reviewed Drift, Environment or Deployment changed before dispatch.",
+          result: "superseded",
+          scopes,
+        });
       await sql`update drift_overwrite set consumed=true where id=${id}`.execute(
         trx,
       );
     }
   });
+}
+
+export async function overwriteStillAllowed(
+  db: Db,
+  tenant: string,
+  env: string,
+  id: string,
+  actor: AccessActor | null,
+) {
+  const zones = (
+    await sql<{
+      value: Zone;
+    }>`select z.value from rule_base_value z join environment e on e.id::text=z.value->>'environmentId'
+ where z.kind='zone' and z.end_version is null and e.id=${env} and e.tenant_id=${tenant}
+ and ${id} in (lower(z.value->>'managedNsgId'),lower(z.value->>'subnetId'))
+ and (${!!actor} or e.automatic_overwrite)`.execute(db)
+  ).rows;
+  if (!zones.length || !actor) return zones.length > 0;
+  const grants = await sessionGrants(db, tenant, actor),
+    nodes = await scopeNodes(db, tenant);
+  return zones.every((z) =>
+    hasRole(grants, "editor", committedZonePath(nodes, z.value)),
+  );
+}
+
+export async function dueRecoveryOverwrites(db: Db, tenant: string) {
+  return (
+    await sql<{
+      id: string;
+      tenant_id: string;
+    }>`select distinct e.id,e.tenant_id from drift_overwrite q join environment e on e.id=q.environment_id
+ left join arm_resource_write w on w.environment_id=e.id and w.id='overwrite/'||q.id
+ where e.tenant_id=${tenant} and q.recovery_confirmed and (not q.consumed or (w.status in ('pending','inflight') and w.due_at<=now()))`.execute(
+      db,
+    )
+  ).rows;
 }

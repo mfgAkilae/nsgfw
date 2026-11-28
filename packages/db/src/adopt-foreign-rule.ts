@@ -4,25 +4,41 @@ import {
   snapshotRules,
   type PlacementInventory,
 } from "@nsgfw/engine";
-import type { RuleBase, Zone } from "@nsgfw/model";
+import type { Rule, RuleBase, Zone } from "@nsgfw/model";
 import type { DriftDifference } from "@nsgfw/model/deployments";
 import { ruleOperation } from "./rule-operations.js";
 
-export function mapForeignRule(
+export function mapObservedRule(
   base: RuleBase,
   inventory: PlacementInventory,
   zone: Zone,
   change: DriftDifference,
   actor: string,
+  existing?: Rule,
 ) {
   if (
     !change.field.startsWith("securityRules/") ||
-    change.deployed !== "null" ||
+    (!existing && change.deployed !== "null") ||
     change.azure === "null"
   )
     return;
   const name = change.field.slice("securityRules/".length);
   const properties = JSON.parse(change.azure) as Record<string, unknown>;
+  if (existing) {
+    const before = JSON.parse(change.deployed) as Record<string, unknown>;
+    if (
+      before.direction !== properties.direction ||
+      before.priority !== properties.priority
+    )
+      return;
+  }
+  for (const side of ["source", "destination"]) {
+    const groups = properties[side + "ApplicationSecurityGroups"];
+    if (Array.isArray(groups))
+      properties[side + "ApplicationSecurityGroups"] = groups.map((id) => ({
+        id,
+      }));
+  }
   const id = zone.managedNsgId + "/securityRules/" + name;
   let rules;
   try {
@@ -37,7 +53,9 @@ export function mapForeignRule(
     return;
   }
   const proposal = importNsgs(
-    base,
+    existing
+      ? { ...base, rules: base.rules.filter((r) => r.id !== existing.id) }
+      : base,
     inventory,
     [{ zoneId: zone.id, nsg: { id: zone.managedNsgId, rules } }],
     {
@@ -53,12 +71,20 @@ export function mapForeignRule(
     value = mapped.rules[index];
   if (!value) return;
   return {
-    operation: ruleOperation(
-      "create",
-      value,
-      mapped.rules[index - 1],
-      mapped.rules[index + 1],
-    ),
+    operation: existing
+      ? ruleOperation("edit", {
+          ...existing,
+          source: value.source,
+          destination: value.destination,
+          service: value.service,
+          action: value.action,
+        })
+      : ruleOperation(
+          "create",
+          value,
+          mapped.rules[index - 1],
+          mapped.rules[index + 1],
+        ),
     addresses: mapped.addresses.slice(base.addresses.length),
     services: mapped.services.slice(base.services.length),
   };

@@ -1,3 +1,5 @@
+import { checkRecovery } from "@nsgfw/db";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import {
@@ -41,6 +43,7 @@ const options = {
   tenantId,
   origin,
   accessContact: "contact-one",
+  commitPrecheck: () => Promise.resolve(null),
   identityProvider: {
     credential: "fixture-only-identity-credential",
     authorizationUrl() {
@@ -104,6 +107,7 @@ export async function restartServer(
 beforeEach(async () => {
   await root.schema.createSchema(schema).execute();
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   await db
     .insertInto("environment")
     .values({

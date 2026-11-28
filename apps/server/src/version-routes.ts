@@ -15,7 +15,10 @@ import {
   scopedDeploymentRead,
   databaseUrlForWorker,
   type ApprovalLevel,
+  recoveryStatus,
   type CommitRequest,
+  type PrecheckResource,
+  type PrecheckContext,
   type commitVersion,
   type CommitSettings,
   type AccessActor,
@@ -237,6 +240,8 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
+      if ((await recoveryStatus(db)).mode !== "normal")
+        return reply.code(409).send({ reason: "recoveryGateClosed" });
       if (running.size >= 2)
         return reply
           .header("Retry-After", "1")
@@ -264,7 +269,32 @@ export function versionRoutes(
       running.add(worker);
       worker.once("exit", () => running.delete(worker));
       const result = await new Promise<CommitResult>((resolve, reject) => {
-        worker.once("message", resolve);
+        worker.on(
+          "message",
+          (
+            message:
+              | CommitResult
+              | { resources: PrecheckResource[]; context: PrecheckContext },
+          ) => {
+            if (!("resources" in message)) {
+              resolve(message);
+              return;
+            }
+            const check = options.commitPrecheck;
+            if (!check) {
+              worker.postMessage("Deployment read transport unavailable.");
+              return;
+            }
+            void check(message.resources, message.context).then(
+              (failure) => {
+                worker.postMessage(failure);
+              },
+              () => {
+                worker.postMessage("Deployment pre-check unavailable.");
+              },
+            );
+          },
+        );
         worker.once("error", reject);
         worker.once("exit", () => {
           reject(

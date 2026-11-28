@@ -1,3 +1,5 @@
+import { checkRecovery } from "../packages/db/dist/index.js";
+import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
@@ -125,6 +127,7 @@ if (isolated) {
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
+await checkRecovery(db, recoveryProbe);
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 const subscription = "aaa00000-0000-4000-8000-000000000002";
 const network =
@@ -408,6 +411,7 @@ const app = await buildAppServer(undefined, {
       port: 53,
     },
   ],
+  commitPrecheck: () => Promise.resolve(null),
   db: runtime,
   origin,
   tenantId,

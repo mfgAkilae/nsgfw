@@ -1,3 +1,5 @@
+import { checkRecovery } from "../src/index.js";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import {
   createHash,
   randomBytes,
@@ -77,6 +79,7 @@ const groups = vi.fn((id: string) => Promise.resolve(members.get(id) ?? []));
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   for (const pool of [db, secondary]) {
     const server = await buildAppServer(undefined, {
       db: pool,

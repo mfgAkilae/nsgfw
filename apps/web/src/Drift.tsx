@@ -24,12 +24,19 @@ export function Drift({
   const t = useText();
   const [selected, select] = useState("");
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<
+    "driftAdoptFailure" | "driftOverwriteFailure" | null
+  >(null);
   const [queued, setQueued] = useState("");
   async function overwrite(item: DriftReport["resources"][number]) {
     if (
       !window.confirm(
-        t("driftOverwriteConfirm", { resource: item.resourceId }) +
+        t(
+          report?.overwriteMode === "recovery"
+            ? "driftRecoveryConfirm"
+            : "driftOverwriteConfirm",
+          { resource: item.resourceId },
+        ) +
           "\n" +
           item.differences
             .map((d) => d.field + ": " + d.azure + " → " + d.deployed)
@@ -38,7 +45,7 @@ export function Drift({
     )
       return;
     setPending(true);
-    setError(false);
+    setError(null);
     try {
       const response = await fetch("/api/deployments/drift/overwrite", {
         method: "POST",
@@ -47,19 +54,20 @@ export function Drift({
           environmentId: item.environmentId,
           resourceId: item.resourceId,
           checkedAt: item.checkedAt,
+          recoveryConfirmed: report?.overwriteMode === "recovery",
         }),
       });
-      if (response.ok) setQueued(resourceKey(item));
-      else setError(true);
+      if (response.ok) setQueued(resourceKey(item) + item.checkedAt);
+      else setError("driftOverwriteFailure");
     } catch {
-      setError(true);
+      setError("driftOverwriteFailure");
     } finally {
       setPending(false);
     }
   }
   async function adopt(item: DriftReport["resources"][number], field: string) {
     setPending(true);
-    setError(false);
+    setError(null);
     try {
       const response = await fetch("/api/deployments/drift/adopt", {
         method: "POST",
@@ -72,13 +80,13 @@ export function Drift({
         }),
       });
       if (!response.ok) {
-        setError(true);
+        setError("driftAdoptFailure");
         return;
       }
       window.dispatchEvent(new Event(draftChanged));
       window.dispatchEvent(new Event(historyReviewEvent));
     } catch {
-      setError(true);
+      setError("driftAdoptFailure");
     } finally {
       setPending(false);
     }
@@ -119,6 +127,7 @@ export function Drift({
                   aria-pressed={row === active}
                   onClick={() => {
                     select(resourceKey(row));
+                    setError(null);
                   }}
                 >
                   <strong>{row.resourceId.split("/").at(-1)}</strong>
@@ -143,20 +152,22 @@ export function Drift({
                 {new Date(active.checkedAt).toLocaleString()}
               </time>
             </p>
-            {active.canResolve && (
+            {active.canResolve && report?.overwriteMode !== "held" && (
               <button
                 type="button"
                 className="basic-button"
-                disabled={pending || queued === resourceKey(active)}
+                disabled={
+                  pending || queued === resourceKey(active) + active.checkedAt
+                }
                 onClick={() => void overwrite(active)}
               >
                 {t("driftOverwrite")}
               </button>
             )}
-            {queued === resourceKey(active) && (
+            {queued === resourceKey(active) + active.checkedAt && (
               <p role="status">{t("driftQueued")}</p>
             )}
-            {error && <p role="alert">{t("driftAdoptFailure")}</p>}
+            {error && <p role="alert">{t(error)}</p>}
             <div className="version-table">
               <table>
                 <thead>

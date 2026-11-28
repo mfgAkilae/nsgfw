@@ -103,8 +103,9 @@ export async function observeBrowserDrift(
     outsideZonePrefixes: [],
     subnets: [{ id: subnet, vnetId: zone.vnetId, prefixes: zone.prefixes }],
   });
-  const policy = snapshot.nsgs[0]!;
-  const name = policy.inbound.find((r) => r.origin.kind === "rule")!.name;
+  const policy = snapshot.nsgs[0];
+  const name = policy?.inbound.find((r) => r.origin.kind === "rule")?.name;
+  if (!policy || !name) throw Error("Missing application rule placement");
   await db
     .insertInto("rule_base_value")
     .values({

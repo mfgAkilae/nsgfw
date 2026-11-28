@@ -21,6 +21,7 @@ try {
     () => {
       throw new Error("Unexpected final verification");
     },
+    async () => null,
     leaseMs,
   );
 } finally {

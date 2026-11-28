@@ -126,25 +126,30 @@ export async function recordFailedRequest(
       actorId: actor.id,
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
-      action: sourceDecision
-        ? "refreshImport"
-        : acknowledgment
-          ? "acknowledgeImport"
-          : pathSettings
-            ? "setToolPaths"
-            : retry
-              ? "retryArmDeployment"
-              : flush
-                ? "setFlushConnection"
-                : history
-                  ? history.action === "restore"
-                    ? "restoreVersion"
-                    : "revertCommit"
-                  : onboarding
-                    ? "onboardZone"
-                    : committing
-                      ? "commit"
-                      : "attemptMutation",
+      action:
+        path === "/api/deployments/drift/overwrite"
+          ? "overwriteDrift"
+          : path === "/api/deployments/drift/adopt"
+            ? "adoptDrift"
+            : sourceDecision
+              ? "refreshImport"
+              : acknowledgment
+                ? "acknowledgeImport"
+                : pathSettings
+                  ? "setToolPaths"
+                  : retry
+                    ? "retryArmDeployment"
+                    : flush
+                      ? "setFlushConnection"
+                      : history
+                        ? history.action === "restore"
+                          ? "restoreVersion"
+                          : "revertCommit"
+                        : onboarding
+                          ? "onboardZone"
+                          : committing
+                            ? "commit"
+                            : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +

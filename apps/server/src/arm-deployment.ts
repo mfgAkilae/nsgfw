@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import {
   reservedZoneSubnet,
   excludesZoneDelegation,
@@ -14,16 +15,22 @@ import {
   type EnvironmentAccess,
 } from "@nsgfw/azure";
 import {
+  withRecoveryWrite,
+  dueRecoveryOverwrites,
+  RecoveryWriteHeld,
+  recoveryStatus,
   dueArmDeployments,
   environmentCatalog,
   runArmDeployment,
   type ArmWorkerClock,
   type ArmWrite,
+  type DeploymentPrecheck,
   type WriteResult,
   type WritePermit,
   type openDatabase,
 } from "@nsgfw/db";
 
+import { deploymentPrecheck } from "./deployment-precheck.js";
 type Adapter = ReturnType<typeof deploymentArm>;
 type Resource = Awaited<ReturnType<Adapter["get"]>>;
 function provisioning(live: Resource) {
@@ -159,12 +166,20 @@ function confirmedReadback(
           : step.target,
     };
 }
+class DispatchHeld extends Error {
+  constructor(readonly outcome: WriteResult) {
+    super("ARM dispatch held.");
+  }
+}
+
 async function deliver(
+  db: ReturnType<typeof openDatabase>,
+  tenantId: string,
+  environmentId: string,
   arm: Adapter,
   step: ArmWrite,
-  start: () => Promise<WritePermit>,
+  start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
-  beforeImportSend: () => Promise<boolean>,
 ): Promise<WriteResult> {
   try {
     let operationReason: string | undefined;
@@ -302,29 +317,78 @@ async function deliver(
           ? { ...eligibility, rejected: true }
           : { ...eligibility, resolved: true };
     }
-    const permit = await start();
-    if (permit === "superseded")
-      return step.status === "inflight"
-        ? retry("Waiting for target readback.")
-        : { status: "superseded" };
-    if (permit === "outsideEnvironment")
-      return { status: "failed", reason: "Environment membership changed." };
-    if (permit === "uncertain")
-      return {
-        status: "failed",
-        reason: "Conflicting ARM operation remains unresolved.",
-      };
-    if (permit === "busy")
-      return { status: "retry", delay: 600, deferred: true };
-    if (imported && !(await beforeImportSend()))
-      return {
-        status: "retry",
-        delay: 250,
-        rejected: true,
-        reason: "Scoped subnet inventory changed before write.",
-      };
-
-    const result = await arm.write(step.resource_id, live, step.target);
+    const result = await arm.write(
+      step.resource_id,
+      live,
+      step.target,
+      async () => {
+        const permit = await start(
+          step.region ??
+            (typeof live?.location === "string" ? live.location : null),
+        );
+        if (typeof permit === "object")
+          throw new DispatchHeld({
+            status: "retry",
+            delay: permit.waitMs,
+            deferred: true,
+          });
+        if (permit === "unknownRegion")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Missing regional write budget scope.",
+          });
+        if (permit === "superseded")
+          throw new DispatchHeld(
+            step.status === "inflight"
+              ? retry("Waiting for target readback.")
+              : { status: "superseded" },
+          );
+        if (permit === "outsideEnvironment")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Environment membership changed.",
+          });
+        if (permit === "uncertain")
+          throw new DispatchHeld({
+            status: "failed",
+            reason: "Conflicting ARM operation remains unresolved.",
+          });
+        if (permit === "busy")
+          throw new DispatchHeld({
+            status: "retry",
+            delay: 600,
+            deferred: true,
+          });
+        if (permit === "inventoryChanged")
+          throw new DispatchHeld({
+            status: "retry",
+            delay: 250,
+            rejected: true,
+            reason: "Scoped subnet inventory changed before write.",
+          });
+        if (step.dispatchDeadline === undefined)
+          throw new Error("Missing ARM dispatch deadline.");
+        return step.dispatchDeadline;
+      },
+      (send) =>
+        withRecoveryWrite(
+          db,
+          step.recoveryActor
+            ? {
+                kind: "overwrite",
+                tenantId,
+                environmentId,
+                actor: step.recoveryActor,
+                resourceId: step.resource_id,
+              }
+            : "automatic",
+          (bound) => {
+            if (bound !== undefined && bound !== step.resource_id)
+              throw new RecoveryWriteHeld("Resource changed");
+            return send();
+          },
+        ),
+    );
     if (result.succeeded) await succeeded();
     return {
       status: "retry",
@@ -333,6 +397,15 @@ async function deliver(
       accepted: true,
     };
   } catch (error) {
+    if (error instanceof RecoveryWriteHeld)
+      return {
+        status: "retry",
+        delay: 60000,
+        rejected: true,
+        deferred: true,
+        reason: "Recovery gate closed",
+      };
+    if (error instanceof DispatchHeld) return error.outcome;
     if (error instanceof ArmFailure && error.retryMs === undefined)
       return {
         status: "failed",
@@ -341,7 +414,14 @@ async function deliver(
       };
     return {
       status: "retry",
-      delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
+      delay:
+        error instanceof ArmFailure || error instanceof AzureReadDeferred
+          ? (error.retryMs ?? 1000)
+          : 1000,
+      ...(error instanceof ArmFailure &&
+        error.writeCooldownMs !== undefined && {
+          cooldownMs: error.writeCooldownMs,
+        }),
       rejected: error instanceof ArmFailure && error.writeRejected,
       reason:
         error instanceof ArmFailure
@@ -355,16 +435,26 @@ export function armDeploymentJobs(
   tenant: string,
   azure: EnvironmentAccess,
   arm: Adapter,
+  policy?: DeploymentPrecheck,
 ) {
   const clock: ArmWorkerClock = {};
   return {
-    due: () => dueArmDeployments(db, tenant),
+    async due() {
+      const recovery = await recoveryStatus(db);
+      if (!recovery.checkComplete || recovery.identityDecisionRequired)
+        return [];
+      return recovery.mode === "normal"
+        ? dueArmDeployments(db, tenant)
+        : dueRecoveryOverwrites(db, tenant);
+    },
     async deploy(requestTenant: string, env: string) {
       if (requestTenant !== tenant) return;
+      const recovery = await recoveryStatus(db);
+      if (!recovery.checkComplete || recovery.identityDecisionRequired) return;
       const [entry] = await environmentCatalog(db, tenant, env);
       if (!entry) return;
       const { environment } = entry;
-      const checked = new Set<string>();
+      const checked = new Map<string, boolean>();
       async function access(
         resourceId: string,
       ): Promise<WriteResult | undefined> {
@@ -380,20 +470,38 @@ export function armDeploymentJobs(
             reason: "Resource outside verified Environment.",
           };
         if (!checked.has(scope)) {
-          const roles = await checkScope(azure, scope, ["Reader", "Writer"]);
-          if (roles.some((r) => r.missing.length || r.unverified.length))
+          const roles = await checkScope(
+            azure,
+            scope,
+            ["Reader", "Writer"],
+            true,
+          ).catch((error: unknown) => {
+            if (error instanceof AzureReadDeferred) return error;
+            throw error;
+          });
+          if (roles instanceof AzureReadDeferred)
             return {
-              status: "failed",
-              reason: "Deployment permissions unavailable.",
+              status: "retry",
+              delay: roles.retryMs,
+              deferred: true,
+              reason: roles.message,
             };
-          checked.add(scope);
+          checked.set(
+            scope,
+            roles.every((r) => !r.missing.length && !r.unverified.length),
+          );
         }
+        if (!checked.get(scope))
+          return {
+            status: "failed",
+            reason: "Deployment permissions unavailable.",
+          };
       }
       await runArmDeployment(
         db,
         tenant,
         env,
-        async (step, start, succeeded, beforeImportSend) => {
+        async (step, start, succeeded) => {
           for (const id of [
             step.resource_id,
             step.onboarding?.subnetId,
@@ -403,7 +511,42 @@ export function armDeploymentJobs(
             const denied = await access(id);
             if (denied) return denied;
           }
-          return deliver(arm, step, start, succeeded, beforeImportSend);
+          if (step.overwrite && step.status === "pending") {
+            try {
+              const failure = await deploymentPrecheck(arm, policy)(
+                [
+                  {
+                    resourceId: step.resource_id,
+                    environmentId: env,
+                    region: step.region,
+                    kind: step.overwrite.some((d) => d.field === "resource")
+                      ? "createNsg"
+                      : step.kind,
+                    previous: step.previous,
+                    target: step.target,
+                    reviewedDrift: step.overwrite,
+                  },
+                ],
+                {
+                  stage: "deployment",
+                  version: step.version,
+                  environmentId: env,
+                },
+              );
+              if (failure) return { status: "failed", reason: failure };
+            } catch (error) {
+              if (
+                error instanceof ArmFailure ||
+                error instanceof AzureReadDeferred
+              )
+                return retry(
+                  "Deployment pre-check unavailable.",
+                  error.retryMs,
+                );
+              throw error;
+            }
+          }
+          return deliver(db, tenant, env, arm, step, start, succeeded);
         },
         async (id, target) => {
           try {
@@ -420,12 +563,48 @@ export function armDeploymentJobs(
               return { status: "failed", reason: error.message };
             return retry(
               "Final resource readback unavailable.",
-              error instanceof ArmFailure ? error.retryMs : undefined,
+              error instanceof ArmFailure || error instanceof AzureReadDeferred
+                ? error.retryMs
+                : undefined,
             );
+          }
+        },
+        async (resources, context) => {
+          const denied = new Map<string, string>();
+          const eligible = [];
+          for (const item of resources) {
+            const failure = await access(item.resourceId);
+            if (failure?.status === "retry")
+              return {
+                retryMs: failure.delay,
+                reason: failure.reason ?? "Permission check deferred.",
+              };
+            if (failure)
+              denied.set(
+                item.resourceId,
+                failure.reason ?? "Deployment permissions unavailable.",
+              );
+            else eligible.push(item);
+          }
+          try {
+            const failure = await deploymentPrecheck(arm, policy)(
+              eligible,
+              context,
+            );
+            return { failure, denied };
+          } catch (error) {
+            if (
+              (error instanceof ArmFailure ||
+                error instanceof AzureReadDeferred) &&
+              error.retryMs !== undefined
+            )
+              return { retryMs: error.retryMs, reason: error.message };
+            throw error;
           }
         },
         undefined,
         clock,
+        recovery.mode === "recovery",
       );
     },
   };

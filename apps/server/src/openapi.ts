@@ -100,6 +100,28 @@ function successResponses(url: string, method: string) {
       },
     };
   }
+  if (url === "/api/instance/recovery") {
+    if (method === "POST")
+      return {
+        204: empty("Recovery mode activated"),
+        428: { description: "Fresh browser sign-in required" },
+      };
+    return {
+      200: {
+        description: "Instance Recovery status",
+        type: "object",
+        required: ["mode", "since", "reason", "checkedAt"],
+        properties: {
+          mode: { enum: ["normal", "checking", "recovery"] },
+          checkComplete: { type: "boolean" },
+          identityDecisionRequired: { type: "boolean" },
+          since: { type: "string", format: "date-time", nullable: true },
+          reason: { type: "string", nullable: true },
+          checkedAt: { type: "string", format: "date-time", nullable: true },
+        },
+      },
+    };
+  }
   if (url === "/api/zones") return { 200: zoneOverviewResponse };
   if (url === "/api/zones/:id/removal") {
     const absent = empty("Zone or Environment absent");
@@ -267,6 +289,8 @@ export async function registerOpenApi(app: FastifyInstance) {
             route.method === "PUT" && {
               body: adminToolPathsSchema.toJSONSchema({ io: "input" }),
             }),
+          ...(url === "/api/instance/recovery" &&
+            route.method === "GET" && { security: [] }),
           ...(browserOnly(url, String(route.method)) && {
             security:
               url === "/api/session"
