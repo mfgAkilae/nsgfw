@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import { zoneScopes } from "./audit-log.js";
+import { lockSelection } from "./change-sets.js";
+import { hasRole } from "@nsgfw/model/access";
 import { retiredZones } from "./retired-zones.js";
 import { withCoverage } from "./coverage-access.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
@@ -54,6 +56,8 @@ export async function refreshImport(
     { db, tenant, actor },
     "existing",
     async (trx, access, record) => {
+      if (!hasRole(access.grants, "editor")) return choice ? 403 : 204;
+      await lockSelection(trx, { tenant, id: actor.id });
       const set = await currentPreview(trx, tenant, actor.id);
       if (!set || set.conflicts || (choice && set.token !== choice.token))
         return 409;

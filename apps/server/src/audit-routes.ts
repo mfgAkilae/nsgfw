@@ -76,9 +76,14 @@ export async function recordFailedRequest(
     typeof params.version === "number"
       ? { action: params.action, version: params.version }
       : undefined;
+  const requestedSet = committing
+    ? body.setId
+    : path.startsWith("/api/change-sets/:id/")
+      ? params.id
+      : undefined;
   const setId =
-    committing && typeof body.setId === "string" && uuid.test(body.setId)
-      ? body.setId
+    typeof requestedSet === "string" && uuid.test(requestedSet)
+      ? requestedSet
       : undefined;
   const target =
     actor.admin &&

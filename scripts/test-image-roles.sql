@@ -3,6 +3,7 @@ create role nsgfw_api login;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
+grant select, insert, update, delete on zone_flow_cache to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on network_observation to nsgfw_runtime;
 grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
 grant select, insert, update, delete on preview_request to nsgfw_runtime, nsgfw_api;
@@ -23,6 +24,8 @@ grant select, insert, delete on auth_session, login_attempt to nsgfw_runtime, ns
 grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
 grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
+grant select,insert,delete on change_set_coeditor to nsgfw_runtime,nsgfw_api;
+grant update(description,ticket) on change_set to nsgfw_runtime,nsgfw_api;
 grant update(discarded) on change_set to nsgfw_runtime, nsgfw_api;
 grant select, insert on zone_import_snapshot, zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
