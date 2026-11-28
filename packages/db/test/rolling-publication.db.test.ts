@@ -1,138 +1,116 @@
+import { createRequire } from "node:module";
+import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { sql } from "kysely";
 import {
   databaseUrlForWorker,
   runRuleExpiry,
   type CommitRequest,
 } from "@nsgfw/db";
+import { anyAddress, anyService } from "@nsgfw/model";
 import {
   app,
   db,
-  post,
-  session,
-  origin,
-  tenantId,
   edit,
+  options,
+  origin,
+  post,
+  replica,
+  restartServer,
+  session,
+  tenantId,
+  zone,
+  type Cookies,
 } from "../../../apps/server/test/publication-fixture.js";
 
-// Supply the built #80 worker to run the two-binary rollout check offline.
+// The compiled preceding API loads its own Preview and Commit workers.
 const previousWorker = process.env.NSGFW_PREVIOUS_COMMIT_WORKER;
-function previousCommit(request: CommitRequest) {
+async function previousApi() {
   if (!previousWorker) throw new Error("Set NSGFW_PREVIOUS_COMMIT_WORKER");
-  const worker = new Worker(previousWorker, {
-    execArgv: [],
-    workerData: {
-      url: databaseUrlForWorker(db),
-      actor: { id: "alpha", name: "Editor alpha" },
-      request,
-      settings: {
-        tenantId,
-        accessContact: "contact-one",
-        publicOrigin: origin,
-      },
-    },
+  const requirePrevious = createRequire(previousWorker);
+  const { buildAppServer } = requirePrevious(
+    "./http.js",
+  ) as typeof import("../../../apps/server/src/http.js");
+  const { openDatabase } = requirePrevious(
+    "@nsgfw/db",
+  ) as typeof import("@nsgfw/db");
+  const previousDb = openDatabase(databaseUrlForWorker(db));
+  const old = await buildAppServer(undefined, { ...options, db: previousDb });
+  await old.ready();
+  onTestFinished(async () => {
+    await old.close();
+    await previousDb.destroy();
   });
-  return new Promise<unknown>((resolve, reject) => {
-    worker.once("message", resolve);
-    worker.once("error", reject);
-    worker.once("exit", (code) => {
-      reject(new Error("Commit worker exited with " + String(code)));
-    });
-  });
+  return old;
+}
+
+async function readyRequest(
+  server: typeof app,
+  cookies: Cookies,
+  description: string,
+): Promise<CommitRequest> {
+  const url = "/api/change-sets/current/preview";
+  await expect
+    .poll(
+      async () =>
+        (await server.inject({ url, cookies })).json<{
+          summary: { status: string } | null;
+        }>().summary?.status,
+      { timeout: 15000 },
+    )
+    .toBe("ready");
+  const { setId, revision, token } = (
+    await server.inject({ url, cookies })
+  ).json<CommitRequest>();
+  return { setId, revision, token, description };
 }
 async function publisher() {
   const owner = await session("alpha");
-  const approval = await app.inject({
-    cookies: owner,
-    url: "/api/instance/approval",
-    method: "PUT",
-    headers: { origin },
-    payload: { level: "none" },
-  });
-  expect(approval.statusCode).toBe(204);
-  return { owner, request: await edit(owner, "x", "Rule X", "create") };
+  expect(
+    (
+      await app.inject({
+        cookies: owner,
+        url: "/api/instance/approval",
+        method: "PUT",
+        headers: { origin },
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  return owner;
 }
 
 it.runIf(previousWorker)(
-  "lets the author-first publisher finish after the rebasing publisher yields policy and replay its receipt",
+  "keeps an old Commit worker from publishing a reviewed draft and replays the new receipt",
   async () => {
-    const { owner, request } = await publisher();
-    const waiting = async () =>
-      (
-        await sql<{ n: number }>`select count(*)::int n from pg_stat_activity
-    where datname=current_database() and wait_event_type='Lock' and query like '%instance_commit_policy%for update%'`.execute(
-          db,
-        )
-      ).rows[0]?.n;
-    const requests = await db.transaction().execute(async (gate) => {
-      await gate
-        .selectFrom("instance_commit_policy")
-        .select("singleton")
-        .forUpdate()
-        .executeTakeFirstOrThrow();
-      const current = post(app, owner, request).then((r) => ({
-        status: r.statusCode,
-        body: r.json<unknown>(),
-      }));
-      await expect.poll(waiting, { interval: 20, timeout: 10000 }).toBe(1);
-      const previous = previousCommit(request);
-      await expect.poll(waiting, { interval: 20, timeout: 10000 }).toBe(2);
-      return { previous, current };
-    });
-    expect(await requests.previous).toEqual({
-      status: 201,
-      body: { number: 1 },
-    });
-    expect(await requests.current).toEqual({
-      status: 200,
-      body: { number: 1 },
-    });
-    expect((await post(app, owner, request)).statusCode).toBe(200);
+    const owner = await publisher();
+    const request = await edit(owner, "x", "Rule X", "create");
+    const previous = await previousApi();
+    const attempt = await post(previous, owner, request);
+    expect(attempt.statusCode, attempt.body).toBe(409);
+    expect(attempt.json()).toEqual({ reason: "previewChanged" });
     expect(
-      (
-        await sql<{
-          number: number;
-        }>`select number from version_commit`.execute(db)
-      ).rows,
-    ).toEqual([{ number: 1 }]);
+      await db.selectFrom("rule_base_version").select("number").execute(),
+    ).toEqual([{ number: 0 }]);
+    // Only the upgraded Preview worker may produce the new Review.
+    await previous.close();
+    const reviewed = await readyRequest(app, owner, request.description);
+    expect(reviewed.revision).toBeGreaterThan(request.revision);
+    expect((await post(app, owner, reviewed)).statusCode).toBe(201);
+    const reader = await previousApi();
+    expect((await post(reader, owner, reviewed)).statusCode).toBe(200);
+    expect((await post(replica, owner, reviewed)).statusCode).toBe(200);
   },
   30000,
 );
 
 it.runIf(previousWorker)(
-  "rolls back a preceding publisher that would leave an open set behind",
+  "rejects an old native Preview and Commit at migration 017, then rebases both user and prepared deny drafts on the reviewed publication",
   async () => {
-    const { owner, request } = await publisher();
+    const owner = await publisher();
     const other = await session("other");
-    await edit(other, "y", "Rule Y", "create");
-    await expect(previousCommit(request)).rejects.toThrow(
-      "open Change sets rebased",
-    );
-    expect(
-      (
-        await sql<{
-          number: number;
-        }>`select number from version_commit`.execute(db)
-      ).rows,
-    ).toEqual([]);
-    expect((await post(app, owner, request)).statusCode).toBe(201);
-    expect((await post(app, owner, request)).statusCode).toBe(200);
-  },
-  20000,
-);
-
-it.runIf(previousWorker)(
-  "keeps an unclaimed deny proposal intact when a previous replica publishes",
-  async () => {
-    const owner = await session("alpha");
-    await app.inject({
-      method: "PUT",
-      url: "/api/instance/approval",
-      headers: { origin },
-      cookies: owner,
-      payload: { level: "none" },
-    });
     const seed = await edit(
       owner,
       "temporary-deny",
@@ -141,35 +119,114 @@ it.runIf(previousWorker)(
       { expiryDate: "2099-03-15" },
     );
     expect((await post(app, owner, seed)).statusCode).toBe(201);
-    await runRuleExpiry(db, { tenantId }, new Date("2099-03-16T00:00:00Z"));
-    const pending = (
+    await runRuleExpiry(
+      db,
+      { tenantId, paths: options.paths },
+      new Date("2099-03-16T00:00:00Z"),
+    );
+    const action = (
       await sql<{
         set_id: string;
       }>`select set_id from rule_expiry_action where tenant_id=${tenantId} and rule_id='temporary-deny'`.execute(
         db,
       )
     ).rows[0];
-    if (!pending) throw Error("Missing prepared Change set");
-    const request = await edit(owner, "other", "Independent", "create");
-    expect(await previousCommit(request)).toEqual({
-      status: 201,
-      body: { number: 2 },
+    if (!action) throw new Error("Missing prepared deny draft");
+    const pending = action.set_id;
+    const independent = await edit(other, "private", "Private rule", "create");
+    await Promise.all([app.close(), replica.close()]);
+    const old = await previousApi();
+    const workspace = (
+      await old.inject({ url: "/api/rule-base", cookies: owner })
+    ).json<{ token: string }>();
+    const staged = await old.inject({
+      method: "PUT",
+      url: "/api/rules/other",
+      cookies: owner,
+      headers: { origin },
+      payload: {
+        token: workspace.token,
+        verb: "create",
+        rule: {
+          id: "other",
+          name: "Other",
+          action: "deny",
+          source: [zone.id],
+          destination: [anyAddress.id],
+          service: [anyService.id],
+          owner: { kind: "user", id: "alpha" },
+          enabled: true,
+          ticketReference: "",
+          comment: "",
+        },
+      },
     });
-    expect((await post(app, owner, request)).statusCode).toBe(200);
+    expect(staged.statusCode, staged.body).toBe(200);
+    const request = await readyRequest(old, owner, "Legacy publication");
+    const rejected = await post(old, owner, request);
+    expect(rejected.statusCode, rejected.body).toBe(500);
+    // The HTTP API redacts database errors. Replay the same job through the old worker
+    // to identify the database constraint that rolled back the transaction.
+    if (!previousWorker) throw new Error("Missing preceding Commit worker");
+    const worker = new Worker(previousWorker, {
+      execArgv: [],
+      workerData: {
+        url: databaseUrlForWorker(db),
+        actor: {
+          id: "alpha",
+          name: "Editor alpha",
+          sessionHash: createHash("sha256")
+            .update(owner["__Host-nsgfw-session"])
+            .digest("base64url"),
+        },
+        request,
+        settings: {
+          tenantId,
+          publicOrigin: origin,
+          accessContact: options.accessContact,
+        },
+      },
+    });
+    await expect(once(worker, "message")).rejects.toThrow(
+      "version_requires_tool_path_review",
+    );
     expect(
-      (
-        await sql`select s.base_version,o.revision,o.value->>'enabled' as enabled from change_set s join rule_operation o on o.set_id=s.id where s.id=${pending.set_id}`.execute(
-          db,
-        )
-      ).rows,
-    ).toEqual([{ base_version: 2, revision: 1, enabled: "false" }]);
+      await db
+        .selectFrom("rule_base_version")
+        .select("number")
+        .orderBy("number")
+        .execute(),
+    ).toEqual([{ number: 0 }, { number: 1 }]);
+    expect(
+      await db
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "in", [independent.setId, pending])
+        .execute(),
+    ).toEqual([{ base_version: 1 }, { base_version: 1 }]);
+    await old.close();
+    await restartServer("app", {});
+    await restartServer("replica", {});
+    expect((await post(app, owner, request)).json()).toEqual({
+      reason: "previewChanged",
+    });
+    const reviewed = await readyRequest(app, owner, request.description);
+    expect((await post(replica, owner, reviewed)).statusCode).toBe(201);
+    expect((await post(app, owner, reviewed)).statusCode).toBe(200);
+    expect(
+      await db
+        .selectFrom("change_set")
+        .select("base_version")
+        .where("id", "in", [independent.setId, pending])
+        .execute(),
+    ).toEqual([{ base_version: 2 }, { base_version: 2 }]);
     const claim = await app.inject({
       method: "POST",
-      url: "/api/instance/rule-expiry/" + pending.set_id + "/claim",
+      url: "/api/instance/rule-expiry/" + pending + "/claim",
       headers: { origin },
       cookies: owner,
     });
     expect(claim.statusCode, claim.body).toBe(200);
   },
-  30000,
+  35000,
 );

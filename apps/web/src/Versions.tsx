@@ -5,6 +5,8 @@ import {
 } from "./StepUpDialog.js";
 import { LockClosed16Regular } from "@fluentui/react-icons";
 import { useEffect, useRef, useState, useCallback } from "react";
+import { PathImpact } from "./ToolPaths.js";
+import type { PreviewSummary } from "@nsgfw/engine";
 import { useIntl } from "react-intl";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
@@ -126,6 +128,8 @@ export function ApprovalSetting({ fresh }: { fresh: boolean }) {
 const commitErrors: Partial<Record<string, MessageId>> = {
   approvalRequired: "commitApproval",
   pastExpiry: "pastExpiry",
+  missingToolPaths: "missingToolPaths",
+  unknownToolPath: "unknownToolPath",
   candidateUnavailable: "candidateUnavailable",
   rebaseRequired: "commitRebase",
   busy: "commitBusy",
@@ -136,12 +140,19 @@ export function CommitDialog({
   close,
   published,
 }: {
-  draft: { token: string; revision: number; setId: string };
+  draft: {
+    token: string;
+    revision: number;
+    setId: string;
+    summary: PreviewSummary | null;
+  };
   close: () => void;
   published: () => void;
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
+    [confirmed, setConfirmed] = useState(false),
+    [pathReason, setPathReason] = useState(""),
     [description, setDescription] = useState(""),
     [ticket, setTicket] = useState(""),
     [busy, setBusy] = useState(false),
@@ -150,8 +161,12 @@ export function CommitDialog({
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  const review = draft.summary?.toolPaths;
+  const closing = review?.hold === "closingToolPath";
+  const incomplete =
+    !description.trim() || (closing && (!confirmed || !pathReason.trim()));
   async function commit() {
-    if (busy || !description.trim()) return;
+    if (busy || incomplete) return;
     setBusy(true);
     setReason("");
     try {
@@ -165,6 +180,12 @@ export function CommitDialog({
           revision: draft.revision,
           description,
           ticket,
+          ...(closing && {
+            toolPathConfirmation: {
+              reviewKey: review.reviewKey,
+              reason: pathReason.trim(),
+            },
+          }),
         }),
       });
       if (!response.ok) {
@@ -221,6 +242,32 @@ export function CommitDialog({
             }}
           />
         </label>
+        {review?.hold && <PathImpact review={review} />}
+        {closing && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(ev) => {
+                  setConfirmed(ev.target.checked);
+                }}
+              />
+              {t("pathConfirm")}
+            </label>
+            <label>
+              {t("pathReason")}
+              <textarea
+                required
+                maxLength={2000}
+                value={pathReason}
+                onChange={(ev) => {
+                  setPathReason(ev.target.value);
+                }}
+              />
+            </label>
+          </>
+        )}
         {reason && (
           <p role="alert">
             {reason === "editorRequired"
@@ -237,10 +284,7 @@ export function CommitDialog({
           >
             {t("cancel")}
           </button>
-          <button
-            className="basic-button"
-            disabled={busy || !description.trim()}
-          >
+          <button className="basic-button" disabled={busy || incomplete}>
             {t(busy ? "publishingVersion" : "publishVersion")}
           </button>
         </footer>

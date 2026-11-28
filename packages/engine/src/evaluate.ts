@@ -173,6 +173,8 @@ function parseEndpoint(input: FlowEndpoint) {
   };
 }
 
+export const azureLoadBalancerAddress = "168.63.129.16";
+
 function selectors(
   endpoint: ReturnType<typeof parseEndpoint>,
   localSpaces: readonly string[],
@@ -199,7 +201,7 @@ function selectors(
       (!partition && !first.includes("/") && !ipaddr.isValid(first))
     ) {
       const tag = first.toLowerCase();
-      if (tag === "azureloadbalancer") return ip === "168.63.129.16";
+      if (tag === "azureloadbalancer") return ip === azureLoadBalancerAddress;
       if (local && tag === "virtualnetwork") return true;
       if (local && tag === "internet") return false;
       return tagFact(ip, tag);

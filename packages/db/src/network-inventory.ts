@@ -253,13 +253,26 @@ export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
   access: CoverageAccess,
+  ownSubnets: readonly string[] = [],
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
   const zones = await inventoryZones(db, access);
+  const excluded = new Set(ownSubnets.map((id) => id.toLowerCase()));
   const candidates = hasRole(access.grants, "editor");
   return rows.flatMap((row) => {
     const subnets = overviewSubnets(
-      row.snapshot?.subnets ?? [],
+      (row.snapshot?.subnets ?? []).map((s) =>
+        excluded.has(s.id.toLowerCase()) &&
+        !s.reasons.some((r) => r.code === "toolSubnet")
+          ? {
+              ...s,
+              reasons: [
+                ...s.reasons,
+                { code: "toolSubnet" as const, evidence: s.id },
+              ],
+            }
+          : s,
+      ),
       zones.filter((z) => z.value.environmentId === row.id),
       candidates,
     );

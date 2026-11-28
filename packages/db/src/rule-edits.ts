@@ -151,6 +151,7 @@ export function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
+  ownSubnets: readonly string[] = [],
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const mode = edit && edit.verb !== "proposeZone" ? "draft" : "read";
@@ -377,6 +378,7 @@ export function ruleWorkspace(
         edit.environmentId,
         edit.subnetId,
         await draftInventory(),
+        ownSubnets,
       );
       if (!candidate)
         return {

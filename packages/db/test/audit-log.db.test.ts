@@ -221,6 +221,8 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("015-rule-expiry");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("015c-bearer-refresh");
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const access = await sql<{
@@ -255,6 +257,7 @@ beforeAll(async () => {
     "015a-session-auth-time",
     "015b-bearer-access",
     "015c-bearer-refresh",
+    "017-tool-paths",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -311,6 +314,14 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
+    paths: [
+      {
+        source: { address: "192.0.2.4" },
+        destination: { address: "198.51.100.53" },
+        protocol: "udp",
+        port: 53,
+      },
+    ],
     db: writer,
     origin,
     tenantId,

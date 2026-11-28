@@ -1,4 +1,4 @@
-import { ruleBaseSchema } from "@nsgfw/model";
+import { adminToolPathsSchema, ruleBaseSchema } from "@nsgfw/model";
 import { environmentInput } from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
@@ -220,6 +220,10 @@ export async function registerOpenApi(app: FastifyInstance) {
               },
             },
           }),
+          ...(url === "/api/instance/tool-paths" &&
+            route.method === "PUT" && {
+              body: adminToolPathsSchema.toJSONSchema({ io: "input" }),
+            }),
           ...(browserOnly(url, String(route.method)) && {
             security:
               url === "/api/session"
