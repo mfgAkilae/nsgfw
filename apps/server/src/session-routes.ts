@@ -1,0 +1,196 @@
+import { createHash, randomBytes } from "node:crypto";
+import fastifyCookie from "@fastify/cookie";
+import {
+  accessSession,
+  endSession,
+  replaceSession,
+  startLogin,
+  takeLogin,
+  type openDatabase,
+  type Preferences,
+} from "@nsgfw/db";
+import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
+import type { IdentityProvider } from "./identity.js";
+
+export interface SessionOptions {
+  db: ReturnType<typeof openDatabase>;
+  origin: string;
+  tenantId: string;
+  accessContact: string;
+  identityProvider: IdentityProvider;
+}
+
+const loginCookie = "__Host-nsgfw-login";
+const sessionCookie = "__Host-nsgfw-session";
+const cookieOptions = {
+  path: "/",
+  secure: true,
+  httpOnly: true,
+  sameSite: "lax",
+} as const;
+
+const random = () => randomBytes(32).toString("base64url");
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("base64url");
+
+function cookieHash(request: FastifyRequest, name: string) {
+  const value = request.cookies[name];
+  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? digest(value) : undefined;
+}
+
+function validPreferences(body: unknown): body is Preferences {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    Object.keys(body).length === 2 &&
+    "language" in body &&
+    (body.language === "en" || body.language === "de") &&
+    "theme" in body &&
+    (body.theme === "light" || body.theme === "dark")
+  );
+}
+
+export async function sessionRoutes(
+  app: FastifyInstance,
+  options?: SessionOptions,
+) {
+  await app.register(fastifyCookie);
+  app.addHook("onRequest", (_request, reply, done) => {
+    reply
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer");
+    done();
+  });
+  app.setErrorHandler<FastifyError>((error, _request, reply) => {
+    const status = error.statusCode ?? 500;
+    return reply.code(status >= 400 && status < 500 ? status : 500).send();
+  });
+  const redirectUri = options && options.origin + "/auth/callback";
+  const sameOrigin = (request: FastifyRequest) =>
+    Boolean(options && request.headers.origin === options.origin);
+
+  async function session(request: FastifyRequest, preferences?: Preferences) {
+    const hash = cookieHash(request, sessionCookie);
+    if (!options || !hash) return undefined;
+    return accessSession(options.db, options.tenantId, hash, preferences);
+  }
+
+  app.get("/api/session", async (request) => {
+    const active = await session(request);
+    if (!options || !active)
+      return { status: "signed-out", signInAvailable: Boolean(options) };
+    const { displayName, preferences } = active;
+    if (!preferences)
+      return {
+        status: "no-access",
+        displayName,
+        accessContact: options.accessContact,
+      };
+    return {
+      status: "signed-in",
+      displayName,
+      role: "InstanceAdmin",
+      preferences,
+    };
+  });
+
+  app.get(
+    "/auth/login",
+    { exposeHeadRoute: false },
+    async (_request, reply) => {
+      if (!options || !redirectUri) return reply.code(503).send();
+      const browser = random();
+      const state = random();
+      const nonce = random();
+      const verifier = random();
+      let location: string;
+      try {
+        location = await options.identityProvider.authorizationUrl({
+          redirectUri,
+          state,
+          nonce,
+          codeChallenge: digest(verifier),
+        });
+      } catch {
+        return reply.code(503).send();
+      }
+      await startLogin(options.db, {
+        browser_hash: digest(browser),
+        state_hash: digest(state),
+        nonce,
+        code_verifier: verifier,
+      });
+      return reply
+        .setCookie(loginCookie, browser, { ...cookieOptions, maxAge: 600 })
+        .redirect(location);
+    },
+  );
+
+  app.get<{
+    Querystring: { code?: unknown; state?: unknown; error?: unknown };
+  }>("/auth/callback", { exposeHeadRoute: false }, async (request, reply) => {
+    if (!options || !redirectUri) return reply.code(503).send();
+    const browser = cookieHash(request, loginCookie);
+    const { state, code, error } = request.query;
+    if (
+      !browser ||
+      typeof state !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(state)
+    )
+      return reply.code(400).send();
+    const attempt = await takeLogin(options.db, browser, digest(state));
+    if (!attempt) return reply.code(400).send();
+    reply.clearCookie(loginCookie, cookieOptions);
+    if (error !== undefined || typeof code !== "string" || !code)
+      return reply.code(400).send();
+
+    let principal: Awaited<ReturnType<IdentityProvider["redeem"]>>;
+    try {
+      principal = await options.identityProvider.redeem({
+        redirectUri,
+        state,
+        code,
+        codeVerifier: attempt.code_verifier,
+        nonce: attempt.nonce,
+      });
+    } catch {
+      return reply.code(401).send();
+    }
+    if (principal.tenantId !== options.tenantId) return reply.code(401).send();
+    const token = random();
+    await replaceSession(options.db, cookieHash(request, sessionCookie), {
+      session_hash: digest(token),
+      tenant_id: principal.tenantId,
+      object_id: principal.objectId,
+      display_name: principal.displayName,
+      instance_admin: principal.roles.includes("InstanceAdmin"),
+    });
+    return reply
+      .setCookie(sessionCookie, token, {
+        ...cookieOptions,
+        maxAge: 8 * 60 * 60,
+      })
+      .redirect("/");
+  });
+
+  app.post("/auth/logout", async (request, reply) => {
+    if (!options || !sameOrigin(request)) return reply.code(403).send();
+    const hash = cookieHash(request, sessionCookie);
+    const attempt = cookieHash(request, loginCookie);
+    await endSession(options.db, hash, attempt);
+    return reply
+      .clearCookie(sessionCookie, cookieOptions)
+      .clearCookie(loginCookie, cookieOptions)
+      .code(204)
+      .send();
+  });
+
+  app.patch("/api/preferences", async (request, reply) => {
+    if (!sameOrigin(request)) return reply.code(403).send();
+    if (!validPreferences(request.body)) return reply.code(400).send();
+    const active = await session(request, request.body);
+    if (!active) return reply.code(401).send();
+    if (!active.preferences) return reply.code(403).send();
+    return active.preferences;
+  });
+}

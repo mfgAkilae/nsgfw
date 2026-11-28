@@ -45,7 +45,18 @@ async function main(): Promise<void> {
     const health = buildHealthServer(() => hasRequiredSchema(db));
     servers.push(health);
     if (config.role !== "worker") {
-      const app = await buildAppServer();
+      const { readEntraConfig } = await import("./entra-config.js");
+      const entra = readEntraConfig(process.env);
+      const sessions = entra && {
+        db,
+        origin: entra.origin,
+        tenantId: entra.tenantId,
+        accessContact: entra.accessContact,
+        identityProvider: (await import("./identity.js")).entraIdentityProvider(
+          entra,
+        ),
+      };
+      const app = await buildAppServer(undefined, sessions);
       servers.push(app);
       await app.listen({ port: config.appPort, host: "0.0.0.0" });
     }

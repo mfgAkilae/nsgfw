@@ -91,10 +91,26 @@ describe("web serving", () => {
     expect((await app.inject("/assets/app.js")).body).toBe("export {};");
   });
 
+  it("serves a signed-out session and refuses sign-in without an identity provider", async () => {
+    const status = await app.inject("/api/session");
+    expect(status.statusCode).toBe(200);
+    expect(status.json()).toEqual({
+      status: "signed-out",
+      signInAvailable: false,
+    });
+    for (const url of ["/auth/login", "/auth/callback?code=synthetic"]) {
+      const response = await app.inject(url);
+      expect(response.statusCode).toBe(503);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.cookies).toHaveLength(0);
+    }
+  });
+
   it("keeps API, probe and missing asset requests outside the SPA fallback", async () => {
     for (const url of [
       "/api",
       "/api/rules",
+      "/auth/missing",
       "/livez",
       "/readyz",
       "/assets/missing",
