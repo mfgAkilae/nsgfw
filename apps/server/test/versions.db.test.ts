@@ -6968,7 +6968,7 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
   );
 
   // A pre-020 planner only persisted this inherited deadline. Restore that
-  // precise storage shape, then run the actual upgrade over the live plan.
+  // storage shape and the matching migration history before upgrading the plan.
   const { confirmed_at: oldConfirmation } = await closing();
   if (!oldConfirmation) throw new Error("Missing legacy confirmation.");
   const legacyDue = new Date(oldConfirmation.getTime() + 10000);
@@ -6990,9 +6990,21 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     .dropColumn("write_order_recorded")
     .dropColumn("write_order_cycle")
     .execute();
+  await sql`drop function require_ready_imports() cascade`.execute(db);
+  await sql`drop function verify_ready_imports(uuid,int,jsonb)`.execute(db);
+  await sql`drop function require_import_preview() cascade`.execute(db);
+  await sql`drop table zone_import_snapshot`.execute(db);
+  await sql`alter table change_set_preview drop column read_import_operations`.execute(
+    db,
+  );
   await db
     .deleteFrom("kysely_migration")
-    .where("name", "in", ["020-write-order", "020b-write-order-cycle"])
+    .where("name", "in", [
+      "020-write-order",
+      "020b-write-order-cycle",
+      "021-zone-import",
+      "021b-import-review",
+    ])
     .execute();
   await migrate(db);
   // A worker still running the previous binary can report a cycle after the
