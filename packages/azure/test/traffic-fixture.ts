@@ -43,9 +43,11 @@ export function localTraffic(target: FlowTarget) {
       url: string;
       body: { query: string; timespan: string };
       auth: string | null;
+      prefer: string | null;
     }[],
     scopes: [] as (string | string[])[],
     rows: [primary],
+    permissions: undefined as unknown,
     status: 200,
     partial: "",
     noLog: false,
@@ -166,6 +168,7 @@ export function localTraffic(target: FlowTarget) {
           timespan: string;
         },
         auth: new Headers(init.headers).get("authorization"),
+        prefer: new Headers(init.headers).get("prefer"),
       });
       return Promise.resolve(
         Response.json(
@@ -177,6 +180,7 @@ export function localTraffic(target: FlowTarget) {
                 rows: state.rows,
               },
             ],
+            permissions: state.permissions,
             ...(state.partial && {
               error: {
                 code: "PartialError",
@@ -189,5 +193,5 @@ export function localTraffic(target: FlowTarget) {
       );
     },
   );
-  return { reader, state, primary, customerId };
+  return { reader, state, primary, customerId, workspace };
 }

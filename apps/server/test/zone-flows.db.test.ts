@@ -153,6 +153,12 @@ it("serves scoped flows through the Logs API, joins emitted NSG names, isolates 
     });
     fixture.state.status = 200;
     fixture.state.rows = [];
+    expect((await get(viewer, "?days=7")).json()).toEqual({
+      status: "noAccess",
+    });
+    fixture.state.permissions = {
+      dataSources: [{ resourceId: fixture.workspace }],
+    };
     expect((await get(viewer, "?days=7")).json()).toMatchObject({
       status: "ready",
       rows: [],

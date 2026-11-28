@@ -38,6 +38,7 @@ it("queries only the observed workspace, flow log, subscription, subnet, directi
       "/query",
     body: { timespan: "P7D" },
     auth: "Bearer fixture-only",
+    prefer: "wait=20, include-permissions=true",
   });
   expect(state.scopes).toEqual(["https://api.loganalytics.io/.default"]);
   for (const needle of [
@@ -54,7 +55,7 @@ it("queries only the observed workspace, flow log, subscription, subnet, directi
   expect(state.calls[1]?.body.query).toContain("sourceHere and FlowDirection");
 });
 it("requires a complete successful query to report an empty window and respects disabled subnet overrides", async () => {
-  const { reader, state } = localTraffic(target);
+  const { reader, state, workspace } = localTraffic(target);
   const read = () => reader.read(target, "inbound", 1);
   state.override = true;
   expect(await read()).toEqual({ status: "unconfigured" });
@@ -70,6 +71,16 @@ it("requires a complete successful query to report an empty window and respects 
   expect(await read()).toEqual({ status: "noAccess" });
   state.deniedLookup = false;
   state.rows = [];
+  expect(await read()).toEqual({ status: "noAccess" });
+  state.permissions = { dataSources: [{ resourceId: workspace + "-other" }] };
+  expect(await read()).toEqual({ status: "noAccess" });
+  state.permissions = {
+    dataSources: [
+      { resourceId: workspace, denyTables: ["Tables.ntanetanalytics"] },
+    ],
+  };
+  expect(await read()).toEqual({ status: "noAccess" });
+  state.permissions = { dataSources: [{ resourceId: workspace }] };
   expect(await read()).toMatchObject({
     status: "ready",
     newest: null,

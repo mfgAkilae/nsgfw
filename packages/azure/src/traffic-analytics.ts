@@ -14,6 +14,7 @@ import {
 } from "./flow-logs.js";
 
 const rowLimit = 500;
+const flowTable = "NTANetAnalytics";
 const columns = [
   "source",
   "destination",
@@ -37,7 +38,7 @@ function query(
   const { subscription, subnet } = subnetParts(subnetId);
   const side = (s: string) =>
     `(${s}Subscription =~ ${JSON.stringify(subscription)} and ${s}Subnet =~ ${JSON.stringify(subnet)})`;
-  return `NTANetAnalytics
+  return `${flowTable}
 | where SubType =~ "FlowLog" and FlowEndTime between (ago(${String(days)}d) .. now())
 | where FlowLogResourceId in~ (${logIds.map((id) => JSON.stringify(id)).join(",")})
 | extend sourceHere=${side("Src")}, destinationHere=${side("Dest")}
@@ -53,6 +54,39 @@ function query(
 function string(value: unknown) {
   if (typeof value !== "string") throw new Error("Invalid traffic record.");
   return value;
+}
+function confirmsTableAccess(
+  result: Record<string, unknown>,
+  workspace: string,
+) {
+  if (result.permissions === undefined) return false;
+  // The permission report lists accessible workspaces and their denied tables.
+  const { dataSources } = record(result.permissions);
+  if (!Array.isArray(dataSources)) return false;
+  const matches = dataSources
+    .map(record)
+    .filter(
+      (source) =>
+        typeof source.resourceId === "string" &&
+        source.resourceId.toLowerCase() === workspace,
+    );
+  const [source] = matches;
+  if (!source || matches.length !== 1) return false;
+  const { denyTables } = source;
+  return (
+    denyTables === undefined ||
+    (Array.isArray(denyTables) &&
+      denyTables.every(
+        (name: unknown) =>
+          typeof name === "string" &&
+          name.trim() !== "" &&
+          !name.includes("*") &&
+          name
+            .trim()
+            .toLowerCase()
+            .replace(/^tables\./, "") !== flowTable.toLowerCase(),
+      ))
+  );
 }
 function parse(body: unknown, nics: Map<string, string[]>) {
   const result = record(body);
@@ -172,7 +206,7 @@ export function trafficAnalytics(
               headers: {
                 authorization: "Bearer " + token.token,
                 "content-type": "application/json",
-                prefer: "wait=20",
+                prefer: "wait=20, include-permissions=true",
               },
               body: JSON.stringify({
                 query: query(target.subnetId, ids, direction, days),
@@ -181,7 +215,11 @@ export function trafficAnalytics(
             },
           );
           if (!response.ok) throw new AzureReadError(response.status);
-          rows.push(...parse(await response.json(), nicGroups));
+          const result = record(await response.json());
+          const workspaceRows = parse(result, nicGroups);
+          if (!workspaceRows.length && !confirmsTableAccess(result, workspace))
+            return { status: "noAccess" };
+          rows.push(...workspaceRows);
         }
         rows.sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
         return {

@@ -81,6 +81,7 @@ export function flowRoutes(
     const raw = await cachedZoneFlows(
       options.db,
       [
+        "flow-table-access-v1",
         options.tenantId,
         options.flowIdentity ?? "",
         target.environmentId,
