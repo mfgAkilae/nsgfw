@@ -6,6 +6,7 @@ import {
 import { type Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { createHash } from "node:crypto";
+import { ownRuleEditsAt } from "./effective-operations.js";
 import { currentSet, draftVisibility } from "./draft-visibility.js";
 import { versionVisibility } from "./version-visibility.js";
 import { readConflicts } from "./conflict-resolution.js";
@@ -66,6 +67,10 @@ async function projectPreview(
   const view = current
     ? await draftVisibility(db, access, owner, active)
     : undefined;
+  const retainedOwn =
+    !current && ruleEdits.length
+      ? await ownRuleEditsAt(db, setId, revision, owner)
+      : undefined;
   const needsBaseline = ruleEdits.some((e) => !view || e.verb === "delete");
   let historical: ReadonlySet<string> | undefined;
   if (needsBaseline) {
@@ -100,7 +105,9 @@ async function projectPreview(
         e.kind !== "rule" ||
         (view && e.verb !== "delete"
           ? view.visible.has(e.id)
-          : historical?.has(e.id) || placed.has(e.id)),
+          : historical?.has(e.id) ||
+            placed.has(e.id) ||
+            retainedOwn?.has(e.id)),
     )
     .map((e) => {
       if (e.pins && !zones.has(e.id)) {

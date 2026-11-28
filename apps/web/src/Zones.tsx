@@ -118,11 +118,11 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
                     {rows.map((s) => (
                       <tr key={s.id}>
                         <td>
-                          {s.zoneId ? (
+                          {s.classification === "zone" ? (
                             <a
                               href={`#/zones/${encodeURIComponent(s.zoneId)}/rules`}
                             >
-                              {s.zoneName ?? s.name}
+                              {s.zoneName}
                             </a>
                           ) : (
                             <button

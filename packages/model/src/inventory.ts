@@ -100,12 +100,22 @@ export interface InventoryState {
   observedAt: string | null;
   attemptedAt: string | null;
 }
+type ManagedZoneEntry = Pick<
+  ObservedSubnet,
+  "id" | "name" | "vnetId" | "prefixes" | "reasons"
+> &
+  Partial<ObservedSubnet> & {
+    classification: "zone";
+    zoneId: string;
+    zoneName: string;
+  };
+type CandidateEntry = ObservedSubnet & {
+  classification: "notZone" | "notOnboardable";
+  zoneId: null;
+  zoneName: null;
+};
 export interface ZoneOverview extends InventoryState {
-  subnets: (ObservedSubnet & {
-    classification: "zone" | "notZone" | "notOnboardable";
-    zoneId: string | null;
-    zoneName: string | null;
-  })[];
+  subnets: (ManagedZoneEntry | CandidateEntry)[];
 }
 
 // Each admitted request consumes budget, including transport failures and retries.

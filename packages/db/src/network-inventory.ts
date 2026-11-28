@@ -1,3 +1,4 @@
+import type { Zone } from "@nsgfw/model";
 import { auditTransaction } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
@@ -155,7 +156,7 @@ export async function observedNetwork(
   if (!row.snapshot || access.instance)
     return { ...state(row), snapshot: row.snapshot };
   const zones = await inventoryZones(db, access);
-  const restricted = [...zones.values()].filter(
+  const restricted = zones.filter(
     (z) => !z.readable && z.value.environmentId === environmentId,
   );
   const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
@@ -203,19 +204,51 @@ async function inventoryZones(db: Kysely<Database>, access: CoverageAccess) {
   const zones = await versionEntities(db, head.number)
     .where("kind", "=", "zone")
     .execute();
-  return new Map(
-    zones.flatMap((row) =>
-      row.kind === "zone"
-        ? [
-            [
-              row.value.environmentId + ":" + row.value.subnetId.toLowerCase(),
-              { value: row.value, readable: access.canReadZone(row.value) },
-            ] as const,
-          ]
-        : [],
-    ),
+  return zones.flatMap((row) =>
+    row.kind === "zone"
+      ? [{ value: row.value, readable: access.canReadZone(row.value) }]
+      : [],
   );
 }
+// Match observed ARM IDs case-insensitively. Reserve unreadable managed subnets
+// too, so they cannot reappear as onboarding candidates.
+function overviewSubnets(
+  observed: NetworkObservation["subnets"],
+  zones: { value: Zone; readable: boolean }[],
+  canSeeCandidates: boolean,
+): ZoneOverview["subnets"] {
+  const remaining = new Map(observed.map((s) => [s.id.toLowerCase(), s]));
+  const result: ZoneOverview["subnets"] = [];
+  for (const { value, readable } of zones) {
+    const key = value.subnetId.toLowerCase();
+    const subnet = remaining.get(key);
+    remaining.delete(key);
+    if (readable)
+      result.push({
+        ...(subnet ?? {
+          id: value.subnetId,
+          name: value.subnetId.split("/").at(-1) ?? value.subnetId,
+          vnetId: value.vnetId,
+          prefixes: value.prefixes,
+          reasons: [],
+        }),
+        classification: "zone",
+        zoneId: value.id,
+        zoneName: value.name,
+      });
+  }
+  if (canSeeCandidates) {
+    for (const s of remaining.values())
+      result.push({
+        ...s,
+        classification: s.reasons.length ? "notOnboardable" : "notZone",
+        zoneId: null,
+        zoneName: null,
+      });
+  }
+  return result;
+}
+
 export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
@@ -224,32 +257,16 @@ export async function zoneOverview(
   const rows = await inventoryRows(db, tenantId).execute();
   const zones = await inventoryZones(db, access);
   const candidates = hasRole(access.grants, "editor");
-  return rows
-    .map((row): ZoneOverview => ({
-      ...state(row),
-      subnets: (row.snapshot?.subnets ?? []).flatMap((s) => {
-        const zone = zones.get(row.id + ":" + s.id.toLowerCase());
-        if (zone ? !zone.readable : !candidates) return [];
-        const zoneName = zone?.value.name ?? null;
-        return [
-          {
-            ...s,
-            zoneId: zone?.value.id ?? null,
-            zoneName,
-            classification:
-              zoneName !== null
-                ? "zone"
-                : s.reasons.length
-                  ? "notOnboardable"
-                  : "notZone",
-          },
-        ];
-      }),
-    }))
-    .filter(
-      (env) =>
-        access.instance ||
-        env.subnets.length ||
-        hasRole(access.grants, "viewer", ["environment:" + env.environmentId]),
+  return rows.flatMap((row) => {
+    const subnets = overviewSubnets(
+      row.snapshot?.subnets ?? [],
+      zones.filter((z) => z.value.environmentId === row.id),
+      candidates,
     );
+    return subnets.length ||
+      access.instance ||
+      hasRole(access.grants, "viewer", ["environment:" + row.id])
+      ? [{ ...state(row), subnets }]
+      : [];
+  });
 }

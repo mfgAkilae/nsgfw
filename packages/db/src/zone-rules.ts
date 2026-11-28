@@ -1,8 +1,74 @@
-import { azureDefaults, type ManagedNsg, type NsgRule } from "@nsgfw/engine";
+import {
+  azureDefaults,
+  filtersPrivateEndpoints,
+  type PlacementInventory,
+  type ManagedNsg,
+  type NsgRule,
+} from "@nsgfw/engine";
 import type { Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import type { CoverageAccess } from "./coverage-access.js";
 import type { Database } from "./index.js";
+
+function postureExceptions(
+  inventory: Partial<PlacementInventory> | undefined,
+  subnetId: string,
+) {
+  const matches = (id: string) => id.toLowerCase() === subnetId.toLowerCase();
+  const subnet = inventory?.subnets?.find((s) => matches(s.id));
+  const gateway =
+    inventory?.applicationGatewayV2SubnetIds?.some(matches) ?? null;
+  const ips = subnet?.privateEndpointIps;
+  const membership = inventory?.privateEndpointSubnetIds?.some(matches);
+  const present = Boolean(ips?.length || membership);
+  let unfilteredEndpoints: boolean | null = null;
+  if (!present && (ips !== undefined || membership !== undefined))
+    unfilteredEndpoints = false;
+  else if (subnet && filtersPrivateEndpoints(subnet))
+    unfilteredEndpoints = false;
+  else if (
+    present &&
+    subnet?.privateEndpointNetworkPolicies &&
+    (subnet.region ||
+      ["Disabled", "RouteTableEnabled"].includes(
+        subnet.privateEndpointNetworkPolicies,
+      ))
+  )
+    unfilteredEndpoints = true;
+  return { gateway, unfilteredEndpoints };
+}
+
+// Only reconstruct the three inventory collections needed by this Zone. The
+// field list distinguishes an empty collection from one the Version never pinned.
+async function committedPosture(
+  db: Kysely<Database>,
+  zone: Zone,
+  version: number,
+) {
+  const id = zone.subnetId.toLowerCase();
+  const {
+    rows: [facts],
+  } = await sql<{ inventory: Partial<PlacementInventory> }>`
+    with entries as (
+      select value->>'field' as field, value->'entry' as entry from version_fact
+      where kind='inventory' and end_version is null
+        and lower(coalesce(value->'entry'->>'id',value->>'entry'))=${id}
+    )
+    select jsonb_object_agg(field,coalesce(
+      (select jsonb_agg(entry) from entries e where e.field=f.field),'[]'::jsonb
+    )) as inventory from version_fact m, lateral jsonb_array_elements_text(m.value) f(field)
+    where m.kind='inventoryFields' and m.id='fields' and m.end_version is null
+      and f.field in ('subnets','applicationGatewayV2SubnetIds','privateEndpointSubnetIds')
+    group by m.id`.execute(db);
+  const pinned =
+    facts ??
+    (await db
+      .selectFrom("legacy_version_translation")
+      .select("inventory")
+      .where("version", "=", version)
+      .executeTakeFirst());
+  return postureExceptions(pinned?.inventory, zone.subnetId);
+}
 
 async function committedNsg(db: Kysely<Database>, zone: Zone, version: number) {
   const {
@@ -55,8 +121,9 @@ export async function zoneRules(
     db,
   );
   if (!target || !access.canReadZone(target.zone)) return;
+  const exceptions = await committedPosture(db, target.zone, target.version);
   const nsg = await committedNsg(db, target.zone, target.version);
-  if (!nsg) return { ...target, rules: [], directions: null };
+  if (!nsg) return { ...target, exceptions, rules: [], directions: null };
   const evaluation = (direction: "inbound" | "outbound") =>
     [...nsg[direction], ...azureDefaults[direction]].sort(
       (a, b) => a.priority - b.priority,
@@ -81,6 +148,7 @@ export async function zoneRules(
   );
   return {
     ...target,
+    exceptions,
     rules,
     directions: {
       inbound: evaluation("inbound"),

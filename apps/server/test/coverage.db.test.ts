@@ -112,6 +112,10 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
   expect(overview).toContain(zone.name);
   expect(overview).toContain(JSON.stringify({ zoneId: zone.id }).slice(1, -1));
   expect(overview).not.toContain(remote.subnetId);
+  const editorOverview = await app.inject({ url: "/api/zones", cookies: bob });
+  expect(editorOverview.statusCode).toBe(200);
+  expect(editorOverview.body).not.toContain(remote.subnetId);
+
   const detail = (id: string) =>
     app.inject({ url: "/api/zones/" + id + "/rules", cookies: alice });
   const committed = await detail(zone.id);
@@ -379,7 +383,90 @@ it("applies current Roles to each recorded Zone parent, including after a grant 
     after: { vnetId: other.vnetId },
   });
   expect(retained).not.toHaveProperty("before");
+  // The old Environment still covers its recorded Zone even when today's catalog has lost that VNet.
+  await db
+    .deleteFrom("network_observation")
+    .where("environment_id", "=", envId)
+    .execute();
+  expect(
+    (
+      await sql`select from access_scope where key=${"vnet:" + zone.vnetId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(0);
+  expect(await change(oldEnvironment.cookies)).toMatchObject({
+    change: "removed",
+    before: { vnetId: zone.vnetId },
+  });
 });
+
+it("keeps only the author's effective zero-Coverage edits in a retained private Preview", async () => {
+  await seedCoverage(db, zone);
+  const admin = await session("preview-admin");
+  const author = randomUUID();
+  await grant(admin, "zone:" + zone.id, author, "editor");
+  const reader = await session(author, false);
+  const first = await write(
+    reader,
+    (await read(reader)).token,
+    draftRule("original-zero", "vnet-tag", "vnet-tag"),
+  );
+  expect(first.statusCode).toBe(200);
+  const state = first.json<RuleWorkspace>();
+  const set = currentDraft(state);
+  await readyPreview(reader);
+  const url =
+    "/api/change-sets/" + set.id + "/previews/" + String(set.revision);
+  async function edits() {
+    const response = await app.inject({ url, cookies: reader });
+    expect(response.statusCode).toBe(200);
+    return response
+      .json<{ artifact: DraftPreview }>()
+      .artifact.edits.map((e) => e.id);
+  }
+  expect(await edits()).toEqual(["original-zero"]);
+  const second = await write(
+    reader,
+    state.token,
+    draftRule("later-zero", "vnet-tag", "vnet-tag"),
+  );
+  expect(second.statusCode).toBe(200);
+  expect(await edits()).toEqual(["original-zero"]);
+  // A subsequent publication archives the earlier effective operations during Rebase.
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  const publisher = await read(admin);
+  const changed = await write(
+    admin,
+    publisher.token,
+    { ...ruleById(publisher, "local-a"), comment: "Reviewed" },
+    "edit",
+  );
+  expect(changed.statusCode).toBe(200);
+  const published = changed.json<RuleWorkspace>();
+  await readyPreview(admin);
+  expect(
+    (
+      await post(app, admin, {
+        setId: currentDraft(published).id,
+        revision: currentDraft(published).revision,
+        token: published.token,
+        description: "Advance the base",
+      })
+    ).statusCode,
+  ).toBe(201);
+  expect(
+    (
+      await sql`select from superseded_operation where set_id=${set.id} and kind='rule' and revision=${set.revision}`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(1);
+  expect(await edits()).toEqual(["original-zero"]);
+}, 20000);
 
 it("uses published authorship for zero-Coverage Rules and filters each side of Version comparisons", async () => {
   await seedCoverage(db, zone);
