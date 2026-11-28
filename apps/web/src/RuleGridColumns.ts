@@ -6,6 +6,7 @@ import type { TableRow } from "./rule-table-rows.js";
 import type { MessageId } from "./messages.js";
 
 export interface GridControls {
+  readOnly: boolean;
   data: RuleWorkspace;
   open: (rule: Rule) => void;
   action: (action: TableAction) => void;
@@ -171,5 +172,15 @@ export function columns(
       },
     },
   ];
-  return columns;
+  if (!controls().readOnly) return columns;
+  return columns
+    .filter((c) => c.colId !== "controls")
+    .map((c) => {
+      c.editable = false;
+      c.rowDrag = false;
+      delete c.onCellDoubleClicked;
+      delete c.suppressKeyboardEvent;
+      if (c.field === "number") delete c.cellRenderer;
+      return c;
+    });
 }

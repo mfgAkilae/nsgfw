@@ -14,6 +14,7 @@ import { sql } from "kysely";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 import {
   hasRequiredSchema,
+  auditTransaction,
   migrate,
   openDatabase,
   replaceSession,
@@ -174,7 +175,20 @@ beforeAll(async () => {
     owner,
   );
   await requireAuditRuntime(writer);
-  await session(510);
+  // Emit an entry using only the Audit writer contract available on schema 011.
+  await auditTransaction(writer, (_trx, record) => {
+    record({
+      tenantId,
+      actorId: "principal-510",
+      actor: "Operator 510",
+      kind: "access",
+      action: "signIn",
+      subject: "Session",
+      reason: "Signed in to the console",
+      result: "success",
+      scopes: ["instance"],
+    });
+  });
   const published = await writer
     .selectFrom("audit_entry")
     .selectAll()
@@ -217,14 +231,19 @@ beforeAll(async () => {
         .orderBy("name")
         .execute()
     )
-      .slice(-4)
+      .slice(-5)
       .map((row) => row.name),
   ).toEqual([
     "011-audit-log",
     "012-history-zone-operations",
     "012b-history-retirement-guard",
-    "012c-arm-deployment",
+    "013-scope-assignments",
+    "013c-arm-deployment",
   ]);
+  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
+  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
+    owner,
+  );
   expect(
     await writer
       .selectFrom("audit_entry")
@@ -403,11 +422,34 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
   }
   await requireAuditRuntime(writer);
   const admin = await session(200);
+  const principalId = randomUUID();
+  const assign = (role?: "viewer" | "editor") =>
+    app.inject({
+      url: "/api/access/assignments",
+      method: role ? "PUT" : "DELETE",
+      cookies: admin,
+      headers: { origin },
+      payload: {
+        kind: "group",
+        principalId,
+        scope: "instance",
+        ...(role && { role }),
+      },
+    });
+  const assignments = async () => {
+    const result = await app.inject({ url: "/api/access", cookies: admin });
+    expect(result.statusCode).toBe(200);
+    return result
+      .json<{ assignments: { principalId: string; role: string }[] }>()
+      .assignments.filter((a) => a.principalId === principalId);
+  };
   await sql`revoke insert on audit_entry from ${identifiers.role}`.execute(
     owner,
   );
   try {
     expect((await prefs(admin)).statusCode).toBe(500);
+    expect((await assign("viewer")).statusCode).toBe(500);
+    expect(await assignments()).toEqual([]);
     expect(
       (await app.inject({ url: "/api/session", cookies: admin })).json(),
     ).toMatchObject({ preferences: { theme: "light" } });
@@ -415,6 +457,31 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     await sql`grant insert on audit_entry to ${identifiers.role}`.execute(
       owner,
     );
+  }
+  for (const role of [
+    "viewer",
+    "viewer",
+    "editor",
+    undefined,
+    undefined,
+  ] as const)
+    expect((await assign(role)).statusCode).toBe(204);
+  expect(await assignments()).toEqual([]);
+  const events = (
+    await history(admin, "?q=" + principalId + "&kind=access")
+  ).json<{ entries: AuditEntry[] }>().entries;
+  expect(events.map((e) => [e.action, e.reason])).toEqual([
+    ["removeRole", "editor → unassigned (instance)"],
+    ["assignRole", "viewer → editor (instance)"],
+    ["assignRole", "unassigned → viewer (instance)"],
+  ]);
+  for (const event of events) {
+    expect(event).toMatchObject({
+      actorId: "principal-200",
+      subject: "group " + principalId,
+      scopes: ["instance"],
+      result: "success",
+    });
   }
 });
 

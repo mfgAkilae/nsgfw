@@ -13,6 +13,7 @@ import {
   duePermissionTenants,
   saveObservations,
   type openDatabase,
+  type AccessActor,
 } from "@nsgfw/db";
 import type {
   Environment,
@@ -122,7 +123,7 @@ export async function onboard(
   ctx: EnvironmentContext,
   input: EnvironmentInput,
   preview: boolean,
-  actor: { id: string; name: string },
+  actor: AccessActor & { name: string },
 ) {
   const before = await environmentCatalog(ctx.db, ctx.tenantId);
   const candidate = await inspect(ctx.azure, input.scope);
@@ -164,6 +165,8 @@ export async function onboard(
     [{ environment: env, members: candidate.members }],
     actor,
   );
+  if (saved === "forbidden")
+    return { status: 403, body: { code: "adminRequired" } };
   return saved
     ? { status: 201, body: env }
     : { status: 409, body: { code: "catalogChanged" } };

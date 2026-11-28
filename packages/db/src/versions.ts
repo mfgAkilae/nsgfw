@@ -22,6 +22,13 @@ import {
 } from "./version-values.js";
 import type { Database } from "./index.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
+import {
+  lockAccess,
+  sessionGrants,
+  missingEditorScopes,
+  type AccessActor,
+} from "./access.js";
+import { hasRole } from "@nsgfw/model/access";
 
 type Db = Kysely<Database>;
 export type ApprovalLevel = "none" | "approver" | "four-eyes";
@@ -69,21 +76,25 @@ export function setApprovalLevel(
   db: Db,
   level: ApprovalLevel,
   tenant: string,
-  actor: string,
-  actorName = actor,
+  actor: AccessActor & { name: string },
 ) {
   return auditTransaction(db, async (trx, record) => {
+    await lockAccess(trx);
+    if (
+      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
+    )
+      return 403;
     const before = await approvalLevel(trx, true);
-    if (before === level) return;
+    if (before === level) return 204;
     await sql`update instance_commit_policy set approval_level=${level} where singleton`.execute(
       trx,
     );
     await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
-      values(${tenant},${actor},${before},${level})`.execute(trx);
+      values(${tenant},${actor.id},${before},${level})`.execute(trx);
     record({
       tenantId: tenant,
-      actorId: actor,
-      actor: actorName,
+      actorId: actor.id,
+      actor: actor.name,
       kind: "settings",
       action: "setApprovalLevel",
       subject: "Instance Approval level",
@@ -91,6 +102,7 @@ export function setApprovalLevel(
       result: "success",
       scopes: ["instance"],
     });
+    return 204;
   });
 }
 
@@ -163,7 +175,7 @@ async function replaceValues(
  * The author lock also serializes with the edit API in older replicas. */
 export async function commitVersion(
   db: Db,
-  actor: { id: string; name: string },
+  actor: AccessActor & { name: string },
   settings: CommitSettings,
   request: CommitRequest,
 ) {
@@ -209,6 +221,20 @@ export async function commitVersion(
   for (const [id, value] of Object.entries(historicalSettings))
     facts.push({ kind: "setting", id, value });
   return auditTransaction(db, async (trx, record) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenantId, actor);
+    const missing = await missingEditorScopes(
+      trx,
+      tenantId,
+      grants,
+      translated.preview.affectedZoneIds,
+      draft.candidate.zones,
+    );
+    if (missing.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missing },
+      } as const;
     await trx
       .selectFrom("user_preferences")
       .select("object_id")

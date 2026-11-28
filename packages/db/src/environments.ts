@@ -9,6 +9,8 @@ import type {
 } from "@nsgfw/model/environments";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
+import { hasRole } from "@nsgfw/model/access";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 
 export interface EnvironmentTables {
   environment: {
@@ -97,10 +99,15 @@ export async function saveObservations(
   tenantId: string,
   previous: Awaited<ReturnType<typeof environmentCatalog>>,
   updates: EnvironmentObservation[],
-  actor?: { id: string; name: string },
+  actor?: AccessActor & { name: string },
 ) {
   return auditTransaction(db, async (trx, record) => {
-    await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(trx);
+    await lockAccess(trx, true);
+    if (
+      actor &&
+      !hasRole(await sessionGrants(trx, tenantId, actor), "admin", ["instance"])
+    )
+      return "forbidden" as const;
     const current = await trx
       .selectFrom("environment")
       .select(["id", "revision"])

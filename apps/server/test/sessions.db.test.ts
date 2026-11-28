@@ -37,12 +37,17 @@ const authorizationUrl = vi.fn<IdentityProvider["authorizationUrl"]>(
     Promise.resolve("https://identity.example.test/authorize?state=" + state),
 );
 const redeem = vi.fn<IdentityProvider["redeem"]>().mockResolvedValue(admin);
+const groups = vi.fn<(id: string) => Promise<string[]>>().mockResolvedValue([]);
 const options = {
   db,
   origin,
   tenantId,
   accessContact: "contact@example.test",
-  identityProvider: { authorizationUrl, redeem },
+  identityProvider: {
+    authorizationUrl,
+    redeem,
+    directory: { groups, search: () => Promise.resolve([]) },
+  },
 };
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 let created = false;
@@ -170,6 +175,91 @@ it("persists preferences by identity, rotates a previous session and revokes it 
   expect((await session(await signIn())).json()).toMatchObject({
     preferences: saved,
   });
+});
+
+it("applies direct and group assignments at sign-in, serializes refreshes and denies unverified memberships", async () => {
+  const manager = await signIn(),
+    userId = randomUUID(),
+    group = randomUUID();
+  const change = async (
+    method: "PUT" | "DELETE",
+    kind: "user" | "group",
+    principalId: string,
+    role?: string,
+  ) =>
+    app.inject({
+      method,
+      url: "/api/access/assignments",
+      cookies: manager,
+      headers: { origin },
+      payload: { scope: "instance", kind, principalId, ...(role && { role }) },
+    });
+  expect((await change("PUT", "group", group, "approver")).statusCode).toBe(
+    204,
+  );
+  groups.mockResolvedValueOnce([group]);
+  redeem.mockResolvedValueOnce({ ...denied, objectId: userId });
+  const user = await signIn();
+  expect(groups).toHaveBeenLastCalledWith(userId);
+  expect((await session(user)).json()).toMatchObject({ role: "approver" });
+  expect(
+    (await app.inject({ url: "/api/access", cookies: user })).statusCode,
+  ).toBe(403);
+  const expire = () =>
+    db
+      .updateTable("auth_session")
+      .set({ group_checked_at: new Date(Date.now() - 16 * 60000) })
+      .where("object_id", "=", userId)
+      .execute();
+  await expire();
+  groups.mockRejectedValueOnce(new Error("Directory unavailable"));
+  const previous = groups.mock.calls.length;
+  const pair = await Promise.all([session(user), session(user)]);
+  expect(pair.map((r) => r.json<{ status: string }>().status)).toEqual([
+    "no-access",
+    "no-access",
+  ]);
+  expect(groups.mock.calls.length).toBe(previous + 1);
+  expect(
+    (
+      await db
+        .selectFrom("auth_session")
+        .select("group_ids")
+        .where("object_id", "=", userId)
+        .executeTakeFirstOrThrow()
+    ).group_ids,
+  ).toBeNull();
+  expect((await change("PUT", "user", userId, "viewer")).statusCode).toBe(204);
+  expect((await session(user)).json()).toMatchObject({ role: "viewer" });
+  expect(
+    (await app.inject({ url: "/api/rule-base", cookies: user })).statusCode,
+  ).toBe(200);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/rules/new",
+        cookies: user,
+        headers: { origin },
+        payload: {},
+      })
+    ).statusCode,
+  ).toBe(403);
+  await expire();
+  groups.mockResolvedValueOnce([]);
+  expect((await session(user)).json()).toMatchObject({ role: "viewer" });
+  expect(
+    (
+      await db
+        .selectFrom("auth_session")
+        .select("group_ids")
+        .where("object_id", "=", userId)
+        .executeTakeFirstOrThrow()
+    ).group_ids,
+  ).toEqual([]);
+  await change("DELETE", "user", userId);
+  expect((await session(user)).json()).toMatchObject({ status: "no-access" });
+  await change("DELETE", "group", group);
 });
 
 it("binds a one-use login to both the browser and the state, even on concurrent callbacks", async () => {

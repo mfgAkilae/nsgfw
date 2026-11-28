@@ -13,6 +13,8 @@ import {
 } from "./history-operations.js";
 import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import { hasRole } from "@nsgfw/model/access";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 import {
   applyObject,
@@ -276,7 +278,7 @@ async function historyScopes(
 export async function historyDraft(
   db: Kysely<Database>,
   tenant: string,
-  actor: { id: string; name: string },
+  actor: AccessActor & { name: string },
   version: number,
   action: HistoryAction,
   selection?: HistorySelection,
@@ -284,6 +286,9 @@ export async function historyDraft(
   try {
     const author = actor.id;
     return await auditTransaction(db, async (trx, record) => {
+      await lockAccess(trx);
+      if (!hasRole(await sessionGrants(trx, tenant, actor), "editor"))
+        return { status: 403, body: { reason: "editorRequired" } } as const;
       const owner = { tenant_id: tenant, owner_id: author };
       if (selection) {
         await trx
@@ -425,7 +430,12 @@ export async function historyDraft(
           )
           .execute();
       }
-      await appendRuleOperations(trx, set, { tenant, id: author }, rules);
+      await appendRuleOperations(
+        trx,
+        set,
+        { tenant, id: author, sessionHash: actor.sessionHash },
+        rules,
+      );
       for (const c of zoneOps) {
         await trx
           .insertInto("zone_operation")

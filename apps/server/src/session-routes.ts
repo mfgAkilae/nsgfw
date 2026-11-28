@@ -13,6 +13,8 @@ import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
 import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
+import { accessRoutes } from "./access-routes.js";
+import { accessRoles, hasRole } from "@nsgfw/model/access";
 import { recordFailedRequest } from "./audit-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
@@ -113,16 +115,18 @@ export async function sessionRoutes(
       options.tenantId,
       hash,
       preferences,
+      options.identityProvider.directory?.groups,
     );
     if (active?.objectId)
       auditActors.set(request, {
         id: active.objectId,
         name: active.displayName,
-        admin: Boolean(active.preferences),
+        admin: hasRole(active.grants, "admin", ["instance"]),
       });
     return active;
   }
 
+  accessRoutes(app, options, session);
   ruleRoutes(app, options, session);
   inventoryRoutes(app, options, session);
 
@@ -138,9 +142,17 @@ export async function sessionRoutes(
         return 403;
       const active = await session(request);
       if (!active) return 401;
-      return active.preferences && active.objectId
-        ? { id: active.objectId, name: active.displayName }
-        : 403;
+      if (
+        !active.objectId ||
+        !active.sessionHash ||
+        !hasRole(active.grants, "admin", ["instance"])
+      )
+        return 403;
+      return {
+        id: active.objectId,
+        sessionHash: active.sessionHash,
+        name: active.displayName,
+      };
     },
   );
 
@@ -158,7 +170,10 @@ export async function sessionRoutes(
     return {
       status: "signed-in",
       displayName,
-      role: "InstanceAdmin",
+      role: active.instanceAdmin
+        ? "InstanceAdmin"
+        : accessRoles.findLast((role) => hasRole(active.grants, role)),
+      ...(!active.instanceAdmin && { grants: active.grants }),
       preferences,
     };
   });
@@ -227,13 +242,20 @@ export async function sessionRoutes(
     }
     if (principal.tenantId !== options.tenantId) return reply.code(401).send();
     const token = random();
-    await replaceSession(options.db, cookieHash(request, sessionCookie), {
-      session_hash: digest(token),
-      tenant_id: principal.tenantId,
-      object_id: principal.objectId,
-      display_name: principal.displayName,
-      instance_admin: principal.roles.includes("InstanceAdmin"),
-    });
+    await replaceSession(
+      options.db,
+      cookieHash(request, sessionCookie),
+      {
+        session_hash: digest(token),
+        tenant_id: principal.tenantId,
+        object_id: principal.objectId,
+        display_name: principal.displayName,
+        instance_admin: principal.roles.includes("InstanceAdmin"),
+      },
+      await options.identityProvider.directory
+        ?.groups(principal.objectId)
+        .catch(() => null),
+    );
     return reply
       .setCookie(sessionCookie, token, {
         ...cookieOptions,

@@ -71,12 +71,12 @@ const grant = (
   flowTableCondition: false,
 });
 let app: Awaited<ReturnType<typeof buildAppServer>>;
-async function session(admin: boolean) {
+async function session(admin: boolean, objectId: string = randomUUID()) {
   const token = randomBytes(32).toString("base64url");
   await replaceSession(db, undefined, {
     display_name: "Fixture",
     tenant_id: tenantId,
-    object_id: randomUUID(),
+    object_id: objectId,
     instance_admin: admin,
     session_hash: createHash("sha256").update(token).digest("base64url"),
   });
@@ -243,6 +243,49 @@ it("dispatches a new Environment through pg-boss, persists its inventory and ret
       classification: "zone",
       zoneName: "Application Zone",
     });
+    const principalId = randomUUID();
+    const scopedUser = await session(false, principalId);
+    const assign = (role: "viewer" | "editor") =>
+      app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          scope: "environment:" + env.id,
+          kind: "user",
+          principalId,
+          role,
+        },
+      });
+    expect((await assign("viewer")).statusCode).toBe(204);
+    const zones = () => app.inject({ url: "/api/zones", cookies: scopedUser });
+    const raw = () => app.inject({ url, cookies: scopedUser });
+    const proposal =
+      "/api/zones/onboarding?" +
+      new URLSearchParams({
+        environmentId: env.id,
+        subnetId: fixture.vnet + "/subnets/workload",
+      }).toString();
+    expect((await raw()).statusCode).toBe(403);
+    for (const method of ["GET", "HEAD"] as const)
+      expect(
+        (await app.inject({ url: proposal, method, cookies: scopedUser }))
+          .statusCode,
+      ).toBe(403);
+    const viewerZones = await zones();
+    expect(viewerZones.statusCode).toBe(200);
+    expect(
+      viewerZones.json<ZoneOverview[]>()[0]?.subnets.map((s) => s.name),
+    ).toEqual(["apps"]);
+    expect((await assign("editor")).statusCode).toBe(204);
+    expect((await raw()).statusCode).toBe(200);
+    const adminProposal = await app.inject({ url: proposal, cookies: admin });
+    expect([200, 409, 422]).toContain(adminProposal.statusCode);
+    expect(
+      (await app.inject({ url: proposal, cookies: scopedUser })).statusCode,
+    ).toBe(adminProposal.statusCode);
+    expect((await zones()).json<ZoneOverview[]>()[0]?.subnets).toEqual(subnets);
   } finally {
     await stop();
     await owner.schema.dropSchema(queueSchema).ifExists().cascade().execute();
@@ -267,7 +310,58 @@ it("shares the ARG read quota and Retry-After cooldown across independent databa
   }
 });
 
-it("requires the InstanceAdmin session and same Origin before any Azure read", async () => {
+it("rechecks the administrator before saving an Environment after Azure I/O", async () => {
+  const delegated = await session(false),
+    token = delegated["__Host-nsgfw-session"];
+  const { object_id: principalId } = await db
+    .selectFrom("auth_session")
+    .select("object_id")
+    .where(
+      "session_hash",
+      "=",
+      createHash("sha256").update(token).digest("base64url"),
+    )
+    .executeTakeFirstOrThrow();
+  const assignment = { kind: "user", scope: "instance", principalId };
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        headers: { origin },
+        cookies: admin,
+        payload: { ...assignment, role: "admin" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  azure.verifySubscription.mockImplementationOnce(async () => {
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: "/api/access/assignments",
+          headers: { origin },
+          cookies: admin,
+          payload: assignment,
+        })
+      ).statusCode,
+    ).toBe(204);
+  });
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/environments",
+        headers: { origin },
+        cookies: delegated,
+        payload: input(randomUUID()),
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(await list()).toEqual([]);
+});
+
+it("requires the Instance admin Session and same Origin before any Azure read", async () => {
   const payload = input(randomUUID()),
     guest = await session(false);
   for (const path of ["/api/environments", "/api/environments/check"]) {
@@ -364,12 +458,30 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
       payload: { flushConnection: true },
     });
   expect((await update(await session(false))).statusCode).toBe(403);
+  const principalId = randomUUID();
+  const delegated = await session(false, principalId);
+  const assign = (scope: string, method: "PUT" | "DELETE") =>
+    app.inject({
+      method,
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        scope,
+        kind: "user",
+        principalId,
+        ...(method === "PUT" && { role: "admin" }),
+      },
+    });
+  expect((await assign("environment:" + saved.id, "PUT")).statusCode).toBe(204);
+  expect((await update(delegated)).statusCode).toBe(403);
+  expect((await assign("instance", "PUT")).statusCode).toBe(204);
   expect((await update(admin, "https://other.example.test")).statusCode).toBe(
     403,
   );
   const output = vi.spyOn(process.stdout, "write");
   try {
-    expect((await update(admin)).statusCode).toBe(204);
+    expect((await update(delegated)).statusCode).toBe(204);
     expect((await update(admin)).statusCode).toBe(204);
     const entries = (
       await app.inject({
@@ -397,6 +509,8 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
   } finally {
     output.mockRestore();
   }
+  expect((await assign("instance", "DELETE")).statusCode).toBe(204);
+  expect((await update(delegated)).statusCode).toBe(403);
   expect((await list())[0]).toMatchObject({ flushConnection: true });
   expect(azure.groupInventory).not.toHaveBeenCalled();
 });

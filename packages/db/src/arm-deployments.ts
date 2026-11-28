@@ -152,7 +152,7 @@ async function runWrites(
         await auditDeployment(trx, record, tenant, [event("sending")]);
         return "ready" as const;
       });
-    // Before 012c an adopted NSG carried its policy rows but no tool markers.
+    // Before 013c an adopted NSG carried its policy rows but no tool markers.
     if (step.legacy_policy) {
       try {
         step.previous = {

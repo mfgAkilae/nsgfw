@@ -12,6 +12,7 @@ export function auditRoutes(
   app: FastifyInstance,
   db: ReturnType<typeof openDatabase>,
   tenantId: string,
+  canRead: (req: FastifyRequest) => boolean,
 ) {
   app.get<{ Querystring: AuditFilter }>(
     "/api/audit-log",
@@ -32,6 +33,7 @@ export function auditRoutes(
       },
     },
     async (req, reply) => {
+      if (!canRead(req)) return reply.code(403).send();
       const { before, from, to } = req.query;
       if (
         (before && BigInt(before) > 9223372036854775807n) ||

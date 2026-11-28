@@ -1,3 +1,8 @@
+import {
+  accessRoles,
+  type AccessRole,
+  type AccessGrant,
+} from "@nsgfw/model/access";
 export interface Preferences {
   language: "en" | "de";
   theme: "light" | "dark";
@@ -9,7 +14,8 @@ export type Session =
   | {
       status: "signed-in";
       displayName: string;
-      role: "InstanceAdmin";
+      role: "InstanceAdmin" | AccessRole;
+      grants: AccessGrant[];
       preferences: Preferences;
     };
 
@@ -65,13 +71,25 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
         };
       if (
         data.status === "signed-in" &&
-        data.role === "InstanceAdmin" &&
+        (data.role === "InstanceAdmin" ||
+          accessRoles.includes(data.role as AccessRole)) &&
         isPreferences(data.preferences)
       )
         return {
           status: data.status,
           displayName: data.displayName,
-          role: data.role,
+          role: data.role as AccessRole | "InstanceAdmin",
+          grants:
+            data.role === "InstanceAdmin"
+              ? [{ scope: "instance", role: "admin" }]
+              : Array.isArray(data.grants)
+                ? data.grants.filter(
+                    (g: unknown): g is AccessGrant =>
+                      isRecord(g) &&
+                      typeof g.scope === "string" &&
+                      accessRoles.includes(g.role as AccessRole),
+                  )
+                : [],
           preferences: data.preferences,
         };
     }
