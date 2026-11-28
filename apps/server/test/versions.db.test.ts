@@ -2195,6 +2195,77 @@ it("invalidates a prepared deny proposal and a held allow when a later human Com
   ).toEqual([4, 3, 2, 1, 0]);
 }, 20000);
 
+it("rebases private drafts and reports whole-Rule conflicts when the tool publishes expiry", async () => {
+  const publisher = await session("expiry-publisher");
+  const independent = await session("independent-author");
+  const overlapping = await session("overlapping-author");
+  await policy(publisher, "none");
+  const temporary: Partial<Rule> = {
+    source: [anyAddress.id],
+    destination: [zone.id],
+    action: "allow",
+    expiryDate: "2099-03-15",
+  };
+  const initial = await edit(
+    publisher,
+    "temporary",
+    "Temporary",
+    "create",
+    temporary,
+  );
+  expect((await post(app, publisher, initial)).statusCode).toBe(201);
+  const unrelated = await edit(independent, "separate", "Separate", "create");
+  const related = await edit(
+    overlapping,
+    "temporary",
+    "Private rename",
+    "edit",
+    temporary,
+  );
+
+  await sweep("2099-03-15");
+
+  const rebased = await workspace(independent);
+  expect(rebased.changeSet).toMatchObject({
+    id: unrelated.setId,
+    baseVersion: 2,
+  });
+  expect(rebased.token).not.toBe(unrelated.token);
+  expect(rebased.rules.find((r) => r.id === "temporary")).toMatchObject({
+    enabled: false,
+  });
+  expect(rebased.rules.find((r) => r.id === "separate")).toMatchObject({
+    name: "Separate",
+  });
+  expect((await post(app, independent, unrelated)).statusCode).toBe(409);
+  const conflict = await app.inject({
+    url: "/api/change-sets/current/conflicts",
+    cookies: overlapping,
+  });
+  expect(conflict.statusCode).toBe(200);
+  expect(conflict.json()).toMatchObject({
+    setId: related.setId,
+    baseVersion: 2,
+    conflicts: [
+      {
+        kind: "rule",
+        entity_id: "temporary",
+        ours: { name: "Private rename", enabled: true },
+        theirs: { name: "Temporary", enabled: false },
+      },
+    ],
+  });
+  await readyPreview(independent);
+  if (!rebased.changeSet) throw new Error("Missing rebased draft");
+  const committed = await post(app, independent, {
+    ...unrelated,
+    revision: rebased.changeSet.revision,
+    token: rebased.token,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  expect(committed.json()).toMatchObject({ number: 3 });
+}, 20000);
+
 it("serializes an expiry Commit with an administrator extending the same Rule", async () => {
   const admin = await session("author");
   await policy(admin, "none");
