@@ -1,4 +1,6 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
+import { checkRecovery } from "../packages/db/dist/index.js";
+import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -130,7 +132,9 @@ const isolated =
     health)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
-const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
+const schema =
+  (settings && process.env.NSGFW_FIXTURE_SCHEMA) ||
+  "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
   await isolated.schema.createSchema(schema).execute();
@@ -168,6 +172,7 @@ if (certificatePath) {
   );
   await writeFile(certificatePath, pem, { mode: 0o600 });
 }
+await checkRecovery(db, recoveryProbe);
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 const subscription = "aaa00000-0000-4000-8000-000000000002";
 const network =

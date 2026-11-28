@@ -12,6 +12,7 @@ const permissionQueue = "environment-permissions";
 const expiryQueue = "rule-expiry";
 const hitsQueue = "environment-rule-hits";
 const tagQueue = "regional-service-tags";
+const recoveryQueue = "instance-recovery-check";
 const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
@@ -45,6 +46,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       auditQueue,
       expiryQueue,
       hitsQueue,
+      recoveryQueue,
     ]) {
       await boss.createQueue(name, {
         policy: "exclusive",
@@ -56,6 +58,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     await boss.schedule(permissionQueue, "* * * * *");
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
+    await boss.schedule(recoveryQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
     await boss.schedule(hitsQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
@@ -79,6 +82,7 @@ export async function startInstanceWorker(
   url: string,
   jobs: {
     permissions: () => Promise<void>;
+    recoveryCheck?: () => Promise<void>;
     auditVerification?: () => Promise<void>;
     expiry?: () => Promise<void>;
     ruleHits?: () => Promise<void>;
@@ -99,6 +103,7 @@ export async function startInstanceWorker(
       [permissionQueue, jobs.permissions],
     ];
     if (jobs.ruleHits) handlers.push([hitsQueue, jobs.ruleHits]);
+    if (jobs.recoveryCheck) handlers.push([recoveryQueue, jobs.recoveryCheck]);
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     if (jobs.auditVerification)

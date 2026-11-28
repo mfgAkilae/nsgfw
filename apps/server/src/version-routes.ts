@@ -15,6 +15,7 @@ import {
   scopedDeploymentRead,
   databaseUrlForWorker,
   type ApprovalLevel,
+  recoveryStatus,
   type CommitRequest,
   type PrecheckResource,
   type PrecheckContext,
@@ -239,6 +240,8 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
+      if ((await recoveryStatus(db)).mode !== "normal")
+        return reply.code(409).send({ reason: "recoveryGateClosed" });
       if (running.size >= 2)
         return reply
           .header("Retry-After", "1")

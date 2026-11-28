@@ -36,6 +36,8 @@ Configure the following environment settings on the API process. Register the ex
 | `ENTRA_CERTIFICATE_PATH`                | For certificate authentication, the path to the read-only mounted PEM containing the certificate and private key. Register its public certificate with Entra.            |
 | `ENTRA_MANAGED_IDENTITY_CLIENT_ID`      | For managed identity authentication in Azure, the client ID of the user-assigned managed identity configured as a federated identity credential of the app registration. |
 
+A configured serving replica checks the Tool identity and the tenant's managed resource Version tags before serving. A worker requires the Tool credential to complete this check. After database recovery, pass the restore source and UTC time in `NSGFW_RESTORE_MARKER` on every replica. An upgrade carries existing serving-role grants forward. For fresh databases, grant SELECT and the listed UPDATE columns on `instance_recovery` to both serving roles, as shown in the [runtime grants](scripts/test-image-roles.sql). See the [recovery runbook](docs/runbooks/backup-recovery-exit.md).
+
 Choose one credential method. With sign-in unconfigured, the console shows its signed-out screen. After sign-in, the browser holds an HTTP-only Session cookie. Theme and language preferences are stored per user in PostgreSQL. See the [identity decision](docs/adr/0013-backend-sign-in-and-separate-directory-and-azure-principals.md) for the identity setup.
 
 ### Scoped access

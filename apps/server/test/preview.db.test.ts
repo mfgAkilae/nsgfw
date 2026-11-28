@@ -1,3 +1,5 @@
+import { checkRecovery } from "@nsgfw/db";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, afterAll, expect, it } from "vitest";
 import {
@@ -112,6 +114,7 @@ async function session(id: string) {
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   await db
     .insertInto("environment")
     .values({

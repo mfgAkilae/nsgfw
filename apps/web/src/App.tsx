@@ -20,6 +20,7 @@ export function App() {
   const session = useQuery({
     queryKey: sessionKey,
     queryFn: ({ signal }) => readSession(signal),
+    refetchInterval: 30000,
   });
   const refresh = () => client.invalidateQueries({ queryKey: sessionKey });
   const onAccessFailure = async (error: Error) => {
@@ -188,6 +189,24 @@ function Gate({
             </>
           ) : session?.status === "signed-out" ? (
             <>
+              {session.recovery && (
+                <p role="status">
+                  {t(
+                    session.recovery.since
+                      ? "recoveryTitle"
+                      : "recoveryChecking",
+                  )}{" "}
+                  {session.recovery.since && (
+                    <time>
+                      {new Date(session.recovery.since).toLocaleString(
+                        language,
+                      )}
+                    </time>
+                  )}{" "}
+                  {session.recovery.reason} {t("recoveryAccess")}{" "}
+                  {session.accessContact}
+                </p>
+              )}
               <p>
                 {t(session.signInAvailable ? "signInPrompt" : "unconfigured")}
               </p>

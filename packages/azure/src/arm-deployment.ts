@@ -269,6 +269,7 @@ export function usableEtag(token: unknown): token is string {
   return typeof token === "string" && /^(?:W\/)?"[!#-~]+"$/.test(token);
 }
 
+type DispatchGate = <T>(send: () => Promise<T>) => Promise<T>;
 export function deploymentArm(
   credential: TokenCredential,
   budget: AzureReadBudget,
@@ -293,6 +294,7 @@ export function deploymentArm(
     etag?: string,
     create = false,
     dispatchDeadline?: number | (() => Promise<number>),
+    gate?: DispatchGate,
   ) {
     if (url.origin !== arm || url.username || url.password || url.hash)
       throw new Error("Invalid ARM operation URL.");
@@ -323,16 +325,19 @@ export function deploymentArm(
                 // cannot dispatch an old permit after takeover's timeout allowance.
                 const deadline =
                   typeof permit === "function" ? await permit() : permit;
-                const remaining = Math.ceil(deadline - performance.now());
-                if (remaining <= 0)
-                  throw new ArmFailure(
-                    "ARM dispatch permit expired.",
-                    250,
-                    true,
-                  );
-                request.abortSignal = AbortSignal.timeout(remaining);
-                dispatched = true;
-                return transport.sendRequest(request);
+                const dispatch = () => {
+                  const remaining = Math.ceil(deadline - performance.now());
+                  if (remaining <= 0)
+                    throw new ArmFailure(
+                      "ARM dispatch permit expired.",
+                      250,
+                      true,
+                    );
+                  request.abortSignal = AbortSignal.timeout(remaining);
+                  dispatched = true;
+                  return transport.sendRequest(request);
+                };
+                return gate ? gate(dispatch) : dispatch();
               },
             },
         req,
@@ -449,6 +454,7 @@ export function deploymentArm(
       live: Document | null,
       target: ArmTarget | null,
       dispatchDeadline?: number | (() => Promise<number>),
+      gate?: DispatchGate,
     ) {
       if (live && !usableEtag(live.etag))
         throw new ArmFailure("Missing or invalid ARM resource ETag.");
@@ -461,6 +467,7 @@ export function deploymentArm(
         typeof live?.etag === "string" ? live.etag : undefined,
         !live && !!target,
         dispatchDeadline,
+        gate,
       );
       if (response.status === 404 && target)
         throw new ArmFailure(

@@ -376,8 +376,11 @@ it("reconciles legacy confirmed checkpoints and excludes initial Import and pend
   expect(fake.writes).toEqual([]);
 }, 30_000);
 
-it("dispatches a due poll and reconcile on pg-boss worker startup", async () => {
+it("dispatches a read-only poll and reconcile on pg-boss startup during Recovery", async () => {
   const { fake, jobs } = await setup();
+  await sql`update instance_recovery set since=now(), reason='restore drill'`.execute(
+    db,
+  );
   const queue = schema + "_boss";
   await migrateJobQueue(address.href, queue);
   const stop = await startInstanceWorker(
@@ -391,6 +394,7 @@ it("dispatches a due poll and reconcile on pg-boss worker startup", async () => 
       .toBe(0);
     expect(fake.batches).toHaveLength(1);
     expect(fake.reads).toContain(subnet);
+    expect(fake.writes).toEqual([]);
   } finally {
     await stop();
     await root.schema.dropSchema(queue).cascade().execute();

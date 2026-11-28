@@ -13,6 +13,7 @@ import type { ObservedSubnet, ObservedNsg } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
+import { recoveryStatus } from "./instance-recovery.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
 import {
   armBaseline,
@@ -303,6 +304,7 @@ async function runWrites(
       { close: (trx: Db, cooldown: number) => Promise<void> } | undefined;
     // Revalidate at intent reservation and after audit delivery, at wire dispatch.
     const sendBarrier = async (trx: Db) => {
+      if ((await recoveryStatus(trx)).mode !== "normal") return "busy" as const;
       await publicationLock.execute(trx);
       await guard(trx);
       const newer =

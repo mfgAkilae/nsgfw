@@ -76,6 +76,13 @@ export function azureRead(
           : 0;
         return { value: { response, retry, delay }, cooldownMs: delay };
       });
+      if (
+        query &&
+        result.response.headers
+          .get("x-ms-tenant-subscription-limit-hit")
+          ?.toLowerCase() === "true"
+      )
+        throw new Error("Incomplete tenant subscription scope.");
       if (result.response.status === 200 && result.response.bodyAsText)
         return record(JSON.parse(result.response.bodyAsText));
       if (!result.retry) throw new AzureReadError(result.response.status);
