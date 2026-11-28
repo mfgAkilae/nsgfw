@@ -107,6 +107,49 @@ const evaluation = array(
     },
   }),
 );
+const layerAddress = object({
+  kind: { enum: ["prefix", "serviceTag", "networkGroup", "asg", "azure"] },
+  value: string,
+});
+const layerRule = {
+  id: string,
+  name: string,
+  direction: { enum: ["inbound", "outbound"] },
+  priority: integer,
+  action: { enum: ["Allow", "Deny", "AlwaysAllow"] },
+  protocol: string,
+  sources: array(layerAddress),
+  destinations: array(layerAddress),
+  sourcePorts: array(string),
+  destinationPorts: array(string),
+  defaultRule: { type: "boolean" },
+};
+const adminLayerRule = object(
+  { ...layerRule, managerId: string, groupIds: array(string), flag: string },
+  [...Object.keys(layerRule), "managerId", "groupIds"],
+);
+function layerRead(facts: object) {
+  return {
+    oneOf: [
+      object({
+        status: { const: "complete" },
+        attemptedAt: string,
+        observedAt: string,
+        facts,
+      }),
+      object({
+        status: { const: "unavailable" },
+        attemptedAt: string,
+        observedAt: nullableString,
+      }),
+      object({
+        status: { const: "pending" },
+        attemptedAt: { type: "null" },
+        observedAt: { type: "null" },
+      }),
+    ],
+  };
+}
 export const zoneRulesResponse = {
   description:
     "Viewer access to the committed Zone. Rule numbers refer to the complete published Rule base.",
@@ -119,6 +162,21 @@ export const zoneRulesResponse = {
       unfilteredEndpoints: nullableBool,
     }),
     rules: array(object({ id: string, name: string, number: integer })),
+    securityLayers: object({
+      avnm: layerRead(array(adminLayerRule)),
+      nic: layerRead(
+        object({
+          interfaceCount: integer,
+          groups: array(
+            object({
+              id: string,
+              interfaceIds: array(string),
+              rules: array(object(layerRule)),
+            }),
+          ),
+        }),
+      ),
+    }),
     directions: {
       anyOf: [
         { type: "null" },

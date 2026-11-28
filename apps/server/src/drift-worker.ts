@@ -1,6 +1,8 @@
 import {
   armDifferences,
   changedNetworkResources,
+  readAvnmRules,
+  readNicNsgs,
   type azureRead,
   type deploymentArm,
   type EnvironmentAccess,
@@ -25,6 +27,21 @@ export function driftJobs(
     authorize: (env) => verifyInventoryReadAccess(azure, env),
     changes: (subscriptions, since, until) =>
       changedNetworkResources(read, subscriptions, since, until),
+    async securityLayers(subscriptions, targets) {
+      const nic = readNicNsgs(
+        read,
+        (id) => arm.get(id),
+        subscriptions,
+        targets.nic,
+      ).catch(() => new Map<string, null>());
+      const avnm = new Map<
+        string,
+        Awaited<ReturnType<typeof readAvnmRules>> | null
+      >();
+      for (const vnet of targets.avnm)
+        avnm.set(vnet, await readAvnmRules(read, vnet).catch(() => null));
+      return { avnm, nic: await nic };
+    },
     async observe(id, target) {
       const resource = await arm.get(id);
       const properties = resource?.properties as

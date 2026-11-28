@@ -19,6 +19,11 @@ import {
   type DeployedArmCheckpoint,
 } from "./deployed-arm-checkpoint.js";
 import type { Database } from "./index.js";
+import {
+  layerTargets,
+  saveSecurityLayers,
+  type SecurityLayerFacts,
+} from "./security-layers.js";
 
 type Db = Kysely<Database>;
 type Source = "poll" | "reconcile";
@@ -138,6 +143,10 @@ export interface DriftReader {
     until: Date,
   ): Promise<ReadonlySet<string>>;
   observe(id: string, target: ArmBaseline | null): Promise<DriftDifference[]>;
+  securityLayers(
+    subscriptions: readonly string[],
+    targets: ReturnType<typeof layerTargets>,
+  ): Promise<SecurityLayerFacts>;
 }
 
 export async function runDriftCheck(
@@ -191,7 +200,14 @@ async function checkEnvironment(
       time.now.getTime() - 13 * 24 * 60 * 60_000,
     ),
   );
-  const { resources } = await watchList(db, tenant, env, since);
+  const { current: watchedZones, resources } = await watchList(
+    db,
+    tenant,
+    env,
+    since,
+  );
+  const targets = layerTargets(watchedZones, subs);
+  let layerFacts: SecurityLayerFacts | undefined;
   const observations: Observation[] = [];
   let authorized = false;
   let changes: ReadonlySet<string> | undefined;
@@ -209,6 +225,13 @@ async function checkEnvironment(
       changes = await reader.changes(subs, since, time.now);
     } catch {
       // Association and daily GETs remain available if Resource Graph is down.
+    }
+  }
+  if (authorized && targets.avnm.length) {
+    try {
+      layerFacts = await reader.securityLayers(subs, targets);
+    } catch {
+      // Security layer availability is independent of Managed NSG Drift.
     }
   }
   if (authorized) {
@@ -253,6 +276,20 @@ async function checkEnvironment(
     )
       return;
     const current = await watchList(trx, tenant, env, since);
+    const latestTargets = layerTargets(current.current, subs);
+    const currentVnets = new Set(latestTargets.avnm);
+    const currentSubnets = new Set(latestTargets.nic);
+    await saveSecurityLayers(
+      trx,
+      env,
+      entry.revision,
+      time.now,
+      {
+        avnm: targets.avnm.filter((id) => currentVnets.has(id)),
+        nic: targets.nic.filter((id) => currentSubnets.has(id)),
+      },
+      layerFacts,
+    );
     const resourceScopes = resourceZones(current.current);
     const prior = await sql<{
       resource_id: string;

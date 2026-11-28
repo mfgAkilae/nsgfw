@@ -98,6 +98,9 @@ done
 [[ $(sql "select has_table_privilege('nsgfw_runtime','resource_drift','UPDATE')
   and has_table_privilege('nsgfw_runtime','drift_check','UPDATE')
   and has_table_privilege('nsgfw_api','resource_drift','SELECT')
+  and has_table_privilege('nsgfw_runtime','security_layer_read','UPDATE')
+  and has_table_privilege('nsgfw_api','security_layer_read','SELECT')
+  and not has_table_privilege('nsgfw_api','security_layer_read','INSERT,UPDATE,DELETE')
   and not has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
   and not has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')") == t ]]
 # Simulate an upgrade where audit privileges are present but a bearer grant is missing.

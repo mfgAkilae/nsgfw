@@ -10,7 +10,11 @@ import {
 } from "@nsgfw/db";
 import type { DriftReport } from "@nsgfw/model/deployments";
 import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
-import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import {
+  driftFixture,
+  seedSecurityLayers,
+} from "../../../packages/azure/test/drift-fixture.js";
+import type { ZoneSecurityLayers } from "@nsgfw/model";
 import { driftJobs } from "../src/drift-worker.js";
 import {
   address,
@@ -133,6 +137,129 @@ async function advance(minutes = 6) {
     db,
   );
 }
+
+it("refreshes independently scoped Security layers on empty polls and full reconcile", async () => {
+  const { fake, jobs } = await setup();
+  const nicNsg = nsg + "-nic";
+  seedSecurityLayers(fake, subnet, nicNsg);
+  const actor = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${actor},'viewer','fixture')`.execute(
+    db,
+  );
+  const cookies = await session(actor, false);
+  const read = (id = zone.id) =>
+    app.inject({
+      url: "/api/zones/" + encodeURIComponent(id) + "/rules",
+      cookies,
+    });
+  const layers = async () => {
+    const response = await read();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    return response.json<{ securityLayers: ZoneSecurityLayers }>()
+      .securityLayers;
+  };
+  expect((await layers()).avnm.status).toBe("pending");
+  const worker = jobs();
+  await worker.observe(tenantId, envId);
+  const first = await layers();
+  expect(fake.avnmCalls).toEqual([{}, { skipToken: "1" }]);
+  expect(first.avnm).toMatchObject({
+    status: "complete",
+    facts: [
+      {
+        name: "always-allow-dns",
+        action: "AlwaysAllow",
+        direction: "outbound",
+      },
+      { name: "block-admin-ssh", action: "Deny", direction: "inbound" },
+    ],
+  });
+  expect(first.nic).toMatchObject({
+    status: "complete",
+    facts: {
+      interfaceCount: 2,
+      groups: [
+        {
+          id: nicNsg,
+          interfaceIds: [
+            nicNsg.replace(
+              /\/networksecuritygroups\/[^/]+$/,
+              "/networkinterfaces/edge-nic",
+            ),
+          ],
+          rules: [
+            { name: "deny-nic-inbound", defaultRule: false },
+            { defaultRule: true },
+          ],
+        },
+      ],
+    },
+  });
+  expect((await read("sibling")).statusCode).toBe(404);
+
+  // No resourcechanges rows are returned in either poll.
+  await advance();
+  fake.flags.avnm = false;
+  fake.nicRows.length = 0;
+  await worker.observe(tenantId, envId);
+  const polled = await layers();
+  expect(polled.avnm).toMatchObject({
+    status: "unavailable",
+    observedAt: first.avnm.observedAt,
+  });
+  expect(polled.avnm.attemptedAt).toBeTypeOf("string");
+  expect(polled.avnm.attemptedAt).not.toBe(first.avnm.attemptedAt);
+  expect(polled.avnm).not.toHaveProperty("facts");
+  expect(polled.nic).toMatchObject({
+    status: "complete",
+    facts: { interfaceCount: 0, groups: [] },
+  });
+  expect(polled.nic.observedAt).not.toBe(first.nic.observedAt);
+
+  await sql`update drift_check set polled_through=now(),reconciled_through=now()-interval '25 hours'`.execute(
+    db,
+  );
+  fake.flags.avnm = true;
+  fake.adminRules.length = 0;
+  fake.flags.nics = false;
+  const previousPolls = fake.batches.length;
+  await worker.observe(tenantId, envId);
+  const reconciled = await layers();
+  expect(fake.batches).toHaveLength(previousPolls);
+  expect(reconciled.avnm).toMatchObject({ status: "complete", facts: [] });
+  expect(reconciled.nic).toMatchObject({
+    status: "unavailable",
+    observedAt: polled.nic.observedAt,
+  });
+
+  await advance();
+  fake.layers.onAvnmRead = async () => {
+    await sql`update environment set revision=revision+1 where id=${envId}`.execute(
+      db,
+    );
+  };
+  await worker.observe(tenantId, envId);
+  expect((await layers()).avnm.status).toBe("pending");
+  const stored = await sql<{ count: number }>`select count(*)::int as count
+    from security_layer_read s join environment e on e.id=s.environment_id and e.revision=s.environment_revision
+    where e.id=${envId}`.execute(db);
+  expect(stored.rows[0]?.count).toBe(0);
+
+  fake.flags.reader = false;
+  const calls = fake.avnmCalls.length;
+  await worker.observe(tenantId, envId);
+  expect(fake.avnmCalls).toHaveLength(calls);
+  expect((await layers()).avnm).toMatchObject({
+    status: "unavailable",
+    observedAt: null,
+  });
+  await sql`delete from scope_assignment where principal_id=${actor}`.execute(
+    db,
+  );
+  expect((await read()).statusCode).toBe(403);
+});
 
 it("detects only verified checkpoint differences and applies current REST scope on every read", async () => {
   const { fake, jobs, live } = await setup();

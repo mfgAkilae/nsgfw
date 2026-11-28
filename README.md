@@ -215,7 +215,9 @@ Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` 
 
 #### Drift runtime grants
 
-Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
+Migration 026 creates the Drift tables and the migrate role provisions their queues. Migration 028 adds Security layer observations. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades.
+
+The Zone Rules API returns independent AVNM and NIC observations under `securityLayers`. Each Drift poll and Full Reconcile reads effective AVNM rules over ARM and checks NIC attachments in the verified Resource Graph scope. ARM supplies the attached NSG's custom and default rules. The AVNM ARM operation confirms empty results even where Resource Graph could silently omit inaccessible rules. The observations describe provider state at the VNet and Subnet scopes. AVNM subnet and private endpoint exceptions require separate evidence. Each layer reports when it was attempted and when it last completed. Only a complete layer returns rule facts.
 
 ```sh
 psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql

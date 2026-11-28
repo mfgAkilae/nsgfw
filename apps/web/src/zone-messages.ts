@@ -107,6 +107,16 @@ export const zoneMessages = {
     zoneNoTranslation:
       "This Version has no recorded translation for this Zone.",
     zonePlatform: "Platform exceptions",
+    zoneLayerAvnm: "AVNM security admin rules",
+    zoneLayerNic: "NIC-level NSGs",
+    zoneLayerPending: "Awaiting first read",
+    zoneLayerUnavailable: "Cannot read",
+    zoneLayerAvnmScope:
+      "Effective rules for the VNet. Subnet and private endpoint exceptions can apply.",
+    zoneLayerSourcePorts: "Source ports",
+    zoneLayerDestinationPorts: "Destination ports",
+    zoneLayerDefault: "Azure default",
+    zoneLayerInterfaces: "On {count} of {total} interfaces",
     zoneIntra: "Intra-zone default",
     zoneInherited: "Inherited defaults",
     zoneDenyAll: "Deny-all rules",
@@ -279,6 +289,16 @@ export const zoneMessages = {
     zoneNoTranslation:
       "Für diese Zone ist in dieser Version keine Translation gespeichert.",
     zonePlatform: "Platform Exceptions",
+    zoneLayerAvnm: "AVNM Security Admin Rules",
+    zoneLayerNic: "NIC-Level-NSGs",
+    zoneLayerPending: "Erster Read ausstehend",
+    zoneLayerUnavailable: "Lesen nicht möglich",
+    zoneLayerAvnmScope:
+      "Effektive Rules für das VNet. Ausnahmen für Subnets und Private Endpoints können gelten.",
+    zoneLayerSourcePorts: "Source Ports",
+    zoneLayerDestinationPorts: "Destination Ports",
+    zoneLayerDefault: "Azure Default",
+    zoneLayerInterfaces: "Auf {count} von {total} Interfaces",
     zoneIntra: "Intra-Zone Default",
     zoneInherited: "Geerbte Defaults",
     zoneDenyAll: "Deny-all Rules",

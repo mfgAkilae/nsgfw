@@ -5,22 +5,32 @@
 \set drift_worker false
 \endif
 begin;
+select to_regclass('security_layer_read') is not null as security_layers \gset
 revoke all on drift_check, resource_drift from public, :"runtime_role";
 grant select on drift_check, resource_drift to :"runtime_role";
+\if :security_layers
+revoke all on security_layer_read from public, :"runtime_role";
+grant select on security_layer_read to :"runtime_role";
+\endif
 \if :drift_worker
 select has_column_privilege(:'runtime_role','arm_resource_write','confirmed_at','UPDATE') as deployment_writer \gset
 \if :deployment_writer
 grant insert, update on drift_check to :"runtime_role";
 grant insert, update, delete on resource_drift to :"runtime_role";
+\if :security_layers
+grant insert, update, delete on security_layer_read to :"runtime_role";
+\endif
 \else
 do $$ begin raise exception 'Drift worker needs the ARM checkpoint UPDATE grant'; end $$;
 \endif
 \else
 select not exists (
-  select from pg_roles r cross join (values ('drift_check'), ('resource_drift')) t(name)
+  select from pg_roles r cross join unnest(array[
+    'drift_check'::regclass, 'resource_drift'::regclass, to_regclass('security_layer_read')
+  ]) t(oid)
   where pg_has_role(:'runtime_role',r.oid,'SET') and (
-    has_table_privilege(r.oid,t.name,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
-    or has_any_column_privilege(r.oid,t.name,'INSERT,UPDATE,REFERENCES')
+    has_table_privilege(r.oid,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')
+    or has_any_column_privilege(r.oid,t.oid,'INSERT,UPDATE,REFERENCES')
   )
 ) as read_only \gset
 \if :read_only

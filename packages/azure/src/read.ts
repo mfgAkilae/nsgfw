@@ -46,7 +46,9 @@ export function azureRead(
   return async (url: URL, query?: object) => {
     if (url.origin !== arm || url.username || url.password)
       throw new Error("Invalid ARM URL.");
-    const scope = query
+    const scope = url.pathname
+      .toLowerCase()
+      .startsWith("/providers/microsoft.resourcegraph/")
       ? "graph"
       : "arm:" +
         (url.pathname.match(/^\/subscriptions\/([^/]+)/i)?.[1]?.toLowerCase() ??
