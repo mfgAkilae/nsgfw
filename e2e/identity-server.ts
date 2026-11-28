@@ -20,7 +20,10 @@ interface Authorization {
 }
 
 const requests = new Map<string, Authorization>();
-const grants = new Map<string, Authorization & { isAdmin: boolean }>();
+const grants = new Map<
+  string,
+  Authorization & { isAdmin: boolean; objectId: string }
+>();
 
 // Only this test process injects a local identity provider into the real app.
 const provider = createServer((req, res) => {
@@ -35,16 +38,30 @@ const provider = createServer((req, res) => {
     const query = new URLSearchParams({ state }).toString();
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<a href="/admin?${query}">Test administrator</a>
+             <a href="/editor?${query}">Test Rule editor</a>
              <a href="/guest?${query}">Test guest</a>`);
     return;
   }
-  if (url.pathname !== "/admin" && url.pathname !== "/guest") {
+  if (
+    url.pathname !== "/admin" &&
+    url.pathname !== "/guest" &&
+    url.pathname !== "/editor"
+  ) {
     res.writeHead(404).end();
     return;
   }
   requests.delete(state);
   const code = randomUUID();
-  grants.set(code, { ...request, isAdmin: url.pathname === "/admin" });
+  grants.set(code, {
+    ...request,
+    isAdmin: url.pathname !== "/guest",
+    objectId:
+      url.pathname === "/admin"
+        ? admin
+        : url.pathname === "/guest"
+          ? guest
+          : randomUUID(),
+  });
   const callback = new URL(request.redirectUri);
   callback.search = new URLSearchParams({ code, state }).toString();
   res.writeHead(302, { Location: callback.href }).end();
@@ -81,7 +98,7 @@ const app = await buildAppServer(undefined, {
       }
       return Promise.resolve({
         tenantId,
-        objectId: grant.isAdmin ? admin : guest,
+        objectId: grant.objectId,
         displayName: grant.isAdmin ? "Test administrator" : "Test guest",
         roles: grant.isAdmin ? ["InstanceAdmin"] : [],
       });

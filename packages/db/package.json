@@ -12,6 +12,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@nsgfw/model": "workspace:*",
     "kysely": "0.29.9",
     "pg": "8.23.1"
   },

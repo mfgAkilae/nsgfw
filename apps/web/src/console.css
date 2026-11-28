@@ -290,17 +290,6 @@ button {
   background: var(--surface);
   border: 1px solid var(--line);
 }
-.rule-columns {
-  display: grid;
-  grid-template-columns: 36px 1.2fr 1fr 1fr 0.8fr 0.65fr;
-  gap: 14px;
-  background: var(--inset);
-  border-bottom: 1px solid var(--line);
-  padding: 11px 18px;
-  color: var(--secondary);
-  font-size: 12px;
-  font-weight: 650;
-}
 .empty-state {
   min-height: clamp(220px, 36vh, 360px);
   display: flex;
@@ -420,14 +409,6 @@ button {
   .wordmark span {
     display: none;
   }
-  .rule-columns {
-    grid-template-columns: 24px 1fr 1fr 1fr;
-    gap: 6px;
-    font-size: 11px;
-  }
-  .rule-columns span:nth-last-child(-n + 2) {
-    display: none;
-  }
 }
 @media (max-width: 480px) {
   .console-frame {
@@ -453,9 +434,6 @@ button {
   }
   .page h1 {
     margin-bottom: 16px;
-  }
-  .rule-columns {
-    padding-inline: 8px;
   }
   .empty-state {
     padding: 14px;
