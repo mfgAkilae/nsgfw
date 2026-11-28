@@ -12,6 +12,9 @@ grant select on deployed_state, version_translation, rule_base_value, rule_opera
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_api,nsgfw_runtime;
 grant select on environment, environment_member, permission_check to nsgfw_api;
+grant insert on environment to nsgfw_api;
+grant update(inventory,checked_at,next_check_at) on environment to nsgfw_api;
+grant insert,delete on environment_member,permission_check to nsgfw_api;
 grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to nsgfw_api;
 grant select,insert,update on instance_settings to nsgfw_runtime,nsgfw_api;
 grant select on instance_approval_event to nsgfw_runtime,nsgfw_api;

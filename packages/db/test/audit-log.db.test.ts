@@ -234,6 +234,7 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("017b-deployment-recovery");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  // The previous API already recorded approval choices. Migration 018 adds SELECT.
   await sql`grant insert on instance_approval_event to ${identifiers.role}`.execute(
     owner,
   );
