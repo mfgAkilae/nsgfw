@@ -84,7 +84,7 @@ export async function finishPreview(
   const result = await sql`with owned as (
     delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
     returning set_id,revision
-  ) insert into change_set_preview(set_id,revision,result,summary) select set_id,revision,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,result,summary) select set_id,revision,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     from owned on conflict do nothing returning set_id`.execute(db);
   return result.rows.length === 1;
 }
