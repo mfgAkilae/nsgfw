@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   accessSession,
+  readToolPaths,
+  setToolPaths,
   expiryReport,
   claimExpiryProposal,
   expiryNoticesFor,
@@ -14,6 +16,7 @@ import {
 } from "@nsgfw/db";
 import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { IdentityProvider } from "./identity.js";
+import { adminToolPathsSchema, type ToolPath } from "@nsgfw/model";
 import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
 import { recordFailedRequest } from "./audit-routes.js";
@@ -21,6 +24,7 @@ import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
 export interface SessionOptions {
+  paths?: readonly ToolPath[];
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;
@@ -125,6 +129,34 @@ export async function sessionRoutes(
       });
     return active;
   }
+
+  app.get("/api/instance/tool-paths", async (request, reply) => {
+    const active = await session(request);
+    if (!options || !active) return reply.code(401).send();
+    if (!active.instanceAdmin) return reply.code(403).send();
+    return {
+      deployment: options.paths ?? [],
+      ownSubnetIds: options.toolSubnetIds ?? [],
+      ...(await readToolPaths(options.db, options.tenantId)),
+    };
+  });
+  app.put("/api/instance/tool-paths", async (request, reply) => {
+    if (!sameOrigin(request)) return reply.code(403).send();
+    const active = await session(request);
+    if (!options || !active) return reply.code(401).send();
+    if (!active.instanceAdmin) return reply.code(403).send();
+    const parsed = adminToolPathsSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ reason: "invalidToolPaths" });
+    const result = await setToolPaths(
+      options.db,
+      options.tenantId,
+      { id: active.objectId, name: active.displayName },
+      parsed.data.revision,
+      parsed.data.additions,
+    );
+    return reply.code(result.status).send(result.body);
+  });
 
   app.get("/api/instance/rule-expiry", async (request, reply) => {
     const active = await session(request);

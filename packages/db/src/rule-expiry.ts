@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { ruleBaseSchema, type Rule } from "@nsgfw/model";
 import {
-  expiryPathHold,
+  evaluateToolPaths,
   resolveCoverage,
   translateIncremental,
-  type Flow,
 } from "@nsgfw/engine";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
+import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
+import { editScopes } from "./edit-audit-scopes.js";
 import { baseline } from "./rule-edits.js";
 import {
   approvalLevel,
@@ -60,15 +62,14 @@ async function prepare(
   return set.id;
 }
 
-export interface ExpirySettings extends Partial<CommitSettings> {
-  paths?: readonly Flow[];
-}
+export type ExpirySettings = Partial<CommitSettings>;
 
 async function processRule(
   db: Db,
   settings: ExpirySettings,
   id: string,
   today: string,
+  record: (event: AuditEvent) => void,
 ) {
   // Serialize with human Commits and other replicas. Each Rule sees the Version
   // published by its predecessor, including when two Rules protect the same flow.
@@ -124,14 +125,14 @@ async function processRule(
     ...(stored.placements && { placements: stored.placements }),
   };
   const expiryDate = rule.expiryDate;
-  async function notice(
+  function notice(
     kind: "upcoming" | "held",
     audience: string,
     target: string,
     reason: string | null = null,
   ) {
-    await sql`insert into rule_expiry_notice (tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
-      values (${tenant},${id},${expiryDate},${kind},${audience},${target},${reason}) on conflict do nothing`.execute(
+    return sql`insert into rule_expiry_notice (tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+      values (${tenant},${id},${expiryDate},${kind},${audience},${target},${reason}) on conflict do nothing returning 1`.execute(
       db,
     );
   }
@@ -151,16 +152,42 @@ async function processRule(
     ...base,
     rules: base.rules.map((r) => (r.id === id ? { ...r, enabled: false } : r)),
   };
-  const next =
+  const translation =
     snapshot &&
-    translateIncremental(snapshot, candidate, snapshot.inventory, []).snapshot;
-  const hold =
-    snapshot && next
-      ? expiryPathHold(snapshot, next, settings.paths)
-      : "missingTranslation";
+    translateIncremental(snapshot, candidate, snapshot.inventory, []);
+  const next = translation?.snapshot;
+  const policy = await readToolPaths(db, tenant);
+  const impact =
+    snapshot &&
+    next &&
+    evaluateToolPaths(snapshot, next, [
+      ...(settings.paths ?? []),
+      ...policy.additions,
+    ]);
+  const hold = impact ? impact.hold : "missingTranslation";
+  const scopes = [
+    ...editScopes(base, [rule], snapshot?.inventory),
+    ...zoneScopes(
+      base.zones.filter((z) =>
+        translation?.preview.affectedZoneIds.includes(z.id),
+      ),
+    ),
+  ];
   if (hold || !next) {
     await notice("held", rule.owner.kind, rule.owner.id, hold);
-    await notice("held", "instanceAdmins", tenant, hold);
+    const inserted = await notice("held", "instanceAdmins", tenant, hold);
+    if (inserted.rows.length)
+      record({
+        tenantId: tenant,
+        actorId: toolActor,
+        actor: "Rule expiry",
+        kind: "commits",
+        action: "holdRuleExpiry",
+        subject: id,
+        reason: hold ?? "missingTranslation",
+        result: "held",
+        scopes,
+      });
     return;
   }
   const setId = await prepare(
@@ -201,7 +228,20 @@ async function processRule(
     },
     ruleBaseValues(candidate),
     facts,
+    reviewToolPaths(setId, 1, policy, settings.paths ?? []).reviewKey,
   );
+  record({
+    tenantId: tenant,
+    actorId: toolActor,
+    actor: "Rule expiry",
+    kind: "commits",
+    action: "commit",
+    setId,
+    subject: "V" + String(head.number + 1) + " · " + setId,
+    reason: "Disable expired allow Rule " + id,
+    result: "success",
+    scopes,
+  });
 }
 
 export async function runRuleExpiry(
@@ -220,9 +260,9 @@ export async function runRuleExpiry(
   const errors: unknown[] = [];
   for (const { id } of due.rows) {
     try {
-      await db
-        .transaction()
-        .execute((trx) => processRule(trx, settings, id, today));
+      await auditTransaction(db, (trx, record) =>
+        processRule(trx, settings, id, today, record),
+      );
     } catch (error) {
       errors.push(error);
     }

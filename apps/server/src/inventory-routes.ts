@@ -4,7 +4,12 @@ import { observedNetwork, zoneOverview, type openDatabase } from "@nsgfw/db";
 export function inventoryRoutes(
   app: FastifyInstance,
   options:
-    { db: ReturnType<typeof openDatabase>; tenantId: string } | undefined,
+    | {
+        db: ReturnType<typeof openDatabase>;
+        tenantId: string;
+        toolSubnetIds?: readonly string[];
+      }
+    | undefined,
   session: (
     req: FastifyRequest,
   ) => Promise<{ preferences: unknown } | undefined>,
@@ -17,7 +22,7 @@ export function inventoryRoutes(
     });
     router.get("/api/zones", (_req, res) =>
       options
-        ? zoneOverview(options.db, options.tenantId)
+        ? zoneOverview(options.db, options.tenantId, options.toolSubnetIds)
         : res.code(401).send(),
     );
     router.get<{ Params: { id: string } }>(

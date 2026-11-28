@@ -111,7 +111,9 @@ export async function onboardingCandidate(
   environmentId: string,
   subnetId: string,
   inventory: PlacementInventory,
+  ownSubnets: readonly string[] = [],
 ) {
+  if (ownSubnets.some((id) => same(id, subnetId))) return;
   const state = await db
     .selectFrom("environment")
     .innerJoin("network_observation", "environment_id", "environment.id")
@@ -266,6 +268,7 @@ export async function refreshOnboardingPins(
     base: { zones: Zone[] };
     stored: { inventory: PlacementInventory } | null;
   },
+  ownSubnets: readonly string[] = [],
 ) {
   const pins: Pins[] = [];
   const updates: {
@@ -281,6 +284,7 @@ export async function refreshOnboardingPins(
       op.value.environmentId,
       op.value.subnetId,
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
+      ownSubnets,
     );
     if (
       !candidate ||

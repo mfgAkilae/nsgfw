@@ -19,6 +19,7 @@ import {
   anyAddress,
   anyService,
   type Rule,
+  type ToolPath,
 } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
@@ -55,6 +56,14 @@ const ownerGroup = randomUUID();
 const subscription = "/subscriptions/" + randomUUID();
 const editorId = randomUUID();
 const options = {
+  paths: [
+    {
+      source: { address: "192.0.2.4" },
+      destination: { address: "198.51.100.53" },
+      protocol: "udp" as const,
+      port: 53,
+    },
+  ],
   db,
   tenantId,
   origin,
@@ -191,6 +200,21 @@ async function session(id: string, admin = true) {
   });
   return { "__Host-nsgfw-session": token };
 }
+async function withoutAudit(work: () => Promise<unknown>) {
+  await db.schema
+    .alterTable("audit_entry")
+    .renameTo("audit_fixture_unavailable")
+    .execute();
+  try {
+    await work();
+  } finally {
+    await db.schema
+      .alterTable("audit_fixture_unavailable")
+      .renameTo("audit_entry")
+      .execute();
+  }
+}
+
 type Cookies = Awaited<ReturnType<typeof session>>;
 async function edit(
   cookies: Cookies,
@@ -593,20 +617,6 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     (await propose(blue)).json<ZoneProposal>(),
     "Workload",
   );
-  async function withoutAudit(work: () => Promise<unknown>) {
-    await db.schema
-      .alterTable("audit_entry")
-      .renameTo("audit_fixture_unavailable")
-      .execute();
-    try {
-      await work();
-    } finally {
-      await db.schema
-        .alterTable("audit_fixture_unavailable")
-        .renameTo("audit_entry")
-        .execute();
-    }
-  }
   await withoutAudit(async () => {
     expect((await send(input)).statusCode).toBe(500);
     expect(
@@ -967,15 +977,20 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
     description: "Skipped operation",
     ticket: "",
   };
-  await expect(
+  const attempt = (review?: string) =>
     db.transaction().execute(async (trx) => {
       await trx.insertInto("rule_base_version").values({ number: 1 }).execute();
       await trx
-        .$extendTables<{ version_commit: typeof skipped }>()
+        .$extendTables<{
+          version_commit: typeof skipped & { tool_path_review?: string };
+        }>()
         .insertInto("version_commit")
-        .values(skipped)
+        .values({ ...skipped, ...(review && { tool_path_review: review }) })
         .execute();
-    }),
+    });
+  await expect(attempt()).rejects.toThrow("version_requires_tool_path_review");
+  await expect(
+    attempt(JSON.stringify({ reviewKey: "0".repeat(64) })),
   ).rejects.toThrow("Version omitted an onboarded Zone");
   expect(
     (
@@ -1076,7 +1091,7 @@ it("publishes one Version across two replicas, preserves a stale private draft a
       reason: first.description,
       ticket: first.ticket,
       result: "success",
-      scopes: ["environment:" + envId, "vnet:vnet-a", "zone:edge"],
+      scopes: ["environment:" + envId, "vnet:" + zone.vnetId, "zone:edge"],
     },
   ]);
   const edits = (
@@ -1545,3 +1560,459 @@ it("holds a closing Tool path and prepares a private deny change once, even afte
     ).statusCode,
   ).toBe(201);
 }, 20000);
+
+const pathUrl = "/api/instance/tool-paths";
+async function putPaths(
+  cookies: Cookies,
+  revision: number,
+  additions: readonly ToolPath[],
+  server = app,
+) {
+  return server.inject({
+    url: pathUrl,
+    method: "PUT",
+    headers: { origin },
+    cookies,
+    payload: { revision, additions },
+  });
+}
+async function latestReview(cookies: Cookies) {
+  const current = async () =>
+    (
+      await app.inject({ cookies, url: "/api/change-sets/current/preview" })
+    ).json<{
+      setId: string;
+      revision: number;
+      token: string;
+      summary: { status: string } | null;
+    }>();
+  await expect
+    .poll(async () => (await current()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { setId, revision, token } = await current();
+  const artifact = (
+    await app.inject({
+      cookies,
+      url: `/api/change-sets/${setId}/previews/${String(revision)}`,
+    })
+  ).json<{ artifact: DraftPreview }>().artifact;
+  if (artifact.status !== "ready") throw new Error("Missing ready Preview");
+  return { request: { setId, revision, token }, impact: artifact.toolPaths };
+}
+
+it("protects deployment paths and serializes audited admin additions across HTTP replicas", async () => {
+  const url = (await app.listen({ host: "127.0.0.1", port: 0 })) + pathUrl;
+  const owner = await session("path-admin"),
+    outsider = await session("path-guest", false);
+  const cookie = (c: Cookies) =>
+    "__Host-nsgfw-session=" + c["__Host-nsgfw-session"];
+  expect((await fetch(url)).status).toBe(401);
+  expect(
+    (await fetch(url, { headers: { cookie: cookie(outsider) } })).status,
+  ).toBe(403);
+  const body = JSON.stringify({ revision: 0, additions: [expiryPath] });
+  for (const headers of [
+    { cookie: cookie(outsider), origin },
+    { cookie: cookie(owner), origin: "https://other.test" },
+  ]) {
+    expect(
+      (
+        await fetch(url, {
+          method: "PUT",
+          headers: { ...headers, "content-type": "application/json" },
+          body,
+        })
+      ).status,
+    ).toBe(403);
+  }
+  expect(
+    (
+      await app.inject({
+        url: pathUrl,
+        method: "PUT",
+        cookies: owner,
+        headers: { origin },
+        payload: { revision: 0, additions: [], deployment: [] },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        url: pathUrl,
+        method: "PUT",
+        cookies: owner,
+        headers: { origin },
+        payload: { revision: 0, additions: [{ ...expiryPath, port: 65536 }] },
+      })
+    ).statusCode,
+  ).toBe(400);
+  const dependencies = [[expiryPath], [{ ...expiryPath, port: 53 }]] as const;
+  const writes = await Promise.all([
+    putPaths(owner, 0, dependencies[0], app),
+    putPaths(owner, 0, dependencies[1], replica),
+  ]);
+  expect(writes.map((x) => x.statusCode).sort()).toEqual([200, 409]);
+  const additions =
+    writes[0].statusCode === 200 ? dependencies[0] : dependencies[1];
+  expect(
+    await (await fetch(url, { headers: { cookie: cookie(owner) } })).json(),
+  ).toMatchObject({ revision: 1, deployment: options.paths, additions });
+  expect((await putPaths(owner, 0, additions)).statusCode).toBe(200);
+  expect((await putPaths(owner, 1, [])).statusCode).toBe(200);
+  expect(
+    (await replica.inject({ url: pathUrl, cookies: owner })).json(),
+  ).toEqual({
+    deployment: options.paths,
+    ownSubnetIds: [],
+    revision: 2,
+    additions: [],
+  });
+  const history = (
+    await replica.inject({
+      url: "/api/audit-log?kind=settings&q=setToolPaths",
+      cookies: owner,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(history.entries).toHaveLength(2);
+  expect(history.entries[0]).toMatchObject({
+    actorId: "path-admin",
+    scopes: ["instance"],
+    action: "setToolPaths",
+  });
+  const lastEdit = history.entries[0];
+  if (!lastEdit) throw new Error("Missing Tool path audit entry");
+  expect(JSON.parse(lastEdit.reason)).toEqual({
+    before: additions,
+    after: [],
+  });
+});
+
+it("binds Tool path confirmation to the reviewed Revision and settings, and keeps one scoped receipt for concurrent retries", async () => {
+  const owner = await session("confirm-admin");
+  await policy(owner, "none");
+  expect((await putPaths(owner, 0, [expiryPath])).statusCode).toBe(200);
+  const allow = await edit(owner, "dns", "Allow dependency", "create", {
+    action: "allow",
+    expiryDate: "2099-03-15",
+  });
+  const initial = await latestReview(owner);
+  expect(initial.impact).toMatchObject({
+    hold: null,
+    results: [
+      { status: "safe" },
+      { status: "safe", before: "deny", after: "allow" },
+    ],
+  });
+  expect((await post(app, owner, allow)).statusCode).toBe(201);
+  // The worker has a safe deployment path; only the admin addition prevents this automatic Commit.
+  await runRuleExpiry(
+    db,
+    { tenantId, paths: options.paths },
+    new Date("2099-03-16T00:00:00Z"),
+  );
+  expect((await report(owner)).notices).toContainEqual(
+    expect.objectContaining({ kind: "held", reason: "closingToolPath" }),
+  );
+  const change = await edit(owner, "dns", "Remove dependency", "edit", {
+    action: "allow",
+    enabled: false,
+  });
+  const preview = await latestReview(owner);
+  expect(preview.impact).toMatchObject({
+    hold: "closingToolPath",
+    results: [
+      { status: "safe" },
+      { status: "closing", before: "allow", after: "deny", path: expiryPath },
+    ],
+  });
+  expect((await post(app, owner, change)).json()).toEqual({
+    reason: "toolPathConfirmationRequired",
+  });
+  const confirmation = {
+    reviewKey: preview.impact.reviewKey,
+    reason: "DNS moved to the secondary resolver.",
+  };
+  expect(
+    (
+      await post(app, owner, {
+        ...change,
+        toolPathConfirmation: { ...confirmation, reason: "   " },
+      })
+    ).statusCode,
+  ).toBe(400);
+  // Removing and restoring the same path still supersedes the reviewed settings.
+  expect((await putPaths(owner, 1, [])).statusCode).toBe(200);
+  expect((await putPaths(owner, 2, [expiryPath])).statusCode).toBe(200);
+  expect(
+    (
+      await post(replica, owner, {
+        ...change,
+        toolPathConfirmation: confirmation,
+      })
+    ).json(),
+  ).toEqual({ reason: "previewChanged" });
+  const refreshed = await latestReview(owner);
+  expect(refreshed.request.revision).toBe(change.revision + 1);
+  expect(
+    (
+      await post(app, owner, { ...change, toolPathConfirmation: confirmation })
+    ).json(),
+  ).toEqual({ reason: "staleRevision" });
+  expect(
+    (
+      await post(app, owner, {
+        ...change,
+        ...refreshed.request,
+        toolPathConfirmation: confirmation,
+      })
+    ).json(),
+  ).toEqual({ reason: "toolPathConfirmationRequired" });
+  const approved = {
+    ...change,
+    ...refreshed.request,
+    toolPathConfirmation: {
+      ...confirmation,
+      reviewKey: refreshed.impact.reviewKey,
+    },
+  };
+  await withoutAudit(async () => {
+    expect((await post(app, owner, approved)).statusCode).toBe(500);
+  });
+  expect(
+    (await app.inject({ url: "/api/versions", cookies: owner }))
+      .json<VersionHeader[]>()
+      .map((v) => v.number),
+  ).toEqual([1, 0]);
+  const published = await Promise.all([
+    post(app, owner, approved),
+    post(replica, owner, approved),
+  ]);
+  expect(published.map((x) => x.statusCode).sort()).toEqual([200, 201]);
+  expect(published.map((x) => x.json<{ number: number }>())).toEqual([
+    { number: 2 },
+    { number: 2 },
+  ]);
+  expect(
+    (
+      await post(replica, owner, {
+        ...approved,
+        toolPathConfirmation: {
+          ...approved.toolPathConfirmation,
+          reason: "Another reason",
+        },
+      })
+    ).statusCode,
+  ).toBe(409);
+  const entries = (
+    await app.inject({
+      url: "/api/audit-log?scope=zone:edge&q=confirmToolPathClosure",
+      cookies: owner,
+    })
+  ).json<{ entries: AuditEntry[] }>().entries;
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({
+    actorId: "confirm-admin",
+    reason: confirmation.reason,
+    setId: change.setId,
+    ticket: "NET-4",
+    scopes: ["environment:" + envId, "vnet:" + zone.vnetId, "zone:edge"].sort(),
+  });
+  const entry = entries[0];
+  if (!entry) throw new Error("Missing confirmation audit entry");
+  expect(entry.subject).toContain(refreshed.impact.reviewKey);
+  expect(JSON.parse(entry.result)).toEqual(
+    refreshed.impact.results.filter((r) => r.status === "closing"),
+  );
+}, 30000);
+
+it("holds unverifiable Tool paths for manual and automatic Commits until the settings are corrected", async () => {
+  const owner = await session("path-operator");
+  await policy(owner, "none");
+  expect(
+    (
+      await post(
+        app,
+        owner,
+        await edit(owner, "dns", "Allow DNS", "create", {
+          action: "allow",
+          expiryDate: "2099-03-15",
+        }),
+      )
+    ).statusCode,
+  ).toBe(201);
+  const incomplete = {
+    ...expiryPath,
+    source: { address: expiryPath.source.address },
+  };
+  expect((await putPaths(owner, 0, [incomplete])).statusCode).toBe(200);
+  const request = await edit(owner, "dns", "Disable DNS", "edit", {
+    action: "allow",
+    enabled: false,
+  });
+  const review = await latestReview(owner);
+  expect(review.impact).toMatchObject({
+    hold: "unknownToolPath",
+    results: [{ status: "safe" }, { status: "unverifiable" }],
+  });
+  expect(
+    (
+      await post(app, owner, {
+        ...request,
+        toolPathConfirmation: {
+          reviewKey: review.impact.reviewKey,
+          reason: "Cannot verify",
+        },
+      })
+    ).json(),
+  ).toEqual({ reason: "unknownToolPath" });
+  await runRuleExpiry(
+    db,
+    { tenantId, paths: options.paths },
+    new Date("2099-03-16T00:00:00Z"),
+  );
+  expect((await report(owner)).notices).toContainEqual(
+    expect.objectContaining({ kind: "held", reason: "unknownToolPath" }),
+  );
+  expect((await putPaths(owner, 1, [])).statusCode).toBe(200);
+  expect((await post(replica, owner, request)).json()).toEqual({
+    reason: "previewChanged",
+  });
+  const fixed = await latestReview(owner);
+  expect(fixed.impact.hold).toBeNull();
+  expect(
+    (await post(app, owner, { ...request, ...fixed.request })).statusCode,
+  ).toBe(201);
+}, 30000);
+
+it("rechecks configured own subnets at listing, proposal, staging and publication against older observations", async () => {
+  const owner = await session("onboarding-admin");
+  await policy(owner, "none");
+  const blue = vnetId + "/subnets/blue";
+  await db
+    .updateTable("environment")
+    .set({ resource_group_pattern: "{vnetResourceGroup}" })
+    .where("id", "=", envId)
+    .execute();
+  await saveNetworkRead(db, envId, 1, onboardingFixture());
+  expect(
+    (
+      await putPaths(owner, 0, [
+        {
+          source: { address: "192.0.2.8" },
+          destination: { address: "10.26.2.9" },
+          protocol: "tcp",
+          port: 443,
+        },
+      ])
+    ).statusCode,
+  ).toBe(200);
+  const query =
+    "/api/zones/onboarding?" +
+    new URLSearchParams({ environmentId: envId, subnetId: blue }).toString();
+  const proposal = (
+    await app.inject({ url: query, cookies: owner })
+  ).json<ZoneProposal>();
+  const input = {
+    environmentId: envId,
+    subnetId: blue,
+    proposalKey: proposal.proposalKey,
+    token: proposal.token,
+    name: "DNS",
+    egressPosture: "strict",
+    includeDns: false,
+  };
+  await replica.close();
+  replica = await buildAppServer(undefined, {
+    ...options,
+    toolSubnetIds: [blue.toUpperCase()],
+  });
+  const overview = (
+    await replica.inject({ url: "/api/zones", cookies: owner })
+  ).json<{ subnets: { id: string }[] }[]>();
+  expect(
+    overview.flatMap((x) => x.subnets).find((x) => x.id === blue),
+  ).toMatchObject({
+    classification: "notOnboardable",
+    reasons: [{ code: "toolSubnet", evidence: blue }],
+  });
+  expect(
+    (await replica.inject({ url: query, cookies: owner })).statusCode,
+  ).toBe(409);
+  const stage = (server: typeof app) =>
+    server.inject({
+      url: "/api/zones/onboarding",
+      method: "POST",
+      cookies: owner,
+      headers: { origin },
+      payload: input,
+    });
+  expect((await stage(replica)).json()).toEqual({
+    reason: "candidateUnavailable",
+  });
+  expect((await stage(app)).statusCode).toBe(200);
+  const ready = await latestReview(owner);
+  expect(ready.impact).toMatchObject({
+    hold: "closingToolPath",
+    results: [
+      { status: "safe" },
+      { before: "allow", after: "deny", status: "closing" },
+    ],
+  });
+  expect(
+    (
+      await post(app, owner, { ...ready.request, description: "Onboard DNS" })
+    ).json(),
+  ).toEqual({ reason: "toolPathConfirmationRequired" });
+  expect(
+    (
+      await post(replica, owner, {
+        ...ready.request,
+        description: "Onboard DNS",
+        toolPathConfirmation: {
+          reviewKey: ready.impact.reviewKey,
+          reason: "Move DNS",
+        },
+      })
+    ).json(),
+  ).toEqual({ reason: "candidateUnavailable" });
+  expect(
+    (await app.inject({ url: "/api/versions", cookies: owner })).json(),
+  ).toHaveLength(1);
+});
+
+it("requires a configured dependency before publishing a manual Commit", async () => {
+  await Promise.all([app.close(), replica.close()]);
+  app = await buildAppServer(undefined, { ...options, paths: [] });
+  replica = await buildAppServer(undefined, { ...options, paths: [] });
+  const owner = await session("unconfigured");
+  await policy(owner, "none");
+  const request = await edit(owner, "r", "Deny", "create");
+  const draft = await latestReview(owner);
+  expect(draft.impact).toMatchObject({ hold: "missingToolPaths", results: [] });
+  expect(
+    (
+      await post(replica, owner, {
+        ...request,
+        toolPathConfirmation: {
+          reviewKey: draft.impact.reviewKey,
+          reason: "Blank configuration",
+        },
+      })
+    ).json(),
+  ).toEqual({ reason: "missingToolPaths" });
+});
+
+it("does not authorize a Commit from reconstructed NSGs when the managed baseline translation is missing", async () => {
+  await db
+    .deleteFrom("legacy_version_translation")
+    .where("version", "=", 0)
+    .execute();
+  const owner = await session("legacy-operator");
+  await policy(owner, "none");
+  const change = await edit(owner, "missing", "Missing pins", "create");
+  expect((await latestReview(owner)).impact.hold).toBe("unknownToolPath");
+  expect((await post(app, owner, change)).json()).toEqual({
+    reason: "unknownToolPath",
+  });
+});

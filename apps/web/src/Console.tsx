@@ -1,3 +1,4 @@
+import { ToolPaths } from "./ToolPaths.js";
 import {
   ArrowExit20Regular,
   Branch24Regular,
@@ -81,7 +82,9 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
-  if (window.location.hash === "#/admin/audit-log")
+  if (
+    ["#/admin/audit-log", "#/admin/tool-paths"].includes(window.location.hash)
+  )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
     sections.find(
@@ -109,9 +112,9 @@ export function ConsoleShell({
 }) {
   const t = useText();
   const section = useSyncExternalStore(observeSection, currentSection);
-  const audit = useSyncExternalStore(
+  const adminPage = useSyncExternalStore(
     observeSection,
-    () => window.location.hash === "#/admin/audit-log",
+    () => window.location.hash,
   );
   const [reset, setReset] = useState(0);
   const { preferences } = session;
@@ -222,18 +225,32 @@ export function ConsoleShell({
               <nav className="admin-links" aria-label={t("adminArea")}>
                 <a
                   href="#/admin/environments"
-                  aria-current={!audit ? "page" : undefined}
+                  aria-current={
+                    adminPage === "#/admin/environments" ? "page" : undefined
+                  }
                 >
                   {t("environments")}
                 </a>
                 <a
                   href="#/admin/audit-log"
-                  aria-current={audit ? "page" : undefined}
+                  aria-current={
+                    adminPage === "#/admin/audit-log" ? "page" : undefined
+                  }
                 >
                   {t("auditLog")}
                 </a>
+                <a
+                  href="#/admin/tool-paths"
+                  aria-current={
+                    adminPage === "#/admin/tool-paths" ? "page" : undefined
+                  }
+                >
+                  {t("toolPathsTitle")}
+                </a>
               </nav>
-              {audit ? (
+              {adminPage === "#/admin/tool-paths" ? (
+                <ToolPaths />
+              ) : adminPage === "#/admin/audit-log" ? (
                 <AuditLog />
               ) : (
                 <>

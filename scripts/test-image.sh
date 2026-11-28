@@ -90,6 +90,7 @@ grant insert on version_commit, rule_base_version, version_fact, rule_base_value
 grant update (end_version) on version_fact, rule_base_value to nsgfw_api, nsgfw_runtime;
 grant update (approval_level) on instance_commit_policy to nsgfw_api, nsgfw_runtime;
 grant select, insert on rule_expiry_action, rule_expiry_notice to nsgfw_runtime;
+grant select, insert, update on admin_tool_paths to nsgfw_runtime, nsgfw_api;
 grant select on rule_expiry_action, rule_expiry_notice to nsgfw_api;
 grant insert on user_preferences, change_set, rule_operation to nsgfw_runtime;
 grant update(owner_id, base_version, revision) on change_set to nsgfw_runtime, nsgfw_api;

@@ -10,7 +10,7 @@ import {
   openDatabase,
 } from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
-import { readConfig, readExpiryPaths, StartupError } from "./config.js";
+import { readConfig, readToolPathsConfig, StartupError } from "./config.js";
 
 async function main(): Promise<void> {
   const config = readConfig(process.argv.slice(2), process.env);
@@ -84,6 +84,10 @@ async function main(): Promise<void> {
       }
       stopAudit = startAuditDelivery(db);
     }
+    const { inventoryJobs, toolSubnets } =
+      await import("./network-inventory.js");
+    const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
+    const paths = readToolPathsConfig(process.env.NSGFW_TOOL_PATHS);
     if (config.role !== "worker") {
       const sessions = entra && {
         db,
@@ -91,9 +95,8 @@ async function main(): Promise<void> {
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
         toolClientId: entra.clientId,
-        toolSubnetIds: (await import("./network-inventory.js")).toolSubnets(
-          process.env.NSGFW_TOOL_SUBNET_IDS,
-        ),
+        toolSubnetIds: ownSubnets,
+        ...(paths && { paths }),
         ...(azure && { azure }),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
@@ -106,10 +109,6 @@ async function main(): Promise<void> {
     if (config.role !== "api") {
       const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
-      const { inventoryJobs, toolSubnets } =
-        await import("./network-inventory.js");
-      const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
-      const paths = readExpiryPaths(process.env.NSGFW_TOOL_PATHS);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         expiry: () =>
           runRuleExpiry(db, {

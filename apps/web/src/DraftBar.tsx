@@ -1,3 +1,4 @@
+import { PathImpact } from "./ToolPaths.js";
 import { useEffect, useRef, useState } from "react";
 import type { DraftPreview, PreviewSummary, NsgRule } from "@nsgfw/engine";
 import { draftChanged } from "./draft-events.js";
@@ -126,6 +127,9 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
         <p role="status">{t("computingPreview")}</p>
       ) : (
         <>
+          {artifact.status === "ready" && (
+            <PathImpact review={artifact.toolPaths} />
+          )}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>
             {artifact.edits.map((e) => (

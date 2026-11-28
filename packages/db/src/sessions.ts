@@ -152,7 +152,12 @@ export function accessSession(
     if (!session) return undefined;
     const displayName = session.display_name;
     if (!session.instance_admin)
-      return { displayName, objectId: session.object_id, instanceAdmin: false, preferences: null };
+      return {
+        displayName,
+        objectId: session.object_id,
+        instanceAdmin: false,
+        preferences: null,
+      };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,

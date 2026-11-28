@@ -10,13 +10,16 @@ import {
 } from "@nsgfw/db";
 import { computeDraftPreview, type DraftPreview } from "@nsgfw/engine";
 
-if (typeof workerData !== "string" || !parentPort)
-  throw new Error("Missing Preview worker configuration.");
-const db = openDatabase(workerData);
+const config = workerData as {
+  url: string;
+  paths: import("@nsgfw/model").ToolPath[];
+};
+if (!parentPort) throw new Error("Missing Preview worker configuration.");
+const db = openDatabase(config.url);
 const port = parentPort;
 async function compute(job: PreviewClaim) {
   try {
-    const input = await loadPreview(db, job);
+    const input = await loadPreview(db, job, config.paths);
     if (!input || !(await renewPreview(db, job))) return;
     let artifact: DraftPreview;
     let edits: DraftPreview["edits"] = [];
