@@ -14,6 +14,9 @@ import {
   type PlacementInventory,
 } from "../src/index.js";
 
+import { firstMatch } from "./first-match.js";
+import { frame } from "../src/frame.js";
+
 const inventory: PlacementInventory = {
   applicationGatewayV2SubnetIds: [],
   outsideZonePrefixes: [],
@@ -170,6 +173,46 @@ describe("Zone placement", () => {
     expect(outbound.map((r) => r.priority)).toEqual([2100, 4080, 4096]);
   });
 
+  it.each(["destination-enforced", "strict"] as const)(
+    "evaluates both sides of example 5 under %s egress",
+    (posture) => {
+      const base = estate(
+        [rule("sql")],
+        [zone("web", "10.1.1.0/24", posture), zone("db", "10.1.3.0/24")],
+      );
+      const nsgs = translate(base, inventory);
+      const web = target(nsgs, "web");
+      const db = target(nsgs, "db");
+      const sql = { source: "10.1.1.4", destination: "10.1.3.4", port: 1433 };
+      expect(firstMatch(web.outbound, sql)).toMatchObject({
+        access: "allow",
+        origin:
+          posture === "strict" ? { ruleId: "sql" } : { element: "egressAllow" },
+      });
+      expect(firstMatch(db.inbound, sql)).toMatchObject({
+        access: "allow",
+        origin: { ruleId: "sql" },
+      });
+      const ssh = { ...sql, port: 22 };
+      expect(firstMatch(web.outbound, ssh)?.access).toBe(
+        posture === "strict" ? "deny" : "allow",
+      );
+      expect(firstMatch(db.inbound, ssh)?.access).toBe("deny");
+      for (const destination of [
+        "10.0.9.4",
+        "172.31.255.255",
+        "192.168.10.4",
+      ]) {
+        expect(firstMatch(web.outbound, { ...ssh, destination })?.access).toBe(
+          posture === "strict" ? "deny" : "allow",
+        );
+      }
+      expect(
+        firstMatch(web.outbound, { ...ssh, destination: "172.32.0.1" })?.access,
+      ).toBe("deny");
+    },
+  );
+
   it("keeps Rule IDs distinct and resolves overlapping Rules before the Intra-zone default in either direction", () => {
     const deny = rule("deny", { source: ["db"], action: "deny" });
     const allow = rule("allow", { source: ["db"], service: [anyService.id] });
@@ -293,6 +336,90 @@ describe("Zone placement", () => {
         "block",
       ]);
       expect(ids(target(result, "db").inbound)).toEqual(rules.map((r) => r.id));
+    }
+  });
+
+  it.each([
+    ["Enabled", "westeurope", true],
+    ["NetworkSecurityGroupEnabled", "West Europe", true],
+    ["RouteTableEnabled", "westeurope", false],
+    ["Disabled", "westeurope", false],
+    [undefined, "westeurope", false],
+    ["Enabled", undefined, false],
+    ["Enabled", "West India", false],
+    ["NetworkSecurityGroupEnabled", "australiacentral2", false],
+    ["Enabled", "southafricawest", false],
+    ["Enabled", "brazilsoutheast", false],
+    ["Enabled", "usgovvirginia", false],
+    ["Enabled", "usdodcentral", false],
+    ["Enabled", "chinanorth3", false],
+  ] as const)(
+    "enforces the example 17 deny with endpoint policy %s in %s",
+    (policy, region, filtered) => {
+      const web = zone("web", "10.1.1.0/24");
+      // The pinned subnet now has 10.1.6.0/24. The Zone record predates that change.
+      const pe = zone("pe", "10.1.5.0/24");
+      const facts = {
+        ...inventory,
+        subnets: [
+          { id: web.subnetId, vnetId: web.vnetId, prefixes: web.prefixes },
+          {
+            id: pe.subnetId.toUpperCase(),
+            vnetId: pe.vnetId,
+            prefixes: ["10.1.6.0/24"],
+            ...(region && { region }),
+            ...(policy && { privateEndpointNetworkPolicies: policy }),
+            privateEndpointIps: ["10.1.6.4"],
+          },
+        ],
+      };
+      const base = estate(
+        [rule("1", { destination: ["pe"], action: "deny" })],
+        [web, pe],
+      );
+      const packet = {
+        source: "10.1.1.7",
+        destination: "10.1.6.4",
+        port: 1433,
+      };
+      const result = translate(base, facts);
+      expect(firstMatch(target(result, "web").outbound, packet)).toMatchObject(
+        filtered
+          ? { access: "allow", priority: 4094 }
+          : { access: "deny", origin: { ruleId: "1" } },
+      );
+      expect(firstMatch(target(result, "pe").inbound, packet)).toMatchObject({
+        access: "deny",
+        origin: { ruleId: "1" },
+      });
+      base.rules = [];
+      expect(
+        firstMatch(target(translate(base, facts), "web").outbound, packet),
+      ).toMatchObject({ access: "allow", priority: 4094 });
+    },
+  );
+
+  it("retains source enforcement for a known endpoint subnet with no per-IP facts, or an unmanaged subnet in another VNet", () => {
+    const web = zone("web", "10.1.1.0/24");
+    const db = zone("db", "10.1.3.0/24");
+    const base = estate([rule("deny", { action: "deny" })], [web, db]);
+    const packet = { source: "10.1.1.9", destination: "10.1.3.4", port: 1433 };
+    for (const facts of [
+      { ...inventory, privateEndpointSubnetIds: [db.subnetId.toUpperCase()] },
+      {
+        ...inventory,
+        subnets: [
+          { id: web.subnetId, vnetId: web.vnetId, prefixes: web.prefixes },
+          { id: db.subnetId, vnetId: db.vnetId, prefixes: db.prefixes },
+          { id: "other", vnetId: "lab", prefixes: ["10.1.3.0/25"] },
+        ],
+      },
+    ]) {
+      const result = translate(base, facts);
+      expect(firstMatch(target(result, "web").outbound, packet)).toMatchObject({
+        access: "deny",
+        origin: { ruleId: "deny" },
+      });
     }
   });
 
@@ -473,12 +600,167 @@ describe("Managed NSG frame", () => {
     expect(() => translate(base, inventory)).toThrow(/priority band/);
   });
 
-  it("refuses active Inherited defaults until their translation is available", () => {
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+    "applies each Inherited default independently per Zone (example 6, flags %i)",
+    (mask) => {
+      const db = zone("db", "10.1.3.0/24", "strict");
+      db.settings.inheritedDefaults = {
+        inboundFromVirtualNetwork: Boolean(mask & 1),
+        outboundToVirtualNetwork: Boolean(mask & 2),
+        outboundToInternet: Boolean(mask & 4),
+      };
+      const web = zone("web", "10.1.1.0/24", "strict");
+      const base = estate(
+        [rule("deny", { action: "deny", source: ["db"], destination: ["db"] })],
+        [db, web],
+      );
+      const nsgs = translate(base, inventory);
+      const dbNsg = target(nsgs, "db");
+      const webNsg = target(nsgs, "web");
+      const packet = { source: "10.1.3.4", destination: "10.1.1.4", port: 80 };
+      const internet = { ...packet, destination: "203.0.113.1" };
+      for (const [rows, flow, enabled, priority, element, name] of [
+        [
+          dbNsg.inbound,
+          { ...packet, source: packet.destination, destination: packet.source },
+          mask & 1,
+          4090,
+          "inboundFromVirtualNetwork",
+          "nsgfw-inherit-in-vnet",
+        ],
+        [
+          dbNsg.outbound,
+          packet,
+          mask & 2,
+          4090,
+          "outboundToVirtualNetwork",
+          "nsgfw-inherit-out-vnet",
+        ],
+        [
+          dbNsg.outbound,
+          internet,
+          mask & 4,
+          4091,
+          "outboundToInternet",
+          "nsgfw-inherit-out-internet",
+        ],
+      ] as const) {
+        expect(firstMatch(rows, flow)).toMatchObject(
+          enabled
+            ? {
+                access: "allow",
+                priority,
+                name,
+                origin: { kind: "system", element },
+                source:
+                  element === "outboundToInternet" ? ["*"] : ["VirtualNetwork"],
+                destination: [
+                  element === "outboundToInternet"
+                    ? "Internet"
+                    : "VirtualNetwork",
+                ],
+              }
+            : { access: "deny", priority: 4096 },
+        );
+      }
+      for (const rows of [dbNsg.inbound, dbNsg.outbound]) {
+        const local = { ...packet, destination: "10.1.3.5" };
+        expect(firstMatch(rows, local)).toMatchObject({
+          access: "allow",
+          priority: 4080,
+        });
+        expect(firstMatch(rows, { ...local, port: 1433 })).toMatchObject({
+          access: "deny",
+          origin: { ruleId: "deny" },
+        });
+      }
+      expect(
+        firstMatch(webNsg.outbound, {
+          ...packet,
+          source: packet.destination,
+          destination: packet.source,
+        }),
+      ).toMatchObject({ access: "deny", priority: 4096 });
+      expect(
+        firstMatch(dbNsg.inbound, {
+          ...packet,
+          source: "168.63.129.16",
+          destination: packet.source,
+        }),
+      ).toMatchObject({ access: "allow", priority: 100 });
+    },
+  );
+
+  it("uses the complete example 6 frame in first-match order and keeps Application Gateway v2 outbound open", () => {
     const db = zone("db", "10.1.3.0/24");
-    db.settings.inheritedDefaults.outboundToVirtualNetwork = true;
-    expect(() => translate(estate([], [db]), inventory)).toThrow(
-      /Inherited defaults/,
+    db.settings.inheritedDefaults = {
+      inboundFromVirtualNetwork: true,
+      outboundToVirtualNetwork: true,
+      outboundToInternet: true,
+    };
+    const base = estate([], [db]);
+    const result = target(translate(base, inventory), db.id);
+    expect(result.inbound.map((r) => r.priority)).toEqual([
+      100, 4080, 4090, 4096,
+    ]);
+    expect(result.outbound.map((r) => r.priority)).toEqual([
+      4080, 4090, 4091, 4094, 4095, 4096,
+    ]);
+    const packet = { source: "10.1.3.4", destination: "10.1.9.4", port: 443 };
+    expect(firstMatch(result.outbound, packet)?.priority).toBe(4090);
+    expect(
+      firstMatch(result.outbound, { ...packet, destination: "192.168.10.4" })
+        ?.priority,
+    ).toBe(4094);
+    const gateway = target(
+      translate(base, {
+        ...inventory,
+        applicationGatewayV2SubnetIds: [db.subnetId],
+      }),
+      db.id,
     );
+    expect(gateway.outbound.map((r) => r.priority)).toEqual([4080, 4090, 4091]);
+    expect(
+      firstMatch(gateway.outbound, { ...packet, destination: "192.168.10.4" }),
+    ).toBeUndefined();
+    expect(gateway.inbound).toEqual(result.inbound);
+  });
+
+  it("emits separate IPv6 platform and intra-Zone rows for a dual-stack Zone (step 6)", () => {
+    const dual = zone("dual", "10.3.1.0/24");
+    dual.prefixes.push("fd00:3:0:1::/64");
+    dual.settings.extraPrefixes.push("fd00:3:0:2::/64");
+    const own = [...dual.prefixes, ...dual.settings.extraPrefixes];
+    const fixed = frame(dual, own, false, ["fc00::/7"]);
+    expect(fixed.inbound.map((r) => r.priority)).toEqual([
+      100, 101, 4080, 4081, 4096,
+    ]);
+    const packet = {
+      source: "fd00:3:0:1::4",
+      destination: "fd00:3:0:2::4",
+      port: 443,
+    };
+    expect(
+      firstMatch(fixed.inbound, { ...packet, source: "fe80::1234:5678:9abc" }),
+    ).toMatchObject({ name: "nsgfw-platform-lb-v6", priority: 101 });
+    for (const [direction, rows] of [
+      ["in", fixed.inbound],
+      ["out", fixed.outbound],
+    ] as const) {
+      expect(firstMatch(rows, packet)).toMatchObject({
+        access: "allow",
+        name: `nsgfw-intrazone-${direction}-v6`,
+        priority: 4081,
+        source: own.slice(1),
+        destination: own.slice(1),
+      });
+    }
+    expect(
+      firstMatch(fixed.outbound, { ...packet, destination: "fdff::4" }),
+    ).toMatchObject({ access: "allow", priority: 4095 });
+    expect(
+      firstMatch(fixed.outbound, { ...packet, destination: "2001:db8::4" }),
+    ).toMatchObject({ access: "deny", priority: 4096 });
   });
 });
 

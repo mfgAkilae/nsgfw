@@ -4,8 +4,9 @@ import {
   type ServiceObject,
   type Zone,
 } from "@nsgfw/model";
-import { frame } from "./frame.js";
-import { inside, internalRanges, overlap, prefixList } from "./prefixes.js";
+import { frame, ranked } from "./frame.js";
+import { prefixList } from "./prefixes.js";
+import { effectiveOutbound, prepareEgress } from "./egress.js";
 import type {
   ManagedNsg,
   PlacementInventory,
@@ -18,6 +19,7 @@ export type {
   NsgRule,
   PlacementInventory,
   FrameRule,
+  PlacementSubnet,
   RulePlacement,
 } from "./types.js";
 
@@ -70,70 +72,27 @@ function selectService(
   };
 }
 
-function servicesOverlap(a: ServiceMatch, b: ServiceMatch) {
-  if (a.protocol !== "*" && b.protocol !== "*" && a.protocol !== b.protocol)
-    return false;
-  const left = a.destinationPorts;
-  const right = b.destinationPorts;
-  return (
-    left === "*" ||
-    right === "*" ||
-    (left.from <= right.to && right.from <= left.to)
-  );
-}
-
-function effectiveOutbound(
-  rules: ZoneRules,
-  gateway: boolean,
-  internal: ReturnType<typeof internalRanges>,
-  outsideZonePrefixes: readonly string[],
-) {
-  if (gateway) return rules.outbound.filter((rule) => rule.access === "allow");
-  if (rules.zone.settings.egressPosture === "strict") return rules.outbound;
-
-  // Every destination is a directly selected Zone. Its inbound deny suffices
-  // unless the same prefix reaches an unmanaged subnet or an unfiltered endpoint.
-  // Every candidate here has precisely this Zone as its own (source) side.
-  const denies: RulePlacement[] = [];
-  const kept: RulePlacement[] = [];
-  for (const rule of rules.outbound.toReversed()) {
-    if (rule.access === "deny") {
-      if (!overlap(rule.destination, outsideZonePrefixes)) continue;
-      denies.push(rule);
-    } else if (
-      inside(rule.destination, internal) &&
-      !denies.some(
-        (deny) =>
-          servicesOverlap(rule, deny) &&
-          overlap(rule.destination, deny.destination),
-      )
-    ) {
-      continue;
-    }
-    kept.push(rule);
-  }
-  return kept.reverse();
-}
-
 /** Translate a validated Rule base with direct IPv4 Zone endpoints and direct Services. */
 export function translate(
   base: RuleBase,
   inventory: PlacementInventory,
 ): ManagedNsg[] {
-  const zones = new Map<string, ZoneRules>(
-    base.zones.map((zone) => [
-      zone.id,
-      {
-        zone,
-        prefixes: prefixList([
-          ...zone.prefixes,
-          ...zone.settings.extraPrefixes,
-        ]),
-        inbound: [],
-        outbound: [],
-      },
-    ]),
+  const subnets = new Map(
+    inventory.subnets?.map((subnet) => [subnet.id.toLowerCase(), subnet]),
   );
+  const zones = new Map<string, ZoneRules>();
+  for (const stored of base.zones) {
+    const subnet = subnets.get(stored.subnetId.toLowerCase());
+    const zone = subnet
+      ? { ...stored, prefixes: [...subnet.prefixes] }
+      : stored;
+    zones.set(zone.id, {
+      zone,
+      prefixes: prefixList([...zone.prefixes, ...zone.settings.extraPrefixes]),
+      inbound: [],
+      outbound: [],
+    });
+  }
   const services = new Map(base.services.map((s) => [s.id, s]));
   for (const rule of base.rules) {
     if (!rule.enabled) continue;
@@ -164,22 +123,33 @@ export function translate(
   const gateways = new Set(
     inventory.applicationGatewayV2SubnetIds.map((id) => id.toLowerCase()),
   );
-  const internal = internalRanges(base.internalAddressSpace);
+  const facts = prepareEgress(
+    base.internalAddressSpace,
+    zones.values(),
+    inventory,
+  );
   return [...zones.values()].map((rules) => {
     const gateway = gateways.has(rules.zone.subnetId.toLowerCase());
     const outbound = effectiveOutbound(
-      rules,
+      rules.outbound,
+      rules.zone,
       gateway,
-      internal,
-      inventory.outsideZonePrefixes,
+      facts,
     );
-    return frame(
+    const nsg = frame(
       rules.zone,
       rules.prefixes,
       gateway,
       base.internalAddressSpace,
-      rules.inbound,
-      outbound,
     );
+    return {
+      ...nsg,
+      inbound: [...nsg.inbound, ...ranked(rules.inbound, rules.zone)].sort(
+        (a, b) => a.priority - b.priority,
+      ),
+      outbound: [...nsg.outbound, ...ranked(outbound, rules.zone)].sort(
+        (a, b) => a.priority - b.priority,
+      ),
+    };
   });
 }

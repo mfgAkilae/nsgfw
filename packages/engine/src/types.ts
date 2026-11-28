@@ -1,10 +1,25 @@
 import type { Rule } from "@nsgfw/model";
 
-/** Pinned facts for this IPv4 Zone-to-Zone translation. */
+/** Subnet and private endpoint facts pinned in the Version's inventory. */
+export interface PlacementSubnet {
+  readonly id: string;
+  readonly vnetId: string;
+  readonly prefixes: readonly string[];
+  readonly region?: string;
+  readonly privateEndpointIps?: readonly string[];
+  readonly privateEndpointNetworkPolicies?:
+    | "Enabled"
+    | "NetworkSecurityGroupEnabled"
+    | "Disabled"
+    | "RouteTableEnabled";
+}
 export interface PlacementInventory {
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** IPv4 CIDRs of unmanaged subnets and /32s of private endpoints without NSG filtering. */
   readonly outsideZonePrefixes: readonly string[];
+  readonly subnets?: readonly PlacementSubnet[];
+  /** Presence regardless of NSG filtering. Endpoint IPs, when available, are in subnets. */
+  readonly privateEndpointSubnetIds?: readonly string[];
 }
 
 export interface ServiceMatch {
@@ -25,7 +40,13 @@ export interface RulePlacement extends RuleMatch {
 }
 
 type PostureElement =
-  "platformException" | "intraZoneDefault" | "egressAllow" | "denyAll";
+  | "platformException"
+  | "intraZoneDefault"
+  | "inboundFromVirtualNetwork"
+  | "outboundToVirtualNetwork"
+  | "outboundToInternet"
+  | "egressAllow"
+  | "denyAll";
 
 export interface FrameRule extends RuleMatch {
   origin: { kind: "system"; element: PostureElement };
