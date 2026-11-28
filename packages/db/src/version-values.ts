@@ -1,5 +1,29 @@
-import type { RuleBase } from "@nsgfw/model";
+import type { Rule, RuleBase } from "@nsgfw/model";
 import type { TranslationSnapshot, PlacementInventory } from "@nsgfw/engine";
+
+import type { Kysely } from "kysely";
+import type { Database } from "./index.js";
+
+type RuleBaseValue = { id: string } & (
+  | { kind: "rule"; value: Rule }
+  | { kind: "placement"; value: { position: number; folderId?: string | null } }
+  | { kind: "folder"; value: { id: string; name: string; position: number } }
+  | { kind: "address"; value: RuleBase["addresses"][number] }
+  | { kind: "service"; value: RuleBase["services"][number] }
+  | { kind: "serviceGroup"; value: RuleBase["serviceGroups"][number] }
+  | { kind: "zone"; value: RuleBase["zones"][number] }
+);
+
+export function versionEntities(db: Kysely<Database>, number: number) {
+  return db
+    .selectFrom("rule_base_value")
+    .select(["kind", "id", "value"])
+    .where("first_version", "<=", number)
+    .where((eb) =>
+      eb.or([eb("end_version", "is", null), eb("end_version", ">", number)]),
+    )
+    .$castTo<RuleBaseValue>();
+}
 
 export interface VersionValue {
   kind: string;

@@ -72,6 +72,8 @@ An InstanceAdmin can change the Instance Approval level under Admin. It starts a
 
 Once a draft has a ready Preview, choose **Commit**, enter a description and optionally a ticket. **Versions** records the author, time, reason and engine version. Select two Versions to compare their Rule base, generated NSG rules, pinned inventory and non-secret Instance settings. A stale Change set stays private and requires a Rebase. Repeating the same successful request returns the published Version. The Version records the target policy. Deployed state advances after resource writes.
 
+Use **JSON** on a Version row to download the recorded policy, generated NSG rules and historical Instance settings. See the [Version export format and REST endpoint](docs/version-export.md) and the [backup, recovery and exit runbook](docs/runbooks/backup-recovery-exit.md).
+
 Migration 009 stores changed values in half-open intervals and retains the committed Change set operations. Schema 008 readers can read the compiled policy through the compatibility view. Alongside existing edit and Preview access, API and combined database roles need:
 
 - SELECT on `version_commit`, `version_fact`, `legacy_version_translation`, `version_translation`, `rule_base_version` and `instance_commit_policy`.
