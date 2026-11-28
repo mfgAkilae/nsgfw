@@ -1,0 +1,91 @@
+import { expect, test } from "@playwright/test";
+
+test.use({
+  baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
+});
+for (const language of ["en", "de"] as const) {
+  test(
+    "onboards a subnet, reviews and commits its Managed NSG, and picks the Zone in " +
+      language,
+    async ({ page }) => {
+      const german = language === "de",
+        subnet = german ? "green" : "blue",
+        name = "Workload " + subnet;
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test Rule editor" }).click();
+      await page.getByRole("link", { name: "Zones", exact: true }).click();
+      if (german)
+        await page
+          .getByRole("button", { name: "Deutsch", exact: true })
+          .click();
+      await page
+        .getByRole("button", {
+          name: german ? "Kandidaten" : "Candidates",
+          exact: true,
+        })
+        .click();
+      await page.getByRole("button", { name: subnet, exact: true }).click();
+      const form = page.getByRole("dialog");
+      await expect(form.getByRole("checkbox")).toBeChecked();
+      await expect(form).toContainText("UDP/TCP 53 → 10.26.0.4, 10.26.0.5");
+      await expect(form).toContainText(
+        german ? "explizite Allow Rules" : "explicit allow Rules",
+      );
+      await form
+        .getByLabel(german ? "Zone-Name" : "Zone name", { exact: true })
+        .fill(name);
+      await expect(
+        form.getByLabel(german ? "Name der Managed NSG" : "Managed NSG name"),
+      ).toHaveValue("nsg-" + subnet);
+      await form
+        .getByRole("button", {
+          name: german
+            ? "Zone zum Change set hinzufügen"
+            : "Add Zone to Change set",
+        })
+        .click();
+      await expect(form).toHaveCount(0);
+      await page.getByRole("button", { name: "Review", exact: true }).click();
+      const review = page.getByRole("dialog");
+      const nsg = review
+        .locator("summary")
+        .filter({ hasText: "/networkSecurityGroups/nsg-" + subnet });
+      await nsg.click();
+      for (const sys of [
+        "nsgfw-platform-lb",
+        "nsgfw-denyall-in",
+        "nsgfw-denyall-out",
+      ])
+        await expect(review).toContainText(sys);
+      await expect(review).toContainText(name + " DNS");
+      await expect(review).toContainText("/subnets/" + subnet);
+      await review.getByRole("button").first().click();
+      await page.getByRole("button", { name: "Commit", exact: true }).click();
+      const commit = page.getByRole("dialog");
+      await commit
+        .getByLabel(german ? "Beschreibung" : "Description")
+        .fill(name);
+      await commit
+        .getByRole("button", {
+          name: german ? "Version erstellen" : "Create Version",
+        })
+        .click();
+      await expect(page).toHaveURL(/#\/versions$/);
+      await page.goto("/#/rules");
+      await page
+        .getByRole("button", {
+          name: german ? "Neue Rule" : "New Rule",
+          exact: true,
+        })
+        .click();
+      for (const side of ["Source", "Destination"]) {
+        const picker = page
+          .getByRole("dialog")
+          .getByLabel(side, { exact: true });
+        await picker.selectOption({ label: name });
+        await expect(picker.locator("option:checked")).toHaveText(name);
+      }
+    },
+  );
+}

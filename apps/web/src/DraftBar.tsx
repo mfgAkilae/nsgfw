@@ -131,6 +131,12 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
             {artifact.edits.map((e) => (
               <li key={e.revision}>
                 {t(labels[e.verb])} · {e.name} <small>{e.id}</small>
+                {e.pins && Object.keys(e.pins).length > 0 && (
+                  <details>
+                    <summary>{t("zonePins")}</summary>
+                    <pre>{JSON.stringify(e.pins, null, 2)}</pre>
+                  </details>
+                )}
               </li>
             ))}
           </ol>
