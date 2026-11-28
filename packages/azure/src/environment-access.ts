@@ -205,12 +205,22 @@ export async function checkScope<R extends AzureRole>(
       const data = dataActions.includes(action);
       const allows = grants?.filter(
         (grant) =>
-          (data ? grant.dataActions : grant.actions).some((p) => matches(p, action)) &&
-          !(data ? grant.notDataActions : grant.notActions).some((p) => matches(p, action)),
+          (data ? grant.dataActions : grant.actions).some((p) =>
+            matches(p, action),
+          ) &&
+          !(data ? grant.notDataActions : grant.notActions).some((p) =>
+            matches(p, action),
+          ),
       );
       if (!allows) unverified.push(action);
       else if (!allows.length) missing.push(action);
-      else if (allows.every((grant) => grant.conditional && !(role === "Flow Reader" && grant.flowTableCondition)))
+      else if (
+        allows.every(
+          (grant) =>
+            grant.conditional &&
+            !(role === "Flow Reader" && grant.flowTableCondition),
+        )
+      )
         unverified.push(action);
     }
     return { role, scope, missing, unverified };
