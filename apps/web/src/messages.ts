@@ -1,3 +1,4 @@
+import { adminMessages } from "./admin-messages.js";
 import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
@@ -8,6 +9,24 @@ import { versionMessages } from "./version-messages.js";
 import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
+  ...adminMessages.en,
+  beforeSubmit: "Before you submit",
+  saveAndCheckWarnings: "Save and check warnings",
+  warningsAfterSave:
+    "Warnings are available once this Rule edit is saved to the Change set.",
+  loadingRuleWarnings: "Checking Rule warnings…",
+  ruleWarningsUnavailable: "Rule warnings are unavailable.",
+  noRuleWarnings: "No Rule warnings.",
+  ruleCost:
+    "{managedNsgCount, plural, one {# Managed NSG} other {# Managed NSGs}} · {nsgRuleCount, plural, one {# NSG rule} other {# NSG rules}}",
+  ruleCostScoped:
+    "Full Rule cost is visible to people with access to every covered Zone.",
+  internetManagementPort:
+    "Allows management traffic from the Internet on {ports}.",
+  manyManagedNsgs:
+    "Lands on {managedNsgCount} Managed NSGs, above the threshold of {threshold}.",
+  writesNothing: "This enabled Rule writes no NSG rules.",
+  allowsEverything: "This Rule allows everything.",
   ...environmentMessages.en,
   ...deploymentMessages.en,
   ...accessMessages.en,
@@ -39,6 +58,13 @@ const en = {
   actions: "Actions",
   searchRules: "Search Rules",
   visibleRules: "{visible} of {total} Rules",
+  coverageCount:
+    "You see {visible} of {total} Rules under your current access.",
+  throughChangeSet: "Through your Change set",
+  previewScopes: "This Preview shows only Zones in your Scopes.",
+  historyAddByName: "Onboard Zone {name}",
+  historyRemoveByName: "Remove Zone {name}",
+  objectReferenced: "This Object is still in use.",
   selectedRules: "{count} selected",
   enable: "Enable",
   disable: "Disable",
@@ -166,6 +192,24 @@ const en = {
 };
 
 const de: Record<keyof typeof en, string> = {
+  ...adminMessages.de,
+  beforeSubmit: "Vor dem Einreichen",
+  saveAndCheckWarnings: "Speichern und Warnungen prüfen",
+  warningsAfterSave:
+    "Die Warnungen erscheinen, sobald die Rule-Änderung im Change set gespeichert ist.",
+  loadingRuleWarnings: "Rule-Warnungen werden geprüft…",
+  ruleWarningsUnavailable: "Rule-Warnungen sind nicht verfügbar.",
+  noRuleWarnings: "Keine Rule-Warnungen.",
+  ruleCost:
+    "{managedNsgCount, plural, one {# Managed NSG} other {# Managed NSGs}} · {nsgRuleCount, plural, one {# NSG-Regel} other {# NSG-Regeln}}",
+  ruleCostScoped:
+    "Die gesamten Rule-Kosten sind mit Zugriff auf alle abgedeckten Zones sichtbar.",
+  internetManagementPort:
+    "Erlaubt Managementzugriffe aus dem Internet über {ports}.",
+  manyManagedNsgs:
+    "Betrifft {managedNsgCount} Managed NSGs und überschreitet die Schwelle von {threshold}.",
+  writesNothing: "Diese aktivierte Rule schreibt keine NSG-Regeln.",
+  allowsEverything: "Diese Rule erlaubt alles.",
   ...environmentMessages.de,
   ...deploymentMessages.de,
   ...accessMessages.de,
@@ -197,6 +241,13 @@ const de: Record<keyof typeof en, string> = {
   actions: "Aktionen",
   searchRules: "Rules durchsuchen",
   visibleRules: "{visible} von {total} Rules",
+  coverageCount:
+    "Mit deinem aktuellen Zugriff siehst du {visible} von {total} Rules.",
+  throughChangeSet: "Über dein Change set",
+  previewScopes: "Diese Preview zeigt nur Zones in deinen Scopes.",
+  historyAddByName: "Zone {name} onboarden",
+  historyRemoveByName: "Zone {name} entfernen",
+  objectReferenced: "Dieses Object wird noch verwendet.",
   selectedRules: "{count} ausgewählt",
   enable: "Aktivieren",
   disable: "Deaktivieren",

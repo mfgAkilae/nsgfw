@@ -621,3 +621,207 @@ it("replays atomic table actions in the author's candidate with global placement
   expect((await discard(alice, state.token)).statusCode).toBe(204);
   expect((await get(alice)).json<RuleWorkspace>().rules).toEqual(initial);
 });
+
+it(
+  "reads warnings only for the caller's visible Rule and revision, with scoped costs",
+  { timeout: 30_000 },
+  async () => {
+    const admin = await session("warning-admin"),
+      principalId = randomUUID();
+    const envId = randomUUID(),
+      subscriptionId = randomUUID(),
+      subscription = "/subscriptions/" + subscriptionId;
+    const vnetId =
+      subscription +
+      "/resourcegroups/rg/providers/microsoft.network/virtualnetworks/test";
+    await db
+      .insertInto("environment")
+      .values({
+        id: envId,
+        tenant_id: tenantId,
+        name: "Warning fixture",
+        scope: JSON.stringify({
+          kind: "subscriptions",
+          subscriptionIds: [subscriptionId],
+        }),
+        deployment_mode: "ARM",
+        nsg_pattern: "nsg-{subnet}",
+        resource_group_pattern: "{vnetResourceGroup}",
+        inventory: "verified",
+        checked_at: new Date(),
+        next_check_at: new Date(),
+      })
+      .execute();
+    await db
+      .insertInto("environment_member")
+      .values({ environment_id: envId, resource: subscription })
+      .execute();
+    const zones = ["public", "hidden"].map((id, i) => ({
+      id,
+      name: id,
+      environmentId: envId,
+      vnetId,
+      subnetId: vnetId + "/subnets/" + id,
+      managedNsgId: "nsg-" + id,
+      prefixes: ["10.0." + String(i) + ".0/24"],
+      settings: {
+        egressPosture: "strict",
+        extraPrefixes: [],
+        inheritedDefaults: {
+          inboundFromVirtualNetwork: true,
+          outboundToVirtualNetwork: true,
+          outboundToInternet: true,
+        },
+      },
+    }));
+    const hidden = {
+      ...sample,
+      id: "hidden-rule",
+      source: ["hidden"],
+      destination: ["hidden"],
+    };
+    const shared = { ...sample, id: "shared-rule" };
+    await db
+      .insertInto("rule_base_value")
+      .values(
+        [
+          ...zones.map((z) => ({
+            kind: "zone" as const,
+            id: z.id,
+            value: JSON.stringify(z),
+          })),
+          ...[hidden, shared].map((r) => ({
+            kind: "rule" as const,
+            id: r.id,
+            value: JSON.stringify(r),
+          })),
+        ].map((v) => ({ ...v, first_version: 0, end_version: null })),
+      )
+      .execute();
+    try {
+      const grant = await app.inject({
+        method: "PUT",
+        url: "/api/access/assignments",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          scope: "zone:public",
+          role: "editor",
+          kind: "user",
+          principalId,
+        },
+      });
+      expect(grant.statusCode, grant.body).toBe(204);
+      const scoped = await session(principalId, false);
+      const view = (await get(scoped)).json<RuleWorkspace>();
+      const read = (cookies: Cookies, id: string, token: string) =>
+        app.inject({
+          url: "/api/rules/" + id + "/warnings",
+          query: { token },
+          cookies,
+        });
+      const inaccessible = await read(scoped, hidden.id, view.token);
+      const absent = await read(scoped, "missing", view.token);
+      expect([inaccessible.statusCode, inaccessible.body]).toEqual([
+        404,
+        absent.body,
+      ]);
+      expect(absent.statusCode).toBe(404);
+      const before = (await get(admin)).json<RuleWorkspace>();
+      const patch = await app.inject({
+        method: "PATCH",
+        url: "/api/instance/settings",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          managementPorts: [{ protocol: "udp", port: 53 }],
+          fanOutThreshold: 1,
+        },
+      });
+      expect(patch.statusCode).toBe(204);
+      const warnings = await read(admin, shared.id, before.token);
+      expect(warnings.json()).toEqual({
+        cost: { managedNsgCount: 2, nsgRuleCount: 4 },
+        warnings: [
+          {
+            code: "allowsEverything",
+            severity: "warning",
+            params: { ruleId: shared.id },
+          },
+          {
+            code: "internetManagementPort",
+            severity: "warning",
+            params: {
+              ruleId: shared.id,
+              managementPorts: [{ protocol: "udp", port: 53 }],
+            },
+          },
+          {
+            code: "manyManagedNsgs",
+            severity: "warning",
+            params: { ruleId: shared.id, managedNsgCount: 2, threshold: 1 },
+          },
+        ],
+      });
+      const partial = await read(scoped, shared.id, view.token);
+      expect(partial.json()).toEqual({
+        cost: null,
+        warnings: warnings
+          .json<{ warnings: { code: string }[] }>()
+          .warnings.filter((w) => w.code !== "manyManagedNsgs"),
+      });
+      const draft = await put(scoped, view.token, {
+        ...sample,
+        id: "private-warning",
+        source: ["hidden"],
+        destination: ["hidden"],
+      });
+      expect(draft.statusCode).toBe(200);
+      expect(
+        (await read(scoped, "private-warning", view.token)).statusCode,
+      ).toBe(409);
+      expect(
+        (
+          await read(
+            scoped,
+            "private-warning",
+            draft.json<RuleWorkspace>().token,
+          )
+        ).json(),
+      ).toEqual({ cost: null, warnings: [] });
+      expect(
+        (await read(admin, "private-warning", before.token)).statusCode,
+      ).toBe(404);
+      expect((await get(admin)).json<RuleWorkspace>().changeSet).toBeNull();
+      // A different Rule with an invalid Azure name blocks translation. Its
+      // diagnostics must not escape, and an ordinary edit can still repair it.
+      const invalid = { ...hidden, id: "invalid!azure-name" };
+      const blocked = await put(
+        scoped,
+        draft.json<RuleWorkspace>().token,
+        invalid,
+      );
+      expect(blocked.statusCode).toBe(200);
+      const blockedToken = blocked.json<RuleWorkspace>().token;
+      const unavailable = await read(scoped, shared.id, blockedToken);
+      expect([unavailable.statusCode, unavailable.body]).toEqual([422, ""]);
+      const repaired = await put(
+        scoped,
+        blockedToken,
+        { ...invalid, enabled: false },
+        "edit",
+      );
+      expect(repaired.statusCode).toBe(200);
+      const repairedToken = repaired.json<RuleWorkspace>().token;
+      expect((await read(scoped, shared.id, repairedToken)).statusCode).toBe(
+        200,
+      );
+      expect((await discard(scoped, repairedToken)).statusCode).toBe(204);
+    } finally {
+      await db
+        .deleteFrom("rule_base_value")
+        .where("id", "in", [...zones.map((z) => z.id), hidden.id, shared.id])
+        .execute();
+    }
+  },
+);

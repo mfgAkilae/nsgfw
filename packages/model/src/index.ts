@@ -97,7 +97,11 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
 export type { TableAction } from "./rule-action.js";
 
 export type { AuditEvent, AuditEntry, AuditChainHealth } from "./audit.js";
-export { versionSettingsSchema } from "./version-settings.js";
+export {
+  versionSettingsSchema,
+  instanceSettingsInput,
+  type InstanceSettings,
+} from "./version-settings.js";
 export {
   toolPathsSchema,
   adminToolPathsSchema,

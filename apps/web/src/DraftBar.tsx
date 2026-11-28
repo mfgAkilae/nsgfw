@@ -8,13 +8,17 @@ import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
 import { Conflicts } from "./Conflicts.js";
+import { formatPorts } from "./format-ports.js";
 
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
+  scoped?: boolean;
+  reviewKey?: string;
+  restrictedConflicts?: boolean;
   missingEditorScopes?: string[];
   history?: HistoryTarget;
-  editCount: number;
+  editCount: number | null;
   conflicts: number;
   setId: string;
   revision: number;
@@ -64,21 +68,12 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
   );
 }
 function ruleLine(rule: NsgRule) {
-  const ports = rule.destinationPorts;
-  const list =
-    ports === "*"
-      ? "*"
-      : ("from" in ports ? [ports] : ports)
-          .map((p) =>
-            p.from === p.to ? String(p.from) : [p.from, p.to].join("–"),
-          )
-          .join(", ");
   return [
     rule.priority,
     rule.access,
     rule.source.join(", ") + " → " + rule.destination.join(", "),
     rule.protocol,
-    list,
+    formatPorts(rule.destinationPorts),
   ].join(" · ");
 }
 function Review({ set, close }: { set: Summary; close: () => void }) {
@@ -139,6 +134,7 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
         </p>
       )}
       {set.summary?.status === "blocked" && <Blocker summary={set.summary} />}
+      {set.scoped && <p>{t("previewScopes")}</p>}
       {error ? (
         <p role="alert">{t("workspaceFailure")}</p>
       ) : !set.summary || !artifact ? (
@@ -300,7 +296,11 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         if (current.signal.aborted) return;
         setCurrent(data);
         setCommit((opened) =>
-          data && !data.conflicts && opened?.token === data.token
+          data &&
+          !data.conflicts &&
+          !data.restrictedConflicts &&
+          !data.missingEditorScopes?.length &&
+          opened?.token === data.token
             ? opened
             : null,
         );
@@ -372,6 +372,9 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           </button>
         </div>
       )}
+      {set.restrictedConflicts && (
+        <div role="alert">{t("restrictedConflicts")}</div>
+      )}
       {conflicts && (
         <Conflicts
           close={() => {
@@ -382,7 +385,10 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       )}
       <div aria-live="polite">
         <strong>
-          {t("currentSet")} · {t("previewEdits", { count: set.editCount })}
+          {t("currentSet")}
+          {set.editCount !== null && (
+            <> · {t("previewEdits", { count: set.editCount })}</>
+          )}
         </strong>
         {failed ? (
           <div>{t("previewUnavailable")}</div>
@@ -419,6 +425,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           failed ||
           refreshing ||
           set.conflicts > 0 ||
+          !!set.restrictedConflicts ||
           summary?.status !== "ready" ||
           Boolean(set.missingEditorScopes?.length)
         }
@@ -460,7 +467,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       </button>
       {review && (
         <Review
-          key={set.setId + String(set.revision)}
+          key={set.setId + String(set.revision) + (set.reviewKey ?? "")}
           set={{ ...set, summary }}
           close={() => {
             setReview(false);

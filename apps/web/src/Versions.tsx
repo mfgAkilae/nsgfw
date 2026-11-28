@@ -26,11 +26,11 @@ export function ApprovalSetting() {
   useEffect(() => {
     const controller = new AbortController();
     void request("/api/instance/approval", { signal: controller.signal })
-      .then((r) => r.json() as Promise<{ level: Level }>)
+      .then((r) => r.json() as Promise<{ level: Level; chosen: boolean }>)
       .then((r) => {
         if (!controller.signal.aborted) {
           setLevel(r.level);
-          setSaved(r.level);
+          setSaved(r.chosen ? r.level : null);
         }
       })
       .catch(() => {

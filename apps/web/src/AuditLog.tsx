@@ -13,7 +13,7 @@ interface History {
   next: string | null;
 }
 const empty = { q: "", scope: "", from: "", to: "" };
-export function AuditLog() {
+export function AuditLog({ showChain = true }: { showChain?: boolean }) {
   const client = useQueryClient();
   const t = useText(),
     intl = useIntl();
@@ -78,7 +78,7 @@ export function AuditLog() {
   return (
     <section className="sheet audit-log" aria-label={t("auditLog")}>
       <h2>{t("auditLog")}</h2>
-      <AuditChain />
+      {showChain && <AuditChain />}
       <form
         className="audit-filters"
         onSubmit={(e) => {

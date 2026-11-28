@@ -26,6 +26,7 @@ export interface DeploymentEnvironment {
 export interface DeploymentDependency {
   // The referenced write might be outside the viewer's Scope or not planned yet.
   id: string | null;
+  version?: number;
   environmentId: string | null;
   resourceId: string | null;
   status: WriteStatus | null;
@@ -59,7 +60,8 @@ export interface DeploymentWrite {
   lastError: string | null;
   canRetry: boolean;
   dependencies: DeploymentDependency[];
-  waits: DeploymentWait[];
+  // API replicas before migration 020 do not include active waits.
+  waits?: DeploymentWait[];
 }
 export interface DeploymentDetail extends DeploymentSummary {
   canRetry: boolean;

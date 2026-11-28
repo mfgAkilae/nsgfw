@@ -200,8 +200,8 @@ async function readDetail(
   const { rows } = await sql<
     Omit<DeploymentDetail, "retryQueued" | "canRetry">
   >`with ${visible}, active_waits as materialized (${waits}), visible_zones as (
-      select z.id from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
-      where z.kind='zone' and z.first_version<=${key.version} and (z.end_version is null or z.end_version>=${key.version})
+      select z.id,z.first_version,z.end_version from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
+      where z.kind='zone' and z.first_version<=${key.version}
         and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
@@ -213,7 +213,8 @@ async function readDetail(
             and a.subject=concat('V',w.version,' · ',w.kind,' ',w.resource_id)) as attempts,w.confirmed_at as "confirmedAt",
           coalesce((select jsonb_agg(jsonb_build_object(
             'id',prior.id,'environmentId',prior.environment_id,'resourceId',prior.resource_id,
-            'status',prior.status,'seconds',dep.seconds) order by dep.id)
+            'status',prior.status,'seconds',dep.seconds) ||
+            case when prior.version<>w.version then jsonb_build_object('version',prior.version) else '{}'::jsonb end order by dep.id,dep.version)
             from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer)
             left join visible_writes prior on (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
           ),'[]'::jsonb) as dependencies,
@@ -224,8 +225,8 @@ async function readDetail(
                 'source',c#>>'{witness,source}','destination',c#>>'{witness,destination}',
                 'protocol',c#>>'{witness,protocol}','destinationPort',c#>'{witness,destinationPort}'))
               from jsonb_array_elements(a.crossings) c
-              where peer.id is not null and exists(select from visible_zones z where z.id=c->>'sourceZone')
-                and exists(select from visible_zones z where z.id=c->>'destinationZone')
+              where peer.id is not null and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
+                and exists(select from visible_zones z where z.id=c->>'destinationZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
             ),'[]'::jsonb)) order by a."dependencyVersion",a."dependencyId")
             from active_waits a left join visible_writes peer on (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
             where a."writeId"=w.id

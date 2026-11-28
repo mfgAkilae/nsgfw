@@ -1,22 +1,24 @@
+import { Worker } from "node:worker_threads";
 import {
   ruleWorkspace,
-  currentPreview,
-  readDraftPreview,
+  personalPreviewSummary,
+  personalPreview,
   readConflicts,
   resolveConflict,
   editingElsewhere,
+  scopedRead,
   type Resolution,
+  databaseUrlForWorker,
+  zoneRules,
 } from "@nsgfw/db";
+import type { WarningJob } from "./rule-warning-worker.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
-import {
-  missingEditorScopes,
-  type accessSession,
-  type AccessActor,
-} from "@nsgfw/db";
+import { type accessSession, type AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
 import { deploymentRoutes } from "./deployment-routes.js";
@@ -29,11 +31,15 @@ export function ruleRoutes(
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
+    const warningWorkers = new Set<Worker>();
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
     });
     scope.addHook("onClose", async () => {
+      await Promise.all(
+        [...warningWorkers].map((worker) => worker.terminate()),
+      );
       await stopPreview?.();
     });
     scope.addHook("onRequest", async (req, reply) => {
@@ -68,24 +74,55 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
+    if (options) adminRoutes(scope, options, actor);
+    else
+      scope.get("/api/environments", (_req, reply) => reply.code(401).send());
     if (options)
-      auditRoutes(scope, options.db, options.tenantId, (req) =>
-        hasRole(actor(req).grants, "admin", ["instance"]),
+      auditRoutes(
+        scope,
+        options.db,
+        options.tenantId,
+        (req) => actor(req).grants,
       );
     versionRoutes(scope, options, actor);
+    scope.get<{ Params: { id: string } }>(
+      "/api/zones/:id/rules",
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        const result = await scopedRead(
+          options.db,
+          options.tenantId,
+          actor(req),
+          "viewer",
+          (trx, access) =>
+            zoneRules(trx, options.tenantId, access, req.params.id),
+        );
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send(result.body);
+      },
+    );
     if (options) deploymentRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
-      const id = authors.get(req)?.id;
-      if (!id || !options) throw new Error("Missing Preview author");
-      return [options.db, options.tenantId, id] as const;
+      if (!options) throw new Error("Missing Preview configuration");
+      return [options.db, options.tenantId, actor(req)] as const;
     }
     scope.get("/api/change-sets/current/conflicts", async (req, reply) => {
       if (!hasRole(actor(req).grants, "editor"))
         return reply.code(403).send({ reason: "editorRequired" });
-      const [db, tenant, id] = author(req);
+      const [db, tenant, who] = author(req);
+      const result = await scopedRead(
+        db,
+        tenant,
+        who,
+        "editor",
+        (trx, access) => readConflicts(trx, { tenant, id: who.id }, access),
+      );
       return reply
         .header("Cache-Control", "no-store")
-        .send(await readConflicts(db, { tenant, id }));
+        .code(result.status)
+        .send(result.body);
     });
     scope.post<{ Params: { id: string }; Body: Resolution }>(
       "/api/change-sets/current/conflicts/:id",
@@ -144,33 +181,33 @@ export function ruleRoutes(
       async (req, reply) => {
         if (!hasRole(actor(req).grants, "editor"))
           return reply.code(403).send({ reason: "editorRequired" });
-        const [db, tenant, id] = author(req);
-        return reply
-          .header("Cache-Control", "no-store")
-          .send(
-            await editingElsewhere(
-              db,
-              { tenant, id },
+        const [db, tenant, who] = author(req);
+        const result = await scopedRead(
+          db,
+          tenant,
+          who,
+          "editor",
+          (trx, access) =>
+            editingElsewhere(
+              trx,
+              { tenant, id: who.id },
               req.query.kind,
               req.query.id,
+              access,
             ),
-          );
+        );
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send(result.body);
       },
     );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
-      const [db, tenant, id] = author(req);
-      const result = await currentPreview(db, tenant, id);
-      if (!result || !result.affectedZoneIds) return result;
-      const missing = await missingEditorScopes(
-        db,
-        tenant,
-        actor(req).grants,
-        result.affectedZoneIds,
-        result,
-      );
+      const result = await personalPreviewSummary(...author(req));
       return reply
         .header("Cache-Control", "no-store")
-        .send({ ...result, missingEditorScopes: missing });
+        .code(result.status)
+        .send(result.body);
     });
     scope.get<{ Params: { id: string; revision: number } }>(
       "/api/change-sets/:id/previews/:revision",
@@ -187,18 +224,15 @@ export function ruleRoutes(
         },
       },
       async (req, reply) => {
-        const row = await readDraftPreview(
+        const row = await personalPreview(
           ...author(req),
           req.params.id,
           req.params.revision,
         );
-        return row
-          ? reply.header("Cache-Control", "no-store").send({
-              setId: row.id,
-              revision: row.revision,
-              artifact: row.result,
-            })
-          : reply.code(404).send();
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(row.status)
+          .send(row.body);
       },
     );
     function workspace(
@@ -288,9 +322,58 @@ export function ruleRoutes(
     scope.get("/api/rule-base", async (req, reply) => {
       const result = await workspace(req);
       return reply
+        .header("Cache-Control", "no-store")
         .code(result.status)
         .send("body" in result ? result.body : undefined);
     });
+    scope.get<{ Params: { id: string }; Querystring: { token: string } }>(
+      "/api/rules/:id/warnings",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        if (warningWorkers.size >= 2)
+          return reply.header("Retry-After", "1").code(503).send();
+        const { id, sessionHash } = actor(req);
+        const job: WarningJob = {
+          url: databaseUrlForWorker(options.db),
+          author: { tenant: options.tenantId, id, sessionHash },
+          read: {
+            verb: "warnings",
+            id: req.params.id,
+            token: req.query.token,
+            accessContact: options.accessContact,
+          },
+        };
+        const worker = new Worker(
+          new URL("../dist/rule-warning-worker.js", import.meta.url),
+          { execArgv: [], workerData: job },
+        );
+        warningWorkers.add(worker);
+        const result = await new Promise<
+          Awaited<ReturnType<typeof ruleWorkspace>>
+        >((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", () => {
+            reject(new Error("Rule warnings unavailable"));
+          });
+          worker.once("exit", () => {
+            warningWorkers.delete(worker);
+            reject(new Error("Rule warning worker stopped"));
+          });
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.put<{
       Params: { id: string };
       Body: {
