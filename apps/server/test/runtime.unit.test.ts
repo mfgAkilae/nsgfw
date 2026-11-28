@@ -144,5 +144,16 @@ it("validates configured Tool paths before starting the worker", () => {
     protocol: "tcp",
     port: 53,
   };
-  expect(readToolPathsConfig(JSON.stringify([path]))).toEqual([path]);
+  for (const address of ["10.0.0.1", "10.0.0.0/24", "2001:db8::/64"]) {
+    const flows = [{ ...path, source: { address } }];
+    expect(readToolPathsConfig(JSON.stringify(flows))).toEqual(flows);
+  }
+  for (const invalid of [
+    { ...path, source: { address: "10.0.0.0/33" } },
+    { ...path, source: { address: "10.0.0.1/24" } },
+    { ...path, destination: { address: "10.0.0.0/24" } },
+  ])
+    expect(() => readToolPathsConfig(JSON.stringify([invalid]))).toThrow(
+      "NSGFW_TOOL_PATHS",
+    );
 });

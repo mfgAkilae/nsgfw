@@ -1,19 +1,22 @@
 import { z } from "zod";
+import { networkPrefix } from "./schemas.js";
 
-const endpoint = z
-  .strictObject({
-    address: z.ipv4().or(z.ipv6()),
-    managedNsgId: z.string().trim().min(1).optional(),
-    asgIds: z.array(z.string().trim().min(1)).optional(),
-  })
-  .transform(({ address, managedNsgId, asgIds }) => ({
-    address,
-    ...(managedNsgId && { managedNsgId }),
-    ...(asgIds && { asgIds }),
-  }));
+const host = z.ipv4().or(z.ipv6());
+const endpoint = (address: z.ZodType<string>) =>
+  z
+    .strictObject({
+      address,
+      managedNsgId: z.string().trim().min(1).optional(),
+      asgIds: z.array(z.string().trim().min(1)).optional(),
+    })
+    .transform(({ address, managedNsgId, asgIds }) => ({
+      address,
+      ...(managedNsgId && { managedNsgId }),
+      ...(asgIds && { asgIds }),
+    }));
 export const toolPathSchema = z.strictObject({
-  source: endpoint,
-  destination: endpoint,
+  source: endpoint(host.or(networkPrefix)),
+  destination: endpoint(host),
   protocol: z.enum(["tcp", "udp", "icmp", "esp", "ah"]),
   port: z.int().min(0).max(65535),
 });

@@ -181,6 +181,7 @@ if (isolated) {
   const snapshot = createTranslationSnapshot(base, {
     applicationGatewayV2SubnetIds: [],
     outsideZonePrefixes: [],
+    privateEndpointSubnetIds: [],
   });
   await db
     .insertInto("legacy_version_translation")

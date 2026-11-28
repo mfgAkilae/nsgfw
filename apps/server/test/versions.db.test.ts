@@ -1691,8 +1691,29 @@ it("protects deployment paths and serializes audited admin additions across HTTP
 it("binds Tool path confirmation to the reviewed Revision and settings, and keeps one scoped receipt for concurrent retries", async () => {
   const owner = await session("confirm-admin");
   await policy(owner, "none");
-  expect((await putPaths(owner, 0, [expiryPath])).statusCode).toBe(200);
+  const dependency = {
+    ...expiryPath,
+    source: { ...expiryPath.source, address: "10.0.0.0/24" },
+  };
+  const host = {
+    id: "resolver-host",
+    kind: "ip",
+    name: "Resolver",
+    address: expiryPath.source.address,
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "address",
+      id: host.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(host),
+    })
+    .execute();
+  expect((await putPaths(owner, 0, [dependency])).statusCode).toBe(200);
   const allow = await edit(owner, "dns", "Allow dependency", "create", {
+    source: [host.id],
     action: "allow",
     expiryDate: "2099-03-15",
   });
@@ -1701,7 +1722,7 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
     hold: null,
     results: [
       { status: "safe" },
-      { status: "safe", before: "deny", after: "allow" },
+      { status: "safe", before: "deny", after: "mixed", path: dependency },
     ],
   });
   expect((await post(app, owner, allow)).statusCode).toBe(201);
@@ -1715,6 +1736,7 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
     expect.objectContaining({ kind: "held", reason: "closingToolPath" }),
   );
   const change = await edit(owner, "dns", "Remove dependency", "edit", {
+    source: [host.id],
     action: "allow",
     enabled: false,
   });
@@ -1723,7 +1745,13 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
     hold: "closingToolPath",
     results: [
       { status: "safe" },
-      { status: "closing", before: "allow", after: "deny", path: expiryPath },
+      {
+        status: "closing",
+        before: "mixed",
+        after: "deny",
+        closingSource: host.address,
+        path: dependency,
+      },
     ],
   });
   expect((await post(app, owner, change)).json()).toEqual({
@@ -1743,7 +1771,7 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
   ).toBe(400);
   // Removing and restoring the same path still supersedes the reviewed settings.
   expect((await putPaths(owner, 1, [])).statusCode).toBe(200);
-  expect((await putPaths(owner, 2, [expiryPath])).statusCode).toBe(200);
+  expect((await putPaths(owner, 2, [dependency])).statusCode).toBe(200);
   expect(
     (
       await post(replica, owner, {
@@ -2015,4 +2043,171 @@ it("does not authorize a Commit from reconstructed NSGs when the managed baselin
   expect((await post(app, owner, change)).json()).toEqual({
     reason: "unknownToolPath",
   });
+});
+
+it.each(["unknown membership", "legacy outside /32"])(
+  "holds a possible unfiltered private endpoint in Preview, Commit and expiry (%s)",
+  async (mode) => {
+    const owner = await session("pe-operator");
+    await policy(owner, "none");
+    const dependency = {
+      source: { address: "192.0.2.100" },
+      destination: { address: "10.0.0.25", managedNsgId: zone.managedNsgId },
+      protocol: "tcp" as const,
+      port: 8443,
+    };
+    const sparse = {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes:
+        mode === "legacy outside /32" ? ["10.0.0.25/32"] : [],
+      ...(mode === "unknown membership" && {
+        subnets: inventory.subnets.map((s) => ({
+          ...s,
+          privateEndpointNetworkPolicies: "Disabled",
+        })),
+      }),
+    };
+    await db
+      .updateTable("legacy_version_translation")
+      .set({ inventory: JSON.stringify(sparse) })
+      .where("version", "=", 0)
+      .execute();
+    const allow = await edit(owner, "dns", "Allow DNS", "create", {
+      action: "allow",
+      expiryDate: "2099-03-15",
+    });
+    expect((await post(app, owner, allow)).statusCode).toBe(201);
+    expect((await putPaths(owner, 0, [dependency])).statusCode).toBe(200);
+    const request = await edit(owner, "dns", "Disable DNS", "edit", {
+      action: "allow",
+      enabled: false,
+    });
+    const { impact } = await latestReview(owner);
+    expect(impact).toMatchObject({
+      hold: "unknownToolPath",
+      results: [
+        { status: "safe" },
+        {
+          path: dependency,
+          before: "unknown",
+          after: "unknown",
+          status: "unverifiable",
+        },
+      ],
+    });
+    expect(
+      (
+        await post(replica, owner, {
+          ...request,
+          toolPathConfirmation: {
+            reviewKey: impact.reviewKey,
+            reason: "Unverified",
+          },
+        })
+      ).json(),
+    ).toEqual({ reason: "unknownToolPath" });
+    await runRuleExpiry(
+      db,
+      { tenantId, paths: options.paths },
+      new Date("2099-03-16T00:00:00Z"),
+    );
+    expect((await report(owner)).notices).toContainEqual(
+      expect.objectContaining({ kind: "held", reason: "unknownToolPath" }),
+    );
+    expect(
+      (await app.inject({ cookies: owner, url: "/api/versions" })).json(),
+    ).toHaveLength(2);
+    const entries = (
+      await app.inject({ cookies: owner, url: "/api/audit-log?kind=commits" })
+    ).json<{ entries: AuditEntry[] }>().entries;
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        action: "holdRuleExpiry",
+        reason: "unknownToolPath",
+        result: "held",
+      }),
+    );
+    expect(entries.some((e) => e.action === "confirmToolPathClosure")).toBe(
+      false,
+    );
+  },
+);
+
+it("keeps a known unfiltered endpoint usable through onboarding and a later Commit without an NSG ID", async () => {
+  const owner = await session("pe-admin");
+  await policy(owner, "none");
+  const dependency = {
+    source: { address: "192.0.2.14" },
+    destination: { address: "10.26.2.9" },
+    protocol: "tcp" as const,
+    port: 443,
+  };
+  expect((await putPaths(owner, 0, [dependency])).statusCode).toBe(200);
+  await db
+    .updateTable("environment")
+    .set({ resource_group_pattern: "{vnetResourceGroup}" })
+    .where("id", "=", envId)
+    .execute();
+  const observed = onboardingFixture();
+  const subnet = observed.subnets[0];
+  if (!subnet) throw new Error("Missing fixture subnet");
+  subnet.privateEndpointNetworkPolicies = "Disabled";
+  subnet.privateEndpointIps = [dependency.destination.address];
+  observed.privateEndpointSubnetIds = [subnet.id];
+  await saveNetworkRead(db, envId, 1, observed);
+  const query = new URLSearchParams({
+    environmentId: envId,
+    subnetId: subnet.id,
+  });
+  const proposal = (
+    await app.inject({
+      url: "/api/zones/onboarding?" + query.toString(),
+      cookies: owner,
+    })
+  ).json<ZoneProposal>();
+  expect(
+    (
+      await app.inject({
+        url: "/api/zones/onboarding",
+        method: "POST",
+        headers: { origin },
+        cookies: owner,
+        payload: {
+          environmentId: envId,
+          subnetId: subnet.id,
+          token: proposal.token,
+          proposalKey: proposal.proposalKey,
+          name: "Shared",
+          egressPosture: "strict",
+          includeDns: false,
+        },
+      })
+    ).statusCode,
+  ).toBe(200);
+  const expected = {
+    hold: null,
+    results: [
+      { status: "safe" },
+      { path: dependency, before: "allow", after: "allow", status: "safe" },
+    ],
+  };
+  const staged = await latestReview(owner);
+  expect(staged.impact).toMatchObject(expected);
+  expect(
+    (
+      await post(app, owner, {
+        ...staged.request,
+        description: "Onboard shared subnet",
+      })
+    ).statusCode,
+  ).toBe(201);
+  const change = await edit(
+    owner,
+    "unrelated",
+    "Unrelated disabled Rule",
+    "create",
+    { enabled: false },
+  );
+  expect((await latestReview(owner)).impact).toMatchObject(expected);
+  expect((await post(replica, owner, change)).statusCode).toBe(201);
 });

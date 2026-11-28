@@ -324,6 +324,10 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
   if (!set)
     return failed ? <p role="alert">{t("previewUnavailable")}</p> : null;
   const summary = refreshing ? null : set.summary;
+  const warningId =
+    summary?.toolPaths?.hold === "closingToolPath"
+      ? "draft-closing-path"
+      : undefined;
   return (
     <aside className="draft-bar" aria-label={t("currentSet")}>
       <div aria-live="polite">
@@ -345,6 +349,11 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           </div>
         )}
       </div>
+      {warningId && (
+        <p role="alert" id={warningId}>
+          {t("closingToolPath")}
+        </p>
+      )}
       <button
         className="basic-button"
         onClick={() => {
@@ -355,6 +364,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       </button>
       <button
         className="basic-button"
+        aria-describedby={warningId}
         disabled={failed || refreshing || summary?.status !== "ready"}
         onClick={() => {
           setCommit(set);
