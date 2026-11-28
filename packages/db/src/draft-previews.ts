@@ -239,7 +239,11 @@ export function loadPreview(
 
 export async function observedPreviewState(trx: Db, tenantId: string) {
   const resources = await sql<
-    { environment_id: string; resource_id: string; arm_state: ArmTarget | null } & (
+    {
+      environment_id: string;
+      resource_id: string;
+      arm_state: ArmTarget | null;
+    } & (
       | { kind: "nsg"; value: WriteState["nsgs"][number] }
       | { kind: "subnet"; value: WriteState["subnets"][number] }
     )

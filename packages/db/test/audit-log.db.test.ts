@@ -262,10 +262,15 @@ beforeAll(async () => {
     );
   expect(oldClaim.rows).toEqual([]);
   await owner.transaction().execute(async (trx) => {
-    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(trx);
-    const priorWorker = await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+      trx,
+    );
+    const priorWorker =
+      await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
       on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
-      where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(trx);
+      where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+        trx,
+      );
     expect(priorWorker.rows).toEqual([]);
   });
   await sql`delete from environment where id=${leaseEnv}`.execute(owner);
