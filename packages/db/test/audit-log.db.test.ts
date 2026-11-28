@@ -42,6 +42,14 @@ scoped.searchParams.set(
     role,
 );
 const writer = openDatabase(scoped.href);
+const paths = [
+  {
+    source: { address: "192.0.2.4" },
+    destination: { address: "198.51.100.53" },
+    protocol: "udp" as const,
+    port: 53,
+  },
+];
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
@@ -262,7 +270,6 @@ beforeAll(async () => {
       )
     ).rows,
   ).toEqual([{ relation: null }]);
-  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("021b-import-review");
   expect(await hasRequiredSchema(owner)).toBe(false);
   await sql`grant insert on rule_base_version to ${identifiers.role}`.execute(
@@ -289,6 +296,41 @@ beforeAll(async () => {
       );
     expect(renewed.rows).toEqual([{ owner: crossingOwner }]);
   });
+  await migrateThrough("022a-regional-write-attempts");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select(number,engine_version) on version_commit to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on change_set_preview,network_observation to ${identifiers.role}`.execute(
+    owner,
+  );
+  if (process.env.NSGFW_PREVIOUS_ROOT) {
+    const cookies = { "__Host-nsgfw-session": oldSessionCookie };
+    await withRollingApi(async (oldApi) => {
+      const previous = await oldApi.inject({
+        url: "/api/change-sets/current/preview",
+        cookies,
+      });
+      expect(previous.statusCode, previous.body).toBe(200);
+      expect(previous.json()).toMatchObject({
+        setId: legacySet,
+        token: JSON.stringify([legacyToken, 0]),
+      });
+    });
+  }
+  // Column-granted publishers must keep their receipt contract across 023.
+  await sql`revoke insert on version_commit from ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review) on version_commit to ${identifiers.role}`.execute(
+    owner,
+  );
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
@@ -370,6 +412,23 @@ beforeAll(async () => {
       can_resolve_space: true,
     },
   ]);
+  expect(
+    (
+      await owner
+        .selectFrom("instance_commit_policy")
+        .select("sharing_enabled")
+        .executeTakeFirstOrThrow()
+    ).sharing_enabled,
+  ).toBe(false);
+  expect(
+    (
+      await sql<{ can_enable: boolean; can_attribute: boolean }>`select
+      has_column_privilege(current_user,'instance_commit_policy','sharing_enabled','UPDATE') as can_enable,
+      has_column_privilege(current_user,'version_commit','actor_id','INSERT') as can_attribute`.execute(
+        writer,
+      )
+    ).rows[0],
+  ).toEqual({ can_enable: false, can_attribute: true });
   const upgradedMigrations = [
     "011-audit-log",
     "012-history-zone-operations",
@@ -395,6 +454,7 @@ beforeAll(async () => {
     "021b-import-review",
     "022-deployment-prechecks",
     "022a-regional-write-attempts",
+    "023-change-set-coeditors",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -431,12 +491,6 @@ beforeAll(async () => {
       )
     ).rows,
   ).toEqual([{ can_read: true, can_stage: false, can_change: false }]);
-  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
-    owner,
-  );
-  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
-    owner,
-  );
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
@@ -472,14 +526,8 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
-    paths: [
-      {
-        source: { address: "192.0.2.4" },
-        destination: { address: "198.51.100.53" },
-        protocol: "udp",
-        port: 53,
-      },
-    ],
+    paths,
+    commitPrecheck: () => Promise.resolve(null),
     db: writer,
     origin,
     tenantId,
@@ -502,11 +550,11 @@ afterAll(async () => {
   await sql`drop role if exists ${identifiers.role}`.execute(root);
   await root.destroy();
 });
-async function session(n: number, admin = true) {
+async function session(n: number | string, admin = true) {
   const token = randomBytes(32).toString("base64url");
   await replaceSession(writer, undefined, {
     session_hash: createHash("sha256").update(token).digest("base64url"),
-    object_id: "principal-" + String(n),
+    object_id: typeof n === "number" ? "principal-" + String(n) : n,
     display_name: "Operator " + String(n),
     tenant_id: tenantId,
     instance_admin: admin,
@@ -801,8 +849,67 @@ it("records authenticated denials without granting access or exposing credential
   expect(JSON.stringify(entries)).not.toContain(guest["__Host-nsgfw-session"]);
 });
 
+// A release run can supply a built previous checkout for the serving API during upgrade.
+async function withRollingApi<T>(run: (server: typeof app) => Promise<T>) {
+  const previousRoot = process.env.NSGFW_PREVIOUS_ROOT;
+  if (!previousRoot) return run(app);
+  const url = pathToFileURL(previousRoot + "/apps/server/dist/http.js").href;
+  const dbUrl = pathToFileURL(previousRoot + "/packages/db/dist/index.js").href;
+  const oldCode = (await import(
+    /* @vite-ignore */ url
+  )) as typeof import("../../../apps/server/src/http.js");
+  const oldDbCode = (await import(
+    /* @vite-ignore */ dbUrl
+  )) as typeof import("@nsgfw/db");
+  const oldDb = oldDbCode.openDatabase(scoped.href);
+  const oldApi = await oldCode.buildAppServer(undefined, {
+    paths,
+    commitPrecheck: () => Promise.resolve(null),
+    db: oldDb,
+    origin,
+    tenantId,
+    accessContact: "",
+    identityProvider: {
+      authorizationUrl() {
+        throw Error("Unused");
+      },
+      redeem() {
+        throw Error("Unused");
+      },
+    },
+  });
+  try {
+    return await run(oldApi);
+  } finally {
+    await oldApi.close();
+    await oldDb.destroy();
+  }
+}
+
 it("discards an unaudited schema-010 draft after upgrade with its original Rule Scopes", async () => {
   const cookies = await session(410);
+  await sql`grant select,insert on change_set_preview to ${identifiers.role}`.execute(
+    owner,
+  );
+  const denied = await app.inject({
+    method: "PUT",
+    url: "/api/change-sets/" + legacySet + "/co-editors/" + randomUUID(),
+    headers: { origin },
+    cookies,
+    payload: { token: JSON.stringify([legacyToken, 0]) },
+  });
+  expect(denied.statusCode, denied.body).toBe(409);
+  await withRollingApi(async (oldApi) => {
+    const preview = await oldApi.inject({
+      url: "/api/change-sets/current/preview",
+      cookies,
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.json()).toMatchObject({
+      setId: legacySet,
+      token: JSON.stringify([legacyToken, 0]),
+    });
+  });
   const response = await app.inject({
     method: "DELETE",
     url: "/api/change-sets/current",
@@ -814,7 +921,9 @@ it("discards an unaudited schema-010 draft after upgrade with its original Rule 
   const records = (await history(cookies, "?scope=zone:legacy-zone")).json<{
     entries: AuditEntry[];
   }>().entries;
-  expect(records).toMatchObject([
+  expect(
+    records.filter((entry) => entry.action === "discardChangeSet"),
+  ).toMatchObject([
     {
       action: "discardChangeSet",
       actorId: legacyOwner,
@@ -825,21 +934,12 @@ it("discards an unaudited schema-010 draft after upgrade with its original Rule 
   ]);
 });
 
-it("makes Restore draft creation and publication atomic for the non-owner API, including retries", async () => {
-  expect(
-    (
-      await sql<{ can_read: boolean; can_write: boolean }>`select
-    has_table_privilege(current_user,'internal_space_operation','SELECT') as can_read,
-    has_table_privilege(current_user,'internal_space_operation','INSERT') as can_write`.execute(
-        writer,
-      )
-    ).rows,
-  ).toEqual([{ can_read: true, can_write: true }]);
+async function grantPublication() {
   await sql`grant select on all tables in schema ${identifiers.schema} to ${identifiers.role}`.execute(
     owner,
   );
   await sql`grant insert on change_set,current_change_set,rule_operation,object_operation,zone_operation,
-    change_set_preview,rule_base_version,rule_base_value,version_fact,version_commit to ${identifiers.role}`.execute(
+    change_set_preview,rule_base_version,rule_base_value,version_fact to ${identifiers.role}`.execute(
     owner,
   );
   await sql`grant update(end_version) on rule_base_value,version_fact to ${identifiers.role}`.execute(
@@ -862,6 +962,19 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     .updateTable("instance_commit_policy")
     .set({ approval_level: "none" })
     .execute();
+}
+
+it("makes Restore draft creation and publication atomic for the non-owner API, including retries", async () => {
+  expect(
+    (
+      await sql<{ can_read: boolean; can_write: boolean }>`select
+    has_table_privilege(current_user,'internal_space_operation','SELECT') as can_read,
+    has_table_privilege(current_user,'internal_space_operation','INSERT') as can_write`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_write: true }]);
+  await grantPublication();
   await owner
     .insertInto("rule_base_version")
     .values([{ number: 1 }, { number: 2 }])
@@ -926,18 +1039,24 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
     .toBe("ready");
   const { revision, token } = await preview();
-  const publish = () =>
-    save("/api/versions", {
-      setId,
-      revision,
-      token,
-      description: "Restore service policy",
-      ticket: "NET-80",
+  const publish = (server = app) =>
+    server.inject({
+      url: "/api/versions",
+      method: "POST",
+      cookies,
+      headers: { origin },
+      payload: {
+        setId,
+        revision,
+        token,
+        description: "Restore service policy",
+        ticket: "NET-80",
+      },
     });
   // Both rolling publishers and workers must lock publication before appending
   // to the audit chain. Dispatch itself runs after the Version facts are written.
   await sql`create function assert_arm_lock_order() returns trigger language plpgsql as $$ begin
-    if new.action='commit' and not exists(select from pg_locks where pid=pg_backend_pid()
+    if new.action='commit' and new.result='success' and not exists(select from pg_locks where pid=pg_backend_pid()
       and locktype='advisory' and granted and classid=1314080582 and objid=69) then
       raise exception 'Publication lock missing at audit append'; end if; return new;
     end $$`.execute(owner);
@@ -951,7 +1070,8 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
       .where("number", "=", 3)
       .execute(),
   ).toEqual([]);
-  expect((await publish()).statusCode).toBe(201);
+  const published = await withRollingApi((server) => publish(server));
+  expect(published.statusCode, published.body).toBe(201);
   expect((await publish()).statusCode).toBe(200);
   const audited = (await history(cookies, "?q=principal-511"))
     .json<{ entries: AuditEntry[] }>()
@@ -976,6 +1096,92 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
       scopes: ["instance"],
     },
   ]);
+}, 20000);
+
+it("publishes and replays a co-editor receipt under upgraded column grants after switchover", async () => {
+  await grantPublication();
+  await owner
+    .updateTable("instance_commit_policy")
+    .set({ sharing_enabled: true })
+    .execute();
+  const draftOwner = await session(512),
+    editorId = randomUUID(),
+    editor = await session(editorId);
+  type User = typeof editor;
+  async function list(cookies: User) {
+    const r = await app.inject({ url: "/api/change-sets", cookies });
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json<{ token: string; sets: { id: string }[] }>();
+  }
+  const change = (
+    cookies: User,
+    url: string,
+    method: "POST" | "PUT",
+    payload: object,
+  ) => app.inject({ cookies, url, method, payload, headers: { origin } });
+  expect(
+    (
+      await change(draftOwner, "/api/change-sets", "POST", {
+        token: (await list(draftOwner)).token,
+      })
+    ).statusCode,
+  ).toBe(204);
+  const target = await list(draftOwner),
+    setId = target.sets[0]?.id;
+  if (!setId) throw Error("Missing draft");
+  expect(
+    (
+      await change(
+        draftOwner,
+        "/api/change-sets/" + setId + "/co-editors/" + editorId,
+        "PUT",
+        { token: target.token },
+      )
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await change(editor, "/api/change-sets/" + setId + "/current", "PUT", {
+        token: (await list(editor)).token,
+      })
+    ).statusCode,
+  ).toBe(204);
+  const edited = await change(editor, "/api/objects/addresses/shared", "PUT", {
+    token: (await list(editor)).token,
+    verb: "create",
+    object: {
+      id: "shared",
+      name: "Shared",
+      kind: "cidr",
+      prefix: "192.0.2.0/24",
+    },
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  const preview = async () =>
+    (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: editor,
+      })
+    ).json<{
+      token: string;
+      revision: number;
+      summary: { status: string } | null;
+    }>();
+  await expect
+    .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { token, revision } = await preview();
+  const commit = (user: User) =>
+    change(user, "/api/versions", "POST", {
+      token,
+      revision,
+      setId,
+      description: "Shared upgrade",
+    });
+  expect((await commit(editor)).statusCode).toBe(201);
+  expect((await commit(editor)).statusCode).toBe(200);
+  expect((await commit(draftOwner)).statusCode).toBe(404);
 }, 20000);
 
 it("keeps a pre-migration Session usable and requires fresh sign-in for critical mutations", async () => {

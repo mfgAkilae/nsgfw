@@ -1,6 +1,6 @@
 import { changeSetScopes } from "./audit-log.js";
 import { rebaseScopes } from "./edit-audit-scopes.js";
-import type { AccessActor } from "./access.js";
+import { missingEditorScopes, type AccessActor } from "./access.js";
 import { hasRole } from "@nsgfw/model/access";
 import { withCoverage, type CoverageAccess } from "./coverage-access.js";
 import { currentSet, draftVisibility } from "./draft-visibility.js";
@@ -28,6 +28,7 @@ import {
   type Conflict,
   type OpenSet,
 } from "./rebase.js";
+import { isChangeSetAuthor, lockSelection } from "./change-sets.js";
 import { normalizeRules, type AuthoredOperation } from "./rebase-rules.js";
 import { replayRules, planRuleOperations } from "./rule-operations.js";
 import { zoneOperations, replayZones } from "./zone-onboarding.js";
@@ -45,7 +46,7 @@ export async function readConflicts(
   owner: Owner,
   access: CoverageAccess,
 ) {
-  const set = await currentSet(trx, owner);
+  const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
   if (!set) return null;
   const conflicts = await conflictsFor(trx, set.id);
   const view = await draftVisibility(trx, access, owner, set);
@@ -95,7 +96,7 @@ export async function readConflicts(
     return history.rules.has(id);
   }
   for (const f of conflicts) {
-    if (!canReadConflict(f, view, access)) continue;
+    if (!(await canReadConflict(f, view, access, visibleAt))) continue;
     const restricted: ("base" | "theirs" | "ours")[] = [];
     const item = { ...f, position: alternatives(f) };
     if (!access.instance && f.kind === "zone") {
@@ -133,16 +134,30 @@ export async function readConflicts(
   };
 }
 
-function canReadConflict(
+async function canReadConflict(
   f: Conflict,
   view: Awaited<ReturnType<typeof draftVisibility>>,
   access: CoverageAccess,
+  visibleAt: (version: number, id: string) => Promise<boolean>,
 ) {
   if (f.kind === "setting") return access.instance;
-  if (access.instance || f.kind === "object" || f.kind === "zone") return true;
+  if (access.instance || f.kind === "object") return true;
+  if (f.kind === "zone")
+    return [f.base, f.ours, f.theirs].some(
+      (v) =>
+        v &&
+        typeof v === "object" &&
+        "environmentId" in v &&
+        access.canReadZone(v),
+    );
   if (f.kind === "position")
     return view.visible.has(f.entity_id) && view.visible.has(f.peer);
-  return view.visible.has(f.entity_id) || f.ours === null;
+  if (view.visible.has(f.entity_id)) return true;
+  return (
+    f.ours === null &&
+    ((await visibleAt(f.base_version, f.entity_id)) ||
+      (await visibleAt(f.theirs_version, f.entity_id)))
+  );
 }
 
 function positionChoice(rules: Rule[], rule: Rule, peer: Rule, above: boolean) {
@@ -262,8 +277,10 @@ export function resolveConflict(
   const scope = { db, tenant: owner.tenant, actor: owner };
   return withCoverage(scope, "existing", async (trx, access, record) => {
     if (!hasRole(access.grants, "editor")) return 403;
-    const set = await currentSet(trx, owner);
+    await lockSelection(trx, owner);
+    const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
     if (!set) return 404;
+    if (!(await isChangeSetAuthor(trx, set.id, owner.id))) return 403;
     if (
       set.revision !== request.revision ||
       JSON.stringify([set.token, set.base_version]) !== request.token
@@ -275,18 +292,46 @@ export function resolveConflict(
     if (!conflict) return 404;
     if (
       !access.instance &&
-      !canReadConflict(
+      !(await canReadConflict(
         conflict,
         await draftVisibility(trx, access, owner, set),
         access,
-      )
+        async (version, id) =>
+          (
+            await versionVisibility(
+              trx,
+              access,
+              owner.tenant,
+              owner.id,
+              version,
+            )
+          ).rules.has(id),
+      ))
     )
       return 404;
     const id = conflict.entity_id;
+    if (conflict.kind === "zone") {
+      const values = [conflict.theirs, conflict.ours, conflict.base].flatMap(
+        (v) => (v && typeof v === "object" && "environmentId" in v ? [v] : []),
+      );
+      if (
+        (
+          await missingEditorScopes(
+            trx,
+            owner.tenant,
+            access.grants,
+            [id],
+            values,
+          )
+        ).length
+      )
+        return 403;
+    }
     if (conflict.kind === "rule" || conflict.kind === "position") {
       const status = await resolveRule(trx, set, owner, conflict, request);
       if (status !== 200) return status;
     } else if (conflict.kind === "setting") {
+      if (!hasRole(access.grants, "editor", ["instance"])) return 403;
       if (request.choice === "theirs")
         await archiveOperations(
           trx,
@@ -451,7 +496,7 @@ export async function editingElsewhere(
       db,
       access,
       owner,
-      await currentSet(db, owner),
+      await currentSet(db, owner, hasRole(access.grants, "editor")),
     );
     if (kind === "rule" && !view.visible.has(id)) return { touched: false };
     if (kind === "object" && !view.objects.some((o) => o.id === id))

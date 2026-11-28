@@ -16,6 +16,7 @@ import {
   zoneRules,
 } from "@nsgfw/db";
 import type { WarningJob } from "./rule-warning-worker.js";
+import { changeSetRoutes } from "./change-set-routes.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import type { AccessActor } from "@nsgfw/db";
@@ -106,6 +107,7 @@ export function ruleRoutes(
           .send(result.body);
       },
     );
+    if (options) changeSetRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       if (!options) throw new Error("Missing Preview configuration");
       return [options.db, options.tenantId, actor(req)] as const;

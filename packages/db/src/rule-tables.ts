@@ -18,6 +18,8 @@ export interface RuleTables {
     base_version: number;
     revision: Generated<number>;
     discarded: Generated<boolean>;
+    description: Generated<string>;
+    ticket: Generated<string>;
     history_action: "restore" | "revert" | null;
     history_version: number | null;
     rebase_positions: JSONColumnType<

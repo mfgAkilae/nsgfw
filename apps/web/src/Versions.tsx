@@ -148,6 +148,8 @@ export function CommitDialog({
     revision: number;
     setId: string;
     summary: PreviewSummary | null;
+    description: string;
+    ticket: string;
   };
   close: () => void;
   published: () => void;
@@ -156,8 +158,8 @@ export function CommitDialog({
     dialog = useRef<HTMLDialogElement>(null),
     [confirmed, setConfirmed] = useState(false),
     [pathReason, setPathReason] = useState(""),
-    [description, setDescription] = useState(""),
-    [ticket, setTicket] = useState(""),
+    [description, setDescription] = useState(draft.description),
+    [ticket, setTicket] = useState(draft.ticket),
     [busy, setBusy] = useState(false),
     [reason, setReason] = useState(""),
     [scopes, setScopes] = useState<string[]>([]);

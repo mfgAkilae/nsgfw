@@ -38,7 +38,11 @@ export async function draftPolicyCheck(
   check: CheckPlannedPolicies,
   paths?: readonly Flow[],
 ) {
-  const current = await currentPreview(db, tenant, actor.id);
+  const selection = await scopedRead(db, tenant, actor, "editor", (trx) =>
+    currentPreview(trx, tenant, actor.id),
+  );
+  if (selection.status !== 200) return { status: selection.status };
+  const current = selection.body;
   if (!current || current.setId !== setId) return { status: 404 };
   if (current.revision !== revision || current.summary?.status !== "ready")
     return { status: 409 };

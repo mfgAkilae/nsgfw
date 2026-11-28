@@ -5758,7 +5758,48 @@ it.each([
         deploymentAccess(),
         deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
       ).deploy(tenantId, id);
-    await worker.deploy(tenantId, id);
+    if (issue === "Written resource differs from the requested fields.") {
+      const arm = deploymentArm(
+        fakeCredential,
+        sharedReadBudget(db),
+        fake.transport,
+      );
+      const read = vi.fn<Parameters<typeof policyPrecheck>[0]>((url) => {
+        if (url.pathname.endsWith("/policyExemptions"))
+          return Promise.resolve({ value: [] });
+        if (url.pathname.endsWith("/checkPolicyRestrictions"))
+          return Promise.resolve({
+            fieldRestrictions: [
+              {
+                field: "tags.capacity",
+                restrictions: [
+                  {
+                    policy: {
+                      policyAssignmentId:
+                        "/providers/Microsoft.Authorization/policyAssignments/capacity",
+                    },
+                    policyEffect: "Modify",
+                    reason: "Capacity tag required.",
+                  },
+                ],
+              },
+            ],
+          });
+        return Promise.resolve({ properties: { displayName: "Capacity tag" } });
+      });
+      await armDeploymentJobs(
+        db,
+        tenantId,
+        deploymentAccess(),
+        arm,
+        policyGate(policyPrecheck(read, arm)),
+      ).deploy(tenantId, id);
+      expect(
+        read.mock.calls.filter(([url]) =>
+          url.pathname.endsWith("/checkPolicyRestrictions"),
+        ),
+      ).toHaveLength(2);
+    } else await worker.deploy(tenantId, id);
     const nsg = fake.writes[0];
     if (!nsg) throw new Error("Expected first NSG write.");
     if (issue === "Written resource differs from the requested fields.") {
@@ -5845,6 +5886,26 @@ it.each([
             .executeTakeFirstOrThrow()
         ).error,
       ).toContain(issue);
+      if (issue === "Written resource differs from the requested fields.") {
+        const detail = await app.inject({
+          url: "/api/deployments/" + id + "/1",
+          cookies: owner,
+        });
+        expect(detail.statusCode).toBe(200);
+        const failed = detail
+          .json<{
+            writes: {
+              resourceId: string;
+              status: string;
+              error: string | null;
+            }[];
+          }>()
+          .writes.find((w) => w.resourceId === nsg);
+        expect(failed).toMatchObject({
+          status: "failed",
+          error: "Written resource differs from the requested fields.",
+        });
+      }
       if (issue === "ETag" || issue === "412")
         expect(live.properties.routeTable).toEqual({ id: "concurrent-route" });
     }
@@ -5852,6 +5913,83 @@ it.each([
   20000,
 );
 
+it("withholds in-flight Policy evidence when the owner removes the selected co-editor", async () => {
+  await sql`update instance_commit_policy set sharing_enabled=true`.execute(db);
+  const owner = await session(randomUUID()),
+    editorId = randomUUID(),
+    editor = await session(editorId, false);
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, request } = await onboard(owner, "Shared policy");
+  const grant = await app.inject({
+    url: "/api/access/assignments",
+    method: "PUT",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      scope: "environment:" + id,
+      principalId: editorId,
+      kind: "user",
+      role: "editor",
+    },
+  });
+  expect(grant.statusCode).toBe(204);
+  const share = "/api/change-sets/" + request.setId + "/co-editors/" + editorId;
+  async function change(
+    cookies: Cookies,
+    url: string,
+    method: "PUT" | "DELETE",
+  ) {
+    const { token } = (
+      await app.inject({ url: "/api/change-sets", cookies })
+    ).json<{ token: string }>();
+    expect(
+      (
+        await app.inject({
+          url,
+          cookies,
+          headers: { origin },
+          method,
+          payload: { token },
+        })
+      ).statusCode,
+    ).toBe(204);
+  }
+  await change(owner, share, "PUT");
+  await change(editor, "/api/change-sets/" + request.setId + "/current", "PUT");
+  let checked = false;
+  await restartServer("replica", {
+    checkPlannedPolicies: async (writes) => {
+      await change(owner, share, "DELETE");
+      checked = true;
+      return {
+        blocked: true,
+        findings: writes.map((w) => ({
+          resourceId: w.resourceId,
+          effect: "Deny",
+          assignmentId: "private-policy",
+          displayName: "private-name",
+          reason: "private-reason",
+          ruleName: null,
+        })),
+      };
+    },
+  });
+  const res = await replica.inject({
+    url:
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision) +
+      "/policy-check",
+    method: "POST",
+    cookies: editor,
+    headers: { origin },
+  });
+  expect(checked).toBe(true);
+  expect(res.statusCode).toBe(403);
+  expect(res.body).toBe("");
+});
 it("returns only scoped resource and effect to an Environment editor", async () => {
   const user = randomUUID();
   const admin = await session(user);
@@ -7201,6 +7339,35 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     .where("id", "=", "nsg:" + openingId)
     .where("version", "=", 2)
     .execute();
+  // These fixture operations are private. Restore their original owner FKs
+  // before replaying the complete ordered migration suffix.
+  await sql`drop function check_selected_participant(), invalidate_shared_draft(), record_draft_committer() cascade`.execute(
+    db,
+  );
+  await sql`drop table change_set_coeditor`.execute(db);
+  await sql`drop index current_set_participants`.execute(db);
+  await sql`alter table current_change_set drop constraint current_change_set_set_id_tenant_id_fkey,
+    add foreign key(set_id,tenant_id,owner_id) references change_set(id,tenant_id,owner_id)`.execute(
+    db,
+  );
+  for (const table of [
+    "object_operation",
+    "zone_operation",
+    "internal_space_operation",
+  ]) {
+    await sql`alter table ${sql.id(table)} drop constraint ${sql.id(table + "_set_id_author_tenant_fkey")},
+      drop constraint ${sql.id(table + "_author_tenant_author_id_fkey")},
+      add foreign key(set_id,author_tenant,author_id) references change_set(id,tenant_id,owner_id)`.execute(
+      db,
+    );
+  }
+  await sql`alter table change_set drop constraint change_set_id_tenant_id_key, drop column description, drop column ticket`.execute(
+    db,
+  );
+  await sql`alter table version_commit drop column actor_id`.execute(db);
+  await sql`alter table instance_commit_policy drop column sharing_enabled`.execute(
+    db,
+  );
   await db.schema
     .alterTable("arm_resource_write")
     .dropColumn("region")
@@ -7243,6 +7410,7 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
       "021b-import-review",
       "022-deployment-prechecks",
       "022a-regional-write-attempts",
+      "023-change-set-coeditors",
     ])
     .execute();
   await migrate(db);
