@@ -286,6 +286,8 @@ One vault per instance, Azure RBAC model. The Tool identity is Key Vault Secrets
 
 ### Database principals
 
+The [data model](data-model.md) describes Version storage, Change set revisions and the transaction that publishes a Commit.
+
 | | Azure Database for PostgreSQL | On-premises PostgreSQL |
 |---|---|---|
 | Authentication | Microsoft Entra only | `scram-sha-256` over TLS with `verify-full` |
