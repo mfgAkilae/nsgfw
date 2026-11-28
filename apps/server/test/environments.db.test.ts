@@ -62,7 +62,14 @@ const grant = (
   actions: string[],
   notActions: string[] = [],
   conditional = false,
-) => ({ actions, notActions, conditional });
+) => ({
+  actions,
+  notActions,
+  dataActions: [],
+  notDataActions: [],
+  conditional,
+  flowTableCondition: false,
+});
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 async function session(admin: boolean) {
   const token = randomBytes(32).toString("base64url");

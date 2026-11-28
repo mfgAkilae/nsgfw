@@ -8,7 +8,12 @@ import {
   serviceTagAccess,
   type ServiceTagAccess,
 } from "./service-tag-access.js";
-import { requiredActions } from "./actions.js";
+import {
+  type AzureRole,
+  flowReaderCondition,
+  requiredActions,
+  requiredDataActions,
+} from "./actions.js";
 
 export const subscriptionScope = (id: string) =>
   "/subscriptions/" + subscriptionId.parse(id);
@@ -18,7 +23,10 @@ export const managementScope = (id: string) =>
 interface Permission {
   actions: string[];
   notActions: string[];
+  dataActions: string[];
+  notDataActions: string[];
   conditional: boolean;
+  flowTableCondition: boolean;
 }
 export interface GroupInventory {
   groups: string[];
@@ -130,8 +138,13 @@ export function azureEnvironmentAccess(
           grants.push({
             actions: strings(grant.actions),
             notActions: strings(grant.notActions),
+            dataActions: strings(grant.dataActions ?? []),
+            notDataActions: strings(grant.notDataActions ?? []),
             conditional:
               grant.condition != null || grant.conditionVersion != null,
+            flowTableCondition:
+              grant.conditionVersion === "2.0" &&
+              grant.condition === flowReaderCondition,
           });
         }
         if (page.nextLink == null) break;
@@ -152,24 +165,36 @@ function matches(pattern: string, action: string) {
   return new RegExp("^" + escaped + "$", "i").test(action);
 }
 
-export async function checkScope(
+export async function checkScope<R extends AzureRole>(
   azure: EnvironmentAccess | undefined,
   scope: string,
-  roles: RoleCheck["role"][],
-): Promise<RoleCheck[]> {
+  roles: R[],
+): Promise<(Omit<RoleCheck, "role"> & { role: R })[]> {
   const grants = await azure?.permissions(scope).catch(() => undefined);
   return roles.map((role) => {
     const missing: string[] = [],
       unverified: string[] = [];
-    for (const action of requiredActions[role]) {
+    const dataActions = requiredDataActions(role);
+    for (const action of [...requiredActions[role], ...dataActions]) {
+      const data = dataActions.includes(action);
       const allows = grants?.filter(
         (grant) =>
-          grant.actions.some((p) => matches(p, action)) &&
-          !grant.notActions.some((p) => matches(p, action)),
+          (data ? grant.dataActions : grant.actions).some((p) =>
+            matches(p, action),
+          ) &&
+          !(data ? grant.notDataActions : grant.notActions).some((p) =>
+            matches(p, action),
+          ),
       );
       if (!allows) unverified.push(action);
       else if (!allows.length) missing.push(action);
-      else if (allows.every((grant) => grant.conditional))
+      else if (
+        allows.every(
+          (grant) =>
+            grant.conditional &&
+            !(role === "Flow Reader" && grant.flowTableCondition),
+        )
+      )
         unverified.push(action);
     }
     return { role, scope, missing, unverified };
