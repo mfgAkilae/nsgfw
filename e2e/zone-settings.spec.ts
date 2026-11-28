@@ -147,7 +147,7 @@ for (const language of ["en", "de"] as const) {
       ).toBeVisible();
       await review
         .getByRole("button", {
-          name: german ? "Schließen" : "Close",
+          name: german ? "Review schließen" : "Close Review",
           exact: true,
         })
         .click();
