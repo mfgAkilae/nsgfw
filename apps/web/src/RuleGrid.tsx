@@ -328,6 +328,14 @@ export function RuleGrid(
           })}
         </span>
       </div>
+      {props.data.scoped && (
+        <p>
+          {t("coverageCount", {
+            visible: props.data.rules.length,
+            total: props.data.totalRules,
+          })}
+        </p>
+      )}
       <div className="rule-filters">
         {selected.length ? (
           <>
@@ -493,7 +501,10 @@ export function RuleGrid(
             onSubmit={(e) => {
               e.preventDefault();
               const form = new FormData(e.currentTarget);
-              const target = props.data.rules[Number(form.get("number")) - 1];
+              const number = Number(form.get("number"));
+              const target = props.data.rules.find(
+                (r) => props.data.ruleNumbers[r.id] === number,
+              );
               if (!target || moving.includes(target.id)) {
                 const input = e.currentTarget.elements.namedItem(
                   "number",
@@ -522,7 +533,7 @@ export function RuleGrid(
                 name="number"
                 type="number"
                 min={1}
-                max={props.data.rules.length}
+                max={props.data.totalRules}
                 required
                 onInput={(e) => {
                   e.currentTarget.setCustomValidity("");

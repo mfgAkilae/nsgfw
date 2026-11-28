@@ -66,3 +66,25 @@ export async function archiveOperations(
     db,
   );
 }
+
+export function ownRuleEdits(
+  ops: {
+    verb: string;
+    value: { id: string };
+    author_id: string;
+    author_tenant: string;
+  }[],
+  owner: { id: string; tenant: string },
+) {
+  const edits = new Set<string>();
+  for (const op of ops) {
+    if (op.verb === "delete") edits.delete(op.value.id);
+    else if (
+      (op.verb === "create" || op.verb === "edit") &&
+      op.author_tenant === owner.tenant &&
+      op.author_id === owner.id
+    )
+      edits.add(op.value.id);
+  }
+  return edits;
+}

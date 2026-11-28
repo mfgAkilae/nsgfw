@@ -6,6 +6,9 @@ import type {
   ZoneOverview,
 } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { hasRole } from "@nsgfw/model/access";
+import type { CoverageAccess } from "./coverage-access.js";
+import { versionEntities } from "./version-values.js";
 
 export interface InventoryTables {
   network_observation: {
@@ -143,43 +146,110 @@ export async function observedNetwork(
   db: Kysely<Database>,
   tenantId: string,
   environmentId: string,
+  access: CoverageAccess,
 ) {
   const row = await inventoryRows(db, tenantId)
     .where("environment.id", "=", environmentId)
     .executeTakeFirst();
-  return row && { ...state(row), snapshot: row.snapshot };
+  if (!row) return;
+  if (!row.snapshot || access.instance)
+    return { ...state(row), snapshot: row.snapshot };
+  const zones = await inventoryZones(db, access);
+  const restricted = [...zones.values()].filter(
+    (z) => !z.readable && z.value.environmentId === environmentId,
+  );
+  const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
+  const hiddenNsgs = new Set(
+    restricted.map((z) => z.value.managedNsgId.toLowerCase()),
+  );
+  const hiddenVnets = new Set(
+    restricted.map((z) => z.value.vnetId.toLowerCase()),
+  );
+  const snapshot = row.snapshot;
+  const subnets = snapshot.subnets.filter((s) => {
+    if (!hidden.has(s.id.toLowerCase())) {
+      hiddenVnets.delete(s.vnetId.toLowerCase());
+      return true;
+    }
+    if (s.nsgId) hiddenNsgs.add(s.nsgId.toLowerCase());
+    return false;
+  });
+  return {
+    ...state(row),
+    snapshot: {
+      ...snapshot,
+      subnets,
+      vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
+      privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+        (id) => !hidden.has(id.toLowerCase()),
+      ),
+      ...(snapshot.naming && {
+        naming: {
+          ...snapshot.naming,
+          nsgIds: snapshot.naming.nsgIds.filter(
+            (id) => !hiddenNsgs.has(id.toLowerCase()),
+          ),
+        },
+      }),
+    },
+  };
+}
+async function inventoryZones(db: Kysely<Database>, access: CoverageAccess) {
+  const head = await db
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirstOrThrow();
+  const zones = await versionEntities(db, head.number)
+    .where("kind", "=", "zone")
+    .execute();
+  return new Map(
+    zones.flatMap((row) =>
+      row.kind === "zone"
+        ? [
+            [
+              row.value.environmentId + ":" + row.value.subnetId.toLowerCase(),
+              { value: row.value, readable: access.canReadZone(row.value) },
+            ] as const,
+          ]
+        : [],
+    ),
+  );
 }
 export async function zoneOverview(
   db: Kysely<Database>,
   tenantId: string,
+  access: CoverageAccess,
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
-  const committed = await db
-    .selectFrom("rule_base_value")
-    .select(["id", "value"])
-    .where("kind", "=", "zone")
-    .where("end_version", "is", null)
-    .execute();
-  const zones = new Map(
-    committed.map(({ id, value }) => [
-      String(value.environmentId) + ":" + String(value.subnetId).toLowerCase(),
-      { id, name: String(value.name) },
-    ]),
-  );
-  return rows.map((row) => ({
-    ...state(row),
-    subnets: (row.snapshot?.subnets ?? []).map((s) => {
-      const zone = zones.get(row.id + ":" + s.id.toLowerCase());
-      return {
-        ...s,
-        zoneId: zone?.id ?? null,
-        zoneName: zone?.name ?? null,
-        classification: zone
-          ? "zone"
-          : s.reasons.length
-            ? "notOnboardable"
-            : "notZone",
-      };
-    }),
-  }));
+  const zones = await inventoryZones(db, access);
+  const candidates = hasRole(access.grants, "editor");
+  return rows
+    .map((row): ZoneOverview => ({
+      ...state(row),
+      subnets: (row.snapshot?.subnets ?? []).flatMap((s) => {
+        const zone = zones.get(row.id + ":" + s.id.toLowerCase());
+        if (zone ? !zone.readable : !candidates) return [];
+        const zoneName = zone?.value.name ?? null;
+        return [
+          {
+            ...s,
+            zoneId: zone?.value.id ?? null,
+            zoneName,
+            classification:
+              zoneName !== null
+                ? "zone"
+                : s.reasons.length
+                  ? "notOnboardable"
+                  : "notZone",
+          },
+        ];
+      }),
+    }))
+    .filter(
+      (env) =>
+        access.instance ||
+        env.subnets.length ||
+        hasRole(access.grants, "viewer", ["environment:" + env.environmentId]),
+    );
 }
