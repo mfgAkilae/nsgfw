@@ -174,12 +174,13 @@ for role in all api worker; do
       and attempted_at >= '$started' and next_read_at between attempted_at + interval '4 minutes 59 seconds'
       and attempted_at + interval '5 minutes 1 second'" 1 100
   else
-    openssl req -x509 -newkey rsa:2048 -noenc -days 10 -subj /CN=HealthFixture -keyout /dev/null 2>/dev/null |
+    openssl req -x509 -newkey rsa:2048 -noenc -days 10 -subj /CN=HealthFixture -keyout - 2>/dev/null |
       docker exec -i "$app" sh -c 'cat > /tmp/health-certificate.pem'
     echo "Checking deployed and admin Tool paths through the restricted API"
     docker exec -i --workdir /app/apps/server "$app" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { openDatabase, replaceSession } from "@nsgfw/db";
 
 const admin = openDatabase("postgresql://postgres@127.0.0.1/postgres", "migrate");
@@ -203,6 +204,25 @@ try {
   await admin.insertInto("permission_check").values({
     environment_id: environment.id, scope, role: "Writer", missing: [action], unverified: [],
   }).onConflict(oc => oc.columns(["environment_id","scope","role"]).doUpdateSet({ missing: [action], unverified: [] })).execute();
+  await admin.insertInto("environment_member").values({
+    environment_id: environment.id, resource: scope,
+  }).onConflict(oc => oc.doNothing()).execute();
+  const zones = ["fixture-alpha", "fixture-beta", "fixture-peer"];
+  const vnetId = scope + "/resourceGroups/network/providers/Microsoft.Network/virtualNetworks/fixture";
+  await admin.insertInto("rule_base_value").values(zones.map((id, index) => ({
+    kind: "zone", id, first_version: 0,
+    value: JSON.stringify({
+      id, name: id, environmentId: environment.id,
+      vnetId, subnetId: vnetId + "/subnets/" + id,
+      managedNsgId: scope + "/resourceGroups/network/providers/Microsoft.Network/networkSecurityGroups/" + id,
+      prefixes: ["192.0.2." + index + "/32"],
+      settings: {
+        egressPosture: "destination-enforced",
+        extraPrefixes: [],
+        inheritedDefaults: { inboundFromVirtualNetwork: true, outboundToVirtualNetwork: true, outboundToInternet: true },
+      },
+    }),
+  }))).execute();
   await admin.executeQuery({
     sql: "insert into pgboss.job (name,state,completed_on,data,output) values ('environment-permissions','failed',now(),'{\"hidden\":true}','{\"hidden\":true}')",
     parameters: [],
@@ -211,11 +231,24 @@ try {
   assert.equal(report.status, 200);
   assert.equal(report.headers.get("cache-control"), "no-store");
   const details = await report.json();
-  assert.ok(details.problems.some(problem => problem.missing?.includes(action)));
+  const permission = details.problems.find(problem => problem.missing?.includes(action));
+  assert.deepEqual(permission?.zones, zones.map(id => ({ id, name: id })));
   assert.ok(details.jobs.some(job => job.name === "environment-permissions" && job.failed > 0));
   assert.equal(details.certificate.status, "expiring");
   assert.match(details.certificate.expiresAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.doesNotMatch(JSON.stringify(details), /hidden|HealthFixture|health-certificate\.pem/);
+  const pemPath = process.env.ENTRA_CERTIFICATE_PATH;
+  const pem = await readFile(pemPath);
+  const certificate = new X509Certificate(pem).toString();
+  const wrongKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
+  for (const unusable of [certificate, certificate + wrongKey.export({ type: "pkcs8", format: "pem" })]) {
+    await writeFile(pemPath, unusable);
+    const invalid = await fetch(health, { headers });
+    assert.equal(invalid.status, 200);
+    assert.deepEqual((await invalid.json()).certificate, { status: "unavailable" });
+  }
+  await writeFile(pemPath, pem);
+  assert.equal((await (await fetch(health, { headers })).json()).certificate.status, "expiring");
   const chain = await fetch(new URL("/api/health/audit-chain", url), { headers });
   assert.equal(chain.status, 200);
   assert.equal((await chain.json()).status, "intact");
@@ -226,14 +259,22 @@ try {
     tenant_id: process.env.ENTRA_TENANT_ID, object_id: viewerId,
     display_name: "Scoped fixture", instance_admin: false,
   }, []);
-  await admin.insertInto("scope_assignment").values({
-    tenant_id: process.env.ENTRA_TENANT_ID, scope: "environment:" + environment.id,
+  await admin.insertInto("scope_assignment").values(zones.slice(0, 2).map(id => ({
+    tenant_id: process.env.ENTRA_TENANT_ID, scope: "zone:" + id,
     kind: "user", principal_id: viewerId, role: "viewer", assigned_by: "fixture",
-  }).execute();
+  }))).execute();
   const viewerHeaders = { cookie: "__Host-nsgfw-session=" + viewer };
   const scoped = await fetch(health, { headers: viewerHeaders });
   assert.equal(scoped.status, 200);
-  assert.deepEqual(await scoped.json(), { problems: details.problems });
+  const { problems, ...instanceDetails } = await scoped.json();
+  assert.deepEqual(instanceDetails, {});
+  assert.equal(problems.length, details.problems.length);
+  for (const problem of problems) assert.deepEqual(problem.zones, permission.zones.slice(0, 2));
+  await admin.deleteFrom("scope_assignment").where("principal_id", "=", viewerId)
+    .where("scope", "=", "zone:fixture-beta").execute();
+  const reduced = await fetch(health, { headers: viewerHeaders });
+  assert.equal(reduced.status, 200);
+  for (const problem of (await reduced.json()).problems) assert.deepEqual(problem.zones, permission.zones.slice(0, 1));
   const denied = await fetch(new URL("/api/health/audit-chain", url), { headers: viewerHeaders });
   assert.equal(denied.status, 403);
   assert.equal(await denied.text(), "");

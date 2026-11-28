@@ -4,11 +4,11 @@ const baseURL =
   "http://127.0.0.1:" + (process.env.HEALTH_FIXTURE_PORT ?? "18116");
 test.use({ baseURL });
 
-test("Instance viewer reads Health and grouped actions in English and German", async ({
+test("Instance admin reads Health and grouped actions in English and German", async ({
   page,
 }) => {
   await page.goto("/auth/login");
-  await page.getByRole("link", { name: "Scoped viewer" }).click();
+  await page.getByRole("link", { name: "Test administrator" }).click();
   await page.goto("/#/admin");
   await page.getByRole("link", { name: "Health", exact: true }).click();
   const strip = page.locator(".health-strip");
@@ -27,7 +27,9 @@ test("Instance viewer reads Health and grouped actions in English and German", a
     .last();
   await expect(group.getByRole("listitem")).toHaveCount(2);
   await expect(group).toContainText("App networks");
-  await expect(page.getByRole("button", { name: "Verify now" })).toHaveCount(0);
+  await expect(group).toContainText(
+    "Affected Zones: App subnet, Hidden peer, and Second subnet",
+  );
   await page.getByRole("button", { name: "Deutsch" }).click();
   await expect(
     page.getByRole("heading", { name: "Zustand", exact: true }),
@@ -37,4 +39,39 @@ test("Instance viewer reads Health and grouped actions in English and German", a
   await expect(
     page.getByRole("heading", { name: "Fehlende Action: " + action }),
   ).toHaveCount(1);
+  await expect(
+    page.getByText(
+      "Betroffene Zones: App subnet, Hidden peer und Second subnet",
+    ),
+  ).toHaveCount(2);
+});
+
+test("scoped viewer sees two committed Zones and no hidden peer in the same subscription", async ({
+  page,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Scoped viewer" }).click();
+  await page.goto("/#/admin/health");
+  await expect(
+    page.getByText("Affected Zones: App subnet and Second subnet"),
+  ).toHaveCount(2);
+  await expect(page.getByText(/Hidden peer/)).toHaveCount(0);
+  await expect(page.locator(".health-strip")).not.toContainText(
+    "Sign-in certificate",
+  );
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await expect(
+    page.getByText("Betroffene Zones: App subnet und Second subnet"),
+  ).toHaveCount(2);
+  const report = await page.request.get("/api/health/readiness");
+  expect(report.status()).toBe(200);
+  const { problems, ...instanceDetails } = (await report.json()) as {
+    problems: { zones: { id: string; name: string }[] }[];
+  };
+  expect(instanceDetails).toEqual({});
+  expect(problems[0]?.zones).toEqual([
+    { id: "fixture-zone", name: "App subnet" },
+    { id: "fixture-second", name: "Second subnet" },
+  ]);
+  expect(JSON.stringify(problems)).not.toMatch(/Hidden peer|fixture-hidden/);
 });

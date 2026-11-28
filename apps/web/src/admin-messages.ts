@@ -59,6 +59,7 @@ export const adminMessages = {
     healthJobCadence: "Checked when Health refreshes",
     healthAuditCadence: "Verified daily and on request",
     healthMissing: "Missing action: {action}",
+    healthAffectedZones: "Affected Zones: {zones}",
     healthUnverified: "Unverified action: {action}",
     healthGrantPermission:
       "Run environment-access again or update the Azure role definition. Missing write permissions can block deployments before their first write.",
@@ -70,7 +71,7 @@ export const adminMessages = {
     healthReadJobs:
       "Check the PostgreSQL grants used by the API to read job status.",
     healthReadCertificate:
-      "Check that the API can read the mounted sign-in certificate.",
+      "Check that the mounted sign-in PEM contains a usable certificate and matching private key.",
     healthRotateCertificate:
       "Rotate the sign-in certificate and register it with Microsoft Entra.",
     healthAttention: "Health needs attention",
@@ -140,6 +141,7 @@ export const adminMessages = {
     healthJobCadence: "Bei jeder Aktualisierung der Ansicht geprüft",
     healthAuditCadence: "Täglich und auf Anforderung geprüft",
     healthMissing: "Fehlende Action: {action}",
+    healthAffectedZones: "Betroffene Zones: {zones}",
     healthUnverified: "Unbestätigte Action: {action}",
     healthGrantPermission:
       "Führe environment-access erneut aus oder aktualisiere die Azure Role Definition. Fehlende Write Permissions können Deployments vor dem ersten Write blockieren.",
@@ -150,7 +152,7 @@ export const adminMessages = {
     healthStalledJobs: "Worker für Jobs nach Ablauf der Deadline prüfen",
     healthReadJobs: "Prüfe die PostgreSQL Grants für den Job-Status der API.",
     healthReadCertificate:
-      "Prüfe, ob die API das eingebundene Sign-in-Zertifikat lesen kann.",
+      "Prüfe das eingebundene Sign-in-PEM auf ein gültiges Zertifikat und den passenden Private Key.",
     healthRotateCertificate:
       "Rotiere das Sign-in-Zertifikat und registriere es bei Microsoft Entra.",
     healthAttention: "Zustand prüfen",

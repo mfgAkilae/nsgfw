@@ -1,5 +1,3 @@
-import { createPrivateKey, X509Certificate } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import {
   ConfidentialClientApplication,
   ResponseMode,
@@ -8,6 +6,7 @@ import {
 import { managedIdentityAssertion } from "@nsgfw/azure";
 import type { EntraConfig } from "./entra-config.js";
 import { graphDirectory, type Directory } from "./directory.js";
+import { readSignInCertificate } from "./sign-in-certificate.js";
 
 interface LoginRequest {
   state: string;
@@ -66,13 +65,9 @@ function principal(claims: IdTokenClaims, config: EntraConfig, nonce: string) {
 }
 
 async function readCertificate(path: string) {
-  const pem = await readFile(path, "utf8");
-  const cert = new X509Certificate(pem);
-  const privateKey = createPrivateKey(pem);
-  if (!cert.checkPrivateKey(privateKey))
-    throw new Error("Sign-in certificate and key do not match.");
+  const { certificate, privateKey } = await readSignInCertificate(path);
   return {
-    thumbprintSha256: cert.fingerprint256.replaceAll(":", ""),
+    thumbprintSha256: certificate.fingerprint256.replaceAll(":", ""),
     privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
   };
 }

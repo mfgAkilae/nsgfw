@@ -1,14 +1,16 @@
-import { X509Certificate } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readSignInCertificate } from "./sign-in-certificate.js";
 
 const warningMs = 30 * 24 * 60 * 60 * 1000;
 
 export async function certificateHealth(path?: string) {
   if (!path) return { status: "not-configured" } as const;
   try {
-    const certificate = new X509Certificate(await readFile(path));
+    const { certificate } = await readSignInCertificate(path);
     const expiry = certificate.validToDate;
-    const remaining = expiry.getTime() - Date.now();
+    const now = Date.now();
+    if (certificate.validFromDate.getTime() > now)
+      return { status: "unavailable" } as const;
+    const remaining = expiry.getTime() - now;
     return {
       status:
         remaining <= 0

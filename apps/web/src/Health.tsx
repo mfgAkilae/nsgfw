@@ -14,6 +14,7 @@ type Problem = {
   role: string | null;
   missing: string[] | null;
   unverified: string[] | null;
+  zones?: { id: string; name: string }[];
 };
 const certificateStatus = {
   "not-configured": "healthNotApplicable",
@@ -94,6 +95,7 @@ function permissionGroups(problems: Problem[]) {
         ...row,
         scope: null,
         role: null,
+        zones: [],
       });
   }
   return groups;
@@ -233,6 +235,15 @@ export function Health({
                   {row.role && " · " + row.role}
                   {row.scope && " · " + row.scope}
                   {row.checkedAt && " · " + date(row.checkedAt)}
+                  {row.zones?.length ? (
+                    <div>
+                      {t("healthAffectedZones", {
+                        zones: intl.formatList(
+                          row.zones.map((zone) => zone.name),
+                        ),
+                      })}
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </ul>

@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
+  changeAssignment,
   migrate,
   openDatabase,
+  replaceSession,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -139,7 +141,7 @@ const certificateDir = health
 const certificatePath =
   certificateDir && join(certificateDir, "certificate.pem");
 if (certificatePath) {
-  execFileSync(
+  const pem = execFileSync(
     "openssl",
     [
       "req",
@@ -153,11 +155,10 @@ if (certificatePath) {
       "/CN=HealthFixture",
       "-keyout",
       "-",
-      "-out",
-      certificatePath,
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "pipe", "ignore"] },
   );
+  await writeFile(certificatePath, pem, { mode: 0o600 });
 }
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 const subscription = "aaa00000-0000-4000-8000-000000000002";
@@ -169,23 +170,26 @@ const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: deploymentFixture
-    ? network + "virtualNetworks/fixture"
-    : coverage || settings
-      ? homeVnet
+  vnetId:
+    deploymentFixture || health
+      ? network + "virtualNetworks/fixture"
+      : coverage || settings
+        ? homeVnet
+        : onboarding
+          ? vnetId
+          : "vnet-a",
+  subnetId:
+    deploymentFixture || health
+      ? network + "virtualNetworks/fixture/subnets/app-subnet"
       : onboarding
-        ? vnetId
-        : "vnet-a",
-  subnetId: deploymentFixture
-    ? network + "virtualNetworks/fixture/subnets/app-subnet"
-    : onboarding
-      ? vnetId + "/subnets/subnet-a"
-      : "subnet-a",
-  managedNsgId: deploymentFixture
-    ? network + "networkSecurityGroups/app-nsg"
-    : onboarding
-      ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
-      : "nsg-a",
+        ? vnetId + "/subnets/subnet-a"
+        : "subnet-a",
+  managedNsgId:
+    deploymentFixture || health
+      ? network + "networkSecurityGroups/app-nsg"
+      : onboarding
+        ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+        : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -250,6 +254,32 @@ if (!adminSetup) {
     .execute();
   if (health) {
     await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: zone.environmentId,
+        resource: "/subscriptions/" + subscription,
+      })
+      .execute();
+    const peers = [
+      { ...zone, id: "fixture-second", name: "Second subnet" },
+      { ...zone, id: "fixture-hidden", name: "Hidden peer" },
+    ];
+    await db
+      .insertInto("rule_base_value")
+      .values(
+        peers.map((peer) => ({
+          kind: "zone",
+          id: peer.id,
+          first_version: 0,
+          value: JSON.stringify({
+            ...peer,
+            subnetId: zone.vnetId + "/subnets/" + peer.id,
+            managedNsgId: network + "networkSecurityGroups/" + peer.id,
+          }),
+        })),
+      )
+      .execute();
+    await db
       .insertInto("permission_check")
       .values(
         (["Reader", "Writer"] as const).map((role) => ({
@@ -260,17 +290,6 @@ if (!adminSetup) {
           unverified: [],
         })),
       )
-      .execute();
-    await db
-      .insertInto("scope_assignment")
-      .values({
-        tenant_id: tenantId,
-        scope: "instance",
-        kind: "group",
-        principal_id: viewerGroup,
-        role: "viewer",
-        assigned_by: "fixture",
-      })
       .execute();
   }
   await db
@@ -284,6 +303,38 @@ if (!adminSetup) {
     })
     .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
     .execute();
+  if (health) {
+    const actor = {
+      id: randomUUID(),
+      name: "Fixture bootstrap",
+      sessionHash: randomUUID(),
+    };
+    await replaceSession(
+      db,
+      undefined,
+      {
+        tenant_id: tenantId,
+        object_id: actor.id,
+        display_name: actor.name,
+        instance_admin: true,
+        session_hash: actor.sessionHash,
+        auth_time: new Date(),
+      },
+      [],
+    );
+    for (const id of [zone.id, "fixture-second"]) {
+      const result = await changeAssignment(db, tenantId, actor, {
+        scope: "zone:" + id,
+        kind: "group",
+        principalId: viewerGroup,
+        role: "viewer",
+      });
+      if (result.status !== 204)
+        throw new Error(
+          "Failed to seed Health viewer scope: " + String(result.status),
+        );
+    }
+  }
   if (
     (versionFixture || onboarding || deploymentFixture) &&
     !coverage &&

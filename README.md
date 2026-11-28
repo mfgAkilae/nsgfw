@@ -22,7 +22,7 @@ The console listens on `APP_PORT` (default 8080). The separate `HEALTH_PORT` (de
 
 Keep `HEALTH_PORT` internal. Point container liveness probes at `/livez` and readiness probes at `/readyz`. Both return an empty body. Liveness checks the process alone. Readiness checks PostgreSQL and the required schema.
 
-On the app port, **Admin → Health** reads `GET /api/health/readiness` and `GET /api/health/audit-chain` using the existing Session or bearer access. Instance-scoped Roles see the full report. Other signed-in Roles see only the permission problems visible in their own Scopes. The job report groups retries, failures from the last 24 hours and active jobs past their deadline by queue. A configured Entra sign-in certificate triggers a warning within 30 days of expiry. The API reads it from its mounted path on refresh, so certificate rotation takes effect without a restart.
+On the app port, **Admin → Health** reads `GET /api/health/readiness` and `GET /api/health/audit-chain` using the existing Session or bearer access. Instance-scoped Roles see the full report. Other signed-in Roles see permission problems and affected committed Zones within their current Scopes. The job report groups retries, failures from the last 24 hours and active jobs past their deadline by queue. Health checks the certificate and matching private key from the same Entra sign-in PEM. A usable certificate triggers a warning within 30 days of expiry. The API reads the PEM from its mounted path on refresh, so rotation takes effect without a restart.
 
 ### Console sign-in
 
