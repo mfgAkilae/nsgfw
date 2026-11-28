@@ -256,6 +256,9 @@ export async function replaceSession(
   if (
     intent &&
     "recoveryReason" in intent &&
+    !intent.endSince &&
+    !intent.identityChoice &&
+    !intent.handover &&
     rotation.rotated &&
     rotation.status === 204
   )

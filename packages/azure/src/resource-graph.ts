@@ -82,6 +82,7 @@ async function graphRows(
   read: AzureRead,
   batch: string[],
   rows: Map<string, Record<string, unknown>>,
+  graphQuery = query,
 ) {
   const allowed = new Set(batch);
   const tokens = new Set<string>();
@@ -91,7 +92,7 @@ async function graphRows(
   do {
     const page = await read(graphUrl, {
       subscriptions: batch,
-      query,
+      query: graphQuery,
       options: {
         resultFormat: "objectArray",
         allowPartialScopes: false,
@@ -144,6 +145,26 @@ async function graphRows(
   for (const sub of batch)
     if (id(rows.get("/subscriptions/" + sub)?.type) !== subscriptions)
       incomplete();
+}
+
+export async function readRecoveryResources(
+  read: AzureRead,
+  subscriptions: string[],
+) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const resources = `Resources | where type in~ ('microsoft.network/networksecuritygroups','microsoft.network/applicationsecuritygroups')
+    | union (ResourceContainers | where type =~ 'microsoft.resources/subscriptions')
+    | project id,type,tags,properties,location | order by id asc`;
+  for (let index = 0; index < subscriptions.length; index += 100)
+    await graphRows(
+      read,
+      subscriptions.slice(index, index + 100),
+      rows,
+      resources,
+    );
+  return [...rows.values()].filter(
+    (r) => id(r.type) !== "microsoft.resources/subscriptions",
+  );
 }
 
 export async function readNetworkInventory(

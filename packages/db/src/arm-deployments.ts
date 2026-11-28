@@ -54,7 +54,7 @@ export interface ArmWrite {
   attempts: number;
   previous: ArmBaseline | null;
   overwriteActor?: AccessActor | null;
-  recoveryActor?: AccessActor | null;
+  recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
   overwrite?: DriftDifference[] | null;
   superseded: boolean;
   expired: boolean;
@@ -328,6 +328,11 @@ async function runWrites(
         (recovery.mode === "recovery" && !step.recoveryActor)
       )
         return "busy" as const;
+      if (
+        step.recoveryActor &&
+        (!recovery.since || step.recoveryActor.recoverySince !== recovery.since)
+      )
+        return "superseded" as const;
       if (step.overwrite) {
         await lockAccess(trx);
         if (
@@ -344,7 +349,9 @@ async function runWrites(
       await publicationLock.execute(trx);
       await guard(trx);
       const newer =
-        await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
+        await sql`select from arm_deployment where environment_id=${env} and version>${step.version}
+          union all select from recovery_handover h where h.environment_id=${env} and h.copied_through>=${step.version}
+          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id and 'overwrite/'||q.id=${step.id} and q.requested_at>=h.confirmed_at) limit 1`.execute(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;

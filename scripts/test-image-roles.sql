@@ -1,6 +1,6 @@
 create role nsgfw_runtime login;
 create role nsgfw_api login;
-grant select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor) on instance_recovery to nsgfw_runtime,nsgfw_api;
+grant select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor,acknowledged_version) on instance_recovery to nsgfw_runtime,nsgfw_api;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
@@ -77,3 +77,11 @@ grant select on rule_expiry_action, rule_expiry_notice to nsgfw_api;
 grant insert on user_preferences, change_set, rule_operation to nsgfw_runtime;
 grant update(owner_id, base_version, revision) on change_set to nsgfw_runtime, nsgfw_api;
 grant insert(tenant_id, owner_id, set_id), update(set_id, token) on current_change_set to nsgfw_runtime, nsgfw_api;
+
+grant select on recovery_handover to nsgfw_runtime,nsgfw_api;
+grant insert,update on recovery_handover to nsgfw_api;
+grant update(id) on nsgfw_instance to nsgfw_api;
+grant select,insert on recovery_difference_decision to nsgfw_api;
+grant select,insert,update(verified_at) on recovery_handover_resource to nsgfw_api;
+grant select,insert,update on recovery_difference_snapshot to nsgfw_api;
+grant select,insert on recovery_adopted_field to nsgfw_api;

@@ -71,6 +71,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       deploymentArm,
       azureEnvironmentAccess,
       readNetworkInventory,
+      readRecoveryResources,
     } = await import("@nsgfw/azure");
     const credential = identity && armCredential(identity);
     const budget = sharedReadBudget(db);
@@ -127,9 +128,14 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         accessContact: entra.accessContact,
         toolClientId: entra.clientId,
         toolSubnetIds: ownSubnets,
+        ...(read && {
+          recoveryResources: (subscriptions: string[]) =>
+            readRecoveryResources(read, subscriptions),
+        }),
         ...(paths && { paths }),
         ...(azure && { azure }),
         ...(credential && {
+          recoveryArm: deploymentArm(credential, budget),
           commitPrecheck: (
             await import("./deployment-precheck.js")
           ).commitPrecheck(

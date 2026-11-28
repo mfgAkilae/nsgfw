@@ -184,9 +184,17 @@ export async function observeBrowserDrift(
         active = undefined;
       });
   }, 400);
-  return async () => {
-    clearInterval(timer);
-    await active;
-    if (workerUrl) await worker.destroy();
+  return {
+    observe: (subscriptions: string[]) =>
+      subscriptions.includes(subscription)
+        ? [fake.resources.get(id)].filter(
+            (r): r is NonNullable<typeof r> => !!r,
+          )
+        : [],
+    stop: async () => {
+      clearInterval(timer);
+      await active;
+      if (workerUrl) await worker.destroy();
+    },
   };
 }

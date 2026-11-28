@@ -12,6 +12,7 @@ import { hasRole } from "@nsgfw/model/access";
 import type { Database } from "./index.js";
 import { committedZonePath, scopeNodes, type AccessActor } from "./access.js";
 import { withCoverage } from "./coverage-access.js";
+import { recoveryStatus } from "./instance-recovery.js";
 import { driftReport } from "./drift.js";
 import {
   sourceRuleForDifference,
@@ -32,6 +33,7 @@ export interface DriftSelection {
   resourceId: string;
   checkedAt: string;
   field: string;
+  recoverySince?: string;
 }
 
 export async function adoptDrift(
@@ -47,6 +49,21 @@ export async function adoptDrift(
       if (!hasRole(access.grants, "editor")) return 403;
       await publicationLock.execute(trx);
       const { environmentId, resourceId, checkedAt, field } = selection;
+      const recovery = await recoveryStatus(trx);
+      if (
+        !recovery.checkComplete ||
+        recovery.identityDecisionRequired ||
+        (selection.recoverySince !== undefined &&
+          recovery.since !== selection.recoverySince)
+      )
+        return 409;
+      if (recovery.mode === "recovery") {
+        const gate =
+          await sql`select from instance_recovery where date_trunc('milliseconds',since)=${recovery.since}::timestamptz and not check_pending and not identity_pending and checked_at>now()-interval '24 hours' for share`.execute(
+            trx,
+          );
+        if (!gate.rows.length) return 409;
+      }
       const report = await driftReport(trx, tenant, access.grants);
       const item = report.resources.find(
         (r) => r.environmentId === environmentId && r.resourceId === resourceId,
@@ -66,6 +83,19 @@ export async function adoptDrift(
         .limit(1)
         .executeTakeFirstOrThrow();
       const base = await baseline(trx, head);
+      if (recovery.mode === "recovery") {
+        const compiled =
+          /^securityRules\/nsgfw-r(.+)-(?:in|out)-[a-f0-9]{8}$/i.exec(field);
+        if (
+          compiled &&
+          !base.rules.some(
+            (rule) =>
+              rule.id.replace(/[A-Z_]/g, (c) => "_" + c.toLowerCase()) ===
+              compiled[1],
+          )
+        )
+          return 422;
+      }
       const zones = base.zones.filter(
         (z) =>
           z.environmentId === environmentId &&
@@ -163,6 +193,11 @@ export async function adoptDrift(
           }
       await appendRuleOperations(trx, set, { tenant, ...actor }, [operation]);
       await setCurrentRevision(trx, owner, set);
+      if (recovery.mode === "recovery")
+        await sql`insert into recovery_adopted_field(recovery_since,environment_id,resource_id,difference,set_id)
+        values((select since from instance_recovery),${environmentId},${resourceId},${JSON.stringify(change)}::jsonb,${set.id})`.execute(
+          trx,
+        );
       record({
         tenantId: tenant,
         actorId: actor.id,

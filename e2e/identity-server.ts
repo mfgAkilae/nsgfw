@@ -120,7 +120,7 @@ const isolated =
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema =
-  (settings && process.env.NSGFW_FIXTURE_SCHEMA) ||
+  ((settings || deploymentFixture) && process.env.NSGFW_FIXTURE_SCHEMA) ||
   "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
@@ -373,6 +373,8 @@ const offlineAccess = {
       },
     ]),
 };
+let observeRecovery:
+  ((subscriptions: string[]) => Record<string, unknown>[]) | undefined;
 let stopDrift: (() => Promise<void>) | undefined;
 let stopRecovery: (() => Promise<void>) | undefined;
 if (deploymentFixture) {
@@ -397,16 +399,35 @@ if (deploymentFixture) {
     offlineAccess,
   );
   const { observeBrowserDrift } = await import("./drift-fixture.ts");
-  stopDrift = await observeBrowserDrift(
+  const fixture = await observeBrowserDrift(
     db,
     tenantId,
     zone,
     second,
     process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
   );
+  stopDrift = fixture.stop;
+  observeRecovery = fixture.observe;
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
+const { id: recoveryOwner } = await db
+  .selectFrom("nsgfw_instance")
+  .select("id")
+  .executeTakeFirstOrThrow();
 const app = await buildAppServer(undefined, {
+  recoveryResources: (subscriptions) =>
+    Promise.resolve(
+      observeRecovery
+        ? observeRecovery(subscriptions)
+        : [
+            {
+              id: network + "networkSecurityGroups/recovery-lost",
+              type: "microsoft.network/networksecuritygroups",
+              tags: { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" },
+              properties: { securityRules: [], subnets: [] },
+            },
+          ],
+    ),
   paths: [
     {
       source: { address: "192.0.2.4" },

@@ -135,3 +135,179 @@ test("requires fresh InstanceAdmin sign-in for manual Recovery and shows the rea
     page.getByRole("heading", { name: "Recovery mode" }),
   ).toBeVisible();
 });
+
+for (const language of ["en", "de"] as const) {
+  test(
+    "ends Recovery after checking the differences and signing in again in " +
+      language,
+    async ({ page, instanceSchema }) => {
+      if (!process.env.DATABASE_URL)
+        throw Error("Missing browser fixture database");
+      const url = new URL(process.env.DATABASE_URL);
+      url.searchParams.set("options", "-c search_path=" + instanceSchema);
+      await page.goto("/");
+      const peer = openDatabase(url.href);
+      try {
+        const { checkRecovery } = await import("../packages/db/dist/index.js");
+        const { recoveryProbe } =
+          await import("../scripts/test-recovery-probe.ts");
+        await checkRecovery(peer, {
+          ...recoveryProbe,
+          marker: "browser drill",
+        });
+      } finally {
+        await peer.destroy();
+      }
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test administrator" }).click();
+      if (language === "de")
+        await page
+          .getByRole("button", { name: "Deutsch", exact: true })
+          .click();
+      const de = language === "de";
+      await expect(
+        page.getByRole("heading", {
+          name: de ? "Der Datenbank unbekannt" : "Unknown to the database",
+        }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: /App networks · recovery-lost/ })
+        .click();
+      const leave = page.getByRole("button", {
+        name: de ? "Als Drift belassen" : "Leave as Drift",
+      });
+      await leave.click();
+      await expect(leave).toBeDisabled();
+      await page.goto("/#/rules");
+      const band = page.locator(".recovery-band");
+      await expect(band).toContainText(de ? "Abweichungen" : "Differences");
+      await band.getByRole("link").click();
+      const button = page.getByRole("button", {
+        name: de ? "Recovery-Modus beenden" : "End Recovery mode",
+      });
+      await button.click();
+      await page
+        .getByRole("dialog")
+        .getByRole("textbox")
+        .fill("Verified differences");
+      await button.click();
+      const challenge = page.getByRole("dialog");
+      await expect(challenge).toContainText("Verified differences");
+      const popup = page.context().waitForEvent("page");
+      await challenge.getByRole("button", { name: /Microsoft/ }).click();
+      await (
+        await popup
+      )
+        .getByRole("link", { name: "Test administrator" })
+        .click();
+      await expect(page.locator("nav a[href='#/recovery']")).toHaveCount(0);
+      await expect
+        .poll(
+          async () =>
+            (
+              (await (
+                await page.request.get("/api/instance/recovery")
+              ).json()) as { mode: string }
+            ).mode,
+        )
+        .toBe("normal");
+    },
+  );
+}
+
+test.describe("selected Recovery actions", () => {
+  test.use({ recoveryDeployment: true });
+  for (const language of ["en", "de"]) {
+    for (const action of ["adopt", "overwrite"])
+      test(
+        action + " for the reviewed NSG in Recovery in " + language,
+        async ({ page, instanceSchema }) => {
+          if (!process.env.DATABASE_URL)
+            throw Error("Missing fixture database");
+          const url = new URL(process.env.DATABASE_URL);
+          url.searchParams.set("options", "-c search_path=" + instanceSchema);
+          await page.goto("/");
+          const peer = openDatabase(url.href);
+          try {
+            const { checkRecovery } =
+              await import("../packages/db/dist/index.js");
+            const { recoveryProbe } =
+              await import("../scripts/test-recovery-probe.ts");
+            await checkRecovery(peer, {
+              ...recoveryProbe,
+              marker: "Recovery action drill",
+            });
+          } finally {
+            await peer.destroy();
+          }
+          await page
+            .getByRole("link", { name: "Sign in with Microsoft" })
+            .click();
+          await page.getByRole("link", { name: "Test administrator" }).click();
+          if (language === "de")
+            await page
+              .getByRole("button", { name: "Deutsch", exact: true })
+              .click();
+          await page.getByRole("button", { name: "West · app-nsg" }).click();
+          if (action === "adopt") {
+            const adopt = page.waitForResponse((r) =>
+              r.url().endsWith("/api/deployments/drift/adopt"),
+            );
+            await page
+              .getByRole("button", { name: /securityRules\/nsgfw-r/ })
+              .click();
+            expect((await adopt).status()).toBe(201);
+            await expect(
+              page.getByRole("button", { name: /securityRules\/nsgfw-r/ }),
+            ).toBeDisabled();
+            await expect
+              .poll(
+                async () =>
+                  (
+                    (await (
+                      await page.request.get("/api/instance/recovery")
+                    ).json()) as { mode: string }
+                  ).mode,
+              )
+              .toBe("recovery");
+            return;
+          }
+          const overwrite = language === "de" ? "Überschreiben" : "Overwrite";
+          await page
+            .getByRole("button", { name: overwrite, exact: true })
+            .click();
+          const dialog = page.getByRole("dialog");
+          await expect(dialog).toContainText("/networksecuritygroups/app-nsg");
+          const sent = page.waitForResponse((r) =>
+            r.url().endsWith("/api/deployments/drift/overwrite"),
+          );
+          await dialog
+            .getByRole("button", { name: overwrite, exact: true })
+            .click();
+          const queued = await sent;
+          expect(queued.status()).toBe(202);
+          expect(queued.request().postDataJSON()).toMatchObject({
+            checkedAt: expect.any(String),
+            recoveryConfirmed: true,
+          });
+          await expect
+            .poll(
+              async () => {
+                const rows = (await (
+                  await page.request.get("/api/deployments")
+                ).json()) as {
+                  status: string;
+                  overwriteId?: string;
+                  description: string;
+                }[];
+                return rows
+                  .filter((r) => r.overwriteId)
+                  .map((r) => [r.status, r.description.split("/").at(-1)]);
+              },
+              { timeout: 25000 },
+            )
+            .toEqual([["deployed", "app-nsg"]]);
+        },
+      );
+  }
+});
