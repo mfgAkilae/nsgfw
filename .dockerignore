@@ -1,0 +1,12 @@
+.git
+.github
+.trail
+.claude
+docs
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+playwright-report
+test-results

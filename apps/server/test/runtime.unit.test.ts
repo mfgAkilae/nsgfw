@@ -1,0 +1,117 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { readConfig } from "../src/config.js";
+import { buildAppServer, buildHealthServer } from "../src/http.js";
+
+const databaseEnv = { DATABASE_URL: "postgresql://localhost/nsgfw" };
+
+it("defaults to all with separate ports, and reads role and port overrides", () => {
+  expect(readConfig([], databaseEnv)).toMatchObject({
+    role: "all",
+    appPort: 8080,
+    healthPort: 8081,
+  });
+  expect(
+    readConfig(["--role=api"], {
+      ...databaseEnv,
+      APP_PORT: "9000",
+      HEALTH_PORT: "9001",
+    }),
+  ).toMatchObject({ role: "api", appPort: 9000, healthPort: 9001 });
+  expect(readConfig(["--role", "worker"], databaseEnv)).not.toHaveProperty(
+    "appPort",
+  );
+  expect(readConfig(["--role", "migrate"], databaseEnv)).not.toHaveProperty(
+    "healthPort",
+  );
+});
+
+it("rejects unsupported roles, missing connections and invalid listener configuration", () => {
+  expect(() => readConfig(["--role", "other"], databaseEnv)).toThrow();
+  expect(() => readConfig([], {})).toThrow("DATABASE_URL");
+  expect(() => readConfig([], { ...databaseEnv, APP_PORT: "8081" })).toThrow(
+    "differ",
+  );
+  expect(() =>
+    readConfig([], { ...databaseEnv, HEALTH_PORT: "65536" }),
+  ).toThrow("port");
+});
+
+it("serves status-only probes and keeps liveness independent of the database", async () => {
+  const check = vi.fn<() => Promise<boolean>>();
+  const health = buildHealthServer(check);
+  try {
+    check
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    for (const expected of [503, 503, 200]) {
+      const { statusCode, body } = await health.inject("/readyz");
+      expect([statusCode, body]).toEqual([expected, ""]);
+    }
+    const live = await health.inject("/livez");
+    expect([live.statusCode, live.body]).toEqual([200, ""]);
+    expect(check).toHaveBeenCalledTimes(3);
+    expect((await health.inject("/")).statusCode).toBe(404);
+  } finally {
+    await health.close();
+  }
+});
+
+describe("web serving", () => {
+  let root: string;
+  let app: Awaited<ReturnType<typeof buildAppServer>>;
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "nsgfw-web-"));
+    await mkdir(join(root, "assets"));
+    await writeFile(join(root, "index.html"), "<title>Web build</title>");
+    await writeFile(join(root, "assets", "app.js"), "export {};");
+    app = await buildAppServer(root);
+  });
+  afterAll(async () => {
+    try {
+      await app.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("serves the built index, client routes and assets", async () => {
+    for (const url of ["/", "/rules?view=all"]) {
+      const response = await app.inject({
+        url,
+        headers: { accept: "text/html" },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain("<title>Web build</title>");
+    }
+    expect((await app.inject("/assets/app.js")).body).toBe("export {};");
+  });
+
+  it("keeps API, probe and missing asset requests outside the SPA fallback", async () => {
+    for (const url of [
+      "/api",
+      "/api/rules",
+      "/livez",
+      "/readyz",
+      "/assets/missing",
+      "/missing.js",
+    ]) {
+      expect(
+        (await app.inject({ url, headers: { accept: "text/html" } }))
+          .statusCode,
+      ).toBe(404);
+    }
+    expect(
+      (
+        await app.inject({
+          url: "/rules",
+          headers: { accept: "application/json" },
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+});

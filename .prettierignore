@@ -1,0 +1,14 @@
+.git
+.trail
+.claude
+node_modules
+**/dist
+**/*.tsbuildinfo
+playwright-report
+test-results
+pnpm-lock.yaml
+# Existing design documents are maintained separately.
+docs
+AGENTS.md
+GLOSSARY.md
+opencode.json
