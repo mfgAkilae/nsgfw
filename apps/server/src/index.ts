@@ -130,9 +130,15 @@ async function main(): Promise<void> {
               tenantId: identity.tenantId,
               toolClientId: identity.clientId,
             }),
-            toolSubnetIds: ownSubnets,
-            publicOrigin: process.env.PUBLIC_ORIGIN ?? "",
-            accessContact: process.env.ACCESS_CONTACT ?? "",
+            ...(process.env.NSGFW_TOOL_SUBNET_IDS !== undefined && {
+              toolSubnetIds: ownSubnets,
+            }),
+            ...(process.env.PUBLIC_ORIGIN && {
+              publicOrigin: process.env.PUBLIC_ORIGIN,
+            }),
+            ...(process.env.ACCESS_CONTACT && {
+              accessContact: process.env.ACCESS_CONTACT,
+            }),
             ...(paths && { paths }),
           }),
         ...(identity &&

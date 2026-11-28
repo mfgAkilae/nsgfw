@@ -2,6 +2,8 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as adminSettings from "./migrations/018-admin-settings.js";
+export * from "./admin-settings.js";
 import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
@@ -29,6 +31,7 @@ import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
 import * as toolPaths from "./migrations/017-tool-paths.js";
 export { readToolPaths, setToolPaths } from "./tool-paths.js";
+export { scopedRead } from "./coverage-access.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -41,6 +44,7 @@ export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
+export { zoneRules } from "./zone-rules.js";
 export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
@@ -53,6 +57,7 @@ import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
 export * from "./deployment-views.js";
 export { verifiedPrecheckScopes } from "./precheck.js";
@@ -61,7 +66,7 @@ export type {
   PrecheckResource,
   PrecheckContext,
 } from "./precheck.js";
-export { exportVersion } from "./version-export.js";
+export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,
@@ -135,6 +140,7 @@ const migrations = {
   "017-tool-paths": toolPaths,
   "017a-deployment-reads": deploymentReads,
   "017b-deployment-recovery": recovery,
+  "018-admin-settings": adminSettings,
   "020-write-order": writeOrder,
   "020b-write-order-cycle": writeOrderCycle,
   "022-deployment-prechecks": prechecks,

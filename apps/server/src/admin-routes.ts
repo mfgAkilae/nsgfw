@@ -1,0 +1,150 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import {
+  permissionHealth,
+  instanceSettings,
+  updateInstanceSettings,
+  updateEnvironmentSettings,
+  environmentCatalog,
+  setupStatus,
+  hideSetup,
+  type AccessActor,
+} from "@nsgfw/db";
+import {
+  defaultInternalAddressSpace,
+  instanceSettingsInput,
+} from "@nsgfw/model";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import {
+  environmentSettingsInput,
+  subscriptionId,
+} from "@nsgfw/model/environments";
+import type { SessionOptions } from "./session-routes.js";
+
+// Registered inside the signed-in API scope. Writes repeat the Scope check under the Access lock.
+export function adminRoutes(
+  app: FastifyInstance,
+  options: SessionOptions,
+  actor: (
+    req: FastifyRequest,
+  ) => AccessActor & { name: string; grants: AccessGrant[] },
+) {
+  const { db, tenantId, accessContact } = options;
+  const isAdmin = (req: FastifyRequest) =>
+    hasRole(actor(req).grants, "admin", ["instance"]);
+  app.get("/api/instance/settings", async (req, reply) => {
+    if (!isAdmin(req)) return reply.code(403).send();
+    return {
+      settings: await instanceSettings(db, tenantId, accessContact),
+      tenantId,
+      publicOrigin: options.origin,
+      internalAddressSpace:
+        (
+          await db
+            .selectFrom("rule_base_version as v")
+            .leftJoin("version_translation as t", "t.version", "v.number")
+            .select("t.internal_address_space")
+            .orderBy("v.number", "desc")
+            .limit(1)
+            .executeTakeFirst()
+        )?.internal_address_space ?? defaultInternalAddressSpace,
+      toolClientId: options.toolClientId ?? null,
+      toolSubnetIds: options.toolSubnetIds ?? [],
+    };
+  });
+  app.patch("/api/instance/settings", async (req, reply) => {
+    if (!isAdmin(req)) return reply.code(403).send();
+    const patch = instanceSettingsInput.partial().safeParse(req.body);
+    if (!patch.success || !Object.keys(patch.data).length)
+      return reply.code(400).send();
+    return reply
+      .code(
+        await updateInstanceSettings(
+          db,
+          tenantId,
+          actor(req),
+          accessContact,
+          patch.data,
+        ),
+      )
+      .send();
+  });
+  app.get("/api/health/readiness", async (req) => {
+    const { grants } = actor(req);
+    const problems = await permissionHealth(db, tenantId, grants);
+    return {
+      problems,
+      ...(hasRole(grants, "viewer", ["instance"]) && {
+        alertConfigured:
+          (await instanceSettings(db, tenantId, accessContact)).alertChannel !==
+          null,
+      }),
+    };
+  });
+  app.get("/api/admin/setup", async (req, reply) => {
+    if (!isAdmin(req)) return reply.code(403).send();
+    return setupStatus(db, tenantId, actor(req).id);
+  });
+  app.put<{ Body: { hidden: boolean } }>(
+    "/api/admin/setup/visibility",
+    {
+      schema: {
+        body: {
+          type: "object",
+          properties: { hidden: { type: "boolean" } },
+          required: ["hidden"],
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      return reply
+        .code(await hideSetup(db, tenantId, actor(req), req.body.hidden))
+        .send();
+    },
+  );
+  app.get("/api/environments", async (req, reply) => {
+    const grants = actor(req).grants;
+    if (
+      !isAdmin(req) &&
+      !grants.some(
+        (g) => g.role === "admin" && g.scope.startsWith("environment:"),
+      )
+    )
+      return reply.code(403).send();
+    return (await environmentCatalog(db, tenantId))
+      .map((row) => row.environment)
+      .filter((e) =>
+        hasRole(grants, "admin", ["instance", "environment:" + e.id]),
+      );
+  });
+  for (const [method, path, schema] of [
+    ["PATCH", "settings", environmentSettingsInput.partial()],
+    [
+      "PUT",
+      "flush-connection",
+      environmentSettingsInput.pick({ flushConnection: true }),
+    ],
+  ] as const) {
+    app.route<{ Params: { id: string } }>({
+      method,
+      url: "/api/environments/:id/" + path,
+      handler: async (req, reply) => {
+        const id = subscriptionId.safeParse(req.params.id);
+        const patch = schema.safeParse(req.body);
+        if (!id.success || !patch.success || !Object.keys(patch.data).length)
+          return reply.code(400).send();
+        return reply
+          .code(
+            await updateEnvironmentSettings(
+              db,
+              tenantId,
+              actor(req),
+              id.data,
+              patch.data,
+            ),
+          )
+          .send();
+      },
+    });
+  }
+}

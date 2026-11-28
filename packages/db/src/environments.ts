@@ -19,12 +19,15 @@ export interface EnvironmentTables {
     name: string;
     scope: JSONColumnType<EnvironmentScope>;
     deployment_mode: "ARM";
-    flush_connection: Generated<boolean>;
     nsg_pattern: string;
     resource_group_pattern: string;
     inventory: PermissionCheck["inventory"];
     checked_at: Date;
     next_check_at: Date;
+    flush_connection: Generated<boolean>;
+    automatic_overwrite: Generated<boolean>;
+    drift_poll_minutes: Generated<number>;
+    hits_window_days: Generated<number>;
     revision: Generated<number>;
   };
   environment_member: { resource: string; environment_id: string };
@@ -66,9 +69,12 @@ export async function environmentCatalog(
       name: row.name,
       scope: row.scope,
       deploymentMode: row.deployment_mode,
-      flushConnection: row.flush_connection,
       nsgPattern: row.nsg_pattern,
       resourceGroupPattern: row.resource_group_pattern,
+      driftPollMinutes: row.drift_poll_minutes,
+      hitsWindowDays: row.hits_window_days,
+      automaticOverwrite: row.automatic_overwrite,
+      flushConnection: row.flush_connection,
       subscriptionIds: members
         .filter((m) => m.startsWith("/subscriptions/"))
         .map((m) => m.slice("/subscriptions/".length)),
@@ -195,8 +201,8 @@ export async function saveObservations(
           name: env.name,
           scope: JSON.stringify(env.scope),
           deployment_mode: env.deploymentMode,
-          flush_connection: env.flushConnection ?? false,
           nsg_pattern: env.nsgPattern,
+          flush_connection: env.flushConnection ?? false,
           resource_group_pattern: env.resourceGroupPattern,
           ...result,
         })

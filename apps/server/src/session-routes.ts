@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
+  instanceSettings,
   accessSession,
   readToolPaths,
   setToolPaths,
@@ -271,7 +272,13 @@ export async function sessionRoutes(
       return {
         status: "no-access",
         displayName,
-        accessContact: options.accessContact,
+        accessContact: (
+          await instanceSettings(
+            options.db,
+            options.tenantId,
+            options.accessContact,
+          )
+        ).accessContact,
       };
     return {
       status: "signed-in",

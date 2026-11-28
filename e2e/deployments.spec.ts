@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test.use({
   baseURL:
-    "http://127.0.0.1:" + (process.env.DEPLOYMENT_FIXTURE_PORT ?? "18088"),
+    "http://127.0.0.1:" + (process.env.DEPLOYMENT_FIXTURE_PORT ?? "18092"),
 });
 for (const language of ["en", "de"]) {
   test(

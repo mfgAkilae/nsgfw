@@ -33,6 +33,8 @@ import {
   createTranslationSnapshot,
   versionWriteState,
   engineVersion,
+  azureDefaults,
+  type EvaluationRow,
   type ManagedNsg,
   type WriteEdge,
   type DraftPreview,
@@ -277,10 +279,265 @@ it("scopes Deployment cards, history, ordered writes, errors and Version badges 
     expect(scoped.statusCode).toBe(200);
     expect(scoped.body).toContain("Not orderable.");
     expect(scoped.body).not.toContain("west-private");
-    expect((await get(url, admin)).body).toContain("west-private");
+    const legacyForAdmin = await get(url, admin);
+    expect(legacyForAdmin.body).toContain("Not orderable.");
+    expect(legacyForAdmin.body).not.toContain("west-private");
   }
 });
 
+it("reads only the selected Zone's committed NSG rules and global Rule numbers as a scoped Viewer", async () => {
+  const owner = await session("publisher"),
+    readerId = randomUUID(),
+    viewer = await session(readerId, false);
+  const get = (id: string, cookies?: Cookies) =>
+    app.inject({
+      url: "/api/zones/" + id + "/rules",
+      ...(cookies && { cookies }),
+    });
+  expect((await get(zone.id, undefined)).statusCode).toBe(401);
+  expect((await get(zone.id, viewer)).statusCode).toBe(403);
+  const grant = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      scope: "zone:" + zone.id,
+      principalId: readerId,
+      kind: "user",
+      role: "viewer",
+    },
+  });
+  expect(grant.statusCode).toBe(204);
+  const legacy = (await get(zone.id, viewer)).json<{
+    version: number;
+    directions: { inbound: EvaluationRow[] };
+  }>();
+  expect(legacy.version).toBe(0);
+  expect(legacy.directions.inbound.map((row) => row.name)).toContain(
+    "nsgfw-platform-lb",
+  );
+  await allowCommit(owner);
+  const peer = await onboard(owner, "Peer");
+  const staged = await workspace(owner);
+  const peerZone = staged.zones.find((z) => z.subnetId === peer.subnet);
+  if (!peerZone) throw new Error("Missing peer Zone");
+  await edit(
+    owner,
+    "hidden-peer",
+    "Peer only",
+    "create",
+    { source: [peerZone.id], destination: [peerZone.id] },
+    false,
+  );
+  await edit(
+    owner,
+    "visible",
+    "Edge only",
+    "create",
+    {
+      source: [zone.id],
+      destination: [zone.id],
+    },
+    false,
+  );
+  const crossing = await edit(owner, "crossing", "Edge to peer", "create", {
+    source: [zone.id],
+    destination: [peerZone.id],
+  });
+  expect((await post(app, owner, crossing)).statusCode).toBe(201);
+  const snapshot = onboardingFixture();
+  const [sample] = snapshot.subnets;
+  if (!sample) throw new Error("Missing fixture subnet");
+  const observed = {
+    ...sample,
+    id: zone.subnetId.toUpperCase(),
+    name: "current subnet",
+    vnetId: zone.vnetId,
+  };
+  await saveNetworkRead(db, envId, 1, { ...snapshot, subnets: [observed] });
+  const overview = () => app.inject({ url: "/api/zones", cookies: viewer });
+  expect((await overview()).json()).toEqual([
+    expect.objectContaining({
+      environmentId: envId,
+      subnets: [
+        expect.objectContaining({ zoneId: zone.id, name: observed.name }),
+      ],
+    }),
+  ]);
+  await saveNetworkRead(db, envId, 1, { ...snapshot, subnets: [] });
+  expect((await overview()).json()).toEqual([
+    expect.objectContaining({
+      environmentId: envId,
+      status: "complete",
+      subnets: [
+        expect.objectContaining({
+          zoneId: zone.id,
+          zoneName: zone.name,
+          id: zone.subnetId,
+          prefixes: zone.prefixes,
+        }),
+      ],
+    }),
+  ]);
+  const response = await get(zone.id, viewer);
+  expect(response.json()).toMatchObject({
+    exceptions: { gateway: false, unfilteredEndpoints: false },
+  });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  const detail = response.json<{
+    version: number;
+    rules: { number: number; id: string; name: string }[];
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(detail.version).toBe(1);
+  expect(detail.rules).toEqual([
+    { id: "visible", name: "Edge only", number: 2 },
+    { id: "crossing", name: "Edge to peer", number: 3 },
+  ]);
+  const committed = (
+    await app.inject({ url: "/api/versions/1/export", cookies: owner })
+  ).json<{ generatedNsgs: ManagedNsg[] }>();
+  const nsg = committed.generatedNsgs.find((n) => n.zoneId === zone.id);
+  if (!nsg) throw new Error("Missing committed NSG");
+  for (const d of ["inbound", "outbound"] as const) {
+    expect(detail.directions[d]).toEqual(
+      [...nsg[d], ...azureDefaults[d]].sort((a, b) => a.priority - b.priority),
+    );
+    expect(detail.directions[d]).toContainEqual(
+      expect.objectContaining({ origin: { kind: "rule", ruleId: "visible" } }),
+    );
+  }
+  const crossingOrigin = { kind: "rule", ruleId: "crossing" };
+  expect(detail.directions.inbound.map((row) => row.origin)).not.toContainEqual(
+    crossingOrigin,
+  );
+  expect(detail.directions.outbound.map((row) => row.origin)).toContainEqual(
+    crossingOrigin,
+  );
+  expect(response.payload).not.toContain("hidden-peer");
+  expect(response.payload).not.toContain("Peer only");
+  const denied = await get(peerZone.id, viewer);
+  expect(denied.statusCode).toBe(404);
+  expect(denied.payload).toBe((await get("absent", viewer)).payload);
+}, 30000);
+it("reads Gateway and private endpoint exceptions from the published Version after the subnet disappears", async () => {
+  const owner = await session("posture-publisher");
+  const pinned = {
+    ...inventory,
+    applicationGatewayV2SubnetIds: [zone.subnetId.toUpperCase()],
+    privateEndpointSubnetIds: [zone.subnetId.toUpperCase()],
+    subnets: [
+      {
+        id: zone.subnetId,
+        vnetId,
+        prefixes: zone.prefixes,
+        region: "westindia",
+        privateEndpointNetworkPolicies: "Enabled" as const,
+      },
+    ],
+  };
+  const initial = createTranslationSnapshot(base, pinned);
+  await db
+    .updateTable("legacy_version_translation")
+    .where("version", "=", 0)
+    .set({
+      inventory: JSON.stringify(pinned),
+      nsgs: JSON.stringify(initial.nsgs),
+      usage: JSON.stringify(initial.usage),
+    })
+    .execute();
+  await allowCommit(owner);
+  const request = await edit(owner, "new", "Publish Version", "create");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await saveNetworkRead(db, envId, 1, { ...onboardingFixture(), subnets: [] });
+  const response = await app.inject({
+    url: "/api/zones/" + zone.id + "/rules",
+    cookies: owner,
+  });
+  expect(response.json()).toMatchObject({
+    version: 1,
+    zone: { settings: { egressPosture: "strict" } },
+    exceptions: { gateway: true, unfilteredEndpoints: true },
+  });
+  const { directions } = response.json<{
+    directions: { outbound: EvaluationRow[] };
+  }>();
+  expect(
+    directions.outbound.some(
+      (row) => row.access === "deny" && row.origin.kind !== "azureDefault",
+    ),
+  ).toBe(false);
+});
+it("reads recorded posture and Azure defaults in evaluation order, including Versions without a translation", async () => {
+  const owner = await session("posture-reader");
+  const dualStack = {
+    ...zone,
+    prefixes: [...zone.prefixes, "2001:db8::/64"],
+    settings: {
+      ...zone.settings,
+      egressPosture: "destination-enforced" as const,
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: true,
+        outboundToVirtualNetwork: true,
+        outboundToInternet: true,
+      },
+    },
+  };
+  const translated = createTranslationSnapshot(
+    { ...base, zones: [dualStack] },
+    {
+      ...inventory,
+      subnets: [{ id: zone.subnetId, vnetId, prefixes: dualStack.prefixes }],
+    },
+  );
+  await db
+    .updateTable("rule_base_value")
+    .set({ value: JSON.stringify(dualStack) })
+    .where("kind", "=", "zone")
+    .where("id", "=", zone.id)
+    .execute();
+  await db
+    .updateTable("legacy_version_translation")
+    .set({ nsgs: JSON.stringify(translated.nsgs) })
+    .where("version", "=", 0)
+    .execute();
+  const read = () =>
+    app.inject({ url: "/api/zones/" + zone.id + "/rules", cookies: owner });
+  const { directions } = (await read()).json<{
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(directions.inbound.map((r) => r.priority)).toEqual([
+    100, 101, 4080, 4081, 4090, 4096, 65000, 65001, 65500,
+  ]);
+  expect(directions.outbound.map((r) => r.priority)).toEqual([
+    4080, 4081, 4090, 4091, 4094, 4095, 4096, 65000, 65001, 65500,
+  ]);
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify({
+        applicationGatewayV2SubnetIds: [],
+        privateEndpointSubnetIds: [zone.subnetId],
+      }),
+    })
+    .where("version", "=", 0)
+    .execute();
+  expect((await read()).json()).toMatchObject({
+    exceptions: { gateway: false, unfilteredEndpoints: null },
+  });
+  await db
+    .deleteFrom("legacy_version_translation")
+    .where("version", "=", 0)
+    .execute();
+  expect((await read()).json()).toMatchObject({
+    version: 0,
+    directions: null,
+    exceptions: { gateway: null, unfilteredEndpoints: null },
+    rules: [],
+  });
+});
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -408,6 +665,8 @@ it("downloads stable historical policy and only the recorded public settings thr
       publicOrigin: origin,
       toolClientId: null,
       toolSubnetIds: [],
+      deploymentToolPaths: options.paths,
+      additionalToolPaths: [],
       internalAddressSpace: ["10.0.0.0/8"],
       managementPorts: [22, 3389, 5985, 5986].map((port) => ({
         protocol: "tcp",
@@ -418,6 +677,20 @@ it("downloads stable historical policy and only the recorded public settings thr
       privateEndpointSettleSeconds: 30,
       alertChannel: null,
     },
+    environmentSettings: [
+      {
+        id: envId,
+        name: "Versions",
+        scope: { kind: "subscriptions", subscriptionIds: [] },
+        deploymentMode: "ARM",
+        nsgPattern: "safe",
+        resourceGroupPattern: "test",
+        driftPollMinutes: 5,
+        hitsWindowDays: 30,
+        flushConnection: false,
+        automaticOverwrite: false,
+      },
+    ],
     generatedNsgs: document.generatedNsgs,
   });
   expect(v1.body).not.toContain(owner["__Host-nsgfw-session"]);
@@ -426,15 +699,83 @@ it("downloads stable historical policy and only the recorded public settings thr
   expect((await approval("four-eyes")).statusCode).toBe(204);
   expect((await download(1, replica)).body).toBe(v1.body);
   expect((await approval("none")).statusCode).toBe(204);
+  const editedSettings = {
+    accessContact: "Network desk",
+    settleSeconds: 21,
+    privateEndpointSettleSeconds: 55,
+    fanOutThreshold: 24,
+    managementPorts: [{ protocol: "udp", port: 1194 }],
+    alertChannel: {
+      kind: "webhook",
+      format: "teams",
+      secretName: "alert-endpoint",
+    },
+  };
+  const patchSettings = (url: string, payload: object) =>
+    app.inject({
+      method: "PATCH",
+      url,
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+  expect(
+    (
+      await patchSettings("/api/instance/settings", {
+        alertChannel: {
+          ...editedSettings.alertChannel,
+          url: "https://forbidden.example/secret",
+        },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await patchSettings("/api/instance/settings", editedSettings)).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await patchSettings("/api/environments/" + envId + "/settings", {
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      })
+    ).statusCode,
+  ).toBe(204);
   const two = await edit(owner, "r-a", "Second policy", "edit");
   expect((await post(replica, owner, two)).statusCode).toBe(201);
   expect((await download(2)).json()).toMatchObject({
     version: 2,
-    instanceSettings: { accessContact: "contact-two" },
+    instanceSettings: editedSettings,
+    environmentSettings: [
+      expect.objectContaining({
+        id: envId,
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      }),
+    ],
     rules: [{ name: "Second policy" }],
   });
   expect((await download(1)).body).toBe(v1.body);
   expect((await download(0)).body).toBe(genesis.body);
+
+  // A legacy writer recorded private metadata on both sides of the public edit.
+  await sql`update version_fact set value=jsonb_set(value,'{scope,legacyToken}',to_jsonb('private-scope-fixture'::text))
+    where kind='environmentSetting' and id=${envId}`.execute(db);
+  const compared = await get("/api/versions/compare?from=1&to=2", owner);
+  expect(compared.statusCode).toBe(200);
+  expect(compared.body).not.toContain("private-scope-fixture");
+  expect(compared.json()).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        kind: "environmentSetting",
+        id: envId,
+        before: expect.objectContaining({ hitsWindowDays: 30 }) as unknown,
+        after: expect.objectContaining({ hitsWindowDays: 14 }) as unknown,
+      }),
+    ]) as unknown,
+  });
+  expect((await download(1)).body).toBe(v1.body);
 }, 30000);
 
 it("exports a genesis Version even when no translation or settings were recorded", async () => {
@@ -480,6 +821,18 @@ it("projects only the public fields of historical settings", async () => {
       },
       {
         kind: "setting",
+        id: "additionalToolPaths",
+        first_version: 0,
+        value: JSON.stringify([
+          {
+            ...expiryPath,
+            token: secret,
+            source: { ...expiryPath.source, token: secret },
+          },
+        ]),
+      },
+      {
+        kind: "setting",
         id: "privateKey",
         first_version: 0,
         value: JSON.stringify(secret),
@@ -493,7 +846,7 @@ it("projects only the public fields of historical settings", async () => {
   expect(response.statusCode).toBe(200);
   expect(
     response.json<{ instanceSettings: unknown }>().instanceSettings,
-  ).toEqual({ alertChannel: webhook });
+  ).toEqual({ alertChannel: webhook, additionalToolPaths: [expiryPath] });
   expect(response.body).not.toContain(secret);
 });
 
@@ -1839,6 +2192,119 @@ it.each(["none", "approver", "four-eyes"] as const)(
   },
   20000,
 );
+
+it("records current Instance and Environment settings on automatic expiry and preserves older facts", async () => {
+  const admin = await session("admin");
+  await policy(admin, "none");
+  // A newer or legacy writer owns these intervals. Neither publication can reconstruct them.
+  await sql`insert into version_fact(kind,id,value,first_version) values
+    ('setting','legacyDisplayMode','"quiet"',0), ('legacyInventory','fixture','{"count":2}',0)`.execute(
+    db,
+  );
+  const additionalPath = { ...expiryPath, port: 443 };
+  expect((await putPaths(admin, 0, [additionalPath])).statusCode).toBe(200);
+  const request = await edit(
+    admin,
+    "temporary",
+    "Temporary inbound",
+    "create",
+    {
+      source: [anyAddress.id],
+      destination: [zone.id],
+      action: "allow",
+      expiryDate: "2099-03-15",
+    },
+  );
+  expect((await post(app, admin, request)).statusCode).toBe(201);
+  const download = async (number: number) => {
+    const response = await app.inject({
+      url: "/api/versions/" + String(number) + "/export",
+      cookies: admin,
+    });
+    expect(response.statusCode).toBe(200);
+    return response;
+  };
+  const original = await download(1);
+  expect(original.json()).toMatchObject({
+    instanceSettings: {
+      settleSeconds: 10,
+      deploymentToolPaths: options.paths,
+      additionalToolPaths: [additionalPath],
+      accessContact: options.accessContact,
+      publicOrigin: origin,
+    },
+    environmentSettings: [{ id: envId, hitsWindowDays: 30 }],
+  });
+  const patch = (url: string, payload: object) =>
+    app.inject({
+      url,
+      method: "PATCH",
+      cookies: admin,
+      headers: { origin },
+      payload,
+    });
+  expect(
+    (
+      await patch("/api/instance/settings", {
+        settleSeconds: 18,
+        accessContact: "Night operations",
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await patch("/api/environments/" + envId + "/settings", {
+        hitsWindowDays: 16,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await putPaths(admin, 1, [])).statusCode).toBe(200);
+  await runRuleExpiry(db, { paths: [expiryPath] }, new Date("2099-03-16"));
+  const expired = await download(2);
+  expect(expired.json()).toMatchObject({
+    commit: { actorId: "tool:rule-expiry" },
+    instanceSettings: {
+      settleSeconds: 18,
+      deploymentToolPaths: [expiryPath],
+      additionalToolPaths: [],
+      accessContact: "Night operations",
+      publicOrigin: origin,
+      toolClientId: null,
+      toolSubnetIds: [],
+    },
+    environmentSettings: [{ id: envId, hitsWindowDays: 16 }],
+    rules: [{ id: "temporary", enabled: false }],
+  });
+  expect(expired.body).not.toContain("legacyDisplayMode");
+  expect((await download(1)).rawPayload).toEqual(original.rawPayload);
+  expect(
+    (
+      await sql`select kind,id,first_version,end_version from version_fact
+    where kind='legacyInventory' or id in ('legacyDisplayMode','publicOrigin') order by kind,id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    {
+      kind: "legacyInventory",
+      id: "fixture",
+      first_version: 0,
+      end_version: null,
+    },
+    {
+      kind: "setting",
+      id: "legacyDisplayMode",
+      first_version: 0,
+      end_version: null,
+    },
+    {
+      kind: "setting",
+      id: "publicOrigin",
+      first_version: 1,
+      end_version: null,
+    },
+  ]);
+}, 20000);
 
 it("holds a closing Tool path and prepares a private deny change once, even after an outage", async () => {
   const human = await session("operator");
@@ -5462,18 +5928,25 @@ it.each(["target", "previous", "drift"] as const)(
         .toBeGreaterThan(original.expires_at.getTime());
       const target = step.target;
       if (target?.kind !== "nsg") throw new Error("Expected create NSG");
-      if (outcome !== "previous")
+      if (outcome !== "previous") {
+        const tags: Record<string, string> = {};
+        for (const [key, value] of Object.entries(target.tags)) {
+          if (typeof value !== "string")
+            throw new TypeError("Expected a string ARM tag");
+          tags[key] = value;
+        }
         fake.resources.set(step.resource_id, {
           id: step.resource_id,
           etag: '"written"',
           location: target.location ?? "eastus",
-          tags: target.tags,
+          tags,
           properties: {
             provisioningState: "Succeeded",
             flushConnection: target.flushConnection,
             securityRules: outcome === "target" ? target.rules : [],
           },
         });
+      }
       if (outcome === "drift") {
         // A stalled replica can still return after a takeover. Its result must be discarded.
         await lease
@@ -6072,6 +6545,28 @@ it("blocks a cyclic Change set at validation and reports each causal flow throug
     reason: "notOrderable",
     cycle: artifact.cycle,
   });
+  const group = randomUUID();
+  expect(
+    (
+      await app.inject({
+        url: "/api/access/assignments",
+        method: "PUT",
+        cookies: owner,
+        headers: { origin },
+        payload: {
+          kind: "group",
+          principalId: group,
+          scope: "zone:web",
+          role: "editor",
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  await sql`update auth_session set instance_admin=false,group_ids=array[${group}],group_checked_at=clock_timestamp()
+    where tenant_id=${tenantId} and object_id='verification'`.execute(db);
+  const limited = await post(app, owner, request);
+  expect(limited.statusCode).toBe(409);
+  expect(limited.json()).toEqual({ reason: "notOrderable", cycle: [] });
   expect(
     await deployments.selectFrom("arm_deployment").selectAll().execute(),
   ).toEqual([]);
@@ -6080,9 +6575,9 @@ it("blocks a cyclic Change set at validation and reports each causal flow throug
 it("holds the opening write behind a failed closer with its error and Crossing flow", async () => {
   const { owner, request, fake, makeWorker, closingId, openingId, waiting } =
     await crossingDeployment();
+  await setCrossingSettle(owner, 7);
   expect((await post(app, owner, request)).statusCode).toBe(201);
-  // The worker consumes the same immutable Version fact that #99 publishes.
-  await pinCrossingSettle(7);
+  await setCrossingSettle(owner, 11); // V1 keeps the seven seconds recorded at Commit.
   const live = fake.resources.get(closingId);
   if (!live) throw new Error("Missing closing NSG.");
   delete live.etag;
@@ -6132,8 +6627,15 @@ it("holds the opening write behind a failed closer with its error and Crossing f
 
 it("keeps the active wait visible to the peer Viewer without disclosing the closer or its flow", async () => {
   const peer = randomUUID();
-  const { owner, request, makeWorker, fake, closingId, openingId, restoreBaseline } =
-    await crossingDeployment(false, peer);
+  const {
+    owner,
+    request,
+    makeWorker,
+    fake,
+    closingId,
+    openingId,
+    restoreBaseline,
+  } = await crossingDeployment(false, peer);
   expect((await post(app, owner, request)).statusCode).toBe(201);
   await restoreBaseline();
   const live = fake.resources.get(closingId);
@@ -6386,6 +6888,34 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
       crossings: [{ witness: { destinationPort: 22 } }],
     },
   ]);
+  const response = await app.inject({
+    url: `/api/deployments/${envId}/2`,
+    cookies: owner,
+  });
+  expect(response.statusCode).toBe(200);
+  const opening = response
+    .json<DeploymentDetail>()
+    .writes.find((w) => w.resourceId === openingId);
+  expect(opening?.dependencies).toMatchObject([
+    {
+      version: 1,
+      id: "nsg:" + closingId,
+      resourceId: closingId,
+      status: "confirmed",
+    },
+  ]);
+  expect(opening?.waits).toMatchObject([
+    {
+      version: 1,
+      resourceId: closingId,
+      seconds: 10,
+      kind: "settle",
+      crossings: [{ destinationPort: 22 }],
+    },
+  ]);
+  expect(Date.parse(opening?.waits?.[0]?.readyAt ?? "")).toBe(
+    firstWait.readyAt.getTime(),
+  );
 
   // A pre-020 planner only persisted this inherited deadline. Restore that
   // precise storage shape, then run the actual upgrade over the live plan.
@@ -6468,22 +6998,15 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
   expect(fake.writes).toEqual([closingId]);
 }, 15000);
 
-async function pinCrossingSettle(seconds: number, version = 1) {
-  await db
-    .$extendTables<{
-      version_fact: {
-        kind: string;
-        id: string;
-        first_version: number;
-        value: string;
-      };
-    }>()
-    .updateTable("version_fact")
-    .set({ value: JSON.stringify(seconds) })
-    .where("kind", "=", "setting")
-    .where("id", "=", "settleSeconds")
-    .where("first_version", "=", version)
-    .execute();
+async function setCrossingSettle(owner: Cookies, seconds: number) {
+  const changed = await app.inject({
+    url: "/api/instance/settings",
+    method: "PATCH",
+    cookies: owner,
+    headers: { origin },
+    payload: { settleSeconds: seconds },
+  });
+  expect(changed.statusCode).toBe(204);
 }
 
 it("checkpoints a synchronous PUT Succeeded before a delayed confirming GET", async () => {
@@ -6497,8 +7020,8 @@ it("checkpoints a synchronous PUT Succeeded before a delayed confirming GET", as
     openingId,
     waiting,
   } = await crossingDeployment();
+  await setCrossingSettle(owner, 2);
   expect((await post(app, owner, request)).statusCode).toBe(201);
-  await pinCrossingSettle(2);
   const worker = makeWorker();
   fake.control.synchronous = true;
   const previous = fake.resources.get(closingId);
@@ -6549,11 +7072,58 @@ it("checkpoints a synchronous PUT Succeeded before a delayed confirming GET", as
   expect(fake.writes).toEqual([closingId, openingId]);
 }, 15000);
 
+it.each(["PUT", "GET"] as const)(
+  "fences a late %s checkpoint if the worker loses its lease",
+  async (method) => {
+    const { owner, request, makeWorker, fake, closingId, openingId, closing } =
+      await crossingDeployment();
+    expect((await post(app, owner, request)).statusCode).toBe(201);
+    fake.control.synchronous = true;
+    const first = makeWorker();
+    if (method === "GET") await first.deploy(tenantId, envId);
+    const events = new EventEmitter();
+    const entered = once(events, "arrived"),
+      resume = once(events, "resume");
+    const send = fake.transport.sendRequest.bind(fake.transport);
+    fake.transport.sendRequest = async (req) => {
+      const result = await send(req);
+      if (req.method === method && new URL(req.url).pathname === closingId) {
+        events.emit("arrived");
+        await resume;
+      }
+      return result;
+    };
+    const running = first.deploy(tenantId, envId);
+    try {
+      await entered;
+      await sql`update arm_environment_lease set expires_at=clock_timestamp()-interval '1 second'
+      where environment_id=${envId}`.execute(db);
+    } finally {
+      events.emit("resume");
+    }
+    await running;
+    const stale = await closing();
+    expect(stale.status).toBe("inflight");
+    expect(stale.confirmed_at).toBeNull();
+    if (method === "PUT") expect(stale.succeeded_at).toBeNull();
+    else expect(stale.succeeded_at).toBeInstanceOf(Date);
+    expect(fake.writes).toEqual([closingId]);
+    await makeWorker().deploy(tenantId, envId);
+    const recovered = await closing();
+    expect(recovered.status).toBe("confirmed");
+    expect(recovered.succeeded_at).toBeInstanceOf(Date);
+    if (stale.succeeded_at)
+      expect(recovered.succeeded_at).toEqual(stale.succeeded_at);
+    expect(fake.writes).not.toContain(openingId);
+  },
+  15000,
+);
+
 it("rechecks Settle before resending an interrupted inflight opener", async () => {
   const { owner, request, makeWorker, fake, closingId, openingId, waiting } =
     await crossingDeployment();
+  await setCrossingSettle(owner, 2);
   expect((await post(app, owner, request)).statusCode).toBe(201);
-  await pinCrossingSettle(2);
   fake.control.synchronous = true;
   const transport = fake.transport.sendRequest.bind(fake.transport);
   const interruption = { triggered: false };
@@ -6604,6 +7174,11 @@ it("rechecks Settle before resending an interrupted inflight opener", async () =
   expect(fake.writes).toEqual([closingId]);
   const replacement = makeWorker();
   await replacement.deploy(tenantId, envId);
+  expect(fake.writes).toEqual([closingId]);
+  // A failed process retains its lease until the deadline.
+  await sql`update arm_environment_lease set expires_at=clock_timestamp()-interval '1 second'
+    where environment_id=${envId} and owner is not null`.execute(db);
+  await replacement.deploy(tenantId, envId);
   const [barrier] = await waiting();
   const due = barrier?.readyAt;
   assert.instanceOf(due, Date);
@@ -6640,8 +7215,8 @@ it("carries an active recovery deadline past the confirmation window across supe
     openingId,
     waiting,
   } = await crossingDeployment();
+  await setCrossingSettle(owner, 10);
   expect((await post(app, owner, request)).statusCode).toBe(201);
-  await pinCrossingSettle(3);
   fake.control.synchronous = true;
   const first = makeWorker();
   await first.deploy(tenantId, envId);
@@ -6662,16 +7237,16 @@ it("carries an active recovery deadline past the confirmation window across supe
     .where("id", "=", "nsg:" + closingId)
     .execute();
   // The normal and private-endpoint confirmation windows have both elapsed.
-  const replacement = makeWorker();
-  await replacement.deploy(tenantId, envId);
-  const due = (await waiting())[0]?.readyAt;
-  assert.instanceOf(due, Date);
   const second = await edit(owner, "disabled", "Disabled proposal", "create", {
     enabled: false,
     source: ["web"],
   });
+  await setCrossingSettle(owner, 1);
+  const replacement = makeWorker();
+  await replacement.deploy(tenantId, envId);
+  const due = (await waiting())[0]?.readyAt;
+  assert.instanceOf(due, Date);
   expect((await post(app, owner, second)).statusCode).toBe(201);
-  await pinCrossingSettle(1, 2);
   await replacement.deploy(tenantId, envId);
   expect(
     await armWriteWaits(db, tenantId, envId, 2, ["nsg:" + openingId]),
@@ -6679,7 +7254,7 @@ it("carries an active recovery deadline past the confirmation window across supe
     {
       dependencyVersion: 1,
       dependencyId: "nsg:" + closingId,
-      seconds: 3,
+      seconds: 10,
       readyAt: due,
     },
   ]);
@@ -6690,7 +7265,7 @@ it("carries an active recovery deadline past the confirmation window across supe
         await replacement.deploy(tenantId, envId);
         return (await jobFor(envId)).status;
       },
-      { timeout: 7000, interval: 100 },
+      { timeout: 18000, interval: 100 },
     )
     .toBe("deployed");
   const oldOpener = await deployments
@@ -6710,7 +7285,7 @@ it("carries an active recovery deadline past the confirmation window across supe
     due.getTime(),
   );
   expect(fake.writes).toEqual([closingId, openingId]);
-}, 20000);
+}, 35000);
 
 it("persists cross-Environment cycle evidence separately from the scoped Deployment error and audit reason", async () => {
   const peer = randomUUID();
