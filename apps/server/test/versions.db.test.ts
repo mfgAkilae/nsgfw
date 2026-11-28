@@ -2195,6 +2195,13 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   await db.deleteFrom("legacy_version_translation").execute();
   const observed = onboardingFixture(),
     subnet = vnetId + "/subnets/blue";
+  const gatewayConfig =
+    vnetId.slice(0, vnetId.indexOf("/virtualnetworks/")) +
+    "/applicationgateways/edge/gatewayipconfigurations/frontend";
+  const observedSubnet = observed.subnets.find((s) => s.id === subnet);
+  if (!observedSubnet) throw new Error("Missing observed gateway subnet.");
+  observedSubnet.applicationGatewayIPConfigurationIds = [gatewayConfig];
+
   await db
     .insertInto("environment_member")
     .values({
@@ -2264,6 +2271,11 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   expect(await jobs()).toMatchObject([{ version: 1, status: "queued" }]);
   const fake = deploymentFixture(subnet),
     nsg = added.managedNsgId;
+  const gatewaySubnet = fake.resources.get(subnet);
+  if (!gatewaySubnet) throw new Error("Missing gateway subnet.");
+  gatewaySubnet.properties.applicationGatewayIPConfigurations = [
+    { id: gatewayConfig },
+  ];
   const access = deploymentAccess();
   const worker = () =>
     armDeploymentJobs(
@@ -2376,7 +2388,7 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   expect(fake.resources.get(subnet)?.properties).toMatchObject({
     networkSecurityGroup: { id: nsg },
     routeTable: { id: "routing" },
-    applicationGatewayIPConfigurations: [{ id: "gateway-config" }],
+    applicationGatewayIPConfigurations: [{ id: gatewayConfig }],
     privateEndpointNetworkPolicies: "Enabled",
     addressPrefix: "10.26.2.0/24",
   });
@@ -2555,6 +2567,57 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   }
 }, 45000);
 
+async function onboard(owner: Cookies, name: string) {
+  const id = randomUUID(),
+    subscription = randomUUID();
+  const observation = JSON.parse(
+    JSON.stringify(onboardingFixture()).replaceAll(
+      "aaa00000-0000-4000-8000-000000000002",
+      subscription,
+    ),
+  ) as ReturnType<typeof onboardingFixture>;
+  const subnet =
+    vnetId.replace("aaa00000-0000-4000-8000-000000000002", subscription) +
+    "/subnets/blue";
+  await db
+    .insertInto("environment")
+    .values({
+      id,
+      name,
+      tenant_id: tenantId,
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: [subscription],
+      }),
+      deployment_mode: "ARM",
+      nsg_pattern: "nsg-{subnet}",
+      resource_group_pattern: "{vnetResourceGroup}",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: id,
+      resource: "/subscriptions/" + subscription,
+    })
+    .execute();
+  await saveNetworkRead(db, id, 1, observation);
+  const { request } = await stageDeploymentZone(owner, id, subnet, name);
+  const fake = deploymentFixture(subnet),
+    access = deploymentAccess();
+  fake.control.visible = true;
+  fake.control.completed = true;
+  const worker = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  return { id, request, fake, access, worker, subnet, observation };
+}
 it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
   const owner = await session("multi-environment");
   await app.inject({
@@ -2564,59 +2627,8 @@ it("dispatches independent Environment jobs for one Commit and isolates a Writer
     cookies: owner,
     payload: { level: "none" },
   });
-  async function onboard(name: string) {
-    const id = randomUUID(),
-      subscription = randomUUID();
-    const observation = JSON.parse(
-      JSON.stringify(onboardingFixture()).replaceAll(
-        "aaa00000-0000-4000-8000-000000000002",
-        subscription,
-      ),
-    ) as ReturnType<typeof onboardingFixture>;
-    const subnet =
-      vnetId.replace("aaa00000-0000-4000-8000-000000000002", subscription) +
-      "/subnets/blue";
-    await db
-      .insertInto("environment")
-      .values({
-        id,
-        name,
-        tenant_id: tenantId,
-        scope: JSON.stringify({
-          kind: "subscriptions",
-          subscriptionIds: [subscription],
-        }),
-        deployment_mode: "ARM",
-        nsg_pattern: "nsg-{subnet}",
-        resource_group_pattern: "{vnetResourceGroup}",
-        inventory: "verified",
-        checked_at: new Date(),
-        next_check_at: new Date(),
-      })
-      .execute();
-    await db
-      .insertInto("environment_member")
-      .values({
-        environment_id: id,
-        resource: "/subscriptions/" + subscription,
-      })
-      .execute();
-    await saveNetworkRead(db, id, 1, observation);
-    const { request } = await stageDeploymentZone(owner, id, subnet, name);
-    const fake = deploymentFixture(subnet),
-      access = deploymentAccess();
-    fake.control.visible = true;
-    fake.control.completed = true;
-    const worker = armDeploymentJobs(
-      db,
-      tenantId,
-      access,
-      deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
-    );
-    return { id, request, fake, access, worker };
-  }
-  const first = await onboard("North"),
-    second = await onboard("South");
+  const first = await onboard(owner, "North"),
+    second = await onboard(owner, "South");
   expect((await post(app, owner, second.request)).statusCode).toBe(201);
   expect((await first.worker.due()).map((e) => e.id).sort()).toEqual(
     [first.id, second.id].sort(),
@@ -2652,3 +2664,215 @@ it("dispatches independent Environment jobs for one Commit and isolates a Writer
     ]),
   );
 }, 30000);
+
+const deployments = db.$extendTables<{
+  arm_deployment: {
+    environment_id: string;
+    version: number;
+    status: string;
+    error: string | null;
+  };
+  arm_resource_write: {
+    environment_id: string;
+    version: number;
+    id: string;
+    status: string;
+    error: string | null;
+    due_at: Date;
+    retry_started_at: Date;
+  };
+}>();
+async function armSession() {
+  const owner = await session("verification");
+  await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { level: "none" },
+  });
+  return owner;
+}
+const jobFor = (env: string) =>
+  deployments
+    .selectFrom("arm_deployment")
+    .selectAll()
+    .where("environment_id", "=", env)
+    .orderBy("version", "desc")
+    .executeTakeFirstOrThrow();
+
+it("deploys a disjoint Environment while an older monitor times out and fences its resource", async () => {
+  const owner = await armSession();
+  const north = await onboard(owner, "North");
+  expect((await post(app, owner, north.request)).statusCode).toBe(201);
+  north.fake.control.completed = false;
+  await north.worker.deploy(tenantId, north.id);
+  expect(north.fake.writes).toHaveLength(1);
+  const south = await onboard(owner, "South");
+  expect((await post(app, owner, south.request)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await south.worker.deploy(tenantId, south.id);
+        return (await jobFor(south.id)).status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(south.fake.writes).toHaveLength(2);
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({
+      retry_started_at: new Date(Date.now() - 31 * 60_000),
+      due_at: new Date(0),
+    })
+    .where("environment_id", "=", north.id)
+    .where("status", "=", "inflight")
+    .execute();
+  await north.worker.deploy(tenantId, north.id);
+  const held = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", north.id)
+    .where("status", "=", "uncertain")
+    .executeTakeFirstOrThrow();
+  expect(held.error).toMatch(/timed out/i);
+  await north.worker.deploy(tenantId, north.id);
+  const calls = north.fake.history.length;
+  await north.worker.deploy(tenantId, north.id);
+  expect(north.fake.history).toHaveLength(calls);
+  expect(north.fake.writes).toHaveLength(1);
+  expect(await jobFor(north.id)).toMatchObject({ status: "failed" });
+  expect((await jobFor(north.id)).error).toContain("unresolved");
+  north.fake.control.completed = true;
+  const third = await onboard(owner, "West");
+  expect((await post(app, owner, third.request)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await north.worker.deploy(tenantId, north.id);
+        return (await jobFor(north.id)).status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("deployed");
+  expect(north.fake.writes).toHaveLength(2);
+  expect(north.fake.writes[1]).toBe(north.subnet);
+}, 20000);
+
+it.each([
+  "ETag",
+  "412",
+  "prefixes",
+  "delegation",
+  "final drift",
+  "readback recovery",
+  "facts recovery",
+] as const)(
+  "verifies a first managed association with %s",
+  async (issue) => {
+    const owner = await armSession();
+    const { id, request, worker, fake, subnet, observation } = await onboard(
+      owner,
+      "Verification",
+    );
+    expect((await post(app, owner, request)).statusCode).toBe(201);
+    const live = fake.resources.get(subnet);
+    if (!live) throw new Error("Missing fixture subnet.");
+    fake.control.loseResponse = true;
+    // First reconcile a lost create acknowledgement. Rebuild the worker on each sweep.
+    const run = () =>
+      armDeploymentJobs(
+        db,
+        tenantId,
+        deploymentAccess(),
+        deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+      ).deploy(tenantId, id);
+    await worker.deploy(tenantId, id);
+    const nsg = fake.writes[0];
+    if (!nsg) throw new Error("Expected first NSG write.");
+    if (issue === "412") fake.control.concurrentRouteChange = true;
+    if (issue === "ETag") {
+      delete live.etag;
+      live.properties.routeTable = { id: "concurrent-route" };
+    }
+    if (issue === "prefixes") {
+      live.properties.addressPrefix = "10.99.0.0/24";
+      await saveNetworkRead(db, id, 1, null);
+    }
+    if (issue === "facts recovery") {
+      await saveNetworkRead(db, id, 1, null);
+      await expect
+        .poll(
+          async () => {
+            await run();
+            return deployments
+              .selectFrom("arm_resource_write")
+              .select("error")
+              .where("environment_id", "=", id)
+              .where("id", "=", "subnet:" + subnet.toLowerCase())
+              .executeTakeFirst();
+          },
+          { timeout: 7000 },
+        )
+        .toEqual({ error: "Current scoped subnet inventory unavailable." });
+      expect(fake.writes).toEqual([nsg]);
+      await saveNetworkRead(db, id, 1, observation);
+    }
+    if (issue === "delegation")
+      live.properties.delegations = [
+        { properties: { serviceName: "Microsoft.Sql/managedInstances" } },
+      ];
+    if (issue === "final drift" || issue === "readback recovery") {
+      await expect
+        .poll(
+          async () => {
+            await run();
+            return fake.writes.length;
+          },
+          { timeout: 7000 },
+        )
+        .toBe(2);
+      const policy = fake.resources.get(nsg);
+      if (!policy) throw new Error("Missing fixture policy.");
+      if (issue === "final drift") policy.properties.securityRules = [];
+      else {
+        delete policy.properties.provisioningState;
+        await run();
+        const checking = await jobFor(id);
+        expect(checking.status).toBe("running");
+        expect(checking.error).toContain("readback");
+        policy.properties.provisioningState = "Succeeded";
+      }
+    }
+    await expect
+      .poll(
+        async () => {
+          await run();
+          return (await jobFor(id)).status;
+        },
+        { timeout: 7000 },
+      )
+      .toBe(issue.endsWith("recovery") ? "deployed" : "failed");
+    if (issue === "final drift" || issue.endsWith("recovery")) {
+      expect(fake.writes).toEqual([nsg, subnet]);
+      if (issue === "final drift")
+        expect((await jobFor(id)).error).toContain("Drift");
+    } else {
+      expect(fake.writes).toEqual([nsg]);
+      expect(
+        (
+          await deployments
+            .selectFrom("arm_resource_write")
+            .select("error")
+            .where("environment_id", "=", id)
+            .where("status", "=", "failed")
+            .executeTakeFirstOrThrow()
+        ).error,
+      ).toContain(issue);
+      if (issue === "ETag" || issue === "412")
+        expect(live.properties.routeTable).toEqual({ id: "concurrent-route" });
+    }
+  },
+  20000,
+);

@@ -19,7 +19,7 @@ export async function up(db: Kysely<unknown>) {
   end $$`.execute(db);
   await sql`create table arm_deployment (
     environment_id uuid not null references environment, version integer not null references version_commit(number),
-    error text, status text not null default 'queued' check(status in ('queued','running','failed','deployed','superseded')),
+    verify_started_at timestamptz, verify_due_at timestamptz, error text, status text not null default 'queued' check(status in ('queued','running','failed','deployed','superseded')),
     primary key(environment_id,version)
   )`.execute(db);
   await sql`create table arm_write_budget (subscription text primary key, available_at timestamptz not null)`.execute(
@@ -28,8 +28,8 @@ export async function up(db: Kysely<unknown>) {
   await sql`create table arm_resource_write (
     environment_id uuid not null, version integer not null, id text not null, position integer not null,
     resource_id text not null, kind text not null, target jsonb, engine_value jsonb, previous_value jsonb, dependencies jsonb not null, scopes jsonb not null,
-    status text not null default 'pending' check(status in ('pending','inflight','confirmed','failed','superseded')),
-    operation text, accepted boolean not null default false, attempts integer not null default 0, readbacks integer not null default 0,
+    status text not null default 'pending' check(status in ('pending','inflight','uncertain','confirmed','failed','superseded')),
+    rechecked_for integer, retry_started_at timestamptz, operation text, accepted boolean not null default false, attempts integer not null default 0,
     due_at timestamptz not null default now(), confirmed_at timestamptz, error text,
     primary key(version,id), foreign key(environment_id,version) references arm_deployment
   )`.execute(db);
