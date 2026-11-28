@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { coverageGroup, homeVnet } from "./coverage-fixture.js";
 
-const origin = "http://127.0.0.1:" + (process.env.COVERAGE_PORT ?? "18088");
+const origin = "http://127.0.0.1:" + (process.env.COVERAGE_PORT ?? "18090");
 test.use({ baseURL: origin });
 test("Viewer and Editor see global Rule numbers, scoped Zones and private overlap in English and German", async ({
   page,

@@ -44,7 +44,7 @@ export function lockDraftPublication(db: Db) {
 
 export async function archiveOperations(
   db: Db,
-  kind: "rule" | "object" | "zone",
+  kind: "rule" | "object" | "zone" | "internal_space",
   setId: string,
   version: number,
   revision: number,

@@ -56,9 +56,21 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
       0,
     );
     await expect(console.getByRole("checkbox")).toHaveCount(0);
-    await console.getByRole("link", { name: "Admin", exact: true }).click();
+    await console.goto("/#/admin/instance");
+    const adminNav = console.getByRole("navigation", {
+      name: "Admin",
+      exact: true,
+    });
+    await expect(adminNav.getByRole("link")).toHaveText([
+      "Audit log",
+      "Health",
+    ]);
     await expect(
-      console.getByRole("heading", { name: "Health" }),
+      console.getByRole("heading", { name: "Audit log", exact: true }),
+    ).toBeVisible();
+    await adminNav.getByRole("link", { name: "Health" }).click();
+    await expect(
+      console.getByRole("heading", { name: "Azure permission problems" }),
     ).toBeVisible();
     await expect(
       console.getByRole("region", { name: "Audit chain" }),
