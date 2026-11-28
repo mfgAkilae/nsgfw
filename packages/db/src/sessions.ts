@@ -18,6 +18,7 @@ import {
 import { applyApprovalLevel, type ApprovalIntent } from "./versions.js";
 import {
   applyManualRecovery,
+  drainRecoveryWrites,
   type RecoveryIntent,
 } from "./instance-recovery.js";
 export type StepUpIntent = AssignmentIntent | ApprovalIntent | RecoveryIntent;
@@ -134,7 +135,7 @@ export async function replaceSession(
   groups?: string[] | null,
   intent?: StepUpIntent,
 ) {
-  return auditTransaction(db, async (trx, record) => {
+  const rotation = await auditTransaction(db, async (trx, record) => {
     const {
       rows: [gate],
     } = await sql<{
@@ -251,6 +252,15 @@ export async function replaceSession(
             ));
     return { rotated: true, status: result?.status ?? 204 } as const;
   });
+  // Admission must already be closed and the activation locks released before waiting.
+  if (
+    intent &&
+    "recoveryReason" in intent &&
+    rotation.rotated &&
+    rotation.status === 204
+  )
+    await drainRecoveryWrites(db);
+  return rotation;
 }
 
 // Keep authorization, activity and preference writes in the same transaction as

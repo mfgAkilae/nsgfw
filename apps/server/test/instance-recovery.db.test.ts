@@ -208,6 +208,79 @@ it("keeps a failed daily check fenced and forks the restored tail exactly once f
   expect(await nextVersionNumber(db, 10008)).toBe(10009);
 });
 
+it("starts a new recovery event for a backup taken in Recovery, once per restore marker", async () => {
+  const first = {
+    ...recoveryProbe,
+    marker: "first backup",
+    observe: async () => ({ ...(await recoveryProbe.observe()), highest: 7 }),
+  };
+  await checkRecovery(db, first);
+  const firstStatus = await recoveryStatus(db);
+  expect(await nextVersionNumber(db, 0)).toBe(10008);
+  const restored = await session(adminId);
+  const tail = (await collectAudit(db, {}))?.entries.at(-1);
+  if (!tail) throw Error("Missing restored audit tail");
+  const next = { ...first, marker: "second backup" };
+  // If the fork cannot be appended, the restored state survives intact for retry.
+  await sql`alter table audit_entry add constraint refuse_second_restore
+    check(reason<>'Database restore: second backup') not valid`.execute(db);
+  await expect(checkRecovery(db, next)).rejects.toThrow(
+    /refuse_second_restore/,
+  );
+  expect(await recoveryStatus(db)).toMatchObject({
+    since: firstStatus.since,
+    reason: firstStatus.reason,
+    checkComplete: false,
+  });
+  expect(await nextVersionNumber(db, 0)).toBe(10008);
+  expect(
+    (await replica.inject({ url: "/api/session", cookies: restored })).json(),
+  ).toMatchObject({ status: "signed-in" });
+  await sql`alter table audit_entry drop constraint refuse_second_restore`.execute(
+    db,
+  );
+  // Another replica can finish the persisted marker even without it in its environment.
+  await checkRecovery(db, { ...recoveryProbe, observe: first.observe });
+  const active = await recoveryStatus(db);
+  expect(active.reason).toBe("Database restore: second backup");
+  expect(Date.parse(active.since ?? "")).toBeGreaterThan(
+    Date.parse(firstStatus.since ?? ""),
+  );
+  expect(
+    (await replica.inject({ url: "/api/session", cookies: restored })).json(),
+  ).toMatchObject({ status: "signed-out" });
+  expect(await nextVersionNumber(db, 0)).toBe(20008);
+  const fork = (
+    await collectAudit(db, { after: tail.id, afterHash: tail.hash })
+  )?.entries;
+  expect(fork).toHaveLength(1);
+  expect(fork?.[0]).toMatchObject({
+    kind: "recovery",
+    previousHash: tail.hash,
+    reason: active.reason,
+    result: "Highest observed Azure Version: 7",
+  });
+  const after = await session(adminId);
+  await checkRecovery(db, next);
+  await checkRecovery(db, first);
+  expect(await recoveryStatus(db)).toMatchObject({
+    since: active.since,
+    reason: active.reason,
+  });
+  expect(await nextVersionNumber(db, 0)).toBe(20008);
+  expect(
+    (await replica.inject({ url: "/api/session", cookies: after })).json(),
+  ).toMatchObject({ status: "signed-in" });
+  expect(
+    (await collectAudit(db, {}))?.entries.filter((e) => e.kind === "recovery"),
+  ).toHaveLength(2);
+  await verifyAuditIfDue(db);
+  expect(await auditChainHealth(db)).toMatchObject({
+    status: "intact",
+    recoveryId: fork?.[0]?.id,
+  });
+});
+
 it.each(["version", "object", "client"] as const)(
   "detects a changed %s and admits only Entra-admin bearers",
   async (trigger) => {

@@ -94,7 +94,7 @@ export async function withRecoveryWrite<T>(
     return send(intent === "automatic" ? undefined : intent.resourceId);
   });
 }
-async function drainWrites(db: Db) {
+export async function drainRecoveryWrites(db: Db) {
   for (;;) {
     const {
       rows: [gate],
@@ -181,7 +181,7 @@ export async function startRecovery(
       recoveryReason: reason,
     }),
   );
-  if (result.status === 204) await drainWrites(db);
+  if (result.status === 204) await drainRecoveryWrites(db);
   return result;
 }
 
@@ -210,7 +210,7 @@ export async function checkRecovery(db: Db, probe: RecoveryProbe) {
       await sql`update instance_recovery set check_pending=true,pending_marker=case when ${probe.marker ?? null}::text is not null and not (${probe.marker ?? null}::text=any(handled_markers)) then ${probe.marker ?? null} else pending_marker end`.execute(
         conn,
       );
-      await drainWrites(conn);
+      await drainRecoveryWrites(conn);
       const { id } = await conn
         .selectFrom("nsgfw_instance")
         .select("id")
@@ -243,7 +243,8 @@ export async function checkRecovery(db: Db, probe: RecoveryProbe) {
             : highest > head.number
               ? "Azure has a newer Version (" + String(highest) + ")"
               : null;
-        if (reason && !s.since)
+        // A backup can itself contain an active Recovery and valid admin sessions.
+        if (reason && (s.pending_marker || !s.since))
           await enter(
             trx,
             record,

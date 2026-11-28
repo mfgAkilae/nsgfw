@@ -119,7 +119,9 @@ const isolated =
     settings)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
-const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
+const schema =
+  (settings && process.env.NSGFW_FIXTURE_SCHEMA) ||
+  "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
   await isolated.schema.createSchema(schema).execute();
