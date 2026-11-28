@@ -1,4 +1,7 @@
 import {
+  checkRecovery,
+  recoveryCheckDue,
+  type RecoveryProbe,
   hasRequiredSchema,
   requireAuditRuntime,
   startAuditDelivery,
@@ -13,7 +16,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import { readConfig, readToolPathsConfig, StartupError } from "./config.js";
 
-async function main(): Promise<void> {
+export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
   const config = readConfig(process.argv.slice(2), process.env);
   const db = openDatabase(
     config.databaseUrl,
@@ -62,6 +65,7 @@ async function main(): Promise<void> {
       await import("./entra-config.js");
     const identity = readToolIdentity(process.env);
     const {
+      recoveryObservation,
       armCredential,
       azureRead,
       deploymentArm,
@@ -85,6 +89,30 @@ async function main(): Promise<void> {
           "Audit writers require a non-owner runtime role. Apply the audit grants after migration.",
         );
       }
+    }
+    const marker = process.env.NSGFW_RESTORE_MARKER;
+    const probe =
+      fixtureProbe ??
+      (identity && credential && read
+        ? {
+            tenantId: identity.tenantId,
+            clientId: identity.clientId,
+            marker,
+            observe: recoveryObservation(credential, read, identity.tenantId),
+          }
+        : {
+            tenantId: "",
+            clientId: "",
+            marker,
+            observe: () =>
+              Promise.reject(
+                new StartupError(
+                  "The Recovery check requires a Tool identity.",
+                ),
+              ),
+          });
+    if (entra || config.role !== "api") {
+      await checkRecovery(db, probe);
       stopAudit = startAuditDelivery(db);
     }
     const { inventoryJobs, toolSubnets } =
@@ -127,6 +155,9 @@ async function main(): Promise<void> {
         await import("./environment-service.js");
       const { armDeploymentJobs } = await import("./arm-deployment.js");
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        recoveryCheck: async () => {
+          if (await recoveryCheckDue(db)) await checkRecovery(db, probe);
+        },
         auditVerification: () => verifyAuditIfDue(db),
         expiry: () =>
           runRuleExpiry(db, {
@@ -193,11 +224,12 @@ async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
 }
 
-main().catch((error: unknown) => {
-  console.error(
-    error instanceof StartupError
-      ? error.message
-      : "Runtime failed. Check the database connection, permissions and listener configuration.",
-  );
-  process.exitCode = 1;
-});
+if (import.meta.main)
+  main().catch((error: unknown) => {
+    console.error(
+      error instanceof StartupError
+        ? error.message
+        : "Runtime failed. Check the database connection, permissions and listener configuration.",
+    );
+    process.exitCode = 1;
+  });

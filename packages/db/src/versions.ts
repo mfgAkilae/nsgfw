@@ -47,6 +47,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { nextVersionNumber, recoveryStatus } from "./instance-recovery.js";
 import { plannedArmTarget, publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
@@ -577,6 +578,7 @@ export async function commitVersion(
       .where("tenant_id", "=", tenantId)
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
+    const plannedVersion = await nextVersionNumber(db, source.baseVersion);
     const resources = reviewed.plan.writes.map((w) => {
       const id = w.resourceId.toLowerCase(),
         zone = zones.get(id),
@@ -608,7 +610,7 @@ export async function commitVersion(
           value,
           region,
           instance.id,
-          source.baseVersion + 1,
+          plannedVersion,
           flushConnection,
         ),
         ...(adoption && {
@@ -665,6 +667,8 @@ export async function commitVersion(
     )
       return { status: 409, body: { reason: "staleRevision" } } as const;
     await publicationLock.execute(trx);
+    if ((await recoveryStatus(trx)).mode !== "normal")
+      return { status: 409, body: { reason: "recoveryGateClosed" } } as const;
     const head = await trx
       .selectFrom("rule_base_version")
       .select("number")
@@ -828,7 +832,7 @@ export async function commitVersion(
       } as const;
     }
     const baseValues = ruleBaseValues(translated.snapshot.base);
-    const number = head.number + 1;
+    const number = await nextVersionNumber(trx, head.number);
     await publishVersion(
       trx,
       number,

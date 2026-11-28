@@ -1,3 +1,5 @@
+import { checkRecovery } from "@nsgfw/db";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   migrate,
@@ -27,6 +29,7 @@ let app: Awaited<ReturnType<typeof buildAppServer>>;
 beforeAll(async () => {
   await owner.schema.createSchema(schema).execute();
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   app = await buildAppServer(undefined, {
     db,
     origin,

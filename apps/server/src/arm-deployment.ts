@@ -13,6 +13,9 @@ import {
   type EnvironmentAccess,
 } from "@nsgfw/azure";
 import {
+  withRecoveryWrite,
+  RecoveryWriteHeld,
+  recoveryStatus,
   dueArmDeployments,
   environmentCatalog,
   runArmDeployment,
@@ -167,6 +170,7 @@ class DispatchHeld extends Error {
 }
 
 async function deliver(
+  db: ReturnType<typeof openDatabase>,
   arm: Adapter,
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
@@ -352,6 +356,7 @@ async function deliver(
           throw new Error("Missing ARM dispatch deadline.");
         return step.dispatchDeadline;
       },
+      (send) => withRecoveryWrite(db, "automatic", send),
     );
     if (result.succeeded) await succeeded();
     return {
@@ -361,6 +366,14 @@ async function deliver(
       accepted: true,
     };
   } catch (error) {
+    if (error instanceof RecoveryWriteHeld)
+      return {
+        status: "retry",
+        delay: 60000,
+        rejected: true,
+        deferred: true,
+        reason: "Recovery gate closed",
+      };
     if (error instanceof DispatchHeld) return error.outcome;
     if (error instanceof ArmFailure && error.retryMs === undefined)
       return {
@@ -395,9 +408,16 @@ export function armDeploymentJobs(
 ) {
   const clock: ArmWorkerClock = {};
   return {
-    due: () => dueArmDeployments(db, tenant),
+    due: async () =>
+      (await recoveryStatus(db)).mode === "normal"
+        ? dueArmDeployments(db, tenant)
+        : [],
     async deploy(requestTenant: string, env: string) {
-      if (requestTenant !== tenant) return;
+      if (
+        requestTenant !== tenant ||
+        (await recoveryStatus(db)).mode !== "normal"
+      )
+        return;
       const [entry] = await environmentCatalog(db, tenant, env);
       if (!entry) return;
       const { environment } = entry;
@@ -458,7 +478,7 @@ export function armDeploymentJobs(
             const denied = await access(id);
             if (denied) return denied;
           }
-          return deliver(arm, step, start, succeeded);
+          return deliver(db, arm, step, start, succeeded);
         },
         async (id, target) => {
           try {

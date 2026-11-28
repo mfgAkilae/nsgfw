@@ -5,6 +5,7 @@ import type { AuditChainHealth } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
+import { RecoveryPanel } from "./RecoveryPanel.js";
 import { Access } from "./Access.js";
 import { AuditChain } from "./AuditChain.js";
 import { AuditLog } from "./AuditLog.js";
@@ -97,6 +98,7 @@ function Health({
   return (
     <section className="sheet">
       <h2>{t("stepUpHealth")}</h2>
+      <RecoveryPanel />
       {chain && <AuditChain />}
       {readiness.data?.alertConfigured === false && (
         <p>{t("alertUnconfigured")}</p>
@@ -294,6 +296,7 @@ export function Admin({
         <InstancePanel key="alert" fresh={fresh} alert />
       ) : (
         <InstancePanel key="instance" fresh={fresh}>
+          <RecoveryPanel canStart />
           <h3>{t("paths")}</h3>
           <a href={url("tool-paths")}>{t("managePaths")}</a>
           {" · "}

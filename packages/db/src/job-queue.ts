@@ -10,6 +10,7 @@ import {
 const permissionQueue = "environment-permissions";
 const expiryQueue = "rule-expiry";
 const tagQueue = "regional-service-tags";
+const recoveryQueue = "instance-recovery-check";
 const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
@@ -37,7 +38,13 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    for (const name of [permissionQueue, tagQueue, auditQueue, expiryQueue]) {
+    for (const name of [
+      permissionQueue,
+      tagQueue,
+      auditQueue,
+      expiryQueue,
+      recoveryQueue,
+    ]) {
       await boss.createQueue(name, {
         policy: "exclusive",
         retryLimit: 3,
@@ -48,6 +55,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     await boss.schedule(permissionQueue, "* * * * *");
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
+    await boss.schedule(recoveryQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
@@ -69,6 +77,7 @@ export async function startInstanceWorker(
   url: string,
   jobs: {
     permissions: () => Promise<void>;
+    recoveryCheck?: () => Promise<void>;
     auditVerification?: () => Promise<void>;
     expiry?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
@@ -86,6 +95,7 @@ export async function startInstanceWorker(
     const handlers: [string, () => Promise<void>][] = [
       [permissionQueue, jobs.permissions],
     ];
+    if (jobs.recoveryCheck) handlers.push([recoveryQueue, jobs.recoveryCheck]);
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     if (jobs.auditVerification)

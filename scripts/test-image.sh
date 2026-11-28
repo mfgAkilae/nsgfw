@@ -99,6 +99,7 @@ check_bearer() {
 }
 # A script collector can project the workspace without any console preferences privileges.
 sql 'revoke all on user_preferences from nsgfw_api'
+sql 'update instance_recovery set checked_at=now(),check_pending=false'
 check_bearer reader
 sql 'grant select, insert, update(language, theme) on user_preferences to nsgfw_api'
 [[ $(sql 'select count(*) from user_preferences') == 0 ]]
@@ -140,7 +141,8 @@ for role in all api worker; do
   started=$(sql "select clock_timestamp()")
   sql "update environment set inventory='verified', next_check_at=now()"
   sql "update network_observation set next_read_at=now()"
-  app=$(docker run --detach "${options[@]}" "$image" --role "$role")
+  fixture=(--mount "type=bind,src=$script_dir/test-recovery-probe.ts,dst=/tmp/test-recovery-probe.ts,readonly" --env NSGFW_IMAGE_FIXTURE=1 --entrypoint node)
+  app=$(docker run --detach "${options[@]}" "${fixture[@]}" "$image" /tmp/test-recovery-probe.ts --role "$role")
   await_ready "$app" 8081
   docker exec "$app" node --input-type=module -e '
     import assert from "node:assert/strict";
@@ -203,7 +205,7 @@ JS
   fi
   if [[ "$role" == worker ]]; then
     echo "Checking two workers, scheduled renewal, retention and retry"
-    peer=$(docker run --detach "${options[@]}" --env HEALTH_PORT=8082 "$image" --role worker)
+    peer=$(docker run --detach "${options[@]}" --env HEALTH_PORT=8082 "${fixture[@]}" "$image" /tmp/test-recovery-probe.ts --role worker)
     await_ready "$peer" 8082
     await_sql 'select count(*) from pgboss.instance where supervise and stopped_on is null' 2 30
     # Wait until both startup sends have settled, then make the Environment due.

@@ -1,3 +1,5 @@
+import { checkRecovery } from "@nsgfw/db";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { lockAccess, migrate, openDatabase } from "@nsgfw/db";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -57,6 +59,7 @@ beforeAll(async () => {
   await owner.schema.createSchema(schema).execute();
   created = true;
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   app = await buildAppServer(undefined, options);
   return () => app.close();
 });

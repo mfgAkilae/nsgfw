@@ -1,3 +1,5 @@
+import { checkRecovery } from "@nsgfw/db";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { buildAppServer } from "../src/http.js";
 import { createServer } from "node:http";
 import { commitPrecheck } from "../src/deployment-precheck.js";
@@ -5579,6 +5581,47 @@ async function onboard(owner: Cookies, name: string, region = "eastus") {
     zoneId: added.id,
   };
 }
+it("closes the physical ARM transport when another replica enters Recovery after a durable send permit", async () => {
+  const owner = await armSession();
+  const { fake, request, id, access } = await onboard(owner, "Recovery");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const adapter = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  let activation: number | undefined;
+  const runner = armDeploymentJobs(db, tenantId, access, {
+    ...adapter,
+    write: (resource, live, target, permit, gate) =>
+      adapter.write(
+        resource,
+        live,
+        target,
+        async () => {
+          if (typeof permit !== "function")
+            throw Error("Expected durable permit");
+          const deadline = await permit();
+          const response = await replica.inject({
+            url: "/api/instance/recovery",
+            method: "POST",
+            cookies: owner,
+            headers: { origin },
+            payload: { reason: "Mid-dispatch restore drill" },
+          });
+          activation = response.statusCode;
+          return deadline;
+        },
+        gate,
+      ),
+  });
+  await runner.deploy(tenantId, id);
+  expect(activation).toBe(204);
+  expect(fake.writes).toEqual([]);
+  await runner.deploy(tenantId, id);
+  expect(fake.history.filter((r) => r.method !== "GET")).toEqual([]);
+});
+
 it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
   const owner = await session("multi-environment");
   await app.inject({
@@ -7109,6 +7152,13 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
   await sql`alter table change_set_preview drop column read_import_operations`.execute(
     db,
   );
+  await sql`drop function recovery_worker_generation() cascade`.execute(db);
+  await sql`drop function recovery_session_guard() cascade`.execute(db);
+  await sql`drop function recovery_publication_guard() cascade`.execute(db);
+  await sql`drop policy recovery_api_generation on scope_assignment`.execute(
+    db,
+  );
+  await sql`drop table instance_recovery`.execute(db);
   await sql`drop function require_regional_arm_worker() cascade`.execute(db);
   await sql`drop function guard_legacy_write_budget() cascade`.execute(db);
   await sql`drop index arm_active_regional_writes`.execute(db);
@@ -7128,9 +7178,11 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
       "021b-import-review",
       "022-deployment-prechecks",
       "022a-regional-write-attempts",
+      "027-instance-recovery",
     ])
     .execute();
   await migrate(db);
+  await checkRecovery(db, recoveryProbe);
   // A worker still running the previous binary can report a cycle after the
   // migration. Its RETURNING error is also what that worker sends to Audit.
   const legacyResult = await deployments
@@ -7748,13 +7800,13 @@ it("passes identical planned NSG, subnet and deletion targets to both policy hoo
         location: "eastus",
         flushConnection: true,
         tags: {
-          "nsgfw-managed-by": expect.any(String),
+          "nsgfw-managed-by": expect.any(String) as string,
           "nsgfw-zone": zoneId,
           "nsgfw-version": "1",
         },
         rules: expect.arrayContaining([
           expect.objectContaining({ name: "nsgfw-denyall-out" }),
-        ]),
+        ]) as unknown[],
       },
       [subnet]: { kind: "subnet", nsgId: nsg },
       [orphan]: null,
@@ -8544,8 +8596,8 @@ it.each([
 
     const worker = armDeploymentJobs(db, tenantId, deploymentAccess(), {
       ...adapter,
-      async write(id, live, target, permit) {
-        const receipt = await adapter.write(id, live, target, permit);
+      async write(id, live, target, permit, gate) {
+        const receipt = await adapter.write(id, live, target, permit, gate);
         if (
           scenario === "takeover" &&
           (id === swapSubnet || id === solo.id) &&
