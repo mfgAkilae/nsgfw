@@ -19,6 +19,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
@@ -70,6 +71,7 @@ export function ruleRoutes(
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
     versionRoutes(scope, options, actor, prepareStepUp);
+    deploymentRoutes(scope, options, actor);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {

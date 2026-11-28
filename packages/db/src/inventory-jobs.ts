@@ -5,8 +5,8 @@ export const inventoryQueues = [
   "environment-inventory",
 ] as const;
 export const deploymentQueues = [
-  "arm-deployments-due",
-  "environment-arm-deployment",
+  "arm-deployments-recovery-due",
+  "environment-arm-deployment-recovery",
 ] as const;
 export interface InventoryJobs {
   due(): Promise<{ id: string; tenant_id: string }[]>;
@@ -22,7 +22,7 @@ export async function migrateEnvironmentJobs(
       policy: "exclusive",
       retryLimit: 3,
       retryDelay: 30,
-      expireInSeconds: 3600,
+      expireInSeconds: queue === deploymentQueues[0] ? 60 : 3600,
     });
   await boss.schedule(sweep, "* * * * *");
 }
@@ -43,7 +43,14 @@ export async function startEnvironmentJobs(
       await boss.send(
         read,
         { tenantId: env.tenant_id, environmentId: env.id },
-        { singletonKey: env.id },
+        // An abandoned pg-boss job can remain active for an hour. Each sweep
+        // can dispatch a successor once the database lease expires.
+        {
+          singletonKey:
+            sweep === deploymentQueues[0]
+              ? env.id + ":" + String(Math.floor(Date.now() / 60000))
+              : env.id,
+        },
       );
   });
   await boss.send(sweep);

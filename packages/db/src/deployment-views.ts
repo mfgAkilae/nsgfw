@@ -1,0 +1,268 @@
+import { sql, type Kysely } from "kysely";
+import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
+import type {
+  DeploymentBadge,
+  DeploymentDetail,
+  DeploymentEnvironment,
+  DeploymentSummary,
+} from "@nsgfw/model/deployments";
+import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import type { Database } from "./index.js";
+
+type Db = Kysely<Database>;
+type Key = { environmentId: string; version: number };
+
+export type DeploymentReader<T> = (
+  trx: Db,
+  grants: AccessGrant[],
+) => Promise<T>;
+
+export function scopedDeploymentRead<T>(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  read: DeploymentReader<T>,
+) {
+  return db.transaction().execute(async (trx) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "viewer")) return { status: 403 } as const;
+    const body = await read(trx, grants);
+    return body === undefined
+      ? ({ status: 404 } as const)
+      : ({ status: 200, body } as const);
+  });
+}
+
+// Anchor each narrow grant in its current Environment, then match the Scopes
+// recorded with each historical write. A grant alone never opens a sibling.
+function visibility(tenant: string, grants: AccessGrant[]) {
+  const scopes = grants.map((g) => g.scope);
+  const envs = hasRole(grants, "viewer", ["instance"])
+    ? sql`
+    select id,name,deployment_mode,true as whole,'{}'::text[] as scopes from environment where tenant_id=${tenant}
+  `
+    : sql`
+    with recursive ancestors as (
+      select n.key as granted,n.key,n.parent from access_scope n where n.tenant_id=${tenant} and n.key=any(${scopes}::text[])
+      union all select a.granted,p.key,p.parent from ancestors a join access_scope p on p.key=a.parent and p.tenant_id=${tenant}
+    )
+    select e.id,e.name,e.deployment_mode,bool_or(a.granted=a.key) as whole,array_agg(distinct a.granted) as scopes
+    from environment e join ancestors a on a.key='environment:'||e.id
+    where e.tenant_id=${tenant} group by e.id
+  `;
+  return sql`envs as (${envs}), visible_writes as not materialized (
+    select w.environment_id,w.version,w.id,w.position,w.resource_id,w.kind,w.status,
+      w.error,w.last_error,w.attempts,w.confirmed_at,w.dependencies
+    from arm_resource_write w join envs e on e.id=w.environment_id
+    where e.whole or w.scopes ?| e.scopes or exists (
+      select from jsonb_array_elements_text(w.scopes) s(key) where s.key like 'vnet:%'
+        and (lower(s.key)=any(e.scopes) or ('subscription:'||lower(split_part(s.key,'/',3)))=any(e.scopes))
+    ) or ('subscription:'||lower(split_part(w.resource_id,'/',3)))=any(e.scopes)
+  ), jobs as not materialized (
+    select d.environment_id,d.version,d.status,case
+      when not e.whole then null
+      -- A legacy cycle message can contain tenant-wide flows without peer Scope keys.
+      when d.error like 'Not orderable.%' and not ${hasRole(grants, "viewer", ["instance"])} then 'Not orderable.'
+      else d.error end as error,
+      e.name,c.actor_name,c.description,c.committed_at
+    from arm_deployment d join envs e on e.id=d.environment_id
+    join version_commit c on c.number=d.version join change_set s on s.id=c.set_id and s.tenant_id=${tenant}
+    where e.whole or exists(select from visible_writes w where (w.environment_id,w.version)=(d.environment_id,d.version))
+      or (not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version))
+        and exists(
+          select from rule_base_value z
+          where z.kind='zone' and z.first_version<=d.version and (z.end_version is null or z.end_version>=d.version)
+            and z.value->>'environmentId'=d.environment_id::text
+            and (exists (
+              select from change_set_preview p where (p.set_id,p.revision)=(c.set_id,c.revision) and (
+                (p.result #> '{preview,affectedZoneIds}') ? z.id or exists (
+                  select from jsonb_array_elements(p.result #> '{plan,writes}') w
+                  where lower(w->>'resourceId') in (lower(z.value->>'managedNsgId'), lower(z.value->>'subnetId'))
+                ) or exists (
+                  select from jsonb_array_elements(p.result #> '{preview,nsgs}') n where lower(n->>'managedNsgId')=lower(z.value->>'managedNsgId')
+                ))
+            ) or (not exists(select from change_set_preview p where (p.set_id,p.revision)=(c.set_id,c.revision)) and (
+              z.first_version=d.version or z.end_version=d.version or exists (
+                select from version_fact f where f.kind='nsgRule' and (f.first_version=d.version or f.end_version=d.version)
+                  and lower(f.value->>'nsg')=lower(z.value->>'managedNsgId')
+              )
+            )))
+            and e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
+              'subscription:'||lower(split_part(z.value->>'vnetId','/',3))]
+        ))
+  )`;
+}
+
+const summaryColumns = sql`j.environment_id as "environmentId",j.name as "environmentName",
+  j.version,j.status,j.error,j.actor_name as actor,j.description,j.committed_at as "committedAt",
+  counts.total as "totalWrites", counts.confirmed as "confirmedWrites"`;
+const writeCounts = sql`cross join lateral (
+  select count(*)::int as total, (count(*) filter(where w.status='confirmed'))::int as confirmed
+  from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
+) counts`;
+
+export async function deploymentOverview(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const visible = visibility(tenant, grants);
+  return (
+    await sql<DeploymentEnvironment>`with ${visible}
+    select e.id as "environmentId", e.name as "environmentName", e.deployment_mode as "deploymentMode", to_jsonb(latest) as latest
+    from envs e left join lateral (
+      select ${summaryColumns} from (
+        select * from jobs where environment_id=e.id order by version desc limit 1
+      ) j ${writeCounts}
+    ) latest on true order by e.name,e.id`.execute(db)
+  ).rows;
+}
+
+export async function deploymentHistory(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const visible = visibility(tenant, grants);
+  return (
+    await sql<DeploymentSummary>`with ${visible}
+    select ${summaryColumns} from jobs j ${writeCounts} order by j.version desc,j.name,j.environment_id`.execute(
+      db,
+    )
+  ).rows;
+}
+
+export async function deploymentBadges(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const visible = visibility(tenant, grants);
+  const { rows } = await sql<
+    DeploymentBadge & { version: number }
+  >`with ${visible}
+    select environment_id as "environmentId",name as "environmentName",version,status
+    from jobs order by version,name,environment_id`.execute(db);
+  const badges = new Map<number, DeploymentBadge[]>();
+  for (const { version, ...badge } of rows) {
+    const bucket = badges.get(version) ?? [];
+    bucket.push(badge);
+    badges.set(version, bucket);
+  }
+  return badges;
+}
+
+interface RetryState {
+  setId: string;
+  ticket: string | null;
+  queued: boolean;
+  whole: boolean;
+  eligible: boolean;
+  failures: { id: string; scopes: string[]; editable: boolean }[];
+}
+
+function retryStateQuery(tenant: string, grants: AccessGrant[], key: Key) {
+  const editable = visibility(
+    tenant,
+    grants.filter((g) => atLeast(g.role, "editor")),
+  );
+  return sql<RetryState>`with ${editable}, failures as (
+    select w.id,w.scopes,exists(select from visible_writes v where (v.environment_id,v.version,v.id)=(w.environment_id,w.version,w.id)) editable
+    from arm_resource_write w where w.environment_id=${key.environmentId} and w.version=${key.version}
+      and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'))
+  )
+  select c.set_id as "setId",c.ticket,r.version is not null as queued,exists(select from envs where id=d.environment_id and whole) as whole,
+    (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures))) and r.version is null and
+       not exists(select from arm_deployment later where later.environment_id=d.environment_id and later.version>d.version) eligible,
+    coalesce((select jsonb_agg(to_jsonb(f)) from failures f),'[]'::jsonb) failures
+  from arm_deployment d join environment e on e.id=d.environment_id join version_commit c on c.number=d.version
+  join change_set s on s.id=c.set_id and s.tenant_id=e.tenant_id
+  left join arm_deployment_retry r on (r.environment_id,r.version)=(d.environment_id,d.version)
+  where e.tenant_id=${tenant} and d.environment_id=${key.environmentId} and d.version=${key.version}`;
+}
+
+export async function deploymentRetryState(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const { rows } = await retryStateQuery(tenant, grants, key).execute(db);
+  return rows[0];
+}
+
+export function retrySelection(state: RetryState, writeId?: string) {
+  const selected =
+    writeId === undefined
+      ? state.failures
+      : state.failures.filter((w) => w.id === writeId);
+  const authorized = selected.length
+    ? selected.every((w) => w.editable)
+    : state.whole;
+  return {
+    selected,
+    authorized,
+    eligible: state.eligible && (writeId === undefined || selected.length > 0),
+  };
+}
+
+export async function deploymentDetail(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const visible = visibility(tenant, grants);
+  // Read visible writes and Retry eligibility at the same worker checkpoint.
+  const { rows } = await sql<
+    Omit<DeploymentDetail, "retryQueued" | "canRetry"> & { retry: RetryState }
+  >`with ${visible}
+    select ${summaryColumns}, to_jsonb(retry) as retry, coalesce((
+      select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
+        select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
+            where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'
+            and ('environment:'||w.environment_id)=any(a.scopes)
+            and a.subject=concat('V',w.version,' · ',w.kind,' ',w.resource_id)) as attempts,w.confirmed_at as "confirmedAt",
+          coalesce((select jsonb_agg(jsonb_build_object(
+            'id',prior.id,'environmentId',prior.environment_id,'resourceId',prior.resource_id,
+            'status',prior.status,'seconds',dep.seconds) order by dep.id)
+            from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer)
+            left join visible_writes prior on (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
+          ),'[]'::jsonb) as dependencies
+        from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
+      ) item
+    ),'[]'::jsonb) as writes
+    from jobs j ${writeCounts} cross join (${retryStateQuery(tenant, grants, key)}) retry where j.environment_id=${key.environmentId} and j.version=${key.version}`.execute(
+    db,
+  );
+  const row = rows[0];
+  if (!row) return;
+  const { retry: state, ...view } = row;
+  const selection = retrySelection(state);
+  const allowed = new Set(
+    state.failures.filter((w) => w.editable).map((w) => w.id),
+  );
+  return {
+    ...view,
+    canRetry: selection.eligible && selection.authorized,
+    retryQueued: state.queued,
+    writes: view.writes.map((w) => ({
+      ...w,
+      canRetry: state.eligible && allowed.has(w.id),
+    })),
+  } satisfies DeploymentDetail;
+}
+
+export async function canReadDeployment(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const { rows } =
+    await sql`with ${visibility(tenant, grants)} select from jobs where environment_id=${key.environmentId} and version=${key.version}`.execute(
+      db,
+    );
+  return rows.length > 0;
+}

@@ -119,6 +119,51 @@ function payload(live: Document | null, target: ArmTarget) {
   };
 }
 
+// ARM messages can echo credentials, request payloads and unrelated resource IDs.
+// Keep diagnostic sentences composed of known network terms; redact free-form values.
+const diagnosticWords = new Set(
+  "a access action address addresses already an and another application applied approved as association at authorization available azure because been by can canceled cannot change check client configuration configured conflict conflicting connection could create credentials current delete denied deployment destination different disallowed does during endpoint error exists failed failure for found from gateway group has have in insufficient invalid is it limit linked locked match maximum missing must network no not of on only operation or outbound overlapping permission permissions please policy port prefix priority private properties provisioning public read rejected request requested required resource retry role rule rules security service source state subnet subnets subscription succeeded supported target temporarily that the this timeout to traffic unavailable update use valid validation value virtual was while with within write your".split(
+    " ",
+  ),
+);
+
+function providerError(body: string | null | undefined) {
+  try {
+    const root = record(JSON.parse(body ?? ""));
+    const error = record(root.error ?? record(root.properties).error);
+    const code =
+      typeof error.code === "string" &&
+      /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(error.code)
+        ? error.code
+        : "";
+    if (typeof error.message !== "string") return code;
+    const message = error.message.slice(0, 1024);
+    const action =
+      /\b(Microsoft\.Network\/[a-zA-Z]+(?:\/[a-zA-Z]+){0,2}\/(?:action|read|write|delete))\b/i.exec(
+        message,
+      )?.[1];
+    const safe = message
+      .split(/[.!?](?:\s|$)|[\r\n]/)
+      .map((part) => part.trim())
+      .filter(
+        (part) =>
+          part.length > 0 &&
+          part.length <= 200 &&
+          /^[a-z ,;-]+$/i.test(part) &&
+          part
+            .toLowerCase()
+            .split(/[ ,;-]+/)
+            .filter(Boolean)
+            .every((word) => diagnosticWords.has(word)),
+      )
+      .slice(0, 2);
+    if (action) safe.push("Required action: " + action);
+    return [code, safe.join(". ")].filter(Boolean).join(" · ");
+  } catch {
+    return "";
+  }
+}
+
 export class ArmFailure extends Error {
   constructor(
     message: string,
@@ -192,8 +237,9 @@ export function deploymentArm(
         response.status >= 500 ||
         (response.status === 409 &&
           response.bodyAsText?.includes("AnotherOperationInProgress"));
+      const code = providerError(response.bodyAsText);
       throw new ArmFailure(
-        "ARM HTTP " + String(response.status),
+        "ARM HTTP " + String(response.status) + (code ? " " + code : ""),
         transient ? delay : undefined,
         method !== "GET" &&
           response.status >= 400 &&
@@ -229,7 +275,13 @@ export function deploymentArm(
         !live && !!target,
       );
       if (response.status === 404 && target)
-        throw new ArmFailure("ARM resource missing.", undefined, true);
+        throw new ArmFailure(
+          ["ARM HTTP 404", providerError(response.bodyAsText)]
+            .filter(Boolean)
+            .join(" "),
+          undefined,
+          true,
+        );
       const operation =
         response.headers.get("azure-asyncoperation") ??
         response.headers.get("location");
@@ -249,7 +301,13 @@ export function deploymentArm(
           (doc.properties && record(doc.properties).provisioningState),
       );
       if (status === "failed" || status === "canceled")
-        return { done: true, terminal: true, failed: true, delay: 0 };
+        return {
+          done: true,
+          terminal: true,
+          failed: true,
+          delay: 0,
+          reason: providerError(response.bodyAsText),
+        };
       return {
         done: status === "succeeded" || (!status && response.status !== 202),
         terminal: status === "succeeded",

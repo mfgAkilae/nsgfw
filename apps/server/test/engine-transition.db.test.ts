@@ -4,6 +4,10 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { auditTransaction, loadPreview, publishVersion } from "@nsgfw/db";
 import {
+  readToolPaths,
+  reviewToolPaths,
+} from "../../../packages/db/src/tool-paths.js";
+import {
   engineVersion,
   versionWriteState,
   type TranslationSnapshot,
@@ -18,6 +22,7 @@ import {
   db,
   edit,
   envId,
+  options,
   origin,
   post,
   session,
@@ -64,6 +69,12 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
     .returning("id")
     .executeTakeFirstOrThrow();
   await auditTransaction(db, async (trx, record) => {
+    const review = reviewToolPaths(
+      set.id,
+      1,
+      await readToolPaths(trx, tenantId),
+      options.paths,
+    );
     await publishVersion(
       trx,
       1,
@@ -76,7 +87,7 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
       },
       ruleBaseValues(snapshot.base),
       translationValues(snapshot),
-      "historical-review",
+      review.reviewKey,
       snapshot,
       record,
     );
