@@ -13,6 +13,7 @@ import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { sql } from "kysely";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 import {
+  armWriteWaits,
   hasRequiredSchema,
   auditTransaction,
   migrate,
@@ -56,10 +57,14 @@ const legacySet = randomUUID(),
   legacyToken = randomUUID(),
   oldSessionCookie = randomBytes(32).toString("base64url"),
   legacyOwner = "principal-410";
-async function migrateThrough(name: string) {
+async function migrateThrough(
+  name: string,
+  db = owner,
+  migrationSchema = schema,
+) {
   const legacy = new Migrator({
-    db: owner,
-    migrationTableSchema: schema,
+    db,
+    migrationTableSchema: migrationSchema,
     provider: new FileMigrationProvider({
       fs,
       path,
@@ -573,6 +578,143 @@ const prefs = (cookies: Record<string, string>, theme = "dark") =>
   });
 const history = (cookies: Record<string, string>, query = "") =>
   app.inject({ url: "/api/audit-log" + query, cookies });
+
+it("upgrades schema-019 Crossing deadlines and redacts legacy cycle errors", async () => {
+  const crossingSchema = schema + "_crossing";
+  const crossingUrl = new URL(url);
+  crossingUrl.searchParams.set("options", "-c search_path=" + crossingSchema);
+  const db = openDatabase(crossingUrl.href, "migrate");
+  await root.schema.createSchema(crossingSchema).execute();
+  try {
+    await migrateThrough("019-policy-settings", db, crossingSchema);
+    const env = randomUUID();
+    const closer = "nsg:closing",
+      opener = "nsg:opening";
+    // Keep the historical deadline active regardless of migration runtime.
+    const confirmedAt = new Date("2099-01-01T00:00:00.123Z");
+    const dueAt = new Date(confirmedAt.getTime() + 10000);
+    const cycle = "Not orderable. hidden Zone and packet";
+    await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+      values (${env},${tenantId},'Crossing','{}','ARM','nsg','rg','verified',now(),now())`.execute(
+      db,
+    );
+    await db
+      .insertInto("user_preferences")
+      .values({ tenant_id: tenantId, object_id: legacyOwner })
+      .execute();
+    for (const version of [1, 2, 3]) {
+      const set = randomUUID();
+      await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision)
+        values (${set},${tenantId},${legacyOwner},${version - 1},1)`.execute(
+        db,
+      );
+      await sql`insert into rule_base_version(number) values (${version})`.execute(
+        db,
+      );
+      await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review)
+        values (${version},${set},1,'token','Legacy admin','Legacy deployment','','legacy',
+          jsonb_build_object('reviewKey',repeat('a',64)))`.execute(db);
+    }
+    await sql`insert into version_fact(kind,id,value,first_version) values
+      ('setting','settleSeconds','10',1),('setting','privateEndpointSettleSeconds','30',1)`.execute(
+      db,
+    );
+    await sql`insert into arm_deployment(environment_id,version,status,error) values
+      (${env},1,'superseded',null),(${env},2,'running',null),(${env},3,'failed',${cycle})`.execute(
+      db,
+    );
+    await sql`insert into arm_resource_write
+      (environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,attempts,confirmed_at,due_at)
+      values (${env},1,${closer},0,'closing','updateNsg','[]','[]','confirmed',1,${confirmedAt},${confirmedAt}),
+        (${env},2,${opener},0,'opening','updateNsg','[]','[]','pending',0,null,${dueAt})`.execute(
+      db,
+    );
+
+    await migrate(db);
+
+    const deploymentDefaults = {
+      settle_from: null,
+      settle_sweep_active: false,
+      write_order_recorded: false,
+      write_order_cycle: null,
+      prechecked: false,
+      precheck_due_at: null,
+    };
+    expect(
+      (
+        await sql`select version,error,settle_from,settle_sweep_active,write_order_recorded,
+        write_order_cycle,prechecked,precheck_due_at from arm_deployment
+        where environment_id=${env} order by version`.execute(db)
+      ).rows,
+    ).toEqual([
+      { version: 1, error: null, ...deploymentDefaults },
+      { version: 2, error: null, ...deploymentDefaults },
+      { version: 3, error: "Not orderable.", ...deploymentDefaults },
+    ]);
+    const writeDefaults = {
+      succeeded_at: null,
+      legacy_settle: null,
+      region: null,
+      precheck_denied: false,
+    };
+    expect(
+      (
+        await sql`select version,id,status,dependencies,due_at,confirmed_at,
+        succeeded_at,legacy_settle,region,precheck_denied from arm_resource_write
+        where environment_id=${env} order by version`.execute(db)
+      ).rows,
+    ).toEqual([
+      {
+        version: 1,
+        id: closer,
+        status: "confirmed",
+        dependencies: [],
+        due_at: confirmedAt,
+        confirmed_at: confirmedAt,
+        ...writeDefaults,
+      },
+      {
+        version: 2,
+        id: opener,
+        status: "pending",
+        dependencies: [],
+        due_at: dueAt,
+        confirmed_at: null,
+        ...writeDefaults,
+      },
+    ]);
+    expect(await armWriteWaits(db, tenantId, env, 2, [opener])).toEqual([
+      {
+        writeId: opener,
+        dependencyId: null,
+        dependencyVersion: null,
+        dependencyStatus: "confirmed",
+        dependencyError: null,
+        wait: "settle",
+        seconds: 10,
+        readyAt: dueAt,
+        crossings: [],
+      },
+    ]);
+    // A previous binary may still report a cycle during rollout. Its RETURNING
+    // value is also the reason it submits to Audit.
+    expect(
+      (
+        await sql`update arm_deployment set error=${cycle} where environment_id=${env} and version=1
+        returning error,write_order_cycle`.execute(db)
+      ).rows,
+    ).toEqual([{ error: "Not orderable.", write_order_cycle: null }]);
+    expect(
+      (
+        await sql`select error,write_order_cycle from arm_deployment
+        where environment_id=${env} and version=1`.execute(db)
+      ).rows,
+    ).toEqual([{ error: "Not orderable.", write_order_cycle: null }]);
+  } finally {
+    await db.destroy();
+    await root.schema.dropSchema(crossingSchema).cascade().execute();
+  }
+}, 15000);
 
 it("publishes concurrent REST mutations in chain order, with matching JSON lines and filters", async () => {
   const stdout = vi.spyOn(process.stdout, "write");
