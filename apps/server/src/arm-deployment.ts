@@ -314,6 +314,8 @@ async function deliver(
             delay: permit.waitMs,
             deferred: true,
           });
+        if (permit === "precheckRequired")
+          throw new DispatchHeld({ status: "retry", recheck: true, delay: 0 });
         if (permit === "unknownRegion")
           throw new DispatchHeld({
             status: "failed",

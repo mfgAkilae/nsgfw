@@ -7098,7 +7098,6 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     db,
   );
   for (const table of [
-    "rule_operation",
     "object_operation",
     "zone_operation",
     "internal_space_operation",
@@ -7773,19 +7772,28 @@ it("passes identical planned NSG, subnet and deletion targets to both policy hoo
     const targets = (resources: Parameters<DeploymentPrecheck>[0]) =>
       Object.fromEntries(resources.map((r) => [r.resourceId, r.target]));
     expect(targets(commit[0])).toEqual(targets(deployment[0]));
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const translation = await db
+      .selectFrom("version_translation")
+      .select("nsgs")
+      .where("version", "=", 1)
+      .executeTakeFirstOrThrow();
+    const translated = translation.nsgs.find((v) => v.zoneId === zoneId);
+    if (!translated) throw new Error("Missing committed NSG.");
     expect(targets(commit[0])).toEqual({
       [nsg]: {
         kind: "nsg",
         location: "eastus",
         flushConnection: true,
         tags: {
-          "nsgfw-managed-by": expect.any(String),
+          "nsgfw-managed-by": instance.id,
           "nsgfw-zone": zoneId,
           "nsgfw-version": "1",
         },
-        rules: expect.arrayContaining([
-          expect.objectContaining({ name: "nsgfw-denyall-out" }),
-        ]),
+        rules: armSecurityRules(translated),
       },
       [subnet]: { kind: "subnet", nsgId: nsg },
       [orphan]: null,
@@ -7831,7 +7839,10 @@ it("blocks the whole Deployment on later-subnet drift and reruns the gate on RES
 
 it("rebuilds the regional budget at takeover and defers the 501st write until a reservation expires", async () => {
   const owner = await armSession();
-  const { id, request, worker, fake, subnet } = await onboard(owner, "Budget");
+  const { id, request, worker, fake, subnet, access } = await onboard(
+    owner,
+    "Budget",
+  );
   const subscription = subnet.split("/")[2];
   if (!subscription) throw new Error("Missing fixture subscription.");
   const prefix = subscription + "/eastus/";
@@ -7881,8 +7892,19 @@ it("rebuilds the regional budget at takeover and defers the 501st write until a 
     .set({ owner: randomUUID(), expires_at: new Date(0) })
     .where("environment_id", "=", id)
     .execute();
-  await worker.deploy(tenantId, id);
-  await worker.deploy(tenantId, id);
+  const policy = vi.fn<DeploymentPrecheck>().mockResolvedValue(null);
+  const takeover = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+    policy,
+  );
+  await takeover.deploy(tenantId, id);
+  await takeover.deploy(tenantId, id);
+  expect(
+    policy.mock.calls.map(([resources]) => resources.map((r) => r.resourceId)),
+  ).toEqual([[subnet]]);
   expect(fake.writes).toHaveLength(1);
   const pending = await deployments
     .selectFrom("arm_resource_write")
@@ -7901,8 +7923,52 @@ it("rebuilds the regional budget at takeover and defers the 501st write until a 
     .set({ due_at: new Date(0) })
     .where("id", "=", pending.id)
     .execute();
-  await worker.deploy(tenantId, id);
+  await takeover.deploy(tenantId, id);
   expect(fake.writes).toHaveLength(2);
+}, 20000);
+
+it("rechecks an unresolved pre-022 intent before granting a replacement send", async () => {
+  const owner = await armSession();
+  const { id, request, worker, fake, subnet, nsg, access } = await onboard(
+    owner,
+    "Recovered",
+  );
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toEqual([nsg]);
+  // The prior process recorded an intent before reaching the wire. Its old baseline is still live.
+  fake.resources.delete(nsg);
+  await sql`update arm_deployment set prechecked=false where environment_id=${id}`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set operation=null,accepted=false where environment_id=${id} and status='inflight'`.execute(
+    db,
+  );
+  await sql`update arm_environment_lease set owner=gen_random_uuid(),expires_at=clock_timestamp() where environment_id=${id}`.execute(
+    db,
+  );
+  const policy = vi
+    .fn<DeploymentPrecheck>()
+    .mockResolvedValue("Policy denied.");
+  const takeover = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+    policy,
+  );
+  await takeover.deploy(tenantId, id);
+  await takeover.deploy(tenantId, id);
+  expect(
+    policy.mock.calls.map(([resources]) =>
+      resources.map((r) => r.resourceId).sort(),
+    ),
+  ).toEqual([[nsg, subnet].sort()]);
+  expect(await jobFor(id)).toMatchObject({
+    status: "failed",
+    error: "Policy denied.",
+  });
+  expect(fake.writes).toEqual([nsg]);
 }, 20000);
 
 it.each(["revision", "head"] as const)(
