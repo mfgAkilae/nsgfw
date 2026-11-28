@@ -326,7 +326,7 @@ it("replays atomic table actions in the author's candidate with global placement
     verb: string,
     ids: string[],
     extra: Record<string, unknown> = {},
-    cookies = alice,
+    cookies: Record<string, string> = alice,
     requestOrigin = origin,
   ) =>
     app.inject({

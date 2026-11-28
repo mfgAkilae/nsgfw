@@ -151,6 +151,7 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
             )}
             <RuleGrid
               data={data}
+              busy={busy}
               create={create}
               open={open}
               edit={(r) => void update(r)}

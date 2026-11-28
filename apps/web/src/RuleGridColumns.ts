@@ -34,6 +34,7 @@ function button(label: string, caption: string, click: () => void) {
 class ReferenceEditor {
   private readonly root = document.createElement("div");
   private readonly list = document.createElement("select");
+  private original: string[] = [];
   init(
     p: ICellEditorParams<TableRow, string[]> & {
       options: CatalogOption[];
@@ -45,7 +46,8 @@ class ReferenceEditor {
     this.list.multiple = true;
     this.list.size = Math.max(2, Math.min(8, p.options.length));
     this.list.setAttribute("aria-label", p.label);
-    const selected = new Set(p.value);
+    this.original = p.value ?? [];
+    const selected = new Set(this.original);
     for (const item of p.options) {
       this.list.add(
         new Option(item.name, item.id, false, selected.has(item.id)),
@@ -62,7 +64,15 @@ class ReferenceEditor {
     return this.root;
   }
   getValue() {
-    return Array.from(this.list.selectedOptions, (o) => o.value);
+    const selected = new Set(
+      Array.from(this.list.selectedOptions, (o) => o.value),
+    );
+    const originalIds = new Set(this.original);
+    const added = [...selected].filter((id) => !originalIds.has(id));
+    const retained = this.original.filter((id) => selected.has(id));
+    return !added.length && retained.length === this.original.length
+      ? this.original
+      : [...retained, ...added];
   }
   afterGuiAttached() {
     this.list.focus();
