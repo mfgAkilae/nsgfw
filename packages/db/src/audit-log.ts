@@ -121,7 +121,9 @@ export async function flushAuditStdout(
       await new Promise<void>((resolve, reject) => {
         // Writable reports a failed write to its callback and then emits an error.
         // Keep the listener until both notifications have had a chance to run.
-        const onError = (error: Error) => reject(error);
+        const onError = (error: Error) => {
+          reject(error);
+        };
         output.once("error", onError);
         try {
           output.write(
