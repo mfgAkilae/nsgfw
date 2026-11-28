@@ -370,6 +370,8 @@ Decided with the map owner in [Prototype: Deployment, Drift and Import views][t3
 
 ### Drift
 
+The read-only Drift tab in Deployments counts findings in the current Scope and Environment filter. Each confirmed resource has a detail view with changed rule or association values side by side, the detection and most recent GET times, and the source of the observation. A warning identifies Environments where Azure observations are incomplete.
+
 - The Drift tab is a list beside one item in full, like the Versions page. Its head says how Drift is found (Resource Graph every 5 minutes and a full reconcile daily) and names an Environment where polling is off because a read is missing.
 - Chips with counts: Open, High, Medium, Low, Not adoptable automatically, Adopt open, and Resolved by the tool (automatic Overwrites and automatic Adopts of the last 30 days). A search finds a resource, a Zone or an actor.
 - A row shows the severity as a word (high in red, medium in amber, low in neutral), what changed with the resource, Zone and Environment, the actor ("j.doe via Azure portal"), when it was found and that a GET confirmed it, and the state: open, Adopt open in a named Change set, overwriting or resolved.

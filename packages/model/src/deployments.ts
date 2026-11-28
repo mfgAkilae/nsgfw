@@ -94,3 +94,29 @@ export type DeploymentDependency = z.infer<typeof dependency>;
 export type DeploymentWait = z.infer<typeof wait>;
 export type DeploymentWrite = z.infer<typeof write>;
 export type DeploymentDetail = z.infer<typeof deploymentDetailSchema>;
+
+const driftDifference = z.object({
+  field: z.string(),
+  deployed: z.string(),
+  azure: z.string(),
+});
+export const driftReportSchema = z.object({
+  unavailable: z.array(
+    z.object({ environmentId: z.string(), environmentName: z.string() }),
+  ),
+  resources: z.array(
+    z.object({
+      environmentId: z.string(),
+      environmentName: z.string(),
+      resourceId: z.string(),
+      kind: z.enum(["nsg", "subnet"]),
+      zones: z.array(z.string()),
+      detectedAt: z.string(),
+      checkedAt: z.string(),
+      source: z.enum(["poll", "reconcile"]),
+      differences: z.array(driftDifference),
+    }),
+  ),
+});
+export type DriftDifference = z.infer<typeof driftDifference>;
+export type DriftReport = z.infer<typeof driftReportSchema>;

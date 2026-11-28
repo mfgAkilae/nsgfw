@@ -1,4 +1,4 @@
-import type { Rule } from "@nsgfw/model";
+import type { Rule, RuleHit } from "@nsgfw/model";
 import type { RuleWorkspace } from "./rule-api.js";
 
 export const filters = ["deny", "disabled", "expiring", "changed"] as const;
@@ -6,6 +6,7 @@ export type RuleFilter = (typeof filters)[number];
 export interface TableRow {
   rule: Rule;
   number: number;
+  hits: RuleHit | null;
   changed: boolean;
   throughChangeSet: boolean;
   source: string;
@@ -41,7 +42,8 @@ export function tableRows(
     if (rule.action === "deny") counts.deny++;
     // REST also serves the side editor. Reuse unchanged row objects from a
     // fresh workspace response so AG Grid updates only affected row nodes.
-    const signature = JSON.stringify(rule);
+    const hits = data.ruleHits?.[rule.id] ?? null;
+    const signature = JSON.stringify([rule, hits]);
     const old = previous.get(rule.id);
     if (
       old &&
@@ -73,6 +75,7 @@ export function tableRows(
     return {
       rule,
       number,
+      hits,
       source,
       destination,
       service,

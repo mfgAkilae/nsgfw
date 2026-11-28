@@ -3,6 +3,8 @@ create role nsgfw_api login;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
+grant select, insert, update on environment_rule_hits to nsgfw_runtime;
+grant select on environment_rule_hits to nsgfw_api;
 grant select, insert, update, delete on zone_flow_cache to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on network_observation to nsgfw_runtime;
 grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
@@ -42,7 +44,9 @@ grant select on nsgfw_instance to nsgfw_runtime;
 grant select(id) on nsgfw_instance to nsgfw_api;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
-  if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
+  if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+    or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
+    or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
     or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')

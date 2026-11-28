@@ -1,3 +1,4 @@
+import { confirmHitBindings } from "./rule-hit-fixture.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -12,6 +13,7 @@ import {
   replaceSession,
   saveNetworkRead,
   zoneRules,
+  refreshRuleHits,
 } from "../packages/db/dist/index.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
@@ -506,6 +508,68 @@ if (deploymentFixture) {
     subscription,
     offlineAccess,
   );
+  const { observeBrowserDrift } = await import("./drift-fixture.ts");
+  await observeBrowserDrift(
+    db,
+    tenantId,
+    zone,
+    process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
+  );
+}
+if (coverage) {
+  const baseline = new Date(Date.now() - 86400000);
+  const resources = await db
+    .selectFrom("deployed_state")
+    .select("value")
+    .where("environment_id", "=", zone.environmentId)
+    .execute();
+  await confirmHitBindings(
+    db,
+    tenantId,
+    zone.environmentId,
+    1,
+    baseline,
+    baseline,
+    resources.map(({ value }) => value),
+  );
+  const access = { instance: true, grants: [], canReadZone: () => true };
+  const targets = [
+    { zone: "fixture-zone", rule: "local-a", count: 23 },
+    { zone: "remote", rule: "prod-https", count: 999 },
+  ];
+  const readings = await Promise.all(
+    targets.map(async (target) => {
+      const detail = await zoneRules(db, tenantId, access, target.zone);
+      const name = detail?.directions?.inbound.find(
+        ({ origin }) => origin.kind === "rule" && origin.ruleId === target.rule,
+      )?.name;
+      if (!detail || !name) throw new Error("Missing fixture Rule");
+      return {
+        aclGroup: detail.zone.managedNsgId.toLowerCase(),
+        aclRule: name,
+        count: target.count,
+      };
+    }),
+  );
+  await refreshRuleHits(
+    db,
+    tenantId,
+    "fixture-tool",
+    (_targets, _days, now) => {
+      const seen = new Date(now.getTime() - 22 * 60000).toISOString();
+      return Promise.resolve({
+        completeGroups: readings.map(({ aclGroup }) => aclGroup),
+        rows: readings.map((row) => ({
+          ...row,
+          oldest: seen,
+          newest: seen,
+          intervalStart: seen,
+          intervalEnd: seen,
+          workspace: "fixture",
+        })),
+      });
+    },
+  );
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
@@ -522,6 +586,7 @@ const app = await buildAppServer(undefined, {
   ...(certificatePath && { certificatePath }),
   origin,
   tenantId,
+  ...(coverage && { flowIdentity: "fixture-tool" }),
   flows: {
     async read(target, direction, days) {
       if (days === 7) return { status: "noAccess" };

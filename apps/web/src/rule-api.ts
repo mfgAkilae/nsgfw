@@ -1,4 +1,4 @@
-import type { Rule, RuleBase, TableAction } from "@nsgfw/model";
+import type { Rule, RuleBase, RuleHit, TableAction } from "@nsgfw/model";
 import { afterDraftWrite } from "./draft-events.js";
 
 export type LibraryObject = RuleBase[
@@ -9,6 +9,7 @@ export interface Option {
 }
 export interface RuleWorkspace {
   rules: Rule[];
+  ruleHits?: Record<string, RuleHit | null>;
   ruleNumbers: Record<string, number>;
   totalRules: number;
   scoped: boolean;

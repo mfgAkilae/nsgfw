@@ -14,6 +14,12 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
+import {
+  armBaseline,
+  deployedArmCheckpoint,
+  managedDeployedResource,
+  type DeployedArmCheckpoint,
+} from "./deployed-arm-checkpoint.js";
 import { armWriteWaits } from "./arm-write-waits.js";
 
 import { regionalWriteBudget } from "./write-budget.js";
@@ -595,22 +601,15 @@ async function runWrites(
       // Check the entire Environment in one pass. A retry repeats every GET.
       const { rows: targets } = await sql<{
         resource_id: string;
-        target: ArmBaseline | null;
-        policy: PlanPolicy | null;
+        checkpoint: DeployedArmCheckpoint | null;
       }>`
-        select resource_id, coalesce(arm_state, case when kind='subnet' then jsonb_build_object('kind','subnet','nsgId',value->'nsgId') end) target,
-          case when kind='nsg' and arm_state is null then value end policy from deployed_state where environment_id=${env} and coalesce(value->>'managed','true')<>'false'
-        union all select resource_id,null,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
+        select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
+        where s.environment_id=${env} and ${managedDeployedResource}
+        union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
         db,
       );
       for (const item of targets) {
-        const target = item.policy
-          ? {
-              kind: "adoptedNsg" as const,
-              rules: armSecurityRules(item.policy),
-            }
-          : item.target;
-        result = await verify(item.resource_id, target);
+        result = await verify(item.resource_id, armBaseline(item.checkpoint));
         if (result.status !== "confirmed") {
           result.reason =
             item.resource_id +

@@ -456,6 +456,7 @@ beforeAll(async () => {
     "022a-regional-write-attempts",
     "023-change-set-coeditors",
     "024-zone-flows",
+    "025-rule-hits",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")

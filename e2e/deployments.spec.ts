@@ -143,3 +143,51 @@ test("retries a failed subnet in Chromium and retains the previous error after i
   await expect(write).toContainText("ARM HTTP 403");
   await expect(write.getByRole("button")).toHaveCount(0);
 });
+
+for (const language of ["en", "de"]) {
+  test(
+    "shows a GET-confirmed rule difference through the Drift endpoint in " +
+      language,
+    async ({ page }) => {
+      const de = language === "de";
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test Rule editor" }).click();
+      if (de)
+        await page
+          .getByRole("button", { name: "Deutsch", exact: true })
+          .click();
+      const rail = page.getByRole("navigation", {
+        name: de ? "Hauptnavigation" : "Primary navigation",
+      });
+      const get = page.waitForResponse((response) =>
+        response.url().endsWith("/api/deployments/drift"),
+      );
+      await rail.locator('a[href="#/deployments"]').click();
+      expect((await get).status()).toBe(200);
+      await page.getByRole("link", { name: "Drift (1)" }).click();
+      await expect(
+        page.getByRole("heading", { name: "app-nsg" }),
+      ).toBeVisible();
+      const field = page
+        .getByRole("row")
+        .filter({ hasText: "securityRules/allow-app" });
+      await expect(field.getByRole("cell").nth(0)).toContainText('"allow"');
+      await expect(field.getByRole("cell").nth(1)).toContainText('"deny"');
+      await expect(
+        page.getByText(de ? /Per GET bestätigt/ : /Confirmed by GET/),
+      ).toBeVisible();
+      await expect(page.getByText("another team")).toHaveCount(0);
+      await page.getByRole("button", { name: /Standby/ }).click();
+      await expect(
+        page.getByText(
+          de
+            ? "Kein bestätigter Drift in dieser Ansicht."
+            : "No confirmed Drift in this view.",
+        ),
+      ).toBeVisible();
+      await page.reload();
+      await expect(field).toBeVisible();
+    },
+  );
+}
