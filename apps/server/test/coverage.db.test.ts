@@ -17,6 +17,7 @@ import {
   origin,
   zone,
   envId,
+  tenantId,
   subscriptionId,
   session,
   post,
@@ -84,6 +85,17 @@ function draftRule(
 }
 it("projects Coverage, global numbers, Zone data and open draft overlaps before serving REST reads or writes", async () => {
   const remote = await seedCoverage(db, zone);
+  const privatePath = {
+    source: { address: "192.0.2.217" },
+    destination: { address: "10.29.0.17", managedNsgId: remote.managedNsgId },
+    protocol: "udp",
+    port: 53,
+  };
+  await sql`insert into admin_tool_paths(tenant_id, revision, additions)
+    values(${tenantId}, 1, ${JSON.stringify([
+      privatePath,
+      { ...privatePath, destination: { address: "10.29.0.17" } },
+    ])}::jsonb)`.execute(db);
   const admin = await session("root"),
     aid = randomUUID(),
     bid = randomUUID(),
@@ -233,6 +245,15 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
   expect(artifact.status).toBe("ready");
   expect(JSON.stringify(artifact)).toContain(zone.managedNsgId);
   expect(JSON.stringify(artifact)).not.toContain(remote.managedNsgId);
+  expect(JSON.stringify(artifact)).not.toContain(privatePath.source.address);
+  const { id, revision } = currentDraft(draft);
+  const stored = await sql<{
+    result: DraftPreview;
+  }>`select result from change_set_preview
+    where set_id=${id} and revision=${revision}`.execute(db);
+  expect(JSON.stringify(stored.rows[0]?.result)).toContain(
+    privatePath.source.address,
+  );
   expect((await app.inject({ url, cookies: bob })).statusCode).toBe(404);
   const summary = (
     await app.inject({
@@ -246,6 +267,19 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
     missingEditorScopes: ["zone:remote"],
     summary: { nsgs: 1 },
   });
+  expect(JSON.stringify(summary)).not.toContain(privatePath.source.address);
+  // Pre-017 artifacts remain readable under the same current Zone grants.
+  await sql`update change_set_preview set result=result-'toolPaths'
+    where set_id=${id} and revision=${revision}`.execute(db);
+  const legacy = await app.inject({
+    url: "/api/change-sets/current/preview",
+    cookies: alice,
+  });
+  expect(legacy.statusCode).toBe(200);
+  expect(legacy.json()).toMatchObject({
+    summary: { status: "ready", nsgs: 1 },
+  });
+  expect(legacy.json()).not.toHaveProperty("summary.toolPaths");
   const moved = await table({
     verb: "move",
     ids: ["local-b"],

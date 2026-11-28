@@ -13,7 +13,7 @@ import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
-import type { Zone } from "@nsgfw/model";
+import { retiredZones } from "./retired-zones.js";
 import { versionEntities } from "./version-values.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
@@ -131,26 +131,8 @@ export async function prepareDeployment(
     );
     // Retirement removes the active Zone, while its NSG and subnet remain managed.
     // Resolve the historical association inside this tenant before planning from it.
-    const retired = stored.nsgs.flatMap((n) =>
-      n.retiredSubnet
-        ? [
-            {
-              zone_id: n.zoneId,
-              nsg: n.managedNsgId.toLowerCase(),
-              subnet: n.retiredSubnet.id.toLowerCase(),
-            },
-          ]
-        : [],
-    );
-    const history = retired.length
-      ? (
-          await sql<{ value: Zone }>`select distinct on(r.nsg) z.value
-      from jsonb_to_recordset(${JSON.stringify(retired)}::jsonb) r(zone_id text,nsg text,subnet text)
-      join rule_base_value z on z.kind='zone' and z.id=r.zone_id and z.first_version<=${version}
-        and lower(z.value->>'managedNsgId')=r.nsg and lower(z.value->>'subnetId')=r.subnet
-      join environment e on e.id::text=z.value->>'environmentId' and e.tenant_id=${tenant}
-      order by r.nsg,z.first_version desc`.execute(trx)
-        ).rows.map((row) => row.value)
+    const history = stored.nsgs.some((n) => n.retiredSubnet)
+      ? await retiredZones(trx, tenant, version)
       : [];
     const managed = [...history, ...zones];
     const byNsg = new Map(

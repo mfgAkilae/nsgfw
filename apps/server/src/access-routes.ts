@@ -1,5 +1,7 @@
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
+import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { changeAssignment, readAccess, type accessSession } from "@nsgfw/db";
+import { changeAssignment, readAccess } from "@nsgfw/db";
 import {
   accessRoles,
   hasRole,
@@ -11,32 +13,33 @@ import type { SessionOptions } from "./session-routes.js";
 export function accessRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
-  session: (request: FastifyRequest) => ReturnType<typeof accessSession>,
+  session: ResolvePrincipal,
+  prepareStepUp: PrepareStepUp,
 ) {
   if (!options) {
-    app.all("/api/access", (_req, reply) => reply.code(401).send());
+    app.all("/api/access", { schema: { hide: true } }, (_req, reply) =>
+      reply.code(401).send(),
+    );
     return;
   }
   app.register((router) => {
     const actors = new WeakMap<
       FastifyRequest,
-      NonNullable<Awaited<ReturnType<typeof accessSession>>>
+      NonNullable<Awaited<ReturnType<ResolvePrincipal>>>
     >();
     function actor(req: FastifyRequest) {
       const active = actors.get(req);
-      if (!active?.objectId || !active.sessionHash)
+      if (!active)
         throw new Error("Missing authenticated access administrator");
       return {
-        id: active.objectId,
-        name: active.displayName,
-        sessionHash: active.sessionHash,
+        ...active.actor,
         grants: active.grants,
       };
     }
     router.addHook("onRequest", async (req, reply) => {
       if (
         !["GET", "HEAD"].includes(req.method) &&
-        req.headers.origin !== options.origin
+        !acceptsOrigin(req, options.origin)
       )
         return reply.code(403).send();
       const active = await session(req);
@@ -55,7 +58,7 @@ export function accessRoutes(
             type: "object",
             required: ["kind", "q"],
             properties: {
-              kind: { enum: ["user", "group"] },
+              kind: { enum: ["user", "group", "servicePrincipal"] },
               q: { type: "string", minLength: 2, maxLength: 100 },
             },
           },
@@ -95,16 +98,18 @@ export function accessRoutes(
             properties: {
               scope: { type: "string", minLength: 1, maxLength: 2048 },
               principalId: { type: "string", format: "uuid" },
-              kind: { enum: ["user", "group"] },
+              kind: { enum: ["user", "group", "servicePrincipal"] },
               ...(method === "PUT" && { role: { enum: accessRoles } }),
             },
           },
         },
         handler: async (req, reply) => {
-          const code = await changeAssignment(
+          const active = actor(req);
+          if (!("sessionHash" in active)) return reply.code(403).send();
+          const result = await changeAssignment(
             options.db,
             options.tenantId,
-            actor(req),
+            active,
             {
               scope: req.body.scope,
               principalId: req.body.principalId,
@@ -112,7 +117,13 @@ export function accessRoutes(
               ...(method === "PUT" && req.body.role && { role: req.body.role }),
             },
           );
-          return reply.code(code).send();
+          return replyToCriticalChange(
+            req,
+            reply,
+            active.sessionHash,
+            prepareStepUp,
+            result,
+          );
         },
       });
     }

@@ -4,6 +4,8 @@ import {
   snapshotPolicy,
   type ReviewedImport,
 } from "./import/snapshot.js";
+import { evaluateToolPaths } from "./expiry-paths.js";
+import type { Flow } from "./evaluate.js";
 import type { RuleBase } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
@@ -47,20 +49,18 @@ export interface PreviewEdit {
 }
 export interface DraftInput {
   imports?: ReviewedImport[];
+  toolPaths: { reviewKey: string; paths: readonly Flow[] };
   baseline: RuleBase;
   candidate: RuleBase;
   candidateInventory?: PlacementInventory;
   stored: Pick<
     TranslationSnapshot,
-    "inventory" | "nsgs" | "usage" | "placements"
+    "engineVersion" | "inventory" | "nsgs" | "usage" | "placements"
   > | null;
   deployed: WriteState;
   observedVnets: readonly InventoryVnet[];
   edits: PreviewEdit[];
 }
-
-/** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.1.1";
 
 export function translateDraft(
   input: Pick<
@@ -119,7 +119,7 @@ export function translateDraft(
     });
   }
   if (!retired.length && !previous.nsgs.some((n) => n.retiredSubnet))
-    return translated;
+    return { ...translated, previous };
   const usage = [...translated.snapshot.usage];
   for (const nsg of retired) {
     if (!nsg.retiredSubnet) throw new Error("Missing Retired NSG subnet");
@@ -144,6 +144,7 @@ export function translateDraft(
   };
   return {
     ...translated,
+    previous,
     snapshot,
     preview: {
       ...translated.preview,
@@ -165,7 +166,7 @@ export function computeDraftPreview(
   const imported = details ? { imports: details } : {};
   try {
     const translation = translated ?? translateDraft(input);
-    const { snapshot } = translation;
+    const { snapshot, previous } = translation;
     const preview = { ...translation.preview };
     const target = versionWriteState(snapshot);
     for (const entry of details ?? []) {
@@ -301,7 +302,22 @@ export function computeDraftPreview(
         pinnedVnets: snapshot.inventory.vnets ?? [],
         observedVnets,
       });
-      return { ...imported, status: "ready", edits, preview, plan } as const;
+      const toolPaths = {
+        reviewKey: input.toolPaths.reviewKey,
+        ...evaluateToolPaths(
+          input.stored || !input.baseline.zones.length ? previous : null,
+          snapshot,
+          input.toolPaths.paths,
+        ),
+      };
+      return {
+        ...imported,
+        status: "ready",
+        edits,
+        preview,
+        plan,
+        toolPaths,
+      } as const;
     } catch (e) {
       if (e instanceof WriteOrderError)
         return {
@@ -326,14 +342,29 @@ export function computeDraftPreview(
     throw e;
   }
 }
+type ReadyPreview = Extract<
+  ReturnType<typeof computeDraftPreview>,
+  { status: "ready" }
+>;
 export type DraftPreview =
   | ReturnType<typeof computeDraftPreview>
+  // Retained artifacts written before migration 017 have no Tool path evidence.
+  | (Omit<ReadyPreview, "toolPaths"> & { toolPaths?: undefined })
   | { status: "blocked"; reason: "invalidInputs"; edits: PreviewEdit[] };
 export function previewSummary(artifact: DraftPreview) {
   return {
     status: artifact.status,
     edits: artifact.edits.length,
     nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
+    ...(artifact.status === "ready" &&
+      artifact.toolPaths && {
+        toolPaths: {
+          ...artifact.toolPaths,
+          results: artifact.toolPaths.results.filter(
+            (r) => r.status !== "safe",
+          ),
+        },
+      }),
     steps: artifact.status === "ready" ? artifact.plan.steps.length : null,
     reason: artifact.status === "blocked" ? artifact.reason : null,
     limits:

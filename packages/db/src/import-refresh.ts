@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
-import { auditTransaction, zoneScopes } from "./audit-log.js";
-import { coverageAccess } from "./coverage-access.js";
+import { zoneScopes } from "./audit-log.js";
+import { retiredZones } from "./retired-zones.js";
+import { withCoverage } from "./coverage-access.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
 import {
   currentPreview,
@@ -31,6 +32,8 @@ export async function refreshImport(
   tenant: string,
   actor: AccessActor & { name?: string },
   choice?: ImportChoice,
+  ownSubnets: readonly string[] = [],
+  paths: readonly import("@nsgfw/engine").Flow[] = [],
 ) {
   if (!choice) {
     const changed = await sql`select 1 from current_change_set c
@@ -47,193 +50,209 @@ export async function refreshImport(
         limit 1`.execute(db);
     if (!changed.rows.length) return 204;
   }
-  return auditTransaction(db, async (trx, record) => {
-    const access = await coverageAccess(trx, tenant, actor, true);
-    const set = await currentPreview(trx, tenant, actor.id);
-    if (!set || set.conflicts || (choice && set.token !== choice.token))
-      return 409;
-    const active = { id: set.setId, revision: set.revision };
-    const source = await loadPreviewSource(trx, {
-      set_id: active.id,
-      revision: active.revision,
-    });
-    if (!source) return 409;
-    const draft = materializePreview(source);
-    for (const entry of source.imports) {
-      if (choice && entry.zoneId !== choice.zoneId) continue;
-      const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
-      const operation = source.zones.find((o) => o.value.id === entry.zoneId);
-      if (!zone || !operation) throw new Error("Missing imported Zone");
-      if (
-        (
-          await missingEditorScopes(
-            trx,
-            tenant,
-            access.grants,
-            [zone.id],
-            [zone],
-          )
-        ).length
-      ) {
-        if (choice) return 403;
-        continue;
-      }
-      const inventory = pinnedInventory(
-        source.stored?.inventory,
-        source.base.zones,
-        source.zones.filter((o) => o.value.id !== zone.id).map((o) => o.pins),
-      );
-      const candidate = await onboardingCandidate(
-        trx,
-        tenant,
-        zone.environmentId,
-        zone.subnetId,
-        inventory,
-      );
-      if (
-        !candidate?.snapshot ||
-        candidate.snapshot.id.toLowerCase() !== entry.nsgId.toLowerCase() ||
-        candidate.disposition !== entry.disposition
-      ) {
-        if (choice) return 409;
-        continue;
-      }
-      const current = candidate.snapshot;
-      const previous = entry.sourceReview;
-      const same =
-        isDeepStrictEqual(current, entry.snapshot) &&
-        isDeepStrictEqual(candidate.prefixes, zone.prefixes);
-      if (
-        choice &&
-        (!same ||
-          previous?.action !== "pending" ||
-          set.summary?.status !== "blocked")
-      )
+  return withCoverage(
+    { db, tenant, actor },
+    "existing",
+    async (trx, access, record) => {
+      const set = await currentPreview(trx, tenant, actor.id);
+      if (!set || set.conflicts || (choice && set.token !== choice.token))
         return 409;
-      if (!choice && same) continue;
-      const ids = new Set(entry.provenance.map((p) => p.ruleId));
-      const edits = source.rules
-        .filter((r) => ids.has(r.rule_id) && r.verb !== "create")
-        .map((r) => ({ verb: r.verb, rule: r.value, author: r.author_id }));
-      const action = choice?.choice ?? (edits.length ? "pending" : "automatic");
-      const review: NonNullable<ReviewedImport["sourceReview"]> = {
-        action,
-        at: new Date().toISOString(),
-        author: actor.id,
-        previous:
-          previous?.action === "pending" ? previous.previous : entry.snapshot,
-        current,
-        edits,
-      };
-      const pins = candidate.pins;
-      const decision = operation.pins.import;
-      if (!decision) throw new Error("Missing Import choices");
-      pins.import = { ...decision, acknowledgments: [], sourceReview: review };
-      if (action === "reimport" || action === "automatic") {
-        const independent = draft.candidate.rules.filter((r) => !ids.has(r.id));
-        const base = {
-          ...draft.candidate,
-          rules: independent,
-          zones: draft.candidate.zones.filter((z) => z.id !== zone.id),
-        };
-        const plan = planOnboarding(
-          candidate,
-          base,
-          {
-            environmentId: zone.environmentId,
-            subnetId: zone.subnetId,
-            name: zone.name,
-            nsgName: zone.managedNsgId.slice(
-              zone.managedNsgId.lastIndexOf("/") + 1,
-            ),
-            egressPosture: zone.settings.egressPosture,
-            includeDns: false,
-            proposalKey: "",
-            importMode: entry.mode,
-            preserveBehaviour: entry.preserveBehaviour,
-          },
-          actor.id,
-          zone.id,
-          pinnedInventory(inventory, base.zones, [pins]),
-          draft.candidate.internalAddressSpace,
+      const active = { id: set.setId, revision: set.revision };
+      const source = await loadPreviewSource(
+        trx,
+        {
+          set_id: active.id,
+          revision: active.revision,
+        },
+        paths,
+      );
+      if (!source) return 409;
+      const draft = materializePreview(source);
+      for (const entry of source.imports) {
+        if (choice && entry.zoneId !== choice.zoneId) continue;
+        const zone = draft.candidate.zones.find((z) => z.id === entry.zoneId);
+        const operation = source.zones.find((o) => o.value.id === entry.zoneId);
+        if (!zone || !operation) throw new Error("Missing imported Zone");
+        if (
+          (
+            await missingEditorScopes(
+              trx,
+              tenant,
+              access.grants,
+              [zone.id],
+              [zone],
+            )
+          ).length
+        ) {
+          if (choice) return 403;
+          continue;
+        }
+        const inventory = pinnedInventory(
+          source.stored?.inventory,
+          source.base.zones,
+          source.zones.filter((o) => o.value.id !== zone.id).map((o) => o.pins),
+        );
+        const candidate = await onboardingCandidate(
+          trx,
+          tenant,
+          zone.environmentId,
+          zone.subnetId,
+          inventory,
+          await retiredZones(trx, tenant, source.baseVersion),
+          ownSubnets,
         );
         if (
-          plan.status !== 200 ||
-          !plan.pins.import ||
-          plan.zone.managedNsgId.toLowerCase() !==
-            zone.managedNsgId.toLowerCase()
+          !candidate?.snapshot ||
+          candidate.snapshot.id.toLowerCase() !== entry.nsgId.toLowerCase() ||
+          candidate.disposition !== entry.disposition
+        ) {
+          if (choice) return 409;
+          continue;
+        }
+        const current = candidate.snapshot;
+        const previous = entry.sourceReview;
+        const same =
+          isDeepStrictEqual(current, entry.snapshot) &&
+          isDeepStrictEqual(candidate.prefixes, zone.prefixes);
+        if (
+          choice &&
+          (!same ||
+            previous?.action !== "pending" ||
+            set.summary?.status !== "blocked")
         )
           return 409;
-        pins.import = { ...plan.pins.import, sourceReview: review };
-        for (const kind of ["addresses", "services"] as const) {
-          for (const value of plan[kind])
-            await trx
-              .insertInto("object_operation")
-              .values({
-                set_id: active.id,
-                revision: ++active.revision,
-                author_id: actor.id,
-                author_tenant: tenant,
-                verb: "create",
-                object_id: value.id,
-                kind,
-                value: JSON.stringify(value),
-              })
-              .execute();
-        }
-        const operations: Operation[] = draft.candidate.rules
-          .filter((r) => ids.has(r.id))
-          .map((value) => ({
-            verb: "delete",
-            value,
-            previous_id: null,
-            next_id: null,
-          }));
-        const existing = new Set(independent.map((r) => r.id));
-        for (const [i, value] of plan.rules.entries()) {
-          if (!existing.has(value.id))
-            operations.push({
-              verb: "create",
+        if (!choice && same) continue;
+        const ids = new Set(entry.provenance.map((p) => p.ruleId));
+        const edits = source.rules
+          .filter((r) => ids.has(r.rule_id) && r.verb !== "create")
+          .map((r) => ({ verb: r.verb, rule: r.value, author: r.author_id }));
+        const action =
+          choice?.choice ?? (edits.length ? "pending" : "automatic");
+        const review: NonNullable<ReviewedImport["sourceReview"]> = {
+          action,
+          at: new Date().toISOString(),
+          author: actor.id,
+          previous:
+            previous?.action === "pending" ? previous.previous : entry.snapshot,
+          current,
+          edits,
+        };
+        const pins = candidate.pins;
+        const decision = operation.pins.import;
+        if (!decision) throw new Error("Missing Import choices");
+        pins.import = {
+          ...decision,
+          acknowledgments: [],
+          sourceReview: review,
+        };
+        if (action === "reimport" || action === "automatic") {
+          const independent = draft.candidate.rules.filter(
+            (r) => !ids.has(r.id),
+          );
+          const base = {
+            ...draft.candidate,
+            rules: independent,
+            zones: draft.candidate.zones.filter((z) => z.id !== zone.id),
+          };
+          const plan = planOnboarding(
+            candidate,
+            base,
+            {
+              environmentId: zone.environmentId,
+              subnetId: zone.subnetId,
+              name: zone.name,
+              nsgName: zone.managedNsgId.slice(
+                zone.managedNsgId.lastIndexOf("/") + 1,
+              ),
+              egressPosture: zone.settings.egressPosture,
+              includeDns: false,
+              proposalKey: "",
+              importMode: entry.mode,
+              preserveBehaviour: entry.preserveBehaviour,
+            },
+            actor.id,
+            zone.id,
+            pinnedInventory(inventory, base.zones, [pins]),
+            draft.candidate.internalAddressSpace,
+          );
+          if (
+            plan.status !== 200 ||
+            !plan.pins.import ||
+            plan.zone.managedNsgId.toLowerCase() !==
+              zone.managedNsgId.toLowerCase()
+          )
+            return 409;
+          pins.import = { ...plan.pins.import, sourceReview: review };
+          for (const kind of ["addresses", "services"] as const) {
+            for (const value of plan[kind])
+              await trx
+                .insertInto("object_operation")
+                .values({
+                  set_id: active.id,
+                  revision: ++active.revision,
+                  author_id: actor.id,
+                  author_tenant: tenant,
+                  verb: "create",
+                  object_id: value.id,
+                  kind,
+                  value: JSON.stringify(value),
+                })
+                .execute();
+          }
+          const operations: Operation[] = draft.candidate.rules
+            .filter((r) => ids.has(r.id))
+            .map((value) => ({
+              verb: "delete",
               value,
-              previous_id: plan.rules[i - 1]?.id ?? null,
-              next_id: plan.rules[i + 1]?.id ?? null,
-            });
+              previous_id: null,
+              next_id: null,
+            }));
+          const existing = new Set(independent.map((r) => r.id));
+          for (const [i, value] of plan.rules.entries()) {
+            if (!existing.has(value.id))
+              operations.push({
+                verb: "create",
+                value,
+                previous_id: plan.rules[i - 1]?.id ?? null,
+                next_id: plan.rules[i + 1]?.id ?? null,
+              });
+          }
+          await appendRuleOperations(
+            trx,
+            active,
+            { ...actor, tenant },
+            operations,
+          );
         }
-        await appendRuleOperations(
+        await trx
+          .insertInto("zone_pin_revision")
+          .values({
+            set_id: active.id,
+            zone_id: zone.id,
+            revision: ++active.revision,
+            pins: JSON.stringify(pins),
+          })
+          .execute();
+        await setCurrentRevision(
           trx,
+          { tenant_id: tenant, owner_id: actor.id },
           active,
-          { ...actor, tenant },
-          operations,
         );
+        record({
+          tenantId: tenant,
+          actorId: actor.id,
+          actor: actor.name ?? actor.id,
+          kind: "changeSets",
+          action: "refreshImport",
+          setId: active.id,
+          scopes: zoneScopes([zone]),
+          subject: entry.nsgId,
+          reason: action,
+          result: "newRevision",
+        });
+        return 200;
       }
-      await trx
-        .insertInto("zone_pin_revision")
-        .values({
-          set_id: active.id,
-          zone_id: zone.id,
-          revision: ++active.revision,
-          pins: JSON.stringify(pins),
-        })
-        .execute();
-      await setCurrentRevision(
-        trx,
-        { tenant_id: tenant, owner_id: actor.id },
-        active,
-      );
-      record({
-        tenantId: tenant,
-        actorId: actor.id,
-        actor: actor.name ?? actor.id,
-        kind: "changeSets",
-        action: "refreshImport",
-        setId: active.id,
-        scopes: zoneScopes([zone]),
-        subject: entry.nsgId,
-        reason: action,
-        result: "newRevision",
-      });
-      return 200;
-    }
-    return choice ? 409 : 204;
-  });
+      return choice ? 409 : 204;
+    },
+  );
 }

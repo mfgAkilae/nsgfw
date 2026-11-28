@@ -1,3 +1,4 @@
+import { PathImpact } from "./ToolPaths.js";
 import { useEffect, useRef, useState } from "react";
 import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
 import { ImportNote } from "./ImportNote.js";
@@ -313,6 +314,9 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                 })}
               </section>
             ))}
+          {artifact.status === "ready" && (
+            <PathImpact review={artifact.toolPaths} />
+          )}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>
             {artifact.edits.map((e) => (
@@ -469,7 +473,8 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           !data.conflicts &&
           !data.restrictedConflicts &&
           !data.missingEditorScopes?.length &&
-          opened?.token === data.token
+          opened?.token === data.token &&
+          opened.reviewKey === data.reviewKey
             ? opened
             : null,
         );
@@ -522,6 +527,10 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
   if (!set)
     return failed ? <p role="alert">{t("previewUnavailable")}</p> : null;
   const summary = refreshing ? null : set.summary;
+  const warningId =
+    summary?.toolPaths?.hold === "closingToolPath"
+      ? "draft-closing-path"
+      : undefined;
   return (
     <aside className="draft-bar" aria-label={t("currentSet")}>
       {set.conflicts > 0 && (
@@ -570,6 +579,11 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
           </div>
         )}
       </div>
+      {warningId && (
+        <p role="alert" id={warningId}>
+          {t("closingToolPath")}
+        </p>
+      )}
       <button
         className="basic-button"
         onClick={() => {
@@ -580,6 +594,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       </button>
       <button
         className="basic-button"
+        aria-describedby={warningId}
         disabled={
           failed ||
           refreshing ||

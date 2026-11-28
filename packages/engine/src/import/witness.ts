@@ -1,6 +1,6 @@
-import ipaddr from "ipaddr.js";
 import {
   addressRange,
+  ipText,
   addressUnion,
   coveredBy,
   overlaps,
@@ -51,13 +51,6 @@ function covers(
   );
 }
 const lb = addressRange("168.63.129.16");
-function ipText(family: AddressRange["family"], value: bigint) {
-  const width = family === "ipv4" ? 4 : 16;
-  const bytes = Array.from({ length: width }, (_, i) =>
-    Number((value >> BigInt(8 * (width - i - 1))) & 255n),
-  );
-  return ipaddr.fromByteArray(bytes).toString();
-}
 type Term = readonly TagMembership[];
 type Alternatives = Term[];
 

@@ -29,6 +29,14 @@ const tenantId = randomUUID(),
   origin = "https://versions.example.test",
   envId = randomUUID();
 const options = {
+  paths: [
+    {
+      source: { address: "192.0.2.4" },
+      destination: { address: "198.51.100.53" },
+      protocol: "udp" as const,
+      port: 53,
+    },
+  ],
   db,
   tenantId,
   origin,
@@ -83,6 +91,16 @@ const inventory = {
   privateEndpointSubnetIds: [],
 };
 let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
+export async function restartServer(
+  which: "app" | "replica",
+  overrides: Partial<NonNullable<Parameters<typeof buildAppServer>[1]>>,
+) {
+  await (which === "app" ? app : replica).close();
+  const next = await buildAppServer(undefined, { ...options, ...overrides });
+  await next.ready();
+  if (which === "app") app = next;
+  else replica = next;
+}
 beforeEach(async () => {
   await root.schema.createSchema(schema).execute();
   await migrate(db);
@@ -172,6 +190,7 @@ async function session(id: string, admin = true) {
     object_id: id,
     display_name: "Editor " + id,
     instance_admin: admin,
+    auth_time: new Date(),
   });
   return { "__Host-nsgfw-session": token };
 }

@@ -22,6 +22,7 @@ import {
   snapshotRules,
   snapshotPolicyRules,
 } from "@nsgfw/engine";
+import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 
 export type Pins = {
   import?: ImportDecision;
@@ -139,7 +140,10 @@ export async function onboardingCandidate(
   environmentId: string,
   subnetId: string,
   inventory: PlacementInventory,
+  retired: readonly Zone[],
+  ownSubnets: readonly string[] = [],
 ) {
+  if (ownSubnets.some((id) => same(id, subnetId))) return;
   const state = await db
     .selectFrom("environment")
     .innerJoin("network_observation", "environment_id", "environment.id")
@@ -157,15 +161,32 @@ export async function onboardingCandidate(
     !state ||
     !naming ||
     !subnet ||
-    !vnet ||
-    !vnet.dnsServers ||
+    !vnet?.dnsServers ||
     subnet.reasons.length
   )
     return;
-  const snapshot = network.nsgs?.find(
-    (n) => subnet.nsgId && same(n.id, subnet.nsgId),
-  );
+  // Resolve managed ownership before considering any observed NSG for import.
+  const previous = retired.find((z) => same(z.subnetId, subnetId));
+  if (previous) {
+    if (
+      previous.environmentId !== environmentId ||
+      !canReuseRetiredNsg(previous, subnet, network)
+    )
+      return;
+  }
   if (
+    subnet.nsgId &&
+    !previous &&
+    retired.some(
+      (zone) => zone.managedNsgId.toLowerCase() === subnet.nsgId?.toLowerCase(),
+    )
+  )
+    return;
+  const snapshot = previous
+    ? undefined
+    : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
+  if (
+    !previous &&
     subnet.nsgId &&
     (!snapshot || !snapshot.subnetIds.some((s) => same(s, subnet.id)))
   )
@@ -218,6 +239,7 @@ export async function onboardingCandidate(
   const subscriptionName = naming.subscriptions[scope.toLowerCase()];
   if (
     !adopt &&
+    !previous &&
     state.resource_group_pattern.includes("{subscriptionName}") &&
     !subscriptionName
   )
@@ -231,9 +253,12 @@ export async function onboardingCandidate(
   };
   const expand = (pattern: string) =>
     pattern.replace(/\{(\w+)\}/g, (_, key: string) => substitutions[key] ?? "");
-  const resourceGroup = adopt
-    ? (snapshot.id.split("/")[4] ?? "")
-    : expand(state.resource_group_pattern);
+  const resourceGroup = previous
+    ? previous.managedNsgId.split("/")[4]
+    : adopt
+      ? snapshot.id.split("/")[4]
+      : expand(state.resource_group_pattern);
+  if (!resourceGroup) return;
   const targetGroup = naming.resourceGroups.find((g) =>
     same(g, scope + "/resourceGroups/" + resourceGroup),
   );
@@ -251,10 +276,18 @@ export async function onboardingCandidate(
     dnsServers: existingVnet?.dnsServers ?? vnet.dnsServers,
     snapshot,
     disposition: adopt ? ("adopt" as const) : ("swap" as const),
-    nsgName: adopt ? snapshot.name : expand(state.nsg_pattern),
+    retainedNsgId: previous?.managedNsgId,
+    nsgName: previous
+      ? (previous.managedNsgId.split("/").at(-1) ?? "")
+      : adopt
+        ? snapshot.name
+        : expand(state.nsg_pattern),
     resourceGroup,
     targetGroup,
-    nsgIds: naming.nsgIds,
+    nsgIds: [
+      ...naming.nsgIds,
+      ...retired.map((resource) => resource.managedNsgId),
+    ],
   };
 }
 
@@ -275,6 +308,12 @@ export function availableNsgId(
     candidate.targetGroup +
     "/providers/Microsoft.Network/networkSecurityGroups/" +
     name;
+  if (candidate.retainedNsgId) {
+    return same(candidate.retainedNsgId, id) &&
+      !zones.some((z) => same(z.managedNsgId, id))
+      ? candidate.retainedNsgId
+      : undefined;
+  }
   if (
     name.length > 80 ||
     /\s/.test(name) ||
@@ -293,6 +332,7 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
         candidate.pins,
         candidate.prefixes,
         candidate.dnsServers,
+        candidate.retainedNsgId,
         candidate.nsgName,
         needsNsgName,
         candidate.targetGroup,
@@ -304,18 +344,51 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
     .digest("base64url");
 }
 
+/** A historical Zone can retain its NSG. Only the Tool subnet exclusion applies
+ * to reinstatement independently of the ordinary candidate association checks. */
+export async function excludedToolSubnets(
+  db: Kysely<Database>,
+  tenant: string,
+  zones: readonly Zone[],
+  deployment: readonly string[],
+) {
+  const excluded = new Set(deployment.map((id) => id.toLowerCase()));
+  if (!zones.length) return excluded;
+  const observations = await db
+    .selectFrom("network_observation")
+    .innerJoin(
+      "environment",
+      "environment.id",
+      "network_observation.environment_id",
+    )
+    .select("snapshot")
+    .where("environment.tenant_id", "=", tenant)
+    .where("environment.id", "in", [
+      ...new Set(zones.map((z) => z.environmentId)),
+    ])
+    .orderBy("environment.id")
+    .forShare("network_observation")
+    .execute();
+  for (const row of observations)
+    for (const subnet of row.snapshot?.subnets ?? [])
+      if (subnet.reasons.some((reason) => reason.code === "toolSubnet"))
+        excluded.add(subnet.id.toLowerCase());
+  return excluded;
+}
 /** The reviewed revision keeps its pins. A changed observation requires a new Preview before Commit. */
 export async function refreshOnboardingPins(
   db: Kysely<Database>,
   tenant: string,
   setId: string,
   revision: number,
+  version: number,
   source: {
     zones: Awaited<ReturnType<typeof zoneOperations>>;
     base: { zones: Zone[] };
     stored: { inventory: PlacementInventory } | null;
     imports: { zoneId: string; snapshot: NonNullable<Candidate["snapshot"]> }[];
   },
+  ownSubnets: readonly string[] = [],
 ) {
   const pins: Pins[] = [];
   const updates: {
@@ -324,26 +397,42 @@ export async function refreshOnboardingPins(
     revision: number;
     set_id: string;
   }[] = [];
+  const reinstated = source.zones
+    .filter((op) => op.verb === "reinstate")
+    .map((op) => op.value);
+  const excluded = await excludedToolSubnets(
+    db,
+    tenant,
+    reinstated,
+    ownSubnets,
+  );
+  if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase())))
+    return "candidateUnavailable";
+  if (!source.zones.some((op) => op.verb === "onboard")) return [];
+  const retired = await retiredZones(db, tenant, version);
   for (const op of source.zones) {
     if (op.verb !== "onboard") continue;
+    if (
+      retired.some((z) => z.id === op.value.id) ||
+      source.base.zones.some((z) => same(z.subnetId, op.value.subnetId))
+    )
+      return "candidateUnavailable";
     const candidate = await onboardingCandidate(
       db,
       tenant,
       op.value.environmentId,
       op.value.subnetId,
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
+      retired,
+      ownSubnets,
     );
     if (
       !candidate ||
-      !candidate.targetGroup ||
-      !op.value.managedNsgId
-        .toLowerCase()
-        .startsWith(
-          candidate.targetGroup.toLowerCase() +
-            "/providers/microsoft.network/networksecuritygroups/",
-        ) ||
-      (candidate.disposition !== "adopt" &&
-        candidate.nsgIds.some((id) => same(id, op.value.managedNsgId))) ||
+      availableNsgId(
+        candidate,
+        source.base.zones,
+        op.value.managedNsgId.split("/").at(-1) ?? "",
+      )?.toLowerCase() !== op.value.managedNsgId.toLowerCase() ||
       !isDeepStrictEqual(
         candidate.snapshot,
         source.imports.find((i) => i.zoneId === op.value.id)?.snapshot,
@@ -383,6 +472,7 @@ export async function onboardingZoneId(
     }>`select o.zone_id from zone_operation o join change_set s on s.id=o.set_id
     where s.tenant_id=${tenant} and not s.discarded and lower(o.value->>\'subnetId\')=lower(${subnet}) and o.verb=\'onboard\'
       and not exists(select 1 from version_commit c where c.set_id=s.id)
+      and not exists(select 1 from rule_base_value z where z.kind='zone' and z.id=o.zone_id)
     order by o.zone_id limit 1`.execute(db)
   ).rows[0];
   return row?.zone_id ?? randomUUID();

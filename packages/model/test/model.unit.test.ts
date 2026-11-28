@@ -158,6 +158,56 @@ it("defaults egress and Internal address space, including ULA; preserves explici
   );
 });
 
+it("preserves mixed-family Address objects, subnet prefixes and Extra prefixes", () => {
+  const input = {
+    ...base,
+    addresses: [
+      ...base.addresses,
+      { kind: "cidr", id: "ula", name: "ULA", prefix: "FC00::/7" },
+      { kind: "ip", id: "v6", name: "IPv6 host", address: "2001:db8::1" },
+    ],
+    zones: [
+      {
+        ...zone,
+        prefixes: [...zone.prefixes, "2001:db8::/64"],
+        settings: {
+          ...zone.settings,
+          extraPrefixes: [...zone.settings.extraPrefixes, "2001:db8:1::/64"],
+        },
+      },
+    ],
+  };
+  expect(validateRuleBase(input)).toEqual({ ok: true, data: input });
+});
+
+it.each([
+  ["2001:db8::/64", "extraPrefixInSubnet"],
+  ["2001:DB8::1/128", "extraPrefixInSubnet"],
+  ["2001:db8::1/64", "invalidPrefix"],
+  ["2001:db8::/129", "invalidPrefix"],
+  ["2001:::1/64", "invalidPrefix"],
+])("rejects the Extra prefix %s at its index", (prefix, code) => {
+  const result = validateRuleBase({
+    ...base,
+    zones: [
+      {
+        ...zone,
+        prefixes: [...zone.prefixes, "2001:db8::/64"],
+        settings: {
+          ...zone.settings,
+          extraPrefixes: ["198.51.100.0/24", prefix],
+        },
+      },
+    ],
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    errors: [
+      { code, params: { path: ["zones", 0, "settings", "extraPrefixes", 1] } },
+    ],
+  });
+});
+
 const withRule = (overrides: Record<string, unknown>) => ({
   ...base,
   rules: [{ ...rule, ...overrides }],

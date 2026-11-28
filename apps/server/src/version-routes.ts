@@ -1,3 +1,4 @@
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
@@ -33,6 +34,7 @@ export function versionRoutes(
   actor: (
     req: FastifyRequest,
   ) => CommitJob["actor"] & { grants: AccessGrant[] },
+  prepareStepUp: PrepareStepUp,
 ) {
   if (!options) return;
   const { db, tenantId } = options;
@@ -113,6 +115,8 @@ export function versionRoutes(
         actor(req),
         req.params.version,
         req.params.action,
+        undefined,
+        options.toolSubnetIds,
       );
       return reply.code(result.status).send(result.body);
     },
@@ -145,6 +149,7 @@ export function versionRoutes(
         req.params.version,
         req.params.action,
         req.body,
+        options.toolSubnetIds,
       );
       return reply.code(result.status).send(result.body);
     },
@@ -165,13 +170,16 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      const status = await setApprovalLevel(
-        db,
-        req.body.level,
-        tenantId,
-        actor(req),
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await setApprovalLevel(db, req.body.level, tenantId, who);
+      return replyToCriticalChange(
+        req,
+        reply,
+        who.sessionHash,
+        prepareStepUp,
+        result,
       );
-      return reply.code(status).send();
     },
   );
   app.post<{ Body: CommitRequest }>(
@@ -193,6 +201,15 @@ export function versionRoutes(
               pattern: "\\S",
             },
             ticket: { type: "string", maxLength: 256 },
+            toolPathConfirmation: {
+              type: "object",
+              additionalProperties: false,
+              required: ["reviewKey", "reason"],
+              properties: {
+                reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+                reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+              },
+            },
           },
         },
       },
@@ -203,15 +220,15 @@ export function versionRoutes(
           .header("Retry-After", "1")
           .code(503)
           .send({ reason: "busy" });
-      const { id, name, sessionHash } = actor(req);
       const job: CommitJob = {
         url: databaseUrlForWorker(db),
-        actor: { id, name, sessionHash },
+        actor: actor(req),
         request: req.body,
         settings: {
           tenantId,
           accessContact: options.accessContact,
           publicOrigin: options.origin,
+          ...(options.paths && { paths: options.paths }),
           ...(options.toolClientId && { toolClientId: options.toolClientId }),
           ...(options.toolSubnetIds && {
             toolSubnetIds: options.toolSubnetIds,

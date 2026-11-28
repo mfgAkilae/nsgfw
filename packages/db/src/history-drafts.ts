@@ -1,3 +1,4 @@
+import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
 import { pastExpiry } from "./rule-operations.js";
@@ -13,9 +14,9 @@ import {
   valueChanges,
 } from "./history-operations.js";
 import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
-import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { zoneScopes } from "./audit-log.js";
 import type { AccessActor } from "./access.js";
-import { coverageAccess } from "./coverage-access.js";
+import { withCoverage } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
 import { hasRole } from "@nsgfw/model/access";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
@@ -283,17 +284,14 @@ export async function historyDraft(
   version: number,
   action: HistoryAction,
   selection?: HistorySelection,
+  ownSubnets: readonly string[] = [],
 ) {
   const report = { instance: false };
   try {
     const author = actor.id;
-    return await auditTransaction(db, async (trx, record) => {
-      const access = await coverageAccess(
-        trx,
-        tenant,
-        actor,
-        Boolean(selection),
-      );
+    const scope = { db, tenant, actor };
+    const mode = selection ? "draft" : "read";
+    return await withCoverage(scope, mode, async (trx, access, record) => {
       const { instance } = access;
       report.instance = instance;
       if (!hasRole(access.grants, "editor"))
@@ -348,6 +346,29 @@ export async function historyDraft(
             ...(instance && { id: expired.value.id }),
           },
         } as const;
+      const reinstated = zoneChanges.flatMap((c) =>
+        c.value && !c.before ? [c.value] : [],
+      );
+      const excluded = await excludedToolSubnets(
+        trx,
+        tenant,
+        reinstated,
+        ownSubnets,
+      );
+      const blocked = zones.filter(
+        (z) => z.verb === "create" && excluded.has(z.subnet.toLowerCase()),
+      );
+      const unavailable = blocked.find((z) =>
+        selection?.zoneIds.includes(z.id),
+      );
+      if (unavailable)
+        return {
+          status: 409,
+          body: {
+            reason: "candidateUnavailable",
+            ...(instance && { id: unavailable.subnet }),
+          },
+        } as const;
       if (!selection) {
         const visibility = instance
           ? undefined
@@ -371,16 +392,18 @@ export async function historyDraft(
           status: 200,
           body: {
             head,
-            zones: zones.map((z) =>
-              readableZones.has(z.id)
-                ? z
-                : {
-                    id: z.id,
-                    name: z.name,
-                    verb: z.verb,
-                    conflict: z.conflict,
-                  },
-            ),
+            zones: zones
+              .filter((z) => !blocked.includes(z))
+              .map((z) =>
+                readableZones.has(z.id)
+                  ? z
+                  : {
+                      id: z.id,
+                      name: z.name,
+                      verb: z.verb,
+                      conflict: z.conflict,
+                    },
+              ),
             hasEdits: !!(
               rules.length ||
               objects.length ||
@@ -470,12 +493,7 @@ export async function historyDraft(
           )
           .execute();
       }
-      await appendRuleOperations(
-        trx,
-        set,
-        { tenant, id: author, sessionHash: actor.sessionHash },
-        rules,
-      );
+      await appendRuleOperations(trx, set, { tenant, ...actor }, rules);
       for (const c of zoneOps) {
         await trx
           .insertInto("zone_operation")

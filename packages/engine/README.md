@@ -1,11 +1,11 @@
 # @nsgfw/engine
 
-`translate(base, inventory, previous?)` takes a validated IPv4 `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
+`translate(base, inventory, previous?)` takes a validated `RuleBase` from `@nsgfw/model` and returns one Managed NSG per Zone in input Zone order. IPv4 and IPv6 prefixes occupy separate NSG rules. The built-in any Address object matches both families. Each direction lists rules in first-match order. Both placements describe the initiating packet, and Azure tracks replies to an allowed connection.
 
 Pass the Version's pinned facts as `PlacementInventory`.
 
 - `applicationGatewayV2SubnetIds` lists Application Gateway v2 subnet IDs.
-- `outsideZonePrefixes` lists known exceptions to inbound Zone filtering. Include a /32 for each private endpoint without inbound NSG filtering. Callers using the original two-field inventory also supply all unmanaged subnet prefixes here.
+- `outsideZonePrefixes` lists known exceptions to inbound Zone filtering. Include a host address (/32 or /128) for each private endpoint without inbound NSG filtering. Callers using the original two-field inventory also supply all unmanaged subnet prefixes here.
 - `vnets` records each VNet's resource ID, address spaces and direct peerings. A VNet selector expands to its own address spaces and covers Zones in that VNet. Peering does not extend containment or a selected IP object's explicit VNet binding.
 - `subnets` records each subnet's resource ID, parent VNet ID and prefixes. Supply the entire collection, including unmanaged subnets. Its prefixes drive Zone coverage, address expansion and the Intra-zone default. When the collection is omitted, direct Zones use their Rule base prefixes. An active VNet or subnet object requires its inventory record.
 
@@ -23,6 +23,8 @@ After placement and packing, call `prepareEgress(internalAddressSpace, placement
 
 Pass the last committed Version as `previous`, an array of `{ managedNsgId, inbound, outbound }` records with `{ name, priority }` entries per direction. A previous `translate` result can be passed directly. Omitting it performs an initial translation. Each Rule's output carries its name, description and partition keys. [Naming and priority algorithm](../../docs/design/translation-engine.md#step-7-nsg-rule-names)
 
+Engine 1.2.0 keeps existing IPv4 partition keys. Adding IPv6 prefixes adds sibling rows where both sides permit IPv6. For IPv6 literals with a dotted suffix, `::192.0.2.1` means `::c000:201`. Earlier translations treated this spelling as the IPv4-mapped address `::ffff:c000:201`. Use `::ffff:192.0.2.1` to select the mapped address explicitly.
+
 `translateWithDiagnostics` takes the same inputs and adds per-NSG usage, findings from 90% of a quota, Rule costs and the limits data version to the target NSGs. Both entry points throw `TranslationValidationError` on a quota breach, a name collision or an immutable Rule ID that produces an invalid Azure rule name. Its `findings` identify all affected NSGs and include the count, limit and largest contributing Rules for each quota breach. [Version 1 limits and sources](src/limits.v1.json)
 
 In generated names, uppercase ASCII letters in the Rule ID use an underscore followed by the lowercase letter. A literal underscore becomes two underscores. This preserves distinct resource names when Azure compares IDs case-insensitively.
@@ -31,7 +33,7 @@ When a subnet has recorded private endpoint IPs, its product limit applies regar
 
 ### Incremental translation and Preview
 
-`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A stored Version without this optional index can still reuse its NSGs and usage.
+`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its engine version, Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A Version from the same engine can reuse its NSGs and usage even when its placement index is missing. With a different or unknown engine version, translation rebuilds all active NSGs using the pinned rows for priority allocation. Preview compares the result with those stored rows and includes the Zones of changed resources alongside the Zones affected by the edits.
 
 `translateIncremental(previousSnapshot, base, inventory, movedRuleIds?)` returns the next `snapshot`, the `translatedNsgIds` in target Zone order, and the `preview`. Keep Version inputs immutable. For successive draft edits against one deployed Version, pass that same Version as `previousSnapshot` each time. For a sequence of committed Versions, pass each returned snapshot to the next call.
 

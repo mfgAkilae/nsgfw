@@ -1,3 +1,4 @@
+import { ToolPaths } from "./ToolPaths.js";
 import {
   ArrowExit20Regular,
   Branch24Regular,
@@ -13,6 +14,7 @@ import {
 import {
   lazy,
   Suspense,
+  useEffect,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -87,9 +89,12 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   if (
-    ["#/admin/access", "#/admin/audit-log", "#/admin/health"].includes(
-      window.location.hash,
-    )
+    [
+      "#/admin/access",
+      "#/admin/audit-log",
+      "#/admin/health",
+      "#/admin/tool-paths",
+    ].includes(window.location.hash)
   )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
@@ -119,19 +124,31 @@ export function ConsoleShell({
   feedback: ReactNode;
 }) {
   const t = useText();
-  const requested = useSyncExternalStore(observeSection, currentSection);
+  const { freshUntil } = session;
+  const [fresh, setFresh] = useState(
+    () => freshUntil !== null && Date.now() <= freshUntil,
+  );
+  useEffect(() => {
+    const remaining = (freshUntil ?? 0) - Date.now();
+    setFresh(remaining >= 0);
+    if (remaining >= 0) {
+      const timer = window.setTimeout(() => {
+        setFresh(false);
+      }, remaining + 1);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+  }, [freshUntil]);
+  const section = useSyncExternalStore(observeSection, currentSection);
   const canEdit = hasRole(session.grants, "editor"),
     canAdmin = hasRole(session.grants, "admin"),
     instanceViewer = hasRole(session.grants, "viewer", ["instance"]),
     instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
-  const section =
-    requested.id === "adminArea" && !canAdmin && !instanceViewer
-      ? sections[0]
-      : requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
   const zoneId = zoneRulesPath.exec(page)?.[1];
   const audit = page === "#/admin/audit-log" && instanceAdmin;
-  const health = instanceViewer && (page === "#/admin/health" || !canAdmin);
+  const health = page === "#/admin/health" || !canAdmin;
   const accessTab = page === "#/admin/access" || !instanceAdmin;
   const [reset, setReset] = useState(0);
   const { preferences } = session;
@@ -155,23 +172,21 @@ export function ConsoleShell({
           <BrandMark />
         </a>
         <nav aria-label={t("primary")} className="rail-sections">
-          {sections
-            .filter((s) => s.id !== "adminArea" || canAdmin || instanceViewer)
-            .map(({ id, Icon }) => (
-              <a
-                key={id}
-                className="rail-item"
-                href={
-                  id === "adminArea" && !canAdmin
-                    ? "#/admin/health"
-                    : sectionLink(id)
-                }
-                aria-current={section.id === id ? "page" : undefined}
-              >
-                <Icon aria-hidden="true" />
-                <span>{t(id)}</span>
-              </a>
-            ))}
+          {sections.map(({ id, Icon }) => (
+            <a
+              key={id}
+              className="rail-item"
+              href={
+                id === "adminArea" && !canAdmin
+                  ? "#/admin/health"
+                  : sectionLink(id)
+              }
+              aria-current={section.id === id ? "page" : undefined}
+            >
+              <Icon aria-hidden="true" />
+              <span>{t(id)}</span>
+            </a>
+          ))}
         </nav>
         <div className="rail-settings">
           <button
@@ -259,39 +274,74 @@ export function ConsoleShell({
             <>
               <nav className="admin-links" aria-label={t("adminArea")}>
                 {instanceAdmin && (
-                  <a href="#/admin/environments">{t("environments")}</a>
+                  <a
+                    href="#/admin/environments"
+                    aria-current={
+                      page === "#/admin/environments" ? "page" : undefined
+                    }
+                  >
+                    {t("environments")}
+                  </a>
                 )}
                 {instanceAdmin && (
                   <a
                     href="#/admin/audit-log"
-                    aria-current={audit ? "page" : undefined}
+                    aria-current={
+                      page === "#/admin/audit-log" ? "page" : undefined
+                    }
                   >
                     {t("auditLog")}
                   </a>
                 )}
-                {canAdmin && <a href="#/admin/access">{t("accessView")}</a>}
-                {instanceViewer && (
+                {instanceAdmin && (
                   <a
-                    href="#/admin/health"
-                    aria-current={health ? "page" : undefined}
+                    href="#/admin/tool-paths"
+                    aria-current={
+                      page === "#/admin/tool-paths" ? "page" : undefined
+                    }
                   >
-                    {t("auditHealth")}
+                    {t("toolPathsTitle")}
                   </a>
                 )}
+                {canAdmin && (
+                  <a
+                    href="#/admin/access"
+                    aria-current={accessTab && !health ? "page" : undefined}
+                  >
+                    {t("accessView")}
+                  </a>
+                )}
+                <a
+                  href="#/admin/health"
+                  aria-current={health ? "page" : undefined}
+                >
+                  {t("stepUpHealth")}
+                </a>
               </nav>
-              {audit ? (
-                <AuditLog />
+              {instanceAdmin && page === "#/admin/tool-paths" ? (
+                <ToolPaths />
               ) : health ? (
                 <section className="sheet">
-                  <h2>{t("auditHealth")}</h2>
-                  <AuditChain />
+                  <h2>{t("stepUpHealth")}</h2>
+                  {instanceViewer && <AuditChain />}
+                  <p role="status">
+                    {t(
+                      freshUntil === null
+                        ? "stepUpUnavailable"
+                        : fresh
+                          ? "stepUpHealthy"
+                          : "stepUpExpired",
+                    )}
+                  </p>
                 </section>
+              ) : audit ? (
+                <AuditLog />
               ) : accessTab ? (
-                <Access />
+                <Access fresh={fresh} />
               ) : (
                 <>
                   <Environments />
-                  <ApprovalSetting />
+                  <ApprovalSetting fresh={fresh} />
                 </>
               )}
             </>

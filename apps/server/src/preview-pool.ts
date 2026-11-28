@@ -13,7 +13,10 @@ interface Slot {
   worker?: Worker;
   job?: PreviewClaim;
 }
-export function startPreviewPool(db: ReturnType<typeof openDatabase>) {
+export function startPreviewPool(
+  db: ReturnType<typeof openDatabase>,
+  paths: readonly import("@nsgfw/model").ToolPath[] = [],
+) {
   const slots: Slot[] = Array.from(
     { length: Math.min(2, availableParallelism()) },
     () => ({}),
@@ -31,7 +34,7 @@ export function startPreviewPool(db: ReturnType<typeof openDatabase>) {
     if (slot.worker) return slot.worker;
     const worker = new Worker(
       new URL("../dist/preview-worker.js", import.meta.url),
-      { execArgv: [], workerData: databaseUrlForWorker(db) },
+      { execArgv: [], workerData: { url: databaseUrlForWorker(db), paths } },
     );
     worker.unref();
     slot.worker = worker;

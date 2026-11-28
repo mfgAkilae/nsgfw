@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { readConfig, readExpiryPaths } from "../src/config.js";
+import { adminToolPathsSchema, toolPathsSchema } from "@nsgfw/model";
+import { readConfig, readToolPathsConfig } from "../src/config.js";
 import { buildAppServer, buildHealthServer } from "../src/http.js";
 
 const databaseEnv = { DATABASE_URL: "postgresql://localhost/nsgfw" };
@@ -133,10 +134,10 @@ describe("web serving", () => {
 });
 
 it("validates configured Tool paths before starting the worker", () => {
-  expect(readExpiryPaths(undefined)).toBeUndefined();
-  expect(() => readExpiryPaths("[]")).toThrow("NSGFW_TOOL_PATHS");
+  expect(readToolPathsConfig(undefined)).toBeUndefined();
+  expect(() => readToolPathsConfig("[]")).toThrow("NSGFW_TOOL_PATHS");
   expect(() =>
-    readExpiryPaths('[{"source":{"address":"10.0.0.0/8"}}]'),
+    readToolPathsConfig('[{"source":{"address":"10.0.0.0/8"}}]'),
   ).toThrow("NSGFW_TOOL_PATHS");
   const path = {
     source: { address: "10.0.0.1" },
@@ -144,5 +145,47 @@ it("validates configured Tool paths before starting the worker", () => {
     protocol: "tcp",
     port: 53,
   };
-  expect(readExpiryPaths(JSON.stringify([path]))).toEqual([path]);
+  for (const address of ["10.0.0.1", "10.0.0.0/24"]) {
+    const flows = [{ ...path, source: { address } }];
+    expect(readToolPathsConfig(JSON.stringify(flows))).toEqual(flows);
+  }
+  for (const invalid of [
+    { ...path, source: { address: "10.0.0.0/33" } },
+    { ...path, source: { address: "10.0.0.1/24" } },
+    { ...path, destination: { address: "10.0.0.0/24" } },
+  ])
+    expect(() => readToolPathsConfig(JSON.stringify([invalid]))).toThrow(
+      "NSGFW_TOOL_PATHS",
+    );
 });
+
+it.each([
+  ["192.0.2.9", "2001:db8::1", false],
+  ["::ffff:192.0.2.9", "192.0.2.10", false],
+  ["192.0.2.0/24", "2001:db8::1", false],
+  ["2001:db8::/64", "192.0.2.10", false],
+  ["192.0.2.9/24", "192.0.2.10", false],
+  ["2001:db8::1", "2001:db8::/64", false],
+  ["192.0.2.0/24", "192.0.2.10", true],
+  ["2001:db8::/64", "::ffff:192.0.2.10", true],
+  ["::192.0.2.8", "2001:db8::1", true],
+] as const)(
+  "validates Tool path %s to %s (valid %s)",
+  (source, destination, valid) => {
+    const paths = [
+      {
+        source: { address: source },
+        destination: { address: destination },
+        protocol: "tcp",
+        port: 443,
+      },
+    ];
+    expect(toolPathsSchema.safeParse(paths).success).toBe(valid);
+    expect(
+      adminToolPathsSchema.safeParse({ revision: 0, additions: paths }).success,
+    ).toBe(valid);
+    const configured = () => readToolPathsConfig(JSON.stringify(paths));
+    if (valid) expect(configured()).toEqual(paths);
+    else expect(configured).toThrow("NSGFW_TOOL_PATHS");
+  },
+);

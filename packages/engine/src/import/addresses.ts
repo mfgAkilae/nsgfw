@@ -1,4 +1,11 @@
-import { anyAddress, type RuleBase, type Zone } from "@nsgfw/model";
+import {
+  anyAddress,
+  networkAddress,
+  parseAddress,
+  parseCidr,
+  type RuleBase,
+  type Zone,
+} from "@nsgfw/model";
 import ipaddr from "ipaddr.js";
 import { required, type resolveCoverage } from "../coverage.js";
 import { addressUnion, coveredBy, overlap } from "../prefixes.js";
@@ -16,6 +23,8 @@ export function contains(
 }
 
 export function isPrefix(value: string) {
+  // An interface scope on an IPv6 address cannot be represented by an NSG.
+  if (value.includes("%")) return false;
   return value.includes("/")
     ? ipaddr.isValidCIDR(value)
     : ipaddr.isValid(value);
@@ -118,7 +127,6 @@ export function addressMapper(
           save({ kind: "vnet", id: nextId(), name: vnet.id, vnetId: vnet.id })
         );
     }
-    if (prefix.includes(":")) throw new UnsupportedMatch(prefix);
     const id = nextId();
     if (binding)
       notes.push({
@@ -133,19 +141,15 @@ export function addressMapper(
       name: prefix,
       ...(binding ? { vnetBinding: binding } : {}),
     };
-    if (!prefix.includes("/") || prefix.endsWith("/32"))
-      return save({
-        ...fields,
-        kind: "ip",
-        address: ipaddr.IPv4.parse(prefix.replace(/\/32$/, "")).toString(),
-      });
+    const [address, bits] = prefix.includes("/")
+      ? parseCidr(prefix)
+      : [parseAddress(prefix), undefined];
+    if (bits === undefined || bits === (address.kind() === "ipv4" ? 32 : 128))
+      return save({ ...fields, kind: "ip", address: address.toString() });
     return save({
       ...fields,
       kind: "cidr",
-      prefix:
-        ipaddr.IPv4.networkAddressFromCIDR(prefix).toString() +
-        "/" +
-        String(ipaddr.IPv4.parseCIDR(prefix)[1]),
+      prefix: networkAddress(prefix).toString() + "/" + String(bits),
     });
   }
   return (

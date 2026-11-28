@@ -379,9 +379,11 @@ it("blocks unrepresentable matches without returning a widened Rule base", () =>
         "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/applicationSecurityGroups/clients",
       ],
     },
+    legacy("scoped", "inbound", 210, "allow", "fe80::1%eth0", "*", 443),
   ]);
   expect(result.ruleBase).toBeNull();
   expect(result.notes.map((n) => [n.severity, n.code])).toEqual([
+    ["blocking", "unsupportedMatch"],
     ["blocking", "unsupportedMatch"],
     ["blocking", "unsupportedMatch"],
   ]);
@@ -856,6 +858,54 @@ it("keeps a reachable IPv6 default after all IPv4 matches are exhausted", () => 
   expect(
     target?.outbound.some((r) => r.name === "nsgfw-inherit-out-internet"),
   ).toBe(true);
+});
+
+it("imports IPv6 host and CIDR matches on a dual-stack Zone without opening IPv4 or adjacent IPv6 traffic", () => {
+  const input = estate();
+  input.rules = [];
+  const target = input.zones.find((z) => z.id === "billing");
+  if (!target) throw new Error("Missing billing Zone");
+  target.prefixes.push("fd00:3:0:2::/64");
+  const rows = [
+    legacy(
+      "v6-client",
+      "inbound",
+      120,
+      "allow",
+      "2001:db8::123/128",
+      "fd00:3:0:2::8",
+      443,
+    ),
+    legacy(
+      "v6-net",
+      "inbound",
+      130,
+      "allow",
+      "2001:db9:1::1/32",
+      "fd00:3:0:2::/65",
+      22,
+    ),
+  ];
+  const result = proposal(input, rows);
+  const imported = ruleBaseSchema.parse(result.ruleBase);
+  expect(imported.addresses).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "ip", address: "2001:db8::123" }),
+      expect.objectContaining({ kind: "ip", address: "fd00:3:0:2::8" }),
+      expect.objectContaining({ kind: "cidr", prefix: "2001:db9::/32" }),
+      expect.objectContaining({ kind: "cidr", prefix: "fd00:3:0:2::/65" }),
+    ]),
+  );
+  for (const [source, destination, port, verdict] of [
+    ["2001:db8::123", "fd00:3:0:2::8", 443, "allow"],
+    ["2001:db8::124", "fd00:3:0:2::8", 443, "deny"],
+    ["2001:db9:2::3", "fd00:3:0:2::9", 22, "allow"],
+    ["2001:db9:2::3", "fd00:3:0:2:8000::9", 22, "deny"],
+    ["198.51.100.2", "10.1.4.8", 443, "deny"],
+  ] as const)
+    expect(
+      compare(imported, rows, "inbound", source, destination, port),
+    ).toEqual([verdict, verdict]);
 });
 
 it("names the displaced custom rule when the existing deny wins", () => {

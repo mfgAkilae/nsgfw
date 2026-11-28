@@ -1,8 +1,10 @@
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { ruleBaseSchema } from "@nsgfw/model";
 import type {
   DraftInput,
+  Flow,
   DraftPreview,
   PreviewEdit,
   WriteState,
@@ -165,18 +167,44 @@ export async function readDraftPreview(
   return rows[0];
 }
 
+/** Legacy translation rows predate version_commit and have no engine stamp. */
+export async function pinnedTranslation(db: Db, version: number) {
+  const engine = sql<
+    string | null
+  >`(select engine_version from version_commit where number=${version})`;
+  const row = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .select(engine.as("engineVersion"))
+    .where("version", "=", version)
+    .executeTakeFirst();
+  if (!row) return;
+  return {
+    internalAddressSpace: row.internal_address_space,
+    stored: {
+      engineVersion: row.engineVersion,
+      inventory: row.inventory,
+      nsgs: row.nsgs,
+      usage: row.usage,
+      ...(row.placements && { placements: row.placements }),
+    },
+  };
+}
+
 export function loadPreview(
   db: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
+  deployment: readonly Flow[] = [],
 ) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
-    .execute((trx) => loadPreviewSource(trx, claim));
+    .execute((trx) => loadPreviewSource(trx, claim, deployment));
 }
 export async function loadPreviewSource(
   trx: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
+  deployment: readonly Flow[] = [],
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -229,27 +257,24 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
-  const stored = await trx
-    .selectFrom("version_translation")
-    .selectAll()
-    .where("version", "=", set.base_version)
-    .executeTakeFirst();
+  const pinned = await pinnedTranslation(trx, set.base_version);
+  const policy = await readToolPaths(trx, set.tenant_id);
   return {
-    base,
+    toolPaths: reviewToolPaths(
+      claim.set_id,
+      claim.revision,
+      policy,
+      deployment,
+    ),
+    baseVersion: set.base_version,
     imports,
+    base,
     zones,
     rules,
     objects,
-    stored: stored
-      ? {
-          inventory: stored.inventory,
-          nsgs: stored.nsgs,
-          usage: stored.usage,
-          ...(stored.placements && { placements: stored.placements }),
-        }
-      : null,
+    stored: pinned?.stored ?? null,
     spaceEdits,
-    internalAddressSpace: stored?.internal_address_space,
+    internalAddressSpace: pinned?.internalAddressSpace,
     ...(await observedPreviewState(trx, set.tenant_id)),
   };
 }
@@ -367,6 +392,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
   }
   return {
     ...(source.imports.length && { imports: source.imports }),
+    toolPaths: source.toolPaths,
     baseline,
     ...(source.zones.some((op) => op.verb === "onboard") && {
       candidateInventory: pinnedInventory(

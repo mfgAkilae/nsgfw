@@ -5,6 +5,7 @@ import type { ZoneOverview } from "@nsgfw/model/inventory";
 import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import "./zones.css";
+import { ZoneRemoval } from "./ZoneRemoval.js";
 import { ZoneOnboarding } from "./ZoneOnboarding.js";
 
 export function Zones({ canEdit }: { canEdit: boolean }) {
@@ -70,7 +71,9 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
       {!inventory.data.length && <p>{t("noEnvironments")}</p>}
       {inventory.data.map((env) => {
         const rows = env.subnets.filter(
-          (s) => (s.classification !== "zone") === candidates,
+          (s) =>
+            (s.classification === "notZone" ||
+              s.classification === "notOnboardable") === candidates,
         );
         return (
           <section key={env.environmentId} aria-label={env.environmentName}>
@@ -134,6 +137,19 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
                               {s.name}
                             </button>
                           )}
+                          {s.classification === "zone" && s.canRemove && (
+                            <button
+                              className="basic-button"
+                              onClick={() => {
+                                setSelected(s.id);
+                              }}
+                            >
+                              {t("removeZone")}
+                            </button>
+                          )}
+                          {s.classification === "retired" && (
+                            <small>{s.managedNsgId.split("/").at(-1)}</small>
+                          )}
                           {s.zoneName && s.zoneName !== s.name && (
                             <small>{s.name}</small>
                           )}
@@ -162,7 +178,7 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
       {detail && (
         <dialog
           className={
-            detail.nsgId && detail.classification === "notZone"
+            detail.classification === "notZone" && detail.nsgId
               ? "wide-import"
               : undefined
           }
@@ -172,11 +188,22 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
             setSelected(undefined);
           }}
         >
-          <h2 id="subnet-title">{detail.name}</h2>
+          <h2 id="subnet-title">{detail.zoneName ?? detail.name}</h2>
           <p>{t(detail.classification)}</p>
           <code>{detail.id}</code>
+          {detail.classification === "zone" && detail.canRemove && (
+            <ZoneRemoval
+              id={detail.zoneId}
+              close={() => dialog.current?.close()}
+            />
+          )}
+          {detail.classification === "retired" && <p>{detail.managedNsgId}</p>}
+          {detail.classification === "retired" && detail.canOnboard && (
+            <p>{t("formerZoneAssignments")}</p>
+          )}
           {environment?.status === "complete" &&
-            detail.classification === "notZone" && (
+            (detail.classification === "notZone" ||
+              (detail.classification === "retired" && detail.canOnboard)) && (
               <ZoneOnboarding
                 target={{
                   environmentId: environment.environmentId,

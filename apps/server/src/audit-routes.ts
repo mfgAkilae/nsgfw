@@ -62,6 +62,7 @@ export async function recordFailedRequest(
 ) {
   const body = fields(request.body);
   const committing = path === "/api/versions";
+  const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
   const sourceDecision = path === "/api/zones/onboarding/source-decision";
   const acknowledgment = path === "/api/zones/onboarding/acknowledgments";
@@ -99,7 +100,7 @@ export async function recordFailedRequest(
     /^\/api\/(?:rules|objects|change-sets)\//.test(path);
   // Domain handlers send reason codes. Ignore validation details and all request text.
   const response =
-    (committing || onboarding || history) &&
+    (committing || onboarding || pathSettings || history) &&
     typeof payload === "string" &&
     payload.startsWith("{")
       ? fields(JSON.parse(payload))
@@ -127,17 +128,19 @@ export async function recordFailedRequest(
         ? "refreshImport"
         : acknowledgment
           ? "acknowledgeImport"
-          : flush
-            ? "setFlushConnection"
-            : history
-              ? history.action === "restore"
-                ? "restoreVersion"
-                : "revertCommit"
-              : onboarding
-                ? "onboardZone"
-                : committing
-                  ? "commit"
-                  : "attemptMutation",
+          : pathSettings
+            ? "setToolPaths"
+            : flush
+              ? "setFlushConnection"
+              : history
+                ? history.action === "restore"
+                  ? "restoreVersion"
+                  : "revertCommit"
+                : onboarding
+                  ? "onboardZone"
+                  : committing
+                    ? "commit"
+                    : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +
