@@ -8,6 +8,7 @@ import {
   type InventoryJobs,
 } from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
+const expiryQueue = "rule-expiry";
 const tagQueue = "regional-service-tags";
 const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
@@ -36,7 +37,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    for (const name of [permissionQueue, tagQueue, auditQueue]) {
+    for (const name of [permissionQueue, tagQueue, auditQueue, expiryQueue]) {
       await boss.createQueue(name, {
         policy: "exclusive",
         retryLimit: 3,
@@ -48,6 +49,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
+    await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
     await migrateEnvironmentJobs(boss, deploymentQueues);
   } finally {
@@ -68,6 +70,7 @@ export async function startInstanceWorker(
   jobs: {
     permissions: () => Promise<void>;
     auditVerification?: () => Promise<void>;
+    expiry?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
     deployments?: {
@@ -83,6 +86,7 @@ export async function startInstanceWorker(
     const handlers: [string, () => Promise<void>][] = [
       [permissionQueue, jobs.permissions],
     ];
+    if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     if (jobs.auditVerification)
       handlers.push([auditQueue, jobs.auditVerification]);

@@ -1,7 +1,11 @@
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
-import { databaseUrlForWorker, type CommitRequest } from "@nsgfw/db";
+import {
+  databaseUrlForWorker,
+  runRuleExpiry,
+  type CommitRequest,
+} from "@nsgfw/db";
 import {
   app,
   db,
@@ -116,4 +120,56 @@ it.runIf(previousWorker)(
     expect((await post(app, owner, request)).statusCode).toBe(200);
   },
   20000,
+);
+
+it.runIf(previousWorker)(
+  "keeps an unclaimed deny proposal intact when a previous replica publishes",
+  async () => {
+    const owner = await session("alpha");
+    await app.inject({
+      method: "PUT",
+      url: "/api/instance/approval",
+      headers: { origin },
+      cookies: owner,
+      payload: { level: "none" },
+    });
+    const seed = await edit(
+      owner,
+      "temporary-deny",
+      "Temporary deny",
+      "create",
+      { expiryDate: "2099-03-15" },
+    );
+    expect((await post(app, owner, seed)).statusCode).toBe(201);
+    await runRuleExpiry(db, { tenantId }, new Date("2099-03-16T00:00:00Z"));
+    const pending = (
+      await sql<{
+        set_id: string;
+      }>`select set_id from rule_expiry_action where tenant_id=${tenantId} and rule_id='temporary-deny'`.execute(
+        db,
+      )
+    ).rows[0];
+    if (!pending) throw Error("Missing prepared Change set");
+    const request = await edit(owner, "other", "Independent", "create");
+    expect(await previousCommit(request)).toEqual({
+      status: 201,
+      body: { number: 2 },
+    });
+    expect((await post(app, owner, request)).statusCode).toBe(200);
+    expect(
+      (
+        await sql`select s.base_version,o.revision,o.value->>'enabled' as enabled from change_set s join rule_operation o on o.set_id=s.id where s.id=${pending.set_id}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ base_version: 2, revision: 1, enabled: "false" }]);
+    const claim = await app.inject({
+      method: "POST",
+      url: "/api/instance/rule-expiry/" + pending.set_id + "/claim",
+      headers: { origin },
+      cookies: owner,
+    });
+    expect(claim.statusCode, claim.body).toBe(200);
+  },
+  30000,
 );
