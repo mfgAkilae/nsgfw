@@ -22,11 +22,12 @@ export interface PlacementCandidate {
   services: ServiceObject[];
 }
 
-interface Member {
+export interface Member {
   zones: ReadonlySet<string>;
   prefixes?: readonly string[];
   tag?: string;
   any?: boolean;
+  unknownPrefixes?: boolean;
 }
 
 function addressSide(members: Member[]): AddressSide {
@@ -146,7 +147,7 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
   }
 
   // Shared subgroups are expanded once per selection, even in a deep diamond.
-  function flatten(ids: readonly string[]) {
+  function flatten(ids: readonly string[], inactive = false) {
     const stack = [...ids];
     const seen = new Set<string>();
     const members: Member[] = [];
@@ -160,8 +161,33 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
           for (const child of object.members) stack.push(child);
           continue;
         }
-        member = resolveLeaf(object);
-        leaves.set(id, member);
+        // A disabled Rule may still need Approval. Its inventory object can
+        // already be gone; keep known Zone membership and unknown reach.
+        if (
+          inactive &&
+          object.kind === "subnet" &&
+          !subnets.has(object.subnetId.toLowerCase())
+        ) {
+          member = { zones: new Set(), unknownPrefixes: true };
+        } else if (
+          inactive &&
+          object.kind === "vnet" &&
+          !vnets.has(object.vnetId.toLowerCase())
+        ) {
+          member = {
+            zones: new Set(
+              zones
+                .filter(
+                  (z) => z.vnetId.toLowerCase() === object.vnetId.toLowerCase(),
+                )
+                .map((z) => z.id),
+            ),
+            unknownPrefixes: true,
+          };
+        } else {
+          member = resolveLeaf(object);
+          leaves.set(id, member);
+        }
       }
       members.push(member);
     }
@@ -174,22 +200,25 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     return [...members].sort().map((id) => required(services, id, "Service"));
   }
 
-  function* candidates(rule: Rule): Generator<PlacementCandidate> {
+  function* candidates(
+    rule: Rule,
+    targetZoneIds: Iterable<string> = zonePrefixes.keys(),
+  ): Generator<PlacementCandidate> {
     if (!rule.enabled) return;
     const source = flatten(rule.source);
     const destination = flatten(rule.destination);
     const selected = selectedServices(rule.service);
     if (!source.length || !destination.length || !selected.length) return;
-    const farSource = addressSide(source);
-    const farDestination = addressSide(destination);
-    for (const zoneId of zonePrefixes.keys()) {
+    let farSource: AddressSide | undefined;
+    let farDestination: AddressSide | undefined;
+    for (const zoneId of targetZoneIds) {
       const ownSource = source.filter((m) => m.zones.has(zoneId));
       if (ownSource.length)
         yield {
           zoneId,
           direction: "outbound",
           source: addressSide(ownSource),
-          destination: farDestination,
+          destination: (farDestination ??= addressSide(destination)),
           services: selected,
         };
       const ownDestination = destination.filter((m) => m.zones.has(zoneId));
@@ -197,7 +226,7 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
         yield {
           zoneId,
           direction: "inbound",
-          source: farSource,
+          source: (farSource ??= addressSide(source)),
           destination: addressSide(ownDestination),
           services: selected,
         };
@@ -217,5 +246,6 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     outsideZonePrefixes,
     candidates,
     coveredZoneIds,
+    addressMembers: flatten,
   };
 }

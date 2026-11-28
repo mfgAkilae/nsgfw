@@ -47,12 +47,10 @@ function inboundDestinations(rows: readonly PlacedRow[]) {
   );
 }
 
-export function prepareEgress(
-  internalAddressSpace: readonly string[],
-  placements: Iterable<ZonePlacements>,
+export function zoneSpace(
+  zones: readonly Omit<ZonePlacements, "inbound">[],
   inventory: PlacementInventory,
 ) {
-  const zones = Array.from(placements);
   const outside = new Set(inventory.outsideZonePrefixes);
   const zonesBySubnet = new Map(
     zones.map((z) => [z.zone.subnetId.toLowerCase(), z]),
@@ -80,22 +78,43 @@ export function prepareEgress(
   }
 
   return {
-    internal: addressUnion(internalAddressSpace),
     outside: addressUnion(outside),
     managed: addressUnion(zones.flatMap((z) => z.prefixes)),
     zones: zones.map((z) => ({
+      id: z.zone.id,
       ranges: addressUnion(z.prefixes),
-      inbound: inboundDestinations(z.inbound),
     })),
+  };
+}
+
+export function prepareEgress(
+  internalAddressSpace: readonly string[],
+  placements: Iterable<ZonePlacements>,
+  inventory: PlacementInventory,
+) {
+  const zones = Array.from(placements);
+  const rows = new Map(zones.map((z) => [z.zone.id, z]));
+  const cache = new Map<string, ReturnType<typeof inboundDestinations>>();
+  return {
+    internal: addressUnion(internalAddressSpace),
+    space: zoneSpace(zones, inventory),
+    inbound(zoneId: string, ruleId: string) {
+      let index = cache.get(zoneId);
+      if (!index) {
+        index = inboundDestinations(rows.get(zoneId)?.inbound ?? []);
+        cache.set(zoneId, index);
+      }
+      return index.get(ruleId);
+    },
   };
 }
 
 type EgressFacts = ReturnType<typeof prepareEgress>;
 
-function enforcedInbound(
+export function entirelyInside(
   destination: readonly AddressRange[],
-  id: string,
-  facts: EgressFacts,
+  facts: ReturnType<typeof zoneSpace>,
+  inboundFor: (zoneId: string) => readonly AddressRange[] | "*" | undefined,
 ): boolean {
   for (const part of destination) {
     if (
@@ -106,10 +125,10 @@ function enforcedInbound(
     // A binding or own-side pruning can exclude just one of two Zones with the
     // same addresses. Each overlapping Zone must enforce its own intersection.
     for (const zone of facts.zones) {
-      const inbound = zone.inbound.get(id);
-      if (inbound === "*") continue;
       for (const own of zone.ranges) {
         if (!overlaps(own, part)) continue;
+        const inbound = inboundFor(zone.id);
+        if (inbound === "*") continue;
         const intersection = {
           family: part.family,
           first: own.first > part.first ? own.first : part.first,
@@ -162,7 +181,12 @@ export function effectiveOutbound<T extends PlacedRow>(
   for (const row of rows.toReversed()) {
     const destination = side(row.destination);
     if (row.access === "deny") {
-      if (destination && enforcedInbound(destination, row.origin.ruleId, facts))
+      if (
+        destination &&
+        entirelyInside(destination, facts.space, (id) =>
+          facts.inbound(id, row.origin.ruleId),
+        )
+      )
         continue;
       denies.push({ row, source: side(row.source), destination });
     } else if (
