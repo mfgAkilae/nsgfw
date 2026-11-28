@@ -38,6 +38,7 @@ grant select, insert, update on arm_environment_lease to nsgfw_runtime;
 grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
 grant select, insert on arm_deployment_retry to nsgfw_api;
 grant select on nsgfw_instance to nsgfw_runtime;
+grant select(id) on nsgfw_instance to nsgfw_api;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
   if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')

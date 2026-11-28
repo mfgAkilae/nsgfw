@@ -96,7 +96,7 @@ export async function readConflicts(
     return history.rules.has(id);
   }
   for (const f of conflicts) {
-    if (!canReadConflict(f, view, access)) continue;
+    if (!(await canReadConflict(f, view, access, visibleAt))) continue;
     const restricted: ("base" | "theirs" | "ours")[] = [];
     const item = { ...f, position: alternatives(f) };
     if (!access.instance && f.kind === "zone") {
@@ -134,10 +134,11 @@ export async function readConflicts(
   };
 }
 
-function canReadConflict(
+async function canReadConflict(
   f: Conflict,
   view: Awaited<ReturnType<typeof draftVisibility>>,
   access: CoverageAccess,
+  visibleAt: (version: number, id: string) => Promise<boolean>,
 ) {
   if (f.kind === "setting") return access.instance;
   if (access.instance || f.kind === "object") return true;
@@ -151,7 +152,12 @@ function canReadConflict(
     );
   if (f.kind === "position")
     return view.visible.has(f.entity_id) && view.visible.has(f.peer);
-  return view.visible.has(f.entity_id) || f.ours === null;
+  if (view.visible.has(f.entity_id)) return true;
+  return (
+    f.ours === null &&
+    ((await visibleAt(f.base_version, f.entity_id)) ||
+      (await visibleAt(f.theirs_version, f.entity_id)))
+  );
 }
 
 function positionChoice(rules: Rule[], rule: Rule, peer: Rule, above: boolean) {
@@ -286,11 +292,21 @@ export function resolveConflict(
     if (!conflict) return 404;
     if (
       !access.instance &&
-      !canReadConflict(
+      !(await canReadConflict(
         conflict,
         await draftVisibility(trx, access, owner, set),
         access,
-      )
+        async (version, id) =>
+          (
+            await versionVisibility(
+              trx,
+              access,
+              owner.tenant,
+              owner.id,
+              version,
+            )
+          ).rules.has(id),
+      ))
     )
       return 404;
     const id = conflict.entity_id;
@@ -453,9 +469,9 @@ export function resolveConflict(
         conflict.kind + " " + id + (conflict.peer ? " / " + conflict.peer : ""),
       reason:
         request.choice +
-        " Ã‚Â· conflict " +
+        " · conflict " +
         conflict.id +
-        " Ã‚Â· V" +
+        " · V" +
         String(conflict.theirs_version),
       result: "success",
       scopes: [

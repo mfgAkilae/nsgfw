@@ -271,17 +271,9 @@ export async function rebaseCandidate(
     applyObject(candidate, op.kind, op.object_id, op.value);
   const space = await db
     .selectFrom(
-      (revision === undefined
-        ? sql<{
-            set_id: string;
-            revision: number;
-            prefixes: string[];
-          }>`internal_space_operation`
-        : operationsAt("internal_space_operation", set.id, revision)
-      ).as("op"),
+      operationsAt("internal_space_operation", set.id, revision).as("op"),
     )
     .select("prefixes")
-    .where("set_id", "=", set.id)
     .orderBy("revision", "desc")
     .limit(1)
     .executeTakeFirst();
@@ -633,9 +625,9 @@ export async function rebaseOpenSets(
       reason:
         "V" +
         String(set.base_version) +
-        " ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ V" +
+        " → V" +
         String(version) +
-        " Ãƒâ€šÃ‚Â· " +
+        " · " +
         String(conflicts.length) +
         " open conflicts",
       scopes: [

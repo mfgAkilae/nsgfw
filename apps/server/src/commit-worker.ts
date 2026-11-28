@@ -4,9 +4,21 @@ import type { CommitJob } from "./version-routes.js";
 
 const job = workerData as CommitJob;
 const db = openDatabase(job.url);
+const port = parentPort;
+if (!port) throw new Error("Commit requires its API worker port.");
 try {
-  const result = await commitVersion(db, job.actor, job.settings, job.request);
-  parentPort?.postMessage(result);
+  const result = await commitVersion(
+    db,
+    job.actor,
+    job.settings,
+    job.request,
+    (resources, context) =>
+      new Promise((resolve) => {
+        port.once("message", resolve);
+        port.postMessage({ resources, context });
+      }),
+  );
+  port.postMessage(result);
 } finally {
   await db.destroy();
 }

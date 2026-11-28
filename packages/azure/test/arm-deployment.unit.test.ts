@@ -61,3 +61,41 @@ it("requires a single resource ETag for replacement and deletion and a create-on
     ["PUT", undefined, "*"],
   ]);
 });
+
+it("allows at most one wire dispatch per unexpired permit, including credential challenges", async () => {
+  const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
+    Promise.resolve({
+      request,
+      status: 401,
+      headers: createHttpHeaders({
+        "www-authenticate": 'Bearer error="insufficient_claims", claims="e30="',
+      }),
+    }),
+  );
+  const arm = deploymentArm(
+    fakeCredential,
+    { run: async (_scope, send) => (await send()).value },
+    { sendRequest },
+  );
+  await expect(
+    arm.write(id, null, target, performance.now() - 1),
+  ).rejects.toThrow("permit expired");
+  expect(sendRequest).not.toHaveBeenCalled();
+  const ready = vi.fn(() => Promise.resolve(performance.now() + 15000));
+  await expect(arm.write(id, null, target, ready)).rejects.toThrow(
+    "fresh permit",
+  );
+  expect(ready).toHaveBeenCalledTimes(1);
+  expect(sendRequest).toHaveBeenCalledTimes(1);
+
+  const unavailable = deploymentArm(
+    { getToken: () => Promise.reject(new Error("Credential unavailable")) },
+    { run: async (_scope, send) => (await send()).value },
+    { sendRequest },
+  );
+  await expect(unavailable.write(id, null, target, ready)).rejects.toThrow(
+    "Credential unavailable",
+  );
+  expect(ready).toHaveBeenCalledTimes(1);
+  expect(sendRequest).toHaveBeenCalledTimes(1);
+});

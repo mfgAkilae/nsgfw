@@ -42,6 +42,14 @@ scoped.searchParams.set(
     role,
 );
 const writer = openDatabase(scoped.href);
+const paths = [
+  {
+    source: { address: "192.0.2.4" },
+    destination: { address: "198.51.100.53" },
+    protocol: "udp" as const,
+    port: 53,
+  },
+];
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
@@ -263,6 +271,50 @@ beforeAll(async () => {
     ).rows,
   ).toEqual([{ relation: null }]);
   await migrateThrough("021b-import-review");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("022-deployment-prechecks");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  const crossingOwner = randomUUID();
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+      trx,
+    );
+    const renewed =
+      await sql`insert into arm_environment_lease values(${leaseEnv},${crossingOwner},clock_timestamp()+interval '1 hour')
+      on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+      where arm_environment_lease.expires_at<=clock_timestamp() and arm_environment_lease.owner=${oldLease} returning owner`.execute(
+        trx,
+      );
+    expect(renewed.rows).toEqual([{ owner: crossingOwner }]);
+  });
+  await migrateThrough("022a-regional-write-attempts");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select(number,engine_version) on version_commit to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on change_set_preview,network_observation to ${identifiers.role}`.execute(
+    owner,
+  );
+  if (process.env.NSGFW_PREVIOUS_ROOT) {
+    const cookies = { "__Host-nsgfw-session": oldSessionCookie };
+    await withRollingApi(async (oldApi) => {
+      const previous = await oldApi.inject({
+        url: "/api/change-sets/current/preview",
+        cookies,
+      });
+      expect(previous.statusCode, previous.body).toBe(200);
+      expect(previous.json()).toMatchObject({
+        setId: legacySet,
+        token: JSON.stringify([legacyToken, 0]),
+      });
+    });
+  }
   // Column-granted publishers must keep their receipt contract across 023.
   await sql`revoke insert on version_commit from ${identifiers.role}`.execute(
     owner,
@@ -270,7 +322,6 @@ beforeAll(async () => {
   await sql`grant insert(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review) on version_commit to ${identifiers.role}`.execute(
     owner,
   );
-  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
@@ -279,7 +330,7 @@ beforeAll(async () => {
   }>`select owner,expires_at<=clock_timestamp() expired from arm_environment_lease where environment_id=${leaseEnv}`.execute(
     owner,
   );
-  expect(former.rows).toEqual([{ owner: oldLease, expired: true }]);
+  expect(former.rows).toEqual([{ owner: crossingOwner, expired: true }]);
   const oldClaim =
     await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
     on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
@@ -287,6 +338,18 @@ beforeAll(async () => {
       owner,
     );
   expect(oldClaim.rows).toEqual([]);
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+      trx,
+    );
+    const priorWorker =
+      await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+      on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+      where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+        trx,
+      );
+    expect(priorWorker.rows).toEqual([]);
+  });
   await sql`delete from environment where id=${leaseEnv}`.execute(owner);
   // A pre-existing grant to the view survives the upgrade without granting
   // the reader access to the Version facts behind it.
@@ -380,12 +443,15 @@ beforeAll(async () => {
     "020b-write-order-cycle",
     "021-zone-import",
     "021b-import-review",
+    "022-deployment-prechecks",
+    "022a-regional-write-attempts",
     "023-change-set-coeditors",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
     .select("name")
     .where("name", "in", upgradedMigrations)
+    .orderBy("timestamp")
     .orderBy("name")
     .execute();
   expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);
@@ -416,12 +482,6 @@ beforeAll(async () => {
       )
     ).rows,
   ).toEqual([{ can_read: true, can_stage: false, can_change: false }]);
-  await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
-    owner,
-  );
-  await sql`grant select on rebase_conflict to ${identifiers.role}`.execute(
-    owner,
-  );
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
@@ -457,14 +517,8 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
-    paths: [
-      {
-        source: { address: "192.0.2.4" },
-        destination: { address: "198.51.100.53" },
-        protocol: "udp",
-        port: 53,
-      },
-    ],
+    paths,
+    commitPrecheck: () => Promise.resolve(null),
     db: writer,
     origin,
     tenantId,
@@ -800,6 +854,8 @@ async function withRollingApi<T>(run: (server: typeof app) => Promise<T>) {
   )) as typeof import("@nsgfw/db");
   const oldDb = oldDbCode.openDatabase(scoped.href);
   const oldApi = await oldCode.buildAppServer(undefined, {
+    paths,
+    commitPrecheck: () => Promise.resolve(null),
     db: oldDb,
     origin,
     tenantId,
@@ -1005,9 +1061,8 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
       .where("number", "=", 3)
       .execute(),
   ).toEqual([]);
-  expect((await withRollingApi((server) => publish(server))).statusCode).toBe(
-    201,
-  );
+  const published = await withRollingApi((server) => publish(server));
+  expect(published.statusCode, published.body).toBe(201);
   expect((await publish()).statusCode).toBe(200);
   const audited = (await history(cookies, "?q=principal-511"))
     .json<{ entries: AuditEntry[] }>()

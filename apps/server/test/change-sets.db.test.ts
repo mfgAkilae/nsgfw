@@ -553,7 +553,17 @@ it("projects shared Zone settings per editor and authorizes publication against 
       cookies,
       method: "PUT",
       headers: { origin },
-      payload: { token, value: { ...value, extraPrefixes: [prefix] } },
+      payload: {
+        token,
+        value: {
+          ...value,
+          egressPosture:
+            value.egressPosture === "strict"
+              ? "destination-enforced"
+              : "strict",
+          extraPrefixes: [prefix],
+        },
+      },
     });
     expect(saved.statusCode, saved.body).toBe(200);
   };
@@ -582,15 +592,30 @@ it("projects shared Zone settings per editor and authorizes publication against 
   expect((await list(owner)).sets[0]?.editCount).toBe(2);
   await readyPreview(owner);
   const current = await workspace(editor);
+  if (!current.changeSet) throw new Error("Missing shared settings");
   const request = {
     setId: draft.id,
     token: current.token,
-    revision: current.changeSet!.revision,
+    revision: current.changeSet.revision,
     description: "Publish shared settings",
   };
+  const detail = await replica.inject({
+    url:
+      "/api/change-sets/" + draft.id + "/previews/" + String(request.revision),
+    cookies: editor,
+  });
+  expect(detail.statusCode).toBe(200);
+  expect(
+    detail
+      .json<{ artifact: { edits: { id: string }[] } }>()
+      .artifact.edits.map((edit) => edit.id),
+  ).toEqual([zone.id]);
   const result = await post(app, editor, request);
   expect(result.statusCode, result.body).toBe(403);
-  expect(result.json()).toMatchObject({ reason: "editorRequired" });
+  expect(result.json()).toMatchObject({
+    reason: "editorRequired",
+    scopes: ["zone:hidden"],
+  });
   const committed = await post(replica, owner, {
     ...request,
     token: (await workspace(owner)).token,

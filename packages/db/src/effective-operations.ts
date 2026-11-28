@@ -109,8 +109,12 @@ export function operationsAt<
     | "zone_operation"
     | "internal_space_operation"
     | "zone_pin_revision",
->(table: T, setId: string, revision: number) {
+>(table: T, setId: string, revision?: number) {
   const name = sql.id(table);
+  if (revision === undefined)
+    return sql<
+      Selectable<Database[T]>
+    >`(select * from ${name} where set_id=${setId})`;
   const kind =
     table === "zone_pin_revision"
       ? sql`kind like 'zone-pin:%'`
