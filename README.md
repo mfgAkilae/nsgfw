@@ -73,14 +73,23 @@ Recheck the grants and the image test with each pg-boss upgrade or partition cha
 After each migration and before starting the new revision, use the schema owner's psql connection to apply the audit grants to **each** API and worker login. Pass the login used in that deployment.
 
 ```sh
-psql -v runtime_role=nsgfw_runtime -f scripts/grant-audit-runtime.sql
+psql -v runtime_role=nsgfw_api -f scripts/grant-audit-runtime.sql
+psql -v runtime_role=nsgfw_runtime -v audit_worker=true -f scripts/grant-audit-runtime.sql
 ```
 
-Authenticated API and worker processes check the login and the roles it can assume. The runtime owns no permanent table, reads and inserts Audit entries and only advances the stdout checkpoint. Remove conflicting role memberships or grants before startup. Leave the migration credential with the one-shot migrate process.
+Authenticated API and worker processes check the login and the roles it can assume. The runtime owns no permanent table, reads and inserts Audit entries and advances the stdout checkpoint. The API can request verification. Pass `audit_worker=true` for each worker or combined login so it can publish verification results. Remove conflicting role memberships or grants before startup. Leave the migration credential with the one-shot migrate process.
 
 Admin → Audit log lists each entry and its two hashes. Filter by action kind, Scope, date range, actor, subject, description or ticket. A successful domain change commits atomically with its Audit entry. Zone onboarding records the editor and the Zone, VNet and Environment Scopes. A Commit that finds changed inventory pins records the new Preview revision together with the pin changes. Signed-in principals denied console access and authenticated failed change attempts also appear in the log. Read-only previews, session keepalives, queue leases, authentication challenges and periodic refreshes of unchanged inventory are operational state. The log stores no request bodies, headers, session identifiers or OAuth material.
 
 Each committed entry goes to stdout as one JSON line. An independent delivery checkpoint retries pending lines after a restart. A crash between stdout delivery and the checkpoint can repeat an entry with the same ID and hash. The SHA-256 input is the UTF-8 JSON array `["nsgfw-audit-v1", id, timestamp, tenantId, actorId, actor, kind, action, subject, reason, ticket, result, scopes, setId, previousHash]`. The ID is a decimal string, the timestamp is ISO UTC with milliseconds and Scopes are unique sorted strings. The first previous hash and absent tickets or Change set IDs use JSON null.
+
+**SIEM pull.** `GET /api/audit-log/export?after=0&limit=200` returns the global chain in ascending ID order as `application/x-ndjson`. The collector needs a Session with viewer or higher at the instance Scope. Direct assignments, Entra group assignments and the Entra `InstanceAdmin` app role supply that access. Bearer authentication is tracked in #87.
+
+1. Keep IDs as decimal strings. Each response supplies `X-Audit-Through` (the committed high-water ID), `X-Audit-Next` (last returned ID, or the input position for an empty page) and `X-Audit-Has-More`. The maximum page size is 1,000.
+2. Durably store the entries before checkpointing the last ID and hash. On the next page send `after=<last ID>&afterHash=<last hash>&through=<original high-water ID>`. Retry the same request after a failure. Deduplicate on ID and hash within the same chain.
+3. After the final page, omit `through` to poll for subsequent appends. Keep sending `afterHash` with the checkpoint. A missing high-water ID beyond the current tail or a changed checkpoint hash returns HTTP 409. Preserve the external tail and reconcile a recovered database against it before resuming. A recovery entry must still link to the restored predecessor.
+
+**Verification.** Admin → Audit log and Admin → Health show the last completed check, its high-water ID, number of entries inspected and first broken ID. `GET /api/health/audit-chain` exposes the same result to instance viewers. An instance admin can choose **Verify now** or send a same-origin `POST /api/audit-log/verify`. HTTP 202 confirms PostgreSQL recorded the request. The worker checks on startup and every minute for a pending request or the first verification due that UTC day. It scans from genesis, checks the hash of the previously verified tail and reports missing entries up to the highest ID it has seen. A restore of the entire database also restores those checkpoints. Keep the independent SIEM checkpoint for comparisons across restores. If the worker stops during the scan, PostgreSQL rolls back the incomplete result and the next worker retries. A broken chain also emits an `auditChainBroken` event on stderr.
 
 #### Change set Preview
 

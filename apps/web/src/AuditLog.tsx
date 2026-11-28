@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { request, isAccessFailure } from "./session.js";
 import { useText } from "./messages.js";
 import "./audit.css";
+import { AuditChain } from "./AuditChain.js";
 
 interface History {
   entries: AuditEntry[];
@@ -77,6 +78,7 @@ export function AuditLog() {
   return (
     <section className="sheet audit-log" aria-label={t("auditLog")}>
       <h2>{t("auditLog")}</h2>
+      <AuditChain />
       <form
         className="audit-filters"
         onSubmit={(e) => {
