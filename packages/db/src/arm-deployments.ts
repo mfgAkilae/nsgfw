@@ -568,13 +568,13 @@ async function runWrites(
             trx,
           );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
-        if (step.target)
+        if (!step.overwrite && step.target)
           await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
           values(${env},${kind},${step.previous_id ?? step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(outcome.observed ?? step.target)}::jsonb)
           on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state`.execute(
             trx,
           );
-        else
+        else if (!step.overwrite)
           await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${step.resource_id})`.execute(
             trx,
           );

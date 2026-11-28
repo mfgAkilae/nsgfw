@@ -440,6 +440,24 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
   );
   expect((await send(new Date(0).toISOString())).statusCode).toBe(409);
   expect((await send(finding.checkedAt)).statusCode).toBe(202);
+  const history = async () => {
+    const response = await app.inject({ url: "/api/deployments", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<
+        {
+          overwriteId?: string;
+          actor: string;
+          status: string;
+          description: string;
+        }[]
+      >()
+      .filter((row) => row.overwriteId);
+  };
+  expect(await history()).toMatchObject([
+    { actor: "Editor " + editor, status: "queued", description: nsg },
+  ]);
+
   expect((await send(finding.checkedAt)).statusCode).toBe(409);
   const credential = {
     getToken: () =>
@@ -481,6 +499,9 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
     .json<{ writes: { id: string; status: string }[] }>()
     .writes.find((w) => w.id.startsWith("overwrite/"));
   expect(overwrite?.status).toBe("confirmed");
+  expect(await history()).toMatchObject([
+    { status: "deployed", overwriteId: overwrite?.id },
+  ]);
   expect(
     (
       await sql`select id from audit_entry where action='overwriteDrift' and result='queued' and "actorId"=${editor}`.execute(
@@ -488,6 +509,23 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
       )
     ).rows,
   ).toHaveLength(1);
+  const visibleAudit = async () => {
+    const response = await app.inject({
+      url: "/api/audit-log?q=overwriteDrift",
+      cookies,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json<{ entries: { result: string; subject: string }[] }>()
+      .entries;
+  };
+  expect(await visibleAudit()).toContainEqual(
+    expect.objectContaining({ result: "queued", subject: nsg }),
+  );
+  await sql`update scope_assignment set scope='zone:sibling' where principal_id=${editor}`.execute(
+    db,
+  );
+  expect(await history()).toEqual([]);
+  expect((await visibleAudit()).some((row) => row.subject === nsg)).toBe(false);
 });
 
 it.each(["automatic", "recovery"] as const)(

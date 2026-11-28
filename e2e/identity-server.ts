@@ -373,12 +373,13 @@ const offlineAccess = {
       },
     ]),
 };
+let stopDrift: (() => Promise<void>) | undefined;
 let stopRecovery: (() => Promise<void>) | undefined;
 if (deploymentFixture) {
   const { seedDeploymentView } =
     await import("../packages/db/test/deployment-view-fixture.ts");
   const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
-  await seedDeploymentView(
+  const { second } = await seedDeploymentView(
     db,
     tenantId,
     zone.environmentId,
@@ -396,10 +397,11 @@ if (deploymentFixture) {
     offlineAccess,
   );
   const { observeBrowserDrift } = await import("./drift-fixture.ts");
-  await observeBrowserDrift(
+  stopDrift = await observeBrowserDrift(
     db,
     tenantId,
     zone,
+    second,
     process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
   );
 }
@@ -510,6 +512,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await stopDrift?.();
   await stopRecovery?.();
   await app.close();
   if (runtime !== db) await runtime.destroy();

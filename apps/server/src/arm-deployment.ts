@@ -182,6 +182,8 @@ async function deliver(
   succeeded: () => Promise<void>,
 ): Promise<WriteResult> {
   try {
+    if (step.overwrite && !isDeepStrictEqual(step.previous, step.target))
+      return { status: "superseded" };
     let operationReason: string | undefined;
     let operationFailed = false,
       terminal = false;
@@ -217,8 +219,7 @@ async function deliver(
     }
     const matchesReview =
       step.overwrite && step.target
-        ? isDeepStrictEqual(step.previous, step.target) &&
-          isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
+        ? isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
         : armMatches(live, step.previous);
     if (!matchesReview)
       return {

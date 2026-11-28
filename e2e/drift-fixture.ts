@@ -23,6 +23,7 @@ export async function observeBrowserDrift(
   db: ReturnType<typeof openDatabase>,
   tenant: string,
   template: Zone,
+  environmentId: string,
   workerUrl?: string,
 ) {
   const subscription = randomUUID();
@@ -34,30 +35,12 @@ export async function observeBrowserDrift(
     ...template,
     id: "drift-lab",
     prefixes: ["10.67.0.0/24"],
-    environmentId: randomUUID(),
+    environmentId,
     name: "Drift lab subnet",
     vnetId: resourceId(template.vnetId),
     subnetId: resourceId(template.subnetId),
     managedNsgId: resourceId(template.managedNsgId),
   };
-  await db
-    .insertInto("environment")
-    .values({
-      id: zone.environmentId,
-      name: "Drift lab",
-      tenant_id: tenant,
-      scope: JSON.stringify({
-        kind: "subscriptions",
-        subscriptionIds: [subscription],
-      }),
-      deployment_mode: "ARM",
-      nsg_pattern: "test",
-      resource_group_pattern: "test",
-      inventory: "verified",
-      checked_at: new Date(),
-      next_check_at: new Date(),
-    })
-    .execute();
   await db
     .insertInto("environment_member")
     .values({
@@ -146,6 +129,7 @@ export async function observeBrowserDrift(
     .execute();
   fake.resources.set(id, {
     id,
+    etag: '"drift"',
     location: "eastus",
     tags: { ...target.tags, owner: "another team" },
     properties: {
@@ -169,18 +153,40 @@ export async function observeBrowserDrift(
       }),
   };
   const worker = workerUrl ? openDatabase(workerUrl) : db;
-  try {
-    const budget = sharedReadBudget(worker);
-    const read = azureRead(credential, budget, fake.transport);
-    const jobs = driftJobs(
-      worker,
-      tenant,
-      azureEnvironmentAccess(tenant, read),
-      read,
-      deploymentArm(credential, budget, fake.transport),
-    );
-    await jobs.observe(tenant, zone.environmentId);
-  } finally {
+  const budget = sharedReadBudget(worker);
+  const read = azureRead(credential, budget, fake.transport);
+  const jobs = driftJobs(
+    worker,
+    tenant,
+    azureEnvironmentAccess(tenant, read),
+    read,
+    deploymentArm(credential, budget, fake.transport),
+  );
+  await jobs.observe(tenant, zone.environmentId);
+  const { armDeploymentJobs } =
+    await import("../apps/server/dist/arm-deployment.js");
+  const writes = armDeploymentJobs(
+    worker,
+    tenant,
+    azureEnvironmentAccess(tenant, read),
+    deploymentArm(credential, budget, fake.writer),
+  );
+  fake.control.synchronous = true;
+  let active: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    active ??= writes
+      .due()
+      .then(async (due) => {
+        if (due.some((e) => e.id === environmentId))
+          await writes.deploy(tenant, environmentId);
+      })
+      .finally(() => {
+        active = undefined;
+      });
+  }, 400);
+  return async () => {
+    clearInterval(timer);
+    await active;
     if (workerUrl) await worker.destroy();
-  }
+  };
 }

@@ -28,6 +28,7 @@ const summary = badge.extend({
   committedAt: z.string(),
   totalWrites: z.int(),
   confirmedWrites: z.int(),
+  overwriteId: z.string().nullable().optional(),
 });
 const environment = z.object({
   environmentId: z.string(),

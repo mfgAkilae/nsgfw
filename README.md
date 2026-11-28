@@ -215,7 +215,7 @@ Open **Deployments** to filter the history by Environment and follow a Version i
 
 Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or a Zone affected by the committed plan or Version changes before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
 
-In **Deployments > Drift**, an editor can confirm one resource for Overwrite or prepare a private Adopt Change set for a supported NSG rule difference. Overwrite uses the last confirmed checkpoint and checks the current provider values and ETag before dispatch. Deployment details label the resulting write **Overwrite**. Adopt uses the regular Review, Preview and Handover. In Recovery mode, an InstanceAdmin can confirm a single Overwrite once the Recovery check has completed.
+In **Deployments > Drift**, an editor can confirm one resource for Overwrite or prepare a private Adopt Change set for a supported NSG rule difference. Overwrite uses the last confirmed checkpoint and checks the current provider values and ETag before dispatch. Deployment history records **Overwrite** with its own actor, timestamp, resource and write status. Adopt uses the regular Review, Preview and Handover. In Recovery mode, an InstanceAdmin can confirm a single Overwrite once the Recovery check has completed.
 
 #### Drift runtime grants
 

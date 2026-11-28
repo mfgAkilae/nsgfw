@@ -1,3 +1,8 @@
+import {
+  deployedArmCheckpoint,
+  armBaseline,
+  type DeployedArmCheckpoint,
+} from "./deployed-arm-checkpoint.js";
 import { mapObservedRule } from "./adopt-foreign-rule.js";
 import { defaultInternalAddressSpace } from "@nsgfw/model";
 import { isDeepStrictEqual } from "node:util";
@@ -92,12 +97,17 @@ export async function adoptDrift(
       );
       if (!state || !nsg) return 409;
       const checkpoint = await sql<{
-        rules: unknown;
-      }>`select arm_state->'rules' as rules from deployed_state where environment_id=${environmentId} and kind='nsg' and lower(resource_id)=${resourceId}
+        state: DeployedArmCheckpoint;
+      }>`select ${deployedArmCheckpoint} as state from deployed_state s where environment_id=${environmentId} and kind='nsg' and lower(resource_id)=${resourceId}
       and not exists(select from arm_resource_write where environment_id=${environmentId} and lower(resource_id)=${resourceId} and status in ('pending','inflight','uncertain'))`.execute(
         trx,
       );
-      if (!isDeepStrictEqual(checkpoint.rows[0]?.rules, armSecurityRules(nsg)))
+      const confirmed = armBaseline(checkpoint.rows[0]?.state ?? null);
+      if (
+        !confirmed ||
+        confirmed.kind === "subnet" ||
+        !isDeepStrictEqual(confirmed.rules, armSecurityRules(nsg))
+      )
         return 409;
       const existing = sourceRuleForDifference(
         state.nsgs,

@@ -85,8 +85,8 @@ export async function requestOverwrite(
     const scopes = [...new Set(zoneScopes(zones))];
     const result = await sql<{
       id: string;
-    }>`insert into drift_overwrite(environment_id,version,resource_id,baseline,differences,scopes,actor,recovery_confirmed,automatic)
-      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${JSON.stringify(principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor}
+    }>`insert into drift_overwrite(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic)
+      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${actor?.name ?? "nsgfw"},${JSON.stringify(principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor}
       from environment e join drift_check c on c.environment_id=e.id join resource_drift d on d.environment_id=e.id
       join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
       cross join lateral(select version,status from arm_deployment where environment_id=e.id order by version desc limit 1) j

@@ -35,9 +35,11 @@ export function mapObservedRule(
   for (const side of ["source", "destination"]) {
     const groups = properties[side + "ApplicationSecurityGroups"];
     if (Array.isArray(groups))
-      properties[side + "ApplicationSecurityGroups"] = groups.map((id) => ({
-        id,
-      }));
+      properties[side + "ApplicationSecurityGroups"] = groups.map(
+        (id: unknown) => ({
+          id,
+        }),
+      );
   }
   const id = zone.managedNsgId + "/securityRules/" + name;
   let rules;
