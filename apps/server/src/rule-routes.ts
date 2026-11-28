@@ -1,0 +1,98 @@
+import { ruleWorkspace } from "@nsgfw/db";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { SessionOptions } from "./session-routes.js";
+
+export function ruleRoutes(
+  app: FastifyInstance,
+  options: SessionOptions | undefined,
+  session: (
+    req: FastifyRequest,
+  ) => Promise<{ objectId?: string; preferences: unknown } | undefined>,
+) {
+  app.register((scope) => {
+    scope.addHook("onRequest", async (req, reply) => {
+      if (
+        req.method !== "GET" &&
+        req.method !== "HEAD" &&
+        (!options || req.headers.origin !== options.origin)
+      )
+        return reply.code(403).send();
+      const active = await session(req);
+      if (!options || !active) return reply.code(401).send();
+      if (!active.preferences || !active.objectId)
+        return reply.code(403).send();
+      authors.set(req, active.objectId);
+    });
+    const authors = new WeakMap<FastifyRequest, string>();
+    function workspace(
+      req: FastifyRequest,
+      edit?: Parameters<typeof ruleWorkspace>[2],
+    ) {
+      const id = authors.get(req);
+      if (!options || !id)
+        throw new Error("Missing authenticated Rule workspace");
+      return ruleWorkspace(options.db, { tenant: options.tenantId, id }, edit);
+    }
+    scope.get("/api/rule-base", async (req, reply) => {
+      const result = await workspace(req);
+      return reply
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
+    });
+    scope.put<{
+      Params: { id: string };
+      Body: {
+        token: string;
+        verb: "create" | "edit";
+        rule: unknown;
+        after?: string;
+      };
+    }>(
+      "/api/rules/:id",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "verb", "rule"],
+            properties: {
+              token: { type: "string" },
+              verb: { enum: ["create", "edit"] },
+              rule: { type: "object" },
+              after: { type: "string" },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, {
+          ...req.body,
+          id: req.params.id,
+          value: req.body.rule,
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
+    scope.delete<{ Body: { token: string } }>(
+      "/api/change-sets/current",
+      {
+        schema: {
+          body: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, {
+          verb: "discard",
+          token: req.body.token,
+        });
+        return reply.code(result.status).send();
+      },
+    );
+  });
+}

@@ -3,7 +3,10 @@ import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
 import * as sessions from "./migrations/002-sessions.js";
+import * as ruleEdits from "./migrations/003-rule-edits.js";
 import type { SessionTables } from "./sessions.js";
+import type { RuleTables } from "./rule-tables.js";
+export { ruleWorkspace } from "./rule-edits.js";
 export {
   accessSession,
   endSession,
@@ -13,7 +16,7 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables {
+export interface Database extends SessionTables, RuleTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -21,6 +24,7 @@ export interface Database extends SessionTables {
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
+  "003-rule-edits": ruleEdits,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(
