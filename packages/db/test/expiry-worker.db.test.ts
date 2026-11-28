@@ -22,12 +22,24 @@ import { ruleBaseValues, translationValues } from "../src/version-values.js";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 
 // The production worker always uses its Instance's pgboss schema.
-it("starts the worker with configured Tool paths and commits expiry under the restricted runtime Role", async () => {
+it("starts the worker with configured Tool paths and commits expiry under the restricted runtime Role", async ({
+  onTestFinished,
+}) => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL required");
   const suffix = randomUUID().replaceAll("-", "");
   const database = "expiry_" + suffix,
     role = "expiry_worker_" + suffix;
   const root = openDatabase(process.env.DATABASE_URL, "migrate");
+  // DROP DATABASE waits for a PostgreSQL checkpoint. Its cleanup budget is
+  // independent of the worker startup and REST assertions.
+  onTestFinished(async () => {
+    try {
+      await sql`drop database if exists ${sql.id(database)}`.execute(root);
+      await sql`drop role if exists ${sql.id(role)}`.execute(root);
+    } finally {
+      await root.destroy();
+    }
+  }, 360000);
   const address = new URL(process.env.DATABASE_URL);
   address.pathname = "/" + database;
   const owner = openDatabase(address.href, "migrate");
@@ -271,8 +283,5 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     await app?.close();
     await writer.destroy();
     await owner.destroy();
-    await sql`drop database if exists ${sql.id(database)}`.execute(root);
-    await sql`drop role if exists ${sql.id(role)}`.execute(root);
-    await root.destroy();
   }
 }, 40000);
