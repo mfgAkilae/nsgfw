@@ -1,3 +1,4 @@
+import { lockDraftAuthor } from "./draft-author.js";
 import {
   planRuleOperations,
   replayRules,
@@ -151,20 +152,17 @@ export function ruleWorkspace(
       kind: "changeSets",
       result: "success",
     };
+    // A script can read one consistent revision before its first draft creates an owner.
+    const snapshot =
+      !("sessionHash" in author) && (!edit || edit.verb === "proposeZone");
+    if (snapshot)
+      await sql`set transaction isolation level repeatable read`.execute(trx);
     if (edit) {
       await lockAccess(trx);
       if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
         return { status: 403 } as const;
     }
-    // The preference row exists before any edits. Lock it even for the very
-    // first write so two sessions cannot both create this person's first set.
-    await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", author.tenant)
-      .where("object_id", "=", author.id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
+    if (!snapshot) await lockDraftAuthor(trx, author.tenant, author);
     const owner = { tenant_id: author.tenant, owner_id: author.id };
     const current = await trx
       .selectFrom("current_change_set")

@@ -241,6 +241,7 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014b-bearer-access",
+    "014c-bearer-refresh",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -252,6 +253,12 @@ beforeAll(async () => {
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
+  await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+  await sql`grant select,delete,insert,update(attempts) on bearer_denial to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,insert(tenant_id,object_id,refresh_until),update(groups,checked_at,refresh_until)
+    on bearer_membership to ${identifiers.role}`.execute(owner);
   await sql`grant update(anchor_hash) on audit_verification to ${identifiers.role}`.execute(
     owner,
   );
@@ -424,6 +431,13 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     await sql`grant ${indirect} to ${identifiers.role} with inherit false, set true`.execute(
       root,
     );
+    await sql`grant update(hour) on bearer_denial to ${indirect}`.execute(
+      owner,
+    );
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+    await sql`revoke update(hour) on bearer_denial from ${indirect}`.execute(
+      owner,
+    );
     await sql`grant update(reason) on audit_entry to ${indirect}`.execute(
       owner,
     );
@@ -434,7 +448,7 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
     await sql`grant delete on audit_stdout to ${indirect}`.execute(owner);
     await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
   } finally {
-    await sql`revoke all on audit_entry, audit_stdout from ${indirect}`.execute(
+    await sql`revoke all on audit_entry, audit_stdout, bearer_denial from ${indirect}`.execute(
       owner,
     );
     await sql`drop role ${indirect}`.execute(root);

@@ -8,6 +8,7 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
+import * as bearerRefresh from "./migrations/014c-bearer-refresh.js";
 import * as bearerAccess from "./migrations/014b-bearer-access.js";
 export * from "./bearer-access.js";
 import * as auditVerification from "./migrations/013b-audit-verification.js";
@@ -95,6 +96,7 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "014b-bearer-access": bearerAccess,
+  "014c-bearer-refresh": bearerRefresh,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

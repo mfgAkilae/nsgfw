@@ -81,6 +81,7 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
+grant select on service_tag_catalog to nsgfw_api,nsgfw_runtime;
 grant select,update(flush_connection) on environment to nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
@@ -119,6 +120,32 @@ for audit_role in nsgfw_api nsgfw_runtime; do
   if [[ "$audit_role" == nsgfw_runtime ]]; then audit_worker=true; fi
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" -v audit_worker="$audit_worker" < "$script_dir/grant-audit-runtime.sql"
 done
+# Simulate an upgrade where audit privileges are present but a bearer grant is missing.
+sql 'revoke update(refresh_until) on bearer_membership from nsgfw_api'
+app=$(docker run --detach --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
+  --env ENTRA_TENANT_ID=00000000-0000-0000-0000-000000000001 --env ENTRA_CLIENT_ID=00000000-0000-0000-0000-000000000002 \
+  --env ENTRA_MANAGED_IDENTITY_CLIENT_ID=00000000-0000-0000-0000-000000000003 \
+  --env PUBLIC_ORIGIN=https://console.example.test --env ACCESS_CONTACT=fixture "$image" --role api)
+[[ $(timeout 15 docker wait "$app") == 1 ]]
+docker logs "$app" 2>&1 | grep -F 'Apply the audit grants after migration.'
+docker rm "$app" >/dev/null
+app=
+docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_api < "$script_dir/grant-audit-runtime.sql"
+check_bearer() {
+  docker run --rm -i --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
+    --entrypoint node --workdir /app/apps/server "$image" --input-type=module - "$1" < "$script_dir/test-bearer-runtime.mjs"
+}
+check_bearer reader
+[[ $(sql 'select count(*) from user_preferences') == 0 ]]
+docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+-- SELECT FOR UPDATE needs UPDATE on one column to lock the author during draft writes.
+grant select(tenant_id,object_id), insert(tenant_id,object_id), update(theme)
+  on user_preferences to nsgfw_api,nsgfw_runtime;
+grant insert, update(revision,discarded) on change_set to nsgfw_api,nsgfw_runtime;
+grant insert, update(set_id,token) on current_change_set to nsgfw_api,nsgfw_runtime;
+grant insert on rule_operation,object_operation to nsgfw_api,nsgfw_runtime;
+SQL
+check_bearer editor
 apply_queue_grants() {
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_runtime < "$script_dir/grant-pgboss-runtime.sql"
 }
