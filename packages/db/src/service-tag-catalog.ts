@@ -11,6 +11,7 @@ export async function refreshServiceTagCatalog(
   subscriptions: readonly string[],
   azure: ServiceTagSource,
   now = new Date(),
+  scopeVerified = true,
 ) {
   const regions = new Map<string, string[]>();
   const failures: unknown[] = [];
@@ -67,6 +68,7 @@ export async function refreshServiceTagCatalog(
   }
   if (failures.length)
     throw new AggregateError(failures, "Incomplete service tag refresh.");
+  if (!scopeVerified) return;
   // Remove retired regions only after a complete inventory and successful reads.
   const retired = cached
     .filter((row) => !regions.has(row.region))

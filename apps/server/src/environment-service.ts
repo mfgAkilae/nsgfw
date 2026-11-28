@@ -233,9 +233,35 @@ export async function refreshEnvironmentServiceTags(
   azure: ServiceTagAccess,
 ) {
   const catalog = await environmentCatalog(db, tenantId);
+  const now = new Date();
+  const scopeVerified = catalog.every(
+    ({ environment: { check, subscriptionIds } }) => {
+      if (
+        check.inventory !== "verified" ||
+        now.getTime() - Date.parse(check.checkedAt) >= 86_400_000
+      )
+        return false;
+      const action = "Microsoft.Network/virtualNetworks/read";
+      const readableScopes = new Set(
+        check.roles
+          .filter(
+            (r) =>
+              r.role === "Reader" &&
+              !r.missing.includes(action) &&
+              !r.unverified.includes(action),
+          )
+          .map((r) => r.scope),
+      );
+      return subscriptionIds.every((id) =>
+        readableScopes.has(subscriptionScope(id)),
+      );
+    },
+  );
   await refreshServiceTagCatalog(
     db,
     catalog.flatMap(({ environment }) => environment.subscriptionIds),
     azure,
+    now,
+    scopeVerified,
   );
 }

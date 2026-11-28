@@ -140,7 +140,12 @@ function Gate({
           <BrandMark />
           <span>nsgfw</span>
         </div>
-        <button className="basic-button" type="button" onClick={onLanguage}>
+        <button
+          className="basic-button"
+          type="button"
+          disabled={busy}
+          onClick={onLanguage}
+        >
           {language === "en" ? "Deutsch" : "English"}
         </button>
       </header>
