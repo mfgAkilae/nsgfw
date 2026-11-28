@@ -2751,6 +2751,162 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
   );
 }, 30000);
 
+it("requires a fresh Tool path confirmation after a concurrent Commit rebases and resolves the Rule", async () => {
+  const publisher = await session("dependency-operator");
+  const editor = await session("dependency-editor");
+  const primary = expiryPath;
+  const secondary = {
+    ...primary,
+    source: { ...primary.source, address: "10.0.0.18" },
+  };
+  await policy(publisher, "none");
+  expect((await putPaths(publisher, 0, [primary])).statusCode).toBe(200);
+  const address = {
+    id: "replacement-host",
+    name: "Replacement host",
+    kind: "ip",
+    address: secondary.source.address,
+  };
+  const object = await app.inject({
+    method: "PUT",
+    url: "/api/objects/addresses/" + address.id,
+    cookies: publisher,
+    headers: { origin },
+    payload: {
+      verb: "create",
+      token: (await workspace(publisher)).token,
+      object: address,
+    },
+  });
+  expect(object.statusCode, object.body).toBe(200);
+  const active = await edit(
+    publisher,
+    "allow-resolver",
+    "Allow resolver",
+    "create",
+    { action: "allow" },
+  );
+  expect((await post(app, publisher, active)).statusCode).toBe(201);
+  const disable = await edit(
+    editor,
+    "allow-resolver",
+    "Disable resolver",
+    "edit",
+    { action: "allow", enabled: false },
+  );
+  const original = await latestReview(editor);
+  expect(
+    original.impact.results
+      .filter((r) => r.status === "closing")
+      .map((r) => r.path),
+  ).toEqual([primary]);
+  const stale = {
+    reviewKey: original.impact.reviewKey,
+    reason: "The original resolver moves.",
+  };
+
+  expect((await putPaths(publisher, 1, [primary, secondary])).statusCode).toBe(
+    200,
+  );
+  const intervening = await edit(
+    publisher,
+    "allow-resolver",
+    "Active resolver",
+    "edit",
+    { action: "allow" },
+  );
+  expect((await post(replica, publisher, intervening)).statusCode).toBe(201);
+  expect(
+    (
+      await post(app, editor, { ...disable, toolPathConfirmation: stale })
+    ).json(),
+  ).toEqual({ reason: "staleRevision" });
+  const conflictsUrl = "/api/change-sets/current/conflicts";
+  const rebased = (
+    await app.inject({ url: conflictsUrl, cookies: editor })
+  ).json<{
+    setId: string;
+    baseVersion: number;
+    revision: number;
+    token: string;
+    conflicts: { id: string; kind: string; entity_id: string; ours: Rule }[];
+  }>();
+  expect(rebased).toMatchObject({
+    setId: disable.setId,
+    baseVersion: 2,
+    conflicts: [{ kind: "rule", entity_id: "allow-resolver" }],
+  });
+  expect(rebased.revision).toBeGreaterThan(disable.revision);
+  const conflict = rebased.conflicts[0];
+  if (!conflict) throw new Error("Expected the concurrent Rule edit");
+  const replacement = { ...conflict.ours, enabled: true, source: [address.id] };
+  const resolved = await app.inject({
+    url: conflictsUrl + "/" + conflict.id,
+    method: "POST",
+    cookies: editor,
+    headers: { origin },
+    payload: {
+      token: rebased.token,
+      revision: rebased.revision,
+      choice: "edit",
+      value: replacement,
+    },
+  });
+  expect(resolved.statusCode, resolved.body).toBe(204);
+
+  const reviewed = await latestReview(editor);
+  expect(reviewed.impact.reviewKey).not.toBe(stale.reviewKey);
+  expect(reviewed.impact.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        path: primary,
+        before: "allow",
+        after: "deny",
+        status: "closing",
+      }),
+      expect.objectContaining({
+        path: secondary,
+        before: "allow",
+        after: "allow",
+        status: "safe",
+      }),
+    ]),
+  );
+  expect(
+    reviewed.impact.results.filter((r) => r.status === "closing"),
+  ).toHaveLength(1);
+  const request = { ...disable, ...reviewed.request };
+  expect(
+    (
+      await post(replica, editor, { ...request, toolPathConfirmation: stale })
+    ).json(),
+  ).toEqual({ reason: "toolPathConfirmationRequired" });
+  const confirmation = {
+    reviewKey: reviewed.impact.reviewKey,
+    reason: "Keep the replacement host and retire the original.",
+  };
+  const committed = await post(app, editor, {
+    ...request,
+    toolPathConfirmation: confirmation,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  expect((await workspace(publisher)).rules).toContainEqual(replacement);
+  const audit = (
+    await app.inject({
+      url: "/api/audit-log?kind=commits&q=confirmToolPathClosure",
+      cookies: publisher,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toHaveLength(1);
+  expect(audit.entries[0]).toMatchObject({
+    setId: disable.setId,
+    reason: confirmation.reason,
+    result: JSON.stringify(
+      reviewed.impact.results.filter((r) => r.status === "closing"),
+    ),
+  });
+}, 30000);
+
 it("holds unverifiable Tool paths for manual and automatic Commits until the settings are corrected", async () => {
   const owner = await session("path-operator");
   await policy(owner, "none");
