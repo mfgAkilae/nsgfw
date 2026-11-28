@@ -42,6 +42,10 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
       </p>
     );
   if (!data) return <p role="status">{t("loading")}</p>;
+  const zoneNames = new Map(data.zoneNames.map((z) => [z.id, z.name]));
+  const prefixes = new Map(
+    data.zones.map((z) => [z.id, z.prefixes.join(", ")]),
+  );
   const objects = new Map(data.objects.map((o) => [o.id, o]));
   const uses = new Map<string, number>();
   for (const r of data.rules) {
@@ -69,12 +73,7 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
       detail:
         "members" in o
           ? o.members
-              .map(
-                (id) =>
-                  objects.get(id)?.name ??
-                  data.zoneNames.find((z) => z.id === id)?.name ??
-                  id,
-              )
+              .map((id) => objects.get(id)?.name ?? zoneNames.get(id) ?? id)
               .join(", ")
           : objectDetail(o),
       open: () => {
@@ -85,7 +84,7 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
       id: z.id,
       name: z.name,
       kind: "Zone",
-      detail: data.zones.find(detail => detail.id === z.id)?.prefixes.join(", ") ?? "",
+      detail: prefixes.get(z.id) ?? "",
       open: undefined,
     })),
     ...data.serviceTags

@@ -7,7 +7,7 @@ import {
   approvalLevel,
   setApprovalLevel,
   versionList,
-  exportVersion,
+  exportVisibleVersion,
   compareVisibleVersions,
   databaseUrlForWorker,
   type ApprovalLevel,
@@ -54,10 +54,14 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      if (!hasRole(actor(req).grants, "viewer", ["instance"]))
-        return reply.code(403).send();
-      const result = await exportVersion(db, tenantId, req.params.number);
-      if (!result) return reply.code(404).send();
+      const response = await exportVisibleVersion(
+        db,
+        tenantId,
+        actor(req),
+        req.params.number,
+      );
+      if (!response.body) return reply.code(response.status).send();
+      const result = response.body;
       return reply
         .header(
           "Content-Disposition",
@@ -85,7 +89,10 @@ export function versionRoutes(
         req.query.from,
         req.query.to,
       );
-      return reply.header("Cache-Control","no-store").code(result.status).send(result.body);
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send(result.body);
     },
   );
   const historyParams = {
@@ -226,6 +233,7 @@ export function versionRoutes(
           );
         });
       });
+      if (result.status === 503) reply.header("Retry-After", "1");
       return reply.code(result.status).send(result.body);
     },
   );

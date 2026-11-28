@@ -25,7 +25,9 @@ export function tableRows(
   const widened = new Set(data.throughChangeSet);
   const counts = { deny: 0, disabled: 0, expiring: 0, changed: 0 };
   const rows = data.rules.map((rule) => {
-    const number = data.ruleNumbers[rule.id]!;
+    const number = data.ruleNumbers[rule.id];
+    if (number === undefined)
+      throw new Error("Missing global Rule number for " + rule.id);
     const throughChangeSet = widened.has(rule.id);
     const names = (ids: string[], catalog: Map<string, string>) =>
       ids.map((id) => catalog.get(id) ?? id).join(", ");

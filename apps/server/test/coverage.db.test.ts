@@ -1,0 +1,493 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { expect, it } from "vitest";
+import { lockAccess } from "@nsgfw/db";
+import type { PlacementInventory } from "@nsgfw/engine";
+import type { Rule } from "@nsgfw/model";
+import type { DraftPreview } from "@nsgfw/engine";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
+import { seedCoverage } from "../../../e2e/coverage-fixture.js";
+import {
+  app,
+  replica,
+  db,
+  origin,
+  zone,
+  envId,
+  subscriptionId,
+  session,
+  post,
+  readyPreview,
+  type Cookies,
+} from "./publication-fixture.js";
+
+async function read(cookies: Cookies) {
+  const response = await app.inject({ url: "/api/rule-base", cookies });
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json<RuleWorkspace>();
+}
+function currentDraft(state: RuleWorkspace) {
+  if (!state.changeSet) throw new Error("Expected an open Change set");
+  return state.changeSet;
+}
+function ruleById(state: RuleWorkspace, id: string) {
+  const rule = state.rules.find((r) => r.id === id);
+  if (!rule) throw new Error("Expected Rule " + id);
+  return rule;
+}
+async function grant(
+  admin: Cookies,
+  scope: string,
+  principalId: string,
+  role: "viewer" | "editor",
+  kind: "group" | "user" = "user",
+) {
+  const response = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    cookies: admin,
+    headers: { origin },
+    payload: { scope, role, kind, principalId },
+  });
+  expect(response.statusCode, response.body).toBe(204);
+}
+function write(cookies: Cookies, token: string, rule: Rule, verb = "create") {
+  return app.inject({
+    method: "PUT",
+    url: "/api/rules/" + rule.id,
+    cookies,
+    headers: { origin },
+    payload: { token, verb, rule },
+  });
+}
+function draftRule(
+  id: string,
+  source: string,
+  destination: string,
+  service = "https",
+): Rule {
+  return {
+    id,
+    name: id,
+    source: [source],
+    destination: [destination],
+    service: [service],
+    action: "allow",
+    enabled: true,
+    comment: "",
+    ticketReference: "",
+    owner: { kind: "group", id: "not-the-author" },
+  };
+}
+it("projects Coverage, global numbers, Zone data and open draft overlaps before serving REST reads or writes", async () => {
+  const remote = await seedCoverage(db, zone);
+  const admin = await session("root"),
+    aid = randomUUID(),
+    bid = randomUUID(),
+    group = randomUUID();
+  const alice = await session(aid, false),
+    bob = await session(bid, false);
+  await grant(admin, "vnet:" + zone.vnetId, group, "viewer", "group");
+  await db
+    .updateTable("auth_session")
+    .set({ group_ids: [group], group_checked_at: new Date() })
+    .where("object_id", "=", aid)
+    .execute();
+  await grant(admin, "zone:" + zone.id, bid, "editor");
+  const initial = await read(alice);
+  expect(initial.ruleNumbers).toEqual({ "local-a": 1, "local-b": 4 });
+  expect(initial.totalRules).toBe(4);
+  expect(initial.zones.map((z) => z.id)).toEqual([zone.id]);
+  expect(initial.zoneNames).toContainEqual({
+    id: remote.id,
+    name: remote.name,
+  });
+  expect(JSON.stringify(initial)).not.toContain(remote.managedNsgId);
+  expect((await read(bob)).ruleNumbers).toEqual(initial.ruleNumbers);
+  const overview = (await app.inject({ url: "/api/zones", cookies: alice }))
+    .body;
+  expect(overview).toContain(zone.name);
+  expect(overview).toContain(JSON.stringify({ zoneId: zone.id }).slice(1, -1));
+  expect(overview).not.toContain(remote.subnetId);
+  const raw = (
+    await app.inject({
+      url: "/api/environments/" + envId + "/inventory",
+      cookies: bob,
+    })
+  ).body;
+  expect(raw).not.toContain(remote.managedNsgId);
+  const newRule = draftRule("request", zone.id, remote.id);
+  expect((await write(alice, initial.token, newRule)).statusCode).toBe(403);
+  await grant(admin, "vnet:" + zone.vnetId, group, "editor", "group");
+  const added = await write(alice, initial.token, newRule);
+  expect(added.statusCode, added.body).toBe(200);
+  const draft = added.json<RuleWorkspace>();
+  expect(draft.ruleNumbers).toEqual({
+    "local-a": 1,
+    "prod-https": 2,
+    "local-b": 4,
+    request: 5,
+  });
+  expect(draft.throughChangeSet).toEqual(["prod-https"]);
+  expect((await read(bob)).ruleNumbers).toEqual(initial.ruleNumbers);
+  const other = await write(
+    bob,
+    (await read(bob)).token,
+    draftRule("dns-request", zone.id, remote.id, "dns"),
+  );
+  expect(other.statusCode, other.body).toBe(200);
+  expect(other.json<RuleWorkspace>().throughChangeSet).toEqual(["prod-dns"]);
+  expect(other.json<RuleWorkspace>().rules.map((r) => r.id)).not.toContain(
+    "request",
+  );
+  expect((await read(alice)).rules.map((r) => r.id)).not.toContain(
+    "dns-request",
+  );
+  expect((await write(alice, initial.token, newRule, "edit")).statusCode).toBe(
+    409,
+  );
+  const hidden = ruleById(await read(admin), "prod-dns");
+  expect((await write(alice, draft.token, hidden, "edit")).statusCode).toBe(
+    404,
+  );
+  const table = (payload: Record<string, unknown>) =>
+    app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      cookies: alice,
+      headers: { origin },
+      payload: { token: draft.token, ...payload },
+    });
+  expect(
+    (await table({ verb: "delete", ids: ["local-a", "prod-dns"] })).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await table({
+        verb: "move",
+        ids: ["local-a"],
+        target: "prod-dns",
+        side: "before",
+      })
+    ).statusCode,
+  ).toBe(404);
+  await readyPreview(alice);
+  const url =
+    "/api/change-sets/" +
+    currentDraft(draft).id +
+    "/previews/" +
+    String(currentDraft(draft).revision);
+  const artifact = (await app.inject({ url, cookies: alice })).json<{
+    artifact: DraftPreview;
+  }>().artifact;
+  expect(artifact.status).toBe("ready");
+  expect(JSON.stringify(artifact)).toContain(zone.managedNsgId);
+  expect(JSON.stringify(artifact)).not.toContain(remote.managedNsgId);
+  expect((await app.inject({ url, cookies: bob })).statusCode).toBe(404);
+  const summary = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: alice,
+    })
+  ).json<unknown>();
+  expect(summary).toMatchObject({
+    token: draft.token,
+    affectedZoneIds: [zone.id],
+    missingEditorScopes: ["zone:remote"],
+    summary: { nsgs: 1 },
+  });
+  const moved = await table({
+    verb: "move",
+    ids: ["local-b"],
+    target: "local-a",
+    side: "before",
+  });
+  expect(moved.statusCode).toBe(200);
+  expect(moved.json<RuleWorkspace>().ruleNumbers).toEqual({
+    "local-b": 1,
+    "local-a": 2,
+    "prod-https": 3,
+    request: 5,
+  });
+  await grant(admin, "instance", aid, "viewer");
+  expect((await read(alice)).rules.map((r) => r.id)).toEqual([
+    "local-b",
+    "local-a",
+    "prod-https",
+    "prod-dns",
+    "request",
+  ]);
+  await db
+    .updateTable("auth_session")
+    .set({ group_checked_at: new Date(0) })
+    .where("object_id", "=", aid)
+    .execute();
+  expect(
+    (await write(alice, moved.json<RuleWorkspace>().token, newRule, "edit"))
+      .statusCode,
+  ).toBe(403);
+}, 20_000);
+
+it("uses published authorship for zero-Coverage Rules and filters each side of Version comparisons", async () => {
+  await seedCoverage(db, zone);
+  const authorId = randomUUID(),
+    readerId = randomUUID();
+  const author = await session(authorId, false),
+    reader = await session(readerId, false),
+    admin = await session("admin");
+  await grant(admin, "subscription:" + subscriptionId, authorId, "editor");
+  await grant(admin, "zone:" + zone.id, readerId, "viewer");
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  const zero = draftRule("external-only", "vnet-tag", "vnet-tag");
+  zero.owner = { kind: "user", id: readerId };
+  const saved = (
+    await write(author, (await read(author)).token, zero)
+  ).json<RuleWorkspace>();
+  expect(saved.rules.map((r) => r.id)).toContain(zero.id);
+  expect((await read(reader)).rules.map((r) => r.id)).not.toContain(zero.id);
+  await grant(admin, "instance", authorId, "editor");
+  await readyPreview(author);
+  expect(
+    (
+      await post(app, author, {
+        setId: currentDraft(saved).id,
+        revision: currentDraft(saved).revision,
+        token: saved.token,
+        description: "External",
+      })
+    ).statusCode,
+  ).toBe(201);
+  await sql`delete from scope_assignment where principal_id=${authorId}::uuid and scope='instance'`.execute(
+    db,
+  );
+  expect((await read(author)).rules.map((r) => r.id)).toContain(zero.id);
+  expect((await read(reader)).rules.map((r) => r.id)).not.toContain(zero.id);
+  const compare = (cookies: Cookies) =>
+    app.inject({ url: "/api/versions/compare?from=0&to=1", cookies });
+  expect((await compare(reader)).body).not.toContain(zero.id);
+  expect((await compare(author)).body).toContain(zero.id);
+  expect(
+    (await app.inject({ url: "/api/versions/1/export", cookies: author }))
+      .statusCode,
+  ).toBe(403);
+  await grant(admin, "instance", readerId, "viewer");
+  expect((await read(reader)).rules.map((r) => r.id)).toContain(zero.id);
+}, 20_000);
+
+it("filters Rebase position neighbourhoods and overlap warnings with the current reader's Coverage", async () => {
+  await seedCoverage(db, zone);
+  const publisher = await session("publisher"),
+    id = randomUUID(),
+    editor = await session(id, false);
+  await grant(publisher, "zone:" + zone.id, id, "editor");
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  const state = await read(publisher);
+  const rule = ruleById(state, "local-b");
+  // Local-a and local-b must compete so both moves really require a decision.
+  const seed = await write(
+    publisher,
+    state.token,
+    { ...rule, action: "allow", service: ["dns"] },
+    "edit",
+  );
+  const middle = await app.inject({
+    method: "PUT",
+    url: "/api/rules/pivot",
+    cookies: publisher,
+    headers: { origin },
+    payload: {
+      token: seed.json<RuleWorkspace>().token,
+      verb: "create",
+      rule: draftRule("pivot", zone.id, zone.id),
+      after: "local-a",
+    },
+  });
+  expect(middle.statusCode, middle.body).toBe(200);
+  const first = middle.json<RuleWorkspace>();
+  await readyPreview(publisher);
+  expect(
+    (
+      await post(app, publisher, {
+        setId: currentDraft(first).id,
+        token: first.token,
+        revision: currentDraft(first).revision,
+        description: "Competing Rules",
+      })
+    ).statusCode,
+  ).toBe(201);
+  const move = async (
+    cookies: Cookies,
+    ids: string[],
+    target: string,
+    side: string,
+  ) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      cookies,
+      headers: { origin },
+      payload: {
+        token: (await read(cookies)).token,
+        verb: "move",
+        ids,
+        target,
+        side,
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<RuleWorkspace>();
+  };
+  await move(editor, ["local-a"], "pivot", "after");
+  const hidden = ruleById(state, "prod-dns");
+  await write(
+    publisher,
+    (await read(publisher)).token,
+    { ...hidden, comment: "third party draft" },
+    "edit",
+  );
+  const warning = await app.inject({
+    url: "/api/change-sets/overlap?kind=rule&id=prod-dns",
+    cookies: editor,
+  });
+  expect(warning.json()).toEqual({ touched: false });
+  // Publish a concurrent move onto an adjacent hidden row.
+  const concurrent = await move(publisher, ["local-b"], "pivot", "before");
+  await readyPreview(publisher);
+  expect(
+    (
+      await post(replica, publisher, {
+        setId: currentDraft(concurrent).id,
+        token: concurrent.token,
+        revision: currentDraft(concurrent).revision,
+        description: "Reorder",
+      })
+    ).statusCode,
+  ).toBe(201);
+  const report = await app.inject({
+    url: "/api/change-sets/current/conflicts",
+    cookies: editor,
+  });
+  expect(report.statusCode).toBe(200);
+  const result = report.json<{
+    conflicts: {
+      kind: string;
+      entity_id: string;
+      peer: string;
+      position: { above: { id: string }[] };
+    }[];
+  }>();
+  expect(result).toMatchObject({
+    conflicts: [{ kind: "position", entity_id: "local-a", peer: "local-b" }],
+  });
+  expect(result.conflicts[0]?.position.above.map((r) => r.id)).toContain(
+    "pivot",
+  );
+  expect(report.body).not.toContain("prod-dns");
+  expect(report.body).not.toContain("prod-https");
+}, 20_000);
+
+it("resolves disabled Rules and nested bound IPs from pinned prefixes and rechecks an admitted edit after revocation", async () => {
+  const remote = await seedCoverage(db, zone);
+  const admin = await session("root"),
+    editorId = randomUUID(),
+    editor = await session(editorId, false);
+  await grant(admin, "vnet:" + zone.vnetId, editorId, "editor");
+  await grant(admin, "zone:" + remote.id, editorId, "editor");
+  const objects = [
+    {
+      id: "bound",
+      kind: "ip",
+      address: "10.77.5.2",
+      vnetBinding: [zone.vnetId.toUpperCase()],
+    },
+    { id: "group", kind: "addressGroup", members: ["bound"] },
+    { id: "nested", kind: "addressGroup", members: ["group"] },
+  ];
+  const nested = {
+    ...draftRule("bound-policy", "nested", "vnet-tag"),
+    enabled: false,
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values([
+      ...objects.map((o) => ({
+        kind: "address" as const,
+        id: o.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify({ ...o, name: o.id }),
+      })),
+      {
+        kind: "rule",
+        id: nested.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(nested),
+      },
+      {
+        kind: "placement",
+        id: nested.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify({ position: 4 }),
+      },
+    ])
+    .execute();
+  expect((await read(editor)).rules.map((r) => r.id)).not.toContain(nested.id);
+  const stored = (
+    await db
+      .selectFrom("version_translation")
+      .select("inventory")
+      .where("version", "=", 0)
+      .executeTakeFirstOrThrow()
+  ).inventory;
+  const inventory: PlacementInventory = {
+    ...stored,
+    subnets: (stored.subnets ?? []).map((s) =>
+      s.id === zone.subnetId ? { ...s, prefixes: ["10.77.5.0/24"] } : s,
+    ),
+  };
+  await sql`update legacy_version_translation set inventory=${JSON.stringify(inventory)}::jsonb where version=0`.execute(
+    db,
+  );
+  const state = await read(editor);
+  expect(ruleById(state, nested.id).enabled).toBe(false);
+  const { response } = await db.transaction().execute(async (trx) => {
+    await lockAccess(trx, true);
+    const response = write(
+      editor,
+      state.token,
+      { ...nested, comment: "Pending edit" },
+      "edit",
+    ).then((r) => r.statusCode);
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql<{
+              waiting: boolean;
+            }>`select exists (select 1 from pg_locks where locktype='advisory' and not granted
+      and database=(select oid from pg_database where datname=current_database()) and classid=1314080582 and objid=66) as waiting`.execute(
+              trx,
+            )
+          ).rows[0]?.waiting,
+        { interval: 20 },
+      )
+      .toBe(true);
+    await sql`delete from scope_assignment where principal_id=${editorId}::uuid and scope=${"vnet:" + zone.vnetId}`.execute(
+      trx,
+    );
+    return { response };
+  });
+  expect(await response).toBe(404);
+  const after = await read(editor);
+  expect(after.ruleNumbers).toEqual({ "prod-https": 2, "prod-dns": 3 });
+  expect(after.token).toBe(state.token);
+  expect(after.changeSet).toBeNull();
+}, 20_000);

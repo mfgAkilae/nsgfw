@@ -6,14 +6,18 @@ import { request } from "./session.js";
 import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
+import { Conflicts } from "./Conflicts.js";
 
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
   scoped?: boolean;
+  reviewKey?: string;
+  restrictedConflicts?: boolean;
   missingEditorScopes?: string[];
   history?: HistoryTarget;
-  editCount: number;
+  editCount: number | null;
+  conflicts: number;
   setId: string;
   revision: number;
   token: string;
@@ -274,6 +278,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
   const t = useText(),
     [set, setCurrent] = useState<Summary | null>(null),
     [review, setReview] = useState(false),
+    [conflicts, showConflicts] = useState(false),
     [commit, setCommit] = useState<Summary | null>(null),
     [refreshing, setRefreshing] = useState(false),
     [failed, setFailed] = useState(false),
@@ -294,7 +299,15 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         const data = (await response.json()) as Summary | null;
         if (current.signal.aborted) return;
         setCurrent(data);
-        if (!data) setCommit(null);
+        setCommit((opened) =>
+          data &&
+          !data.conflicts &&
+          !data.restrictedConflicts &&
+          !data.missingEditorScopes?.length &&
+          opened?.token === data.token
+            ? opened
+            : null,
+        );
         setFailed(false);
         setRefreshing(false);
         if (!data) setReview(false);
@@ -346,9 +359,36 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
   const summary = refreshing ? null : set.summary;
   return (
     <aside className="draft-bar" aria-label={t("currentSet")}>
+      {set.conflicts > 0 && (
+        <div role="alert" className="feedback">
+          {t("conflictsAfterRebase", { count: set.conflicts })}{" "}
+          <button
+            className="basic-button"
+            onClick={() => {
+              showConflicts(true);
+            }}
+          >
+            {t("resolveConflicts")}
+          </button>
+        </div>
+      )}
+      {set.restrictedConflicts && (
+        <div role="alert">{t("restrictedConflicts")}</div>
+      )}
+      {conflicts && (
+        <Conflicts
+          close={() => {
+            showConflicts(false);
+          }}
+          updated={onDiscard}
+        />
+      )}
       <div aria-live="polite">
         <strong>
-          {t("currentSet")} · {t("previewEdits", { count: set.editCount })}
+          {t("currentSet")}
+          {set.editCount !== null && (
+            <> · {t("previewEdits", { count: set.editCount })}</>
+          )}
         </strong>
         {failed ? (
           <div>{t("previewUnavailable")}</div>
@@ -378,6 +418,8 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
         disabled={
           failed ||
           refreshing ||
+          set.conflicts > 0 ||
+          !!set.restrictedConflicts ||
           summary?.status !== "ready" ||
           Boolean(set.missingEditorScopes?.length)
         }
@@ -419,7 +461,7 @@ export function DraftBar({ onDiscard }: { onDiscard: () => void }) {
       </button>
       {review && (
         <Review
-          key={set.setId + String(set.revision)}
+          key={set.setId + String(set.revision) + (set.reviewKey ?? "")}
           set={{ ...set, summary }}
           close={() => {
             setReview(false);

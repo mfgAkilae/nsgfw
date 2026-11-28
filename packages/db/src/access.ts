@@ -61,11 +61,17 @@ export async function sessionGrants(
 
 type CandidateZone = { id: string; vnetId: string; environmentId: string };
 
-export function zonePath(nodes: ReadonlyMap<string, ScopeNode>, id: string, candidate?: CandidateZone) {
+export function zonePath(
+  nodes: ReadonlyMap<string, ScopeNode>,
+  id: string,
+  candidate?: CandidateZone,
+) {
   const path = scopePath(nodes, "zone:" + id);
   if (path.length || !candidate) return path;
   const parents = scopePath(nodes, "vnet:" + candidate.vnetId.toLowerCase());
-  return parents.includes("environment:" + candidate.environmentId) ? parents : [];
+  return parents.includes("environment:" + candidate.environmentId)
+    ? parents
+    : [];
 }
 
 export async function missingEditorScopes(

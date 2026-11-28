@@ -67,6 +67,10 @@ importers:
       fastify:
         specifier: 5.12.8
         version: 5.12.8
+    devDependencies:
+      kysely:
+        specifier: 0.29.9
+        version: 0.29.9
 
   apps/web:
     dependencies:

@@ -1,3 +1,4 @@
+import { EditWarning } from "./EditWarning.js";
 import { useState, useEffect, useRef } from "react";
 import { useText } from "./Console.js";
 import { writeObject } from "./object-api.js";
@@ -87,13 +88,15 @@ export function ObjectEditor({
           errors?: FieldError[];
         };
         setError(
-          body.usedBy?.length === 0 ? t("objectReferenced") : body.usedBy
-            ? t("usedBy", {
-                names: body.usedBy
-                  .map((o) => o.name + " (" + o.kind + ")")
-                  .join(", "),
-              })
-            : t("badField") +
+          body.usedBy?.length === 0
+            ? t("objectReferenced")
+            : body.usedBy
+              ? t("usedBy", {
+                  names: body.usedBy
+                    .map((o) => o.name + " (" + o.kind + ")")
+                    .join(", "),
+                })
+              : t("badField") +
                 " " +
                 (body.errors ?? [])
                   .map((e) => e.params.path.join("."))
@@ -143,6 +146,7 @@ export function ObjectEditor({
           <h2 id="object-editor-title">
             {t(draft.creating ? "newObject" : "editObject")}
           </h2>
+          <EditWarning kind="object" id={value.id} />
           <small>ID · {value.id}</small>
         </header>
         <fieldset disabled={busy}>

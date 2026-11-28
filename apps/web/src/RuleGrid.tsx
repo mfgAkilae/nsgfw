@@ -1,3 +1,4 @@
+import { EditWarning } from "./EditWarning.js";
 import { GridObjectPicker, type ReferenceCell } from "./GridObjectPicker.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -74,6 +75,7 @@ export function RuleGrid(
   const previous = useRef(new Map<string, TableRow>());
   const current = useRef(props);
   const editedCell = useRef<{ ruleId: string; column: string } | null>(null);
+  const [focusedRule, setFocusedRule] = useState<string>();
   const [query, setQuery] = useState(""),
     [active, setActive] = useState(new Set<RuleFilter>());
   const [objectFilter, setObjectFilter] = useState<string | undefined>();
@@ -111,6 +113,13 @@ export function RuleGrid(
       rowHeight: 52,
       animateRows: false,
       readOnlyEdit: true,
+      onCellFocused: (event) => {
+        setFocusedRule(
+          event.rowIndex === null
+            ? undefined
+            : event.api.getDisplayedRowAtIndex(event.rowIndex)?.data?.rule.id,
+        );
+      },
       stopEditingWhenCellsLoseFocus: true,
       selectionColumnDef: {
         width: 42,
@@ -288,6 +297,9 @@ export function RuleGrid(
   }
   return (
     <>
+      {!props.readOnly && focusedRule && (
+        <EditWarning kind="rule" id={focusedRule} />
+      )}
       <div className="rules-toolbar table-search">
         {!props.readOnly && (
           <button
@@ -316,7 +328,14 @@ export function RuleGrid(
           })}
         </span>
       </div>
-      {props.data.scoped && <p>{t("coverageCount", {visible: props.data.rules.length, total: props.data.totalRules})}</p>}
+      {props.data.scoped && (
+        <p>
+          {t("coverageCount", {
+            visible: props.data.rules.length,
+            total: props.data.totalRules,
+          })}
+        </p>
+      )}
       <div className="rule-filters">
         {selected.length ? (
           <>
@@ -483,7 +502,9 @@ export function RuleGrid(
               e.preventDefault();
               const form = new FormData(e.currentTarget);
               const number = Number(form.get("number"));
-              const target = props.data.rules.find(r => props.data.ruleNumbers[r.id] === number);
+              const target = props.data.rules.find(
+                (r) => props.data.ruleNumbers[r.id] === number,
+              );
               if (!target || moving.includes(target.id)) {
                 const input = e.currentTarget.elements.namedItem(
                   "number",

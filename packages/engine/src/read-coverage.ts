@@ -1,8 +1,7 @@
-import { type Rule, type RuleBase } from "@nsgfw/model";
+import { anyService, type Rule, type RuleBase } from "@nsgfw/model";
 import { resolveCoverage } from "./coverage.js";
-import { intersectRows } from "./import/intersection.js";
-import { packRule } from "./packing.js";
-import type { PackedRule, PlacementInventory } from "./types.js";
+import { placementOverlap } from "./import/intersection.js";
+import type { PlacementInventory } from "./types.js";
 
 /** Reading includes disabled Rules. Their retained placement references still
  * identify Zones even when a former inventory object can no longer be placed. */
@@ -13,56 +12,74 @@ export function readableRules(
   authored: ReadonlySet<string>,
   draftEdits: ReadonlySet<string>,
 ) {
-  const coverage = resolveCoverage(base, inventory);
+  const pinned =
+    inventory.subnets &&
+    new Map(
+      inventory.subnets.map((s) => [
+        s.id.toLowerCase(),
+        s.vnetId.toLowerCase(),
+      ]),
+    );
+  const coverage = resolveCoverage(
+    pinned
+      ? {
+          ...base,
+          zones: base.zones.filter(
+            (z) =>
+              pinned.get(z.subnetId.toLowerCase()) === z.vnetId.toLowerCase(),
+          ),
+        }
+      : base,
+    inventory,
+  );
+  const services = new Set([anyService.id, ...base.services.map((s) => s.id)]);
+  for (const group of base.serviceGroups)
+    if (group.members.every((id) => services.has(id))) services.add(group.id);
   const visible = new Set<string>();
   const throughChangeSet = new Set<string>();
+  const placeable: Rule[] = [];
   const outside: Rule[] = [];
   const anchors: Rule[] = [];
   for (const rule of base.rules) {
-    const members = coverage.addressMembers([...rule.source, ...rule.destination], true);
-    if (members.some(m => [...m.zones].some(id => zoneIds.has(id)))) {
+    const members = coverage.addressMembers(
+      [...rule.source, ...rule.destination],
+      true,
+      true,
+    );
+    const canPlace =
+      draftEdits.size > 0 &&
+      !members.some((m) => m.unknownPrefixes) &&
+      rule.service.every((id) => services.has(id));
+    if (canPlace)
+      placeable.push(rule.enabled ? rule : { ...rule, enabled: true });
+    const covered = members.some((m) => m.zones.size);
+    if (
+      members.some((m) => [...m.zones].some((id) => zoneIds.has(id))) ||
+      (!covered && authored.has(rule.id))
+    ) {
       visible.add(rule.id);
     } else if (draftEdits.has(rule.id)) {
       visible.add(rule.id);
       throughChangeSet.add(rule.id);
-    } else if (!members.some(m => m.zones.size)) {
-      if (authored.has(rule.id)) visible.add(rule.id);
-    } else if (draftEdits.size && !members.some(m => m.unknownPrefixes)) {
+    } else if (covered && canPlace) {
       outside.push(rule);
     }
-    if (draftEdits.has(rule.id) && !members.some(m => m.unknownPrefixes))
-      anchors.push(rule);
+    if (draftEdits.has(rule.id) && canPlace) anchors.push(rule);
   }
   // Only rows that could compete on the same NSG and direction can affect
   // placement. Intersect the engine's packed address, protocol and port ranges.
   if (anchors.length && outside.length) {
-    const index = new Map<string, PackedRule[]>();
-    function* placements(rule: Rule) {
-      for (const candidate of coverage.candidates({ ...rule, enabled: true })) {
-        const { zoneId, direction, source, destination, services } = candidate;
-        yield {
-          key: direction + ":" + zoneId,
-          own: coverage.zonePrefixes.get(zoneId)!,
-          inbound: direction === "inbound",
-          rows: packRule(rule, direction, source, destination, services),
-        };
+    const overlaps = placementOverlap(
+      { ...base, zones: coverage.zones, rules: placeable },
+      inventory,
+      coverage.zonePrefixes,
+    );
+    for (const rule of outside) {
+      if (anchors.some((a) => overlaps(a.id, rule.id))) {
+        visible.add(rule.id);
+        throughChangeSet.add(rule.id);
       }
     }
-    for (const rule of anchors)
-      for (const { key, rows } of placements(rule)) {
-        const list = index.get(key) ?? [];
-        for (const row of rows) list.push(row);
-        index.set(key, list);
-      }
-    for (const rule of outside)
-      for (const { key, rows, own, inbound } of placements(rule)) {
-        const known = index.get(key);
-        if (known && rows.some(a => known.some(b => intersectRows(a,b,own,inbound)))) {
-          visible.add(rule.id);
-          throughChangeSet.add(rule.id);
-          break;
-        }
-      }
   }
   return { visible, throughChangeSet };
 }

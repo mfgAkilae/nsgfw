@@ -1,0 +1,191 @@
+import { anyService, ruleBaseSchema } from "@nsgfw/model";
+import { placementOverlap, resolveCoverage } from "@nsgfw/engine";
+import { describe, expect, it } from "vitest";
+import { ruleSchema, type Rule } from "@nsgfw/model";
+import {
+  rebaseRules,
+  disputedPositions,
+  interactingPositions,
+} from "../src/rebase-rules.js";
+import { replayRules, type Operation } from "../src/rule-operations.js";
+
+function positionConflicts(
+  ours: Rule[],
+  merged: Rule[],
+  placed: Set<string>,
+  overlaps: (a: string, b: string) => unknown,
+  concurrent?: Parameters<typeof disputedPositions>[3],
+) {
+  return interactingPositions(
+    disputedPositions(ours, merged, placed, concurrent),
+    merged,
+    placed,
+    overlaps,
+  ).map(({ position: { id, peer, ours: above } }) => ({ id, peer, above }));
+}
+
+const make = (id: string, action: "allow" | "deny" = "allow") =>
+  ruleSchema.parse({
+    id,
+    name: id,
+    enabled: true,
+    action,
+    source: ["any"],
+    destination: ["any"],
+    service: ["any"],
+    owner: { kind: "user", id: "author" },
+    comment: "",
+    ticketReference: "",
+  });
+const op = (
+  verb: Operation["verb"],
+  value: Rule,
+  previous_id: string | null = null,
+  next_id: string | null = null,
+) => ({
+  verb,
+  value,
+  previous_id,
+  next_id,
+  author_id: "author",
+  author_tenant: "tenant",
+});
+
+describe("rebasing Rule operations", () => {
+  const a = make("a"),
+    b = make("b", "deny"),
+    c = make("c"),
+    d = make("d", "deny");
+  it("uses the nearest surviving predecessor and preserves a concurrently edited moved Rule", () => {
+    const before = [a, b, c, d],
+      head = [{ ...a, name: "A2" }, d, c];
+    const planned = rebaseRules(before, head, [op("move", a, "b", "c")]);
+    expect(planned.rules).toEqual([{ ...a, name: "A2" }, d, c]);
+    expect(replayRules(head, planned.normalized)).toEqual(planned.rules);
+  });
+  it("retains a whole Rule edited locally after its deletion until the author resolves", () => {
+    const planned = rebaseRules(
+      [a, b, c],
+      [a, c],
+      [op("edit", { ...b, name: "B2" })],
+    );
+    expect(planned.rules).toEqual([a, { ...b, name: "B2" }, c]);
+    expect(replayRules([a, c], planned.normalized)).toEqual(planned.rules);
+  });
+  it("replays multiple inserted or moved neighbours and only conflicts for a changed opposing order with intersecting traffic", () => {
+    const before = [a, b, c, d],
+      head = [d, a, b, c],
+      newRule = make("new");
+    const planned = rebaseRules(before, head, [
+      op("move", b, "c", "d"),
+      op("create", newRule, "b", "d"),
+    ]);
+    expect(planned.rules.map((r) => r.id)).toEqual(["d", "a", "c", "b", "new"]);
+    expect(replayRules(head, planned.normalized)).toEqual(planned.rules);
+    expect(
+      positionConflicts(
+        planned.ours,
+        planned.rules,
+        planned.placed,
+        () => false,
+      ),
+    ).toEqual([]);
+    expect(
+      positionConflicts(
+        planned.ours,
+        planned.rules,
+        planned.placed,
+        () => true,
+      ),
+    ).toEqual([{ id: "new", peer: "d", above: true }]);
+  });
+});
+
+it("checks a competing move of the same Rule even when our anchor masks the head order", () => {
+  const a = make("a"),
+    b = make("b"),
+    c = make("c", "deny"),
+    base = [a, b, c],
+    head = [b, c, a];
+  const plan = rebaseRules(base, head, [op("move", a, b.id, c.id)]);
+  expect(plan.rules).toEqual([b, a, c]);
+  expect(
+    positionConflicts(plan.ours, plan.rules, plan.placed, () => true, {
+      base,
+      head,
+      moved: new Set(["a"]),
+    }),
+  ).toEqual([{ id: "a", peer: "c", above: true }]);
+});
+
+it("checks opposite-action intersections on the same NSG and direction with VNet bindings", () => {
+  const zone = (id: string) => ({
+    id,
+    name: id,
+    environmentId: "env",
+    vnetId: "vnet-" + id,
+    subnetId: "subnet-" + id,
+    managedNsgId: "nsg-" + id,
+    prefixes: ["10.0.0.0/24"],
+    settings: {
+      egressPosture: "strict",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  });
+  const left = {
+    ...make("r"),
+    source: ["left"],
+    destination: ["outside"],
+    service: [anyService.id],
+  };
+  const right = {
+    ...left,
+    id: "s",
+    source: ["right"],
+    action: "deny" as const,
+  };
+  const makeBase = (binding: string) =>
+    ruleBaseSchema.parse({
+      zones: [zone("a"), zone("b")],
+      addresses: [
+        {
+          id: "left",
+          kind: "ip",
+          name: "L",
+          address: "10.0.0.10",
+          vnetBinding: ["vnet-a"],
+        },
+        {
+          id: "right",
+          kind: "ip",
+          name: "R",
+          address: "10.0.0.10",
+          vnetBinding: [binding],
+        },
+        { id: "outside", kind: "ip", name: "External", address: "192.0.2.2" },
+      ],
+      services: [],
+      serviceGroups: [],
+      rules: [left, right],
+    });
+  const inventory = {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  };
+  for (const binding of ["vnet-a", "vnet-b"]) {
+    const base = makeBase(binding);
+    const overlaps = placementOverlap(
+      base,
+      inventory,
+      resolveCoverage(base, inventory).zonePrefixes,
+    );
+    expect(
+      positionConflicts([left, right], [right, left], new Set(["r"]), overlaps),
+    ).toHaveLength(binding === "vnet-a" ? 1 : 0);
+  }
+});

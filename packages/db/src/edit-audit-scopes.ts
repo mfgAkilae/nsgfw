@@ -1,5 +1,6 @@
 import { resolveCoverage, type PlacementInventory } from "@nsgfw/engine";
 import {
+  anyAddress,
   defaultInternalAddressSpace,
   type Rule,
   type RuleBase,
@@ -26,8 +27,24 @@ export function editScopes(
         prefixes: zone.prefixes,
       });
   }
+  // A Rebase can leave an address reference unresolved until its Author repairs
+  // the draft. Keep the known Scopes of each remaining reference in the Audit.
+  const known = new Set([
+    anyAddress.id,
+    ...base.addresses.map((o) => o.id),
+    ...base.zones.map((z) => z.id),
+  ]);
+  const addresses = base.addresses.map((o) =>
+    o.kind === "addressGroup"
+      ? { ...o, members: o.members.filter((id) => known.has(id)) }
+      : o,
+  );
   const coverage = resolveCoverage(
-    { ...base, internalAddressSpace: [...defaultInternalAddressSpace] },
+    {
+      ...base,
+      addresses,
+      internalAddressSpace: [...defaultInternalAddressSpace],
+    },
     {
       applicationGatewayV2SubnetIds: [],
       outsideZonePrefixes: [],
@@ -39,7 +56,12 @@ export function editScopes(
     ...new Set(rules.flatMap((r) => [...r.source, ...r.destination])),
   ];
   const ids = new Set(
-    coverage.addressMembers(refs, true).flatMap((m) => [...m.zones]),
+    coverage
+      .addressMembers(
+        refs.filter((id) => known.has(id)),
+        true,
+      )
+      .flatMap((m) => [...m.zones]),
   );
   return zoneScopes(base.zones.filter((z) => ids.has(z.id)));
 }
@@ -65,4 +87,25 @@ export function usersOfObjects(
   return rules.filter((r) =>
     [...r.source, ...r.destination, ...r.service].some((ref) => ids.has(ref)),
   );
+}
+
+/** Resolve the actual touched entities on either side of a Rebase decision. */
+export function rebaseScopes(
+  base: Omit<RuleBase, "internalAddressSpace">,
+  inventory: PlacementInventory | undefined,
+  rules: Set<string>,
+  objects: Set<string>,
+  zones: Set<string>,
+) {
+  return [
+    ...zoneScopes(base.zones.filter((zone) => zones.has(zone.id))),
+    ...editScopes(
+      base,
+      [
+        ...base.rules.filter((rule) => rules.has(rule.id)),
+        ...usersOfObjects(base, base.rules, objects),
+      ],
+      inventory,
+    ),
+  ];
 }

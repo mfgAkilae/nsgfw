@@ -1,6 +1,7 @@
 import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
+import { rebaseMessages } from "./rebase-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
@@ -36,9 +37,12 @@ const en = {
   actions: "Actions",
   searchRules: "Search Rules",
   visibleRules: "{visible} of {total} Rules",
-  coverageCount: "You see {visible} of {total} Rules under your current access.",
+  coverageCount:
+    "You see {visible} of {total} Rules under your current access.",
   throughChangeSet: "Through your Change set",
   previewScopes: "This Preview shows only Zones in your Scopes.",
+  historyAddByName: "Onboard Zone {name}",
+  historyRemoveByName: "Remove Zone {name}",
   objectReferenced: "This Object is still in use.",
   selectedRules: "{count} selected",
   enable: "Enable",
@@ -68,6 +72,7 @@ const en = {
   ...auditMessages.en,
   ...previewMessages.en,
   ...versionMessages.en,
+  ...rebaseMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -165,9 +170,12 @@ const de: Record<keyof typeof en, string> = {
   actions: "Aktionen",
   searchRules: "Rules durchsuchen",
   visibleRules: "{visible} von {total} Rules",
-  coverageCount: "Mit deinem aktuellen Zugriff siehst du {visible} von {total} Rules.",
+  coverageCount:
+    "Mit deinem aktuellen Zugriff siehst du {visible} von {total} Rules.",
   throughChangeSet: "Über dein Change set",
   previewScopes: "Diese Preview zeigt nur Zones in deinen Scopes.",
+  historyAddByName: "Zone {name} onboarden",
+  historyRemoveByName: "Zone {name} entfernen",
   objectReferenced: "Dieses Object wird noch verwendet.",
   selectedRules: "{count} ausgewählt",
   enable: "Aktivieren",
@@ -197,6 +205,7 @@ const de: Record<keyof typeof en, string> = {
   ...auditMessages.de,
   ...previewMessages.de,
   ...versionMessages.de,
+  ...rebaseMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",

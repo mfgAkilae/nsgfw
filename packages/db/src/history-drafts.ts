@@ -1,3 +1,4 @@
+import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
 import { pastExpiry } from "./rule-operations.js";
 import type { Database } from "./index.js";
@@ -13,7 +14,9 @@ import {
 } from "./history-operations.js";
 import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import type { AccessActor } from "./access.js";
+import { coverageAccess } from "./coverage-access.js";
+import { versionVisibility } from "./version-visibility.js";
 import { hasRole } from "@nsgfw/model/access";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
 import {
@@ -37,10 +40,8 @@ async function retainedEdits(db: Kysely<Database>, source: CommitSource) {
     id: string;
     placement: boolean;
   }>`
-    select 'rule' as kind,rule_id as id,verb in ('move','delete') as placement from rule_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select kind,object_id,false from object_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select 'setting','internalAddressSpace',false from internal_space_operation where set_id=${source.set_id} and revision<=${source.revision}
-    union all select 'zone',zone_id,false from zone_operation where set_id=${source.set_id} and revision<=${source.revision}`.execute(
+    select kind,id,(kind='rule' and verb in ('move','delete')) as placement
+    from (${effectiveKeys(sql.val(source.set_id), sql.val(source.revision))}) as effective`.execute(
     db,
   );
   const touched = (kind: (typeof rows)[number]["kind"]) =>
@@ -283,28 +284,21 @@ export async function historyDraft(
   action: HistoryAction,
   selection?: HistorySelection,
 ) {
+  const report = { instance: false };
   try {
     const author = actor.id;
     return await auditTransaction(db, async (trx, record) => {
-      await lockAccess(trx);
-      if (!hasRole(await sessionGrants(trx, tenant, actor), "editor"))
+      const access = await coverageAccess(
+        trx,
+        tenant,
+        actor,
+        Boolean(selection),
+      );
+      const { instance } = access;
+      report.instance = instance;
+      if (!hasRole(access.grants, "editor"))
         return { status: 403, body: { reason: "editorRequired" } } as const;
       const owner = { tenant_id: tenant, owner_id: author };
-      if (selection) {
-        await trx
-          .selectFrom("user_preferences")
-          .select("object_id")
-          .where("tenant_id", "=", tenant)
-          .where("object_id", "=", author)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
-        // Commit takes the exclusive lock on this row before checking its base.
-        await trx
-          .selectFrom("instance_commit_policy")
-          .select("singleton")
-          .forShare()
-          .executeTakeFirstOrThrow();
-      }
       const active = await trx
         .selectFrom("current_change_set")
         .select("set_id")
@@ -349,21 +343,64 @@ export async function historyDraft(
       if (expired)
         return {
           status: 422,
-          body: { reason: "pastExpiry", id: expired.value.id },
+          body: {
+            reason: "pastExpiry",
+            ...(instance && { id: expired.value.id }),
+          },
         } as const;
-      if (!selection)
+      if (!selection) {
+        const visibility = instance
+          ? undefined
+          : [
+              await versionVisibility(trx, access, tenant, author, head),
+              await versionVisibility(
+                trx,
+                access,
+                tenant,
+                author,
+                inverse?.base_version ?? version,
+              ),
+            ];
+        const readableZones = new Set(
+          zoneChanges.flatMap((c) => {
+            const z = c.value ?? c.before;
+            return z && access.canReadZone(z) ? [z.id] : [];
+          }),
+        );
         return {
           status: 200,
           body: {
             head,
-            zones,
+            zones: zones.map((z) =>
+              readableZones.has(z.id)
+                ? z
+                : {
+                    id: z.id,
+                    name: z.name,
+                    verb: z.verb,
+                    conflict: z.conflict,
+                  },
+            ),
+            hasEdits: !!(
+              rules.length ||
+              objects.length ||
+              zoneChanges.some((c) => c.before && c.value) ||
+              internalSpace
+            ),
             edits:
-              rules.length +
+              rules.filter(
+                (op) =>
+                  !visibility ||
+                  visibility.some((v) => v.rules.has(op.value.id)),
+              ).length +
               objects.length +
-              zoneChanges.filter((c) => c.before && c.value).length +
-              Number(!!internalSpace),
+              zoneChanges.filter(
+                (c) => c.before && c.value && readableZones.has(c.id),
+              ).length +
+              Number(!!internalSpace && instance),
           },
         } as const;
+      }
       if (selection.zoneIds.some((id) => !zones.some((z) => z.id === id)))
         return { status: 409, body: { reason: "headChanged" } } as const;
       const conflict = zones.find(
@@ -381,7 +418,10 @@ export async function historyDraft(
         )
           return {
             status: 409,
-            body: { reason: "missingSubnet", id: c.value.subnetId },
+            body: {
+              reason: "missingSubnet",
+              ...(access.canReadZone(c.value) && { id: c.value.subnetId }),
+            },
           } as const;
       }
       if (!rules.length && !objects.length && !zoneOps.length && !internalSpace)
@@ -472,7 +512,9 @@ export async function historyDraft(
     if (error instanceof HistoryConflict)
       return {
         status: 409,
-        body: { reason: "historyConflict", id: error.message },
+        body: report.instance
+          ? { reason: "historyConflict", id: error.message }
+          : { reason: "historyConflict" },
       } as const;
     throw error;
   }

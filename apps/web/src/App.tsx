@@ -64,6 +64,9 @@ export function App() {
     >
       {signedIn ? (
         <ConsoleShell
+          key={JSON.stringify(
+            signedIn.grants.map((g) => [g.scope, g.role]).sort(),
+          )}
           session={signedIn}
           busy={busy}
           onSave={(prefs) => {

@@ -1,10 +1,16 @@
-import { ruleWorkspace, personalPreview, personalPreviewSummary } from "@nsgfw/db";
+import {
+  ruleWorkspace,
+  personalPreviewSummary,
+  personalPreview,
+  readConflicts,
+  resolveConflict,
+  editingElsewhere,
+  scopedRead,
+  type Resolution,
+} from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
-import {
-  type accessSession,
-  type AccessActor,
-} from "@nsgfw/db";
+import { type accessSession, type AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
@@ -67,9 +73,106 @@ export function ruleRoutes(
       if (!options) throw new Error("Missing Preview configuration");
       return [options.db, options.tenantId, actor(req)] as const;
     }
+    scope.get("/api/change-sets/current/conflicts", async (req, reply) => {
+      if (!hasRole(actor(req).grants, "editor"))
+        return reply.code(403).send({ reason: "editorRequired" });
+      const [db, tenant, who] = author(req);
+      const result = await scopedRead(
+        db,
+        tenant,
+        who,
+        "editor",
+        (trx, access) => readConflicts(trx, { tenant, id: who.id }, access),
+      );
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send(result.body);
+    });
+    scope.post<{ Params: { id: string }; Body: Resolution }>(
+      "/api/change-sets/current/conflicts/:id",
+      {
+        schema: {
+          params: {
+            type: "object",
+            properties: { id: { type: "string", format: "uuid" } },
+            required: ["id"],
+          },
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "revision", "choice"],
+            properties: {
+              token: { type: "string" },
+              revision: { type: "integer", minimum: 1 },
+              choice: {
+                enum: ["ours", "theirs", "edit", "above", "below", "confirm"],
+              },
+              value: { type: "object" },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        const [db, tenant] = author(req);
+        return reply
+          .code(
+            await resolveConflict(
+              db,
+              { tenant, ...actor(req) },
+              req.params.id,
+              req.body,
+            ),
+          )
+          .send();
+      },
+    );
+    scope.get<{
+      Querystring: { kind: "rule" | "object" | "zone"; id: string };
+    }>(
+      "/api/change-sets/overlap",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["kind", "id"],
+            properties: {
+              kind: { enum: ["rule", "object", "zone"] },
+              id: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!hasRole(actor(req).grants, "editor"))
+          return reply.code(403).send({ reason: "editorRequired" });
+        const [db, tenant, who] = author(req);
+        const result = await scopedRead(
+          db,
+          tenant,
+          who,
+          "editor",
+          (trx, access) =>
+            editingElsewhere(
+              trx,
+              { tenant, id: who.id },
+              req.query.kind,
+              req.query.id,
+              access,
+            ),
+        );
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(result.status)
+          .send(result.body);
+      },
+    );
     scope.get("/api/change-sets/current/preview", async (req, reply) => {
       const result = await personalPreviewSummary(...author(req));
-      return reply.header("Cache-Control","no-store").code(result.status).send(result.body);
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send(result.body);
     });
     scope.get<{ Params: { id: string; revision: number } }>(
       "/api/change-sets/:id/previews/:revision",
@@ -91,7 +194,10 @@ export function ruleRoutes(
           req.params.id,
           req.params.revision,
         );
-        return reply.header("Cache-Control","no-store").code(row.status).send(row.body);
+        return reply
+          .header("Cache-Control", "no-store")
+          .code(row.status)
+          .send(row.body);
       },
     );
     function workspace(

@@ -166,7 +166,11 @@ export function resolveCoverage(
   }
 
   // Shared subgroups are expanded once per selection, even in a deep diamond.
-  function flatten(ids: readonly string[], inactive = false) {
+  function flatten(
+    ids: readonly string[],
+    inactive = false,
+    allowMissing = false,
+  ) {
     const stack = [...ids];
     const seen = new Set<string>();
     const members: Member[] = [];
@@ -175,6 +179,10 @@ export function resolveCoverage(
       seen.add(id);
       let member = leaves.get(id);
       if (!member) {
+        if (allowMissing && !addresses.has(id)) {
+          members.push({ zones: new Set(), unknownPrefixes: true });
+          continue;
+        }
         const object = required(addresses, id, "Address object or Zone");
         if (object.kind === "addressGroup") {
           for (const child of object.members) stack.push(child);
