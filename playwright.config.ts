@@ -66,7 +66,10 @@ export default defineConfig({
     },
     {
       command: "node e2e/identity-server.ts --versions",
-      url: "http://127.0.0.1:18084/api/session",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.VERSIONS_PORT ?? "18084") +
+        "/api/session",
       reuseExistingServer: false,
       stderr: "pipe",
     },

@@ -1,11 +1,17 @@
-import { sql, type Kysely, type RawBuilder } from "kysely";
+import { sql, type Kysely, type Selectable, type RawBuilder } from "kysely";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
 
 // Rebase archives superseded rows transactionally. These readers yield exactly
 // the operations the editor, Preview, publication and Revert must replay.
-export function ruleOperations(db: Db, setId: string) {
+export function ruleOperations(db: Db, setId: string, revision?: number) {
+  if (revision !== undefined)
+    return db
+      .selectFrom(operationsAt("rule_operation", setId, revision).as("op"))
+      .selectAll("op")
+      .orderBy("op.revision")
+      .execute();
   return db
     .selectFrom("rule_operation")
     .selectAll()
@@ -13,7 +19,13 @@ export function ruleOperations(db: Db, setId: string) {
     .orderBy("revision")
     .execute();
 }
-export function objectOperations(db: Db, setId: string) {
+export function objectOperations(db: Db, setId: string, revision?: number) {
+  if (revision !== undefined)
+    return db
+      .selectFrom(operationsAt("object_operation", setId, revision).as("op"))
+      .selectAll("op")
+      .orderBy("op.revision")
+      .execute();
   return db
     .selectFrom("object_operation")
     .selectAll()
@@ -89,25 +101,24 @@ export function ownRuleEdits(
   return edits;
 }
 
-/** Reconstruct authorship as it stood at a stored Preview revision, including
- * operations since archived by Rebase. Later edits cannot widen this response. */
-export async function ownRuleEditsAt(
-  db: Db,
-  setId: string,
-  revision: number,
-  owner: { id: string; tenant: string },
-) {
-  const { rows } = await sql<{
-    rule_id: string;
-    verb: string;
-    author_id: string;
-    author_tenant: string;
-  }>`
-    select rule_id,verb,author_id,author_tenant,revision from rule_operation
-      where set_id=${setId} and revision<=${revision}
-    union all select operation->>'rule_id',operation->>'verb',operation->>'author_id',
-      operation->>'author_tenant',revision from superseded_operation
-      where set_id=${setId} and kind='rule' and revision<=${revision} and superseded_at_revision>${revision}
-    order by revision`.execute(db);
-  return ownRuleEdits(rows, owner);
+/** Rebase archives each replaced row. Reconstruct the stream at a retained Preview's revision. */
+export function operationsAt<
+  T extends
+    | "rule_operation"
+    | "object_operation"
+    | "zone_operation"
+    | "internal_space_operation"
+    | "zone_pin_revision",
+>(table: T, setId: string, revision: number) {
+  const name = sql.id(table);
+  const kind =
+    table === "zone_pin_revision"
+      ? sql`kind like 'zone-pin:%'`
+      : sql`kind=${table.replace(/_operation$/, "")}`;
+  return sql<Selectable<Database[T]>>`(
+    select * from ${name} where set_id=${setId} and revision<=${revision}
+    union all select (jsonb_populate_record(null::${name},operation)).*
+      from superseded_operation where set_id=${setId} and ${kind}
+      and revision<=${revision} and superseded_at_revision>${revision}
+  )`;
 }

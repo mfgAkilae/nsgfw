@@ -45,6 +45,8 @@ import * as retiredScopeRead from "./migrations/016b-retired-scope-read.js";
 import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
 import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
+import * as coeditors from "./migrations/023-change-set-coeditors.js";
+export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -113,6 +115,7 @@ export interface Database
   audit_verification: AuditVerificationTable;
   instance_commit_policy: {
     singleton: boolean;
+    sharing_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
@@ -154,6 +157,7 @@ const migrations = {
   "020b-write-order-cycle": writeOrderCycle,
   "021-zone-import": zoneImport,
   "021b-import-review": importReview,
+  "023-change-set-coeditors": coeditors,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

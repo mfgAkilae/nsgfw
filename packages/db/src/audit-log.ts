@@ -328,11 +328,13 @@ export async function failedMutationContext(
   if (changeSet) {
     if (requestedSet) {
       const set = await db
-        .selectFrom("change_set")
+        .selectFrom("change_set as s")
         .select("id")
         .where("id", "=", requestedSet)
         .where("tenant_id", "=", tenant)
-        .where("owner_id", "=", actor)
+        .where(
+          sql<boolean>`(s.owner_id=${actor} or exists(select from change_set_coeditor where set_id=s.id and editor_id=lower(${actor})))`,
+        )
         .executeTakeFirst();
       setId = set?.id ?? null;
     } else {
