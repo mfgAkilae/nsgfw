@@ -1,14 +1,16 @@
 import { refreshImport } from "./import-refresh.js";
+import { personalPreview } from "./scoped-preview.js";
+import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Transaction, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { recordedEnvironment } from "@nsgfw/model/environments";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { versionSettingsSchema } from "@nsgfw/model";
 import {
   engineVersion,
-  defaultWarningSettings,
   translateDraft,
   computeDraftPreview,
   type DraftPreview,
@@ -24,6 +26,7 @@ import {
 import {
   ruleBaseValues,
   translationValues,
+  translationFactKinds,
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
@@ -93,13 +96,74 @@ export interface CommitRequest {
   ticket?: string;
   toolPathConfirmation?: { reviewKey: string; reason: string };
 }
-export interface CommitSettings {
+interface PublicationSettings {
   tenantId: string;
+  approvalLevel: ApprovalLevel;
+  accessContact?: string;
+  publicOrigin?: string;
+  paths?: readonly Flow[];
+  toolClientId?: string | null;
+  toolSubnetIds?: readonly string[];
+}
+export interface CommitSettings extends Omit<
+  PublicationSettings,
+  "approvalLevel"
+> {
   accessContact: string;
   publicOrigin: string;
-  toolClientId?: string;
-  toolSubnetIds?: readonly string[];
-  paths?: readonly Flow[];
+}
+// Publication holds the shared Access lock. Settings and catalog mutations take its exclusive counterpart.
+export async function publicationFacts(
+  trx: Db,
+  settings: PublicationSettings,
+  snapshot: TranslationSnapshot,
+  additionalToolPaths: readonly Flow[],
+): Promise<VersionValue[]> {
+  const { tenantId } = settings;
+  const facts = translationValues(snapshot);
+  const historicalSettings = versionSettingsSchema.partial().parse({
+    approvalLevel: settings.approvalLevel,
+    ...(await instanceSettings(trx, tenantId, settings.accessContact)),
+    tenantId: settings.tenantId,
+    publicOrigin: settings.publicOrigin,
+    toolClientId: settings.toolClientId,
+    toolSubnetIds: settings.toolSubnetIds,
+    deploymentToolPaths: settings.paths ?? [],
+    additionalToolPaths,
+    internalAddressSpace: snapshot.base.internalAddressSpace,
+  });
+  for (const [id, value] of Object.entries(historicalSettings))
+    if (value !== undefined) facts.push({ kind: "setting", id, value });
+
+  const environments = await trx
+    .selectFrom("environment")
+    .select([
+      "id",
+      "name",
+      "scope",
+      "deployment_mode as deploymentMode",
+      "nsg_pattern as nsgPattern",
+      "resource_group_pattern as resourceGroupPattern",
+      "drift_poll_minutes as driftPollMinutes",
+      "flush_connection as flushConnection",
+      "automatic_overwrite as automaticOverwrite",
+      "hits_window_days as hitsWindowDays",
+    ])
+    .where("tenant_id", "=", tenantId)
+    .orderBy("id")
+    .execute();
+  for (const env of environments)
+    facts.push({
+      kind: "environmentSetting",
+      id: env.id,
+      value: recordedEnvironment.parse(env),
+    });
+  facts.push({
+    kind: "environmentSettingsRecorded",
+    id: "recorded",
+    value: true,
+  });
+  return facts;
 }
 export interface VersionHeader {
   number: number;
@@ -158,6 +222,7 @@ export async function applyApprovalLevel(
     .forUpdate()
     .executeTakeFirstOrThrow();
   const before = policy.approval_level;
+  const firstChoice = !(await approvalChosen(trx, tenant));
   const matches =
     !expected ||
     (before === expected.previousLevel &&
@@ -170,7 +235,7 @@ export async function applyApprovalLevel(
     changed: boolean;
   }>`with ${freshAdmin(tenant, actor, ["instance"])},
     changed as (update instance_commit_policy set approval_level=${level} from fresh
-      where singleton and approval_level<>${level} and ${matches} returning 1)
+      where singleton and (approval_level<>${level} or ${firstChoice}) and ${matches} returning 1)
     select exists(select from authorized) as authorized, exists(select from fresh) as fresh, exists(select from changed) as changed`.execute(
     trx,
   );
@@ -252,40 +317,27 @@ async function replaceValues(
   values: VersionValue[],
 ) {
   const name = sql.table(table);
-  const incoming = sql`(select item->>'kind' as kind,item->>'id' as id,item->'value' as value
-    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item)) wanted`;
+  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value
+    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item))`;
+  const sameKey = sql`wanted.kind=prev.kind and wanted.id=prev.id`;
+  // Replace complete engine/catalog collections, including any removed members.
+  // For other fact kinds, only a supplied key can supersede an open interval.
+  const replaced =
+    table === "rule_base_value"
+      ? sql``
+      : sql`and (
+    prev.kind = any(${[...translationFactKinds, "environmentSetting", "environmentSettingsRecorded"]}::text[])
+    or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
-  await sql`update ${name} prev set end_version=${next} where prev.end_version is null
-    and not exists (select 1 from ${incoming} where wanted.kind=prev.kind and wanted.id=prev.id and wanted.value=prev.value)`.execute(
+  await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
+    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value)`.execute(
     db,
   );
-  await sql`insert into ${name} (kind,id,first_version,value)
-    select wanted.kind,wanted.id,${next},wanted.value from ${incoming}
-    where not exists(select 1 from ${name} prev where prev.kind=wanted.kind and prev.id=wanted.id and prev.end_version is null)`.execute(
+  await sql`${wanted} insert into ${name} (kind,id,first_version,value)
+    select wanted.kind,wanted.id,${next},wanted.value from wanted
+    where not exists(select from ${name} prev where ${sameKey} and prev.end_version is null)`.execute(
     db,
   );
-}
-
-export function commitSettingValues(
-  settings: CommitSettings,
-  level: ApprovalLevel,
-  internalAddressSpace: readonly string[],
-): VersionValue[] {
-  return Object.entries(
-    versionSettingsSchema.parse({
-      approvalLevel: level,
-      accessContact: settings.accessContact,
-      tenantId: settings.tenantId,
-      publicOrigin: settings.publicOrigin,
-      toolClientId: settings.toolClientId ?? null,
-      toolSubnetIds: settings.toolSubnetIds ?? [],
-      internalAddressSpace: internalAddressSpace,
-      ...defaultWarningSettings,
-      settleSeconds: 10,
-      privateEndpointSettleSeconds: 30,
-      alertChannel: null,
-    }),
-  ).map(([id, value]) => ({ kind: "setting", id, value }));
 }
 
 /** Caller holds the instance publication lock and has verified the base Version. */
@@ -420,6 +472,23 @@ export async function commitVersion(
     )) === 200
   )
     return { status: 409, body: { reason: "previewChanged" } } as const;
+  if (current.summary?.reason === "notOrderable") {
+    const review = await personalPreview(
+      db,
+      tenantId,
+      actor,
+      request.setId,
+      request.revision,
+    );
+    if (review.status === 403)
+      return { status: 403, body: { reason: "forbidden" } } as const;
+    const artifact = review.body?.artifact;
+    if (artifact?.status === "blocked" && artifact.reason === "notOrderable")
+      return {
+        status: 409,
+        body: { reason: artifact.reason, cycle: artifact.cycle },
+      } as const;
+  }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
@@ -511,10 +580,11 @@ export async function commitVersion(
     );
     if (pins === "candidateUnavailable")
       return { status: 409, body: { reason: pins } } as const;
+    const configuredPaths = await readToolPaths(trx, tenantId);
     const currentPaths = reviewToolPaths(
       request.setId,
       request.revision,
-      await readToolPaths(trx, tenantId),
+      configuredPaths,
       settings.paths ?? [],
     );
     if (
@@ -596,14 +666,6 @@ export async function commitVersion(
       } as const;
     }
     const baseValues = ruleBaseValues(translated.snapshot.base);
-    const facts = translationValues(translated.snapshot);
-    facts.push(
-      ...commitSettingValues(
-        settings,
-        level,
-        draft.candidate.internalAddressSpace,
-      ),
-    );
     const number = head.number + 1;
     await publishVersion(
       trx,
@@ -611,7 +673,17 @@ export async function commitVersion(
       actor,
       request,
       baseValues,
-      facts,
+      await publicationFacts(
+        trx,
+        {
+          ...settings,
+          approvalLevel: level,
+          toolClientId: settings.toolClientId ?? null,
+          toolSubnetIds: settings.toolSubnetIds ?? [],
+        },
+        translated.snapshot,
+        configuredPaths.additions,
+      ),
       impact.reviewKey,
       translated.snapshot,
       record,
@@ -731,7 +803,9 @@ async function historicalValues(db: Db, version: number) {
     await sql<VersionValue>`
     select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
     union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
-      and kind not in ('usage','coverage')`.execute(db)
+      and kind not in ('usage','coverage','environmentSettingsRecorded')`.execute(
+      db,
+    )
   ).rows;
   const legacy = await db
     .selectFrom("legacy_version_translation")
@@ -785,7 +859,7 @@ async function storedVersionDifferences(
     }>`
       with vals as not materialized (
         select kind,id,first_version,end_version,value from rule_base_value
-        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage')
+        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage','environmentSettingsRecorded')
       ), touched as (
         select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})
           or (end_version>${lo} and end_version<=${hi})
@@ -843,10 +917,16 @@ export async function compareVersions(
   return {
     ...result,
     changes: result.changes.flatMap((row) => {
-      if (row.kind !== "setting") return [row];
+      if (row.kind !== "setting" && row.kind !== "environmentSetting")
+        return [row];
       const shape = versionSettingsSchema.shape;
-      if (!Object.hasOwn(shape, row.id)) return [];
-      const field = shape[row.id as keyof typeof shape];
+      const field =
+        row.kind === "environmentSetting"
+          ? recordedEnvironment
+          : Object.hasOwn(shape, row.id)
+            ? shape[row.id as keyof typeof shape]
+            : undefined;
+      if (!field) return [];
       const before =
         row.change !== "added" ? field.safeParse(row.before).data : undefined;
       const after =

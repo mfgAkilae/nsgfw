@@ -78,6 +78,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       owner,
     );
     for (const grant of [
+      "select(tenant_id,overrides) on instance_settings",
       "select,insert(environment_id,version) on arm_deployment",
       "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
       "update(theme) on user_preferences",
@@ -261,7 +262,13 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     const env = {
       ...Object.fromEntries(
         Object.entries(process.env).filter(
-          ([key]) => !key.startsWith("ENTRA_"),
+          ([key]) =>
+            !key.startsWith("ENTRA_") &&
+            ![
+              "PUBLIC_ORIGIN",
+              "ACCESS_CONTACT",
+              "NSGFW_TOOL_SUBNET_IDS",
+            ].includes(key),
         ),
       ),
       DATABASE_URL: writerAddress.href,
@@ -309,6 +316,15 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         { timeout: 20000 },
       )
       .toEqual(["deny"]);
+    // This worker has never observed these API/deployment fields in configuration or history.
+    expect(
+      (
+        await sql`select id from version_fact where kind='setting' and id in
+      ('publicOrigin','toolClientId','toolSubnetIds','accessContact')`.execute(
+          writer,
+        )
+      ).rows,
+    ).toEqual([]);
     const versions = await api.inject({
       url: "/api/versions/compare?from=1&to=2",
       cookies,

@@ -228,8 +228,49 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("016b-retired-scope-read");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("017-tool-paths");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("017a-deployment-reads");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("017b-deployment-recovery");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("018-admin-settings");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  const leaseEnv = randomUUID(),
+    oldLease = randomUUID();
+  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+    values(${leaseEnv},'upgrade-fixture','Workload','{}','ARM','nsg','rg','verified',now(),now())`.execute(
+    owner,
+  );
+  await sql`insert into arm_environment_lease values(${leaseEnv},${oldLease},clock_timestamp()+interval '1 hour')`.execute(
+    owner,
+  );
+  await migrateThrough("020b-write-order-cycle");
+  expect(
+    (
+      await sql`select to_regclass('zone_import_snapshot') as relation`.execute(
+        owner,
+      )
+    ).rows,
+  ).toEqual([{ relation: null }]);
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
+  const former = await sql<{
+    owner: string;
+    expired: boolean;
+  }>`select owner,expires_at<=clock_timestamp() expired from arm_environment_lease where environment_id=${leaseEnv}`.execute(
+    owner,
+  );
+  expect(former.rows).toEqual([{ owner: oldLease, expired: true }]);
+  const oldClaim =
+    await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+    on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+    where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+      owner,
+    );
+  expect(oldClaim.rows).toEqual([]);
+  await sql`delete from environment where id=${leaseEnv}`.execute(owner);
   // A pre-existing grant to the view survives the upgrade without granting
   // the reader access to the Version facts behind it.
   expect(
@@ -237,11 +278,27 @@ beforeAll(async () => {
   ).toHaveLength(1);
   const access = await sql<{
     can_dispatch: boolean;
+    can_read_error: boolean;
+    can_read_last_error: boolean;
+    can_read_success: boolean;
+    can_read_settle: boolean;
+    can_enqueue: boolean;
+    can_consume: boolean;
+    can_lease: boolean;
+    can_read_operation: boolean;
     can_complete: boolean;
     can_confirm: boolean;
     can_onboard: boolean;
   }>`select
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
+    has_column_privilege(current_user,'arm_resource_write','error','SELECT') as can_read_error,
+    has_column_privilege(current_user,'arm_resource_write','last_error','SELECT') as can_read_last_error,
+    has_column_privilege(current_user,'arm_resource_write','succeeded_at','SELECT') as can_read_success,
+    has_column_privilege(current_user,'arm_resource_write','legacy_settle','SELECT') as can_read_settle,
+    has_table_privilege(current_user,'arm_deployment_retry','INSERT') as can_enqueue,
+    has_table_privilege(current_user,'arm_deployment_retry','DELETE') as can_consume,
+    has_table_privilege(current_user,'arm_environment_lease','UPDATE') as can_lease,
+    has_column_privilege(current_user,'arm_resource_write','operation','SELECT') as can_read_operation,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
     has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
@@ -250,6 +307,14 @@ beforeAll(async () => {
   expect(access.rows).toEqual([
     {
       can_dispatch: true,
+      can_read_error: true,
+      can_read_last_error: true,
+      can_read_success: true,
+      can_read_settle: true,
+      can_enqueue: true,
+      can_consume: false,
+      can_lease: false,
+      can_read_operation: false,
       can_complete: false,
       can_confirm: false,
       can_onboard: true,
@@ -270,7 +335,11 @@ beforeAll(async () => {
     "016-retired-vnet-scopes",
     "016b-retired-scope-read",
     "017-tool-paths",
-    "019-deployment-recovery",
+    "017a-deployment-reads",
+    "017b-deployment-recovery",
+    "018-admin-settings",
+    "020-write-order",
+    "020b-write-order-cycle",
     "021-zone-import",
     "021b-import-review",
   ];
@@ -330,6 +399,17 @@ beforeAll(async () => {
   await sql`revoke update(anchor_hash) on audit_verification from ${identifiers.role}`.execute(
     owner,
   );
+  // The existing non-owner sign-in role keeps just its required new privileges.
+  expect(
+    (
+      await sql<{
+        ok: boolean;
+      }>`select has_column_privilege(current_user,'instance_settings','bootstrap_seen','UPDATE') and
+      not has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as ok`.execute(
+        writer,
+      )
+    ).rows[0]?.ok,
+  ).toBe(true);
   expect(
     await writer
       .selectFrom("audit_entry")
@@ -712,6 +792,15 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     owner,
   );
   await sql`grant update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert on superseded_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert,update on rebase_conflict to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant delete on rule_operation,object_operation,zone_operation,zone_pin_revision to ${identifiers.role}`.execute(
     owner,
   );
   await requireAuditRuntime(writer);

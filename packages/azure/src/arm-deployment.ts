@@ -138,18 +138,48 @@ function payload(live: Document | null, target: ArmTarget) {
   };
 }
 
-// Retain the ARM error code for the operator without storing a provider
-// message that can contain request contents or unrelated resource details.
-function errorCode(body: string | null | undefined) {
+// ARM messages can echo credentials, request payloads and unrelated resource IDs.
+// Keep diagnostic sentences composed of known network terms; redact free-form values.
+const diagnosticWords = new Set(
+  "a access action address addresses already an and another application applied approved as association at authorization available azure because been by can canceled cannot change check client configuration configured conflict conflicting connection could create credentials current delete denied deployment destination different disallowed does during endpoint error exists failed failure for found from gateway group has have in insufficient invalid is it limit linked locked match maximum missing must network no not of on only operation or outbound overlapping permission permissions please policy port prefix priority private properties provisioning public read rejected request requested required resource retry role rule rules security service source state subnet subnets subscription succeeded supported target temporarily that the this timeout to traffic unavailable update use valid validation value virtual was while with within write your".split(
+    " ",
+  ),
+);
+
+function providerError(body: string | null | undefined) {
   try {
-    const code: unknown = record(record(JSON.parse(body ?? "")).error).code;
-    if (
-      typeof code === "string" &&
-      /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(code)
-    )
-      return code;
+    const root = record(JSON.parse(body ?? ""));
+    const error = record(root.error ?? record(root.properties).error);
+    const code =
+      typeof error.code === "string" &&
+      /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(error.code)
+        ? error.code
+        : "";
+    if (typeof error.message !== "string") return code;
+    const message = error.message.slice(0, 1024);
+    const action =
+      /\b(Microsoft\.Network\/[a-zA-Z]+(?:\/[a-zA-Z]+){0,2}\/(?:action|read|write|delete))\b/i.exec(
+        message,
+      )?.[1];
+    const safe = message
+      .split(/[.!?](?:\s|$)|[\r\n]/)
+      .map((part) => part.trim())
+      .filter(
+        (part) =>
+          part.length > 0 &&
+          part.length <= 200 &&
+          /^[a-z ,;-]+$/i.test(part) &&
+          part
+            .toLowerCase()
+            .split(/[ ,;-]+/)
+            .filter(Boolean)
+            .every((word) => diagnosticWords.has(word)),
+      )
+      .slice(0, 2);
+    if (action) safe.push("Required action: " + action);
+    return [code, safe.join(". ")].filter(Boolean).join(" · ");
   } catch {
-    /* Some ARM gateways return an empty or non-JSON error. */
+    return "";
   }
 }
 
@@ -226,7 +256,7 @@ export function deploymentArm(
         response.status >= 500 ||
         (response.status === 409 &&
           response.bodyAsText?.includes("AnotherOperationInProgress"));
-      const code = errorCode(response.bodyAsText);
+      const code = providerError(response.bodyAsText);
       throw new ArmFailure(
         "ARM HTTP " + String(response.status) + (code ? " " + code : ""),
         transient ? delay : undefined,
@@ -264,11 +294,35 @@ export function deploymentArm(
         !live && !!target,
       );
       if (response.status === 404 && target)
-        throw new ArmFailure("ARM resource missing.", undefined, true);
+        throw new ArmFailure(
+          ["ARM HTTP 404", providerError(response.bodyAsText)]
+            .filter(Boolean)
+            .join(" "),
+          undefined,
+          true,
+        );
       const operation =
         response.headers.get("azure-asyncoperation") ??
         response.headers.get("location");
+      let succeeded = false;
+      if (
+        target &&
+        (response.status === 200 || response.status === 201) &&
+        response.bodyAsText
+      ) {
+        // An accepted write can have an empty or incomplete response. Only an
+        // explicit terminal state starts Settle before the confirming GET.
+        try {
+          const resource = record(JSON.parse(response.bodyAsText));
+          succeeded =
+            (resource.id === undefined || key(resource.id) === key(id)) &&
+            key(record(resource.properties).provisioningState) === "succeeded";
+        } catch {
+          // Reconcile the accepted write through its monitor or resource.
+        }
+      }
       return {
+        succeeded,
         operation: operation ?? null,
         delay: response.headers.get("retry-after") ? delay : 0,
       };
@@ -289,7 +343,7 @@ export function deploymentArm(
           terminal: true,
           failed: true,
           delay: 0,
-          reason: errorCode(response.bodyAsText),
+          reason: providerError(response.bodyAsText),
         };
       return {
         done: status === "succeeded" || (!status && response.status !== 202),

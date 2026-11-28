@@ -10,10 +10,15 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
+import { armWriteWaits } from "./arm-write-waits.js";
 
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 
 type Db = Kysely<Database>;
+export interface ArmWorkerClock {
+  startedAt?: string;
+}
+const processClock: ArmWorkerClock = {};
 export interface ArmWrite {
   id: string;
   version: number;
@@ -66,6 +71,7 @@ type Verify = (
 type Execute = (
   step: ArmWrite,
   start: () => Promise<WritePermit>,
+  succeeded: () => Promise<void>,
   beforeImportSend: () => Promise<boolean>,
 ) => Promise<WriteResult>;
 export async function dueArmDeployments(db: Db, tenant: string) {
@@ -88,6 +94,7 @@ async function runWrites(
   execute: Execute,
   verify: Verify,
   guard: LeaseGuard,
+  worker: ArmWorkerClock,
 ) {
   // A checkpoint must own the Environment lease in the same transaction as its write.
   const checkpoint = (statement: RawBuilder<unknown>) =>
@@ -95,7 +102,15 @@ async function runWrites(
       await guard(trx);
       return statement.execute(trx);
     });
-  await prepareDeployment(db, tenant, env, guard);
+  // Sample the database clock once per worker lifetime. A new worker takes
+  // the full Settle time; ordinary lease/scheduler ticks keep the same floor.
+  if (!worker.startedAt) {
+    const clock = await db
+      .selectNoFrom(sql<string>`clock_timestamp()::text`.as("at"))
+      .executeTakeFirstOrThrow();
+    worker.startedAt ??= clock.at;
+  }
+  await prepareDeployment(db, tenant, env, guard, worker.startedAt);
   const { rows } = await sql<
     ArmWrite & {
       engine_value: unknown;
@@ -118,14 +133,11 @@ async function runWrites(
   );
   for (const step of rows) {
     // Dependencies may be completed by another Environment between two writes.
-    const { rows: blocked } = await sql`select from arm_resource_write w,
-      lateral jsonb_to_recordset(w.dependencies) dep(id text,seconds int)
-      left join arm_resource_write prior on prior.id=dep.id and prior.version=${step.version}
-      where (w.version,w.id)=(${step.version},${step.id}) and
-        (prior.confirmed_at is null or prior.confirmed_at+dep.seconds*interval '1 second'>clock_timestamp()) limit 1`.execute(
-      db,
-    );
-    if (blocked.length) continue;
+    if (
+      step.status === "pending" &&
+      (await armWriteWaits(db, tenant, env, step.version, [step.id])).length
+    )
+      continue;
     const where = sql`version=${step.version} and id=${step.id}`;
     const event = (status: string, error?: string): DeploymentChange => ({
       environment_id: env,
@@ -150,6 +162,13 @@ async function runWrites(
             trx,
           );
         if (!membership.rows.length) return "outsideEnvironment" as const;
+        // Reconciliation may GET an inflight write at any time. Resending it
+        // against the old baseline still requires a fresh send permit.
+        if (
+          (await armWriteWaits(trx, tenant, env, step.version, [step.id]))
+            .length
+        )
+          return "busy" as const;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
@@ -169,7 +188,7 @@ async function runWrites(
             trx,
           );
         if (!permit.rows.length) return "busy" as const;
-        await sql`update arm_resource_write set status='inflight',recovering=false,retry_started_at=case when recovering then clock_timestamp() else coalesce(retry_started_at,clock_timestamp()) end,accepted=false,operation=null where ${where}`.execute(
+        await sql`update arm_resource_write set status='inflight',recovering=false,retry_started_at=case when recovering then clock_timestamp() else coalesce(retry_started_at,clock_timestamp()) end,accepted=false,operation=null,succeeded_at=null where ${where}`.execute(
           trx,
         );
         await auditDeployment(trx, record, tenant, [event("sending")]);
@@ -285,20 +304,28 @@ async function runWrites(
       (step.imported_nsg && !adoptionSubnet) ||
       (step.has_prior && !step.previous)
         ? ({ status: "failed", reason: "Unverified NSG baseline." } as const)
-        : await execute(step, start, async () => {
-            // Cross-resource GETs cannot share the target PUT's If-Match. Recheck
-            // the inventory generation and fence the sender after those GETs.
-            return db.transaction().execute(async (trx) => {
-              await guard(trx);
-              const fresh =
-                await sql`select from network_observation where environment_id=${env}
+        : await execute(
+            step,
+            start,
+            async () => {
+              await checkpoint(sql`update arm_resource_write set accepted=true,succeeded_at=clock_timestamp()
+              where ${where} and status='inflight' and succeeded_at is null`);
+            },
+            async () => {
+              // Cross-resource GETs cannot share the target PUT's If-Match. Recheck
+              // the inventory generation and fence the sender after those GETs.
+              return db.transaction().execute(async (trx) => {
+                await guard(trx);
+                const fresh =
+                  await sql`select from network_observation where environment_id=${env}
               and complete and observed_at::text=${step.observationStamp ?? null}
               and next_read_at>clock_timestamp() and observed_at>clock_timestamp()-interval '24 hours'`.execute(
-                  trx,
-                );
-              return !!fresh.rows.length;
-            });
-          });
+                    trx,
+                  );
+                return !!fresh.rows.length;
+              });
+            },
+          );
     await auditTransaction(db, async (trx, record) => {
       await publicationLock.execute(trx);
       await guard(trx);
@@ -368,29 +395,34 @@ async function runWrites(
           and not exists(select from deployed_state s where s.environment_id=d.environment_id and s.kind='subnet'
             and lower(s.value->>'nsgId')=lower(d.resource_id))`.execute(trx);
       }
-      await sql`update arm_resource_write set status=${status},confirmed_at=case when ${status}='confirmed' then clock_timestamp() end,
+      await sql`update arm_resource_write set status=${status},confirmed_at=case when ${status}='confirmed' then statement_timestamp() end,
+        succeeded_at=case when ${status}='confirmed' then coalesce(succeeded_at,statement_timestamp()) else succeeded_at end,
         error=${reason ?? null} where ${where}`.execute(trx);
       await auditDeployment(trx, record, tenant, [event(status, reason)]);
     });
   }
-  // Fail local descendants, while cross-Environment dependencies remain waiting.
-  await checkpoint(sql`with recursive blocked(version,id) as (
-    select version,id from arm_resource_write where environment_id=${env} and status in ('failed','uncertain')
-    union select w.version,w.id from arm_resource_write w join blocked b on b.version=w.version
-      and w.dependencies @> jsonb_build_array(jsonb_build_object('id',b.id))
-      where w.environment_id=${env} and w.status='pending'
-  ) update arm_resource_write w set status='failed',error='Dependency failed.'
-    from blocked b where (w.version,w.id)=(b.version,b.id) and w.status='pending'`);
+  // A failure ends the local Deployment after independent work has finished.
+  // Descendants stay pending; a retry of their predecessor can release them.
   const { rows: ready } = await sql<{
     version: number;
     failure: string | null;
     expired: boolean;
-  }>`select version,
+  }>`with recursive blocked(version,id) as (
+      select w.version,w.id from arm_resource_write w join arm_deployment d using(environment_id,version)
+      where w.environment_id=${env} and d.status='running' and w.status in ('failed','uncertain')
+      union select w.version,w.id from blocked b join arm_resource_write w on w.version=b.version
+        and w.environment_id=${env} and w.status='pending'
+        and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
+          where dep.id=b.id and coalesce(dep.version,w.version)=b.version)
+    ) select version,
     (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('failed','uncertain') order by w.position limit 1) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
     where environment_id=${env} and status='running' and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-    and w.status in ('inflight','pending'))`.execute(db);
+    and (w.status='inflight' or (w.status='pending' and not exists(
+      select from blocked b where (b.version,b.id)=(w.version,w.id)))) )`.execute(
+    db,
+  );
   for (const job of ready) {
     let result: WriteResult = job.failure
       ? { status: "failed", reason: job.failure }
@@ -447,6 +479,8 @@ async function runWrites(
       });
     }
   }
+  await checkpoint(sql`update arm_deployment set settle_sweep_active=false
+    where environment_id=${env} and settle_sweep_active`);
 }
 export async function runArmDeployment(
   db: Db,
@@ -455,12 +489,14 @@ export async function runArmDeployment(
   execute: Execute,
   verify: Verify,
   leaseMs?: number,
+  worker: ArmWorkerClock = processClock,
 ) {
   return withDeploymentLease(
     db,
     tenant,
     env,
-    (conn, guard) => runWrites(conn, tenant, env, execute, verify, guard),
+    (conn, guard) =>
+      runWrites(conn, tenant, env, execute, verify, guard, worker),
     leaseMs,
   );
 }

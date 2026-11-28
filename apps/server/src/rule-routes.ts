@@ -1,5 +1,6 @@
 import type { PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
+import { Worker } from "node:worker_threads";
 import {
   ruleWorkspace,
   refreshImport,
@@ -11,16 +12,20 @@ import {
   editingElsewhere,
   scopedRead,
   type Resolution,
+  databaseUrlForWorker,
   zoneRules,
 } from "@nsgfw/db";
+import type { WarningJob } from "./rule-warning-worker.js";
 import { startPreviewPool } from "./preview-pool.js";
 import { hasRole } from "@nsgfw/model/access";
 import type { AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
@@ -31,11 +36,15 @@ export function ruleRoutes(
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
+    const warningWorkers = new Set<Worker>();
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
     });
     scope.addHook("onClose", async () => {
+      await Promise.all(
+        [...warningWorkers].map((worker) => worker.terminate()),
+      );
       await stopPreview?.();
     });
     scope.addHook("onRequest", async (req, reply) => {
@@ -67,11 +76,18 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
+    if (options) adminRoutes(scope, options, actor);
+    else
+      scope.get("/api/environments", (_req, reply) => reply.code(401).send());
     if (options)
-      auditRoutes(scope, options.db, options.tenantId, (req) =>
-        hasRole(actor(req).grants, "admin", ["instance"]),
+      auditRoutes(
+        scope,
+        options.db,
+        options.tenantId,
+        (req) => actor(req).grants,
       );
     versionRoutes(scope, options, actor, prepareStepUp);
+    deploymentRoutes(scope, options, actor);
     scope.get<{ Params: { id: string } }>(
       "/api/zones/:id/rules",
       async (req, reply) => {
@@ -436,6 +452,53 @@ export function ruleRoutes(
         .code(result.status)
         .send("body" in result ? result.body : undefined);
     });
+    scope.get<{ Params: { id: string }; Querystring: { token: string } }>(
+      "/api/rules/:id/warnings",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!options) return reply.code(401).send();
+        if (warningWorkers.size >= 2)
+          return reply.header("Retry-After", "1").code(503).send();
+        const job: WarningJob = {
+          url: databaseUrlForWorker(options.db),
+          author: { ...actor(req), tenant: options.tenantId },
+          read: {
+            verb: "warnings",
+            id: req.params.id,
+            token: req.query.token,
+            accessContact: options.accessContact,
+          },
+        };
+        const worker = new Worker(
+          new URL("../dist/rule-warning-worker.js", import.meta.url),
+          { execArgv: [], workerData: job },
+        );
+        warningWorkers.add(worker);
+        const result = await new Promise<
+          Awaited<ReturnType<typeof ruleWorkspace>>
+        >((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", () => {
+            reject(new Error("Rule warnings unavailable"));
+          });
+          worker.once("exit", () => {
+            warningWorkers.delete(worker);
+            reject(new Error("Rule warning worker stopped"));
+          });
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
     scope.put<{
       Params: { id: string };
       Body: {

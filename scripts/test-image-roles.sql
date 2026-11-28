@@ -11,8 +11,11 @@ grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_api,nsgfw_runtime;
-grant select,update(flush_connection) on environment to nsgfw_api;
-grant select, insert, update(language, theme) on user_preferences to nsgfw_runtime, nsgfw_api;
+grant select on environment, environment_member, permission_check to nsgfw_api;
+grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to nsgfw_api;
+grant select,insert,update on instance_settings to nsgfw_runtime,nsgfw_api;
+grant select on instance_approval_event to nsgfw_runtime,nsgfw_api;
+grant select, insert, update(language, theme, setup_hidden) on user_preferences to nsgfw_runtime, nsgfw_api;
 grant select, insert, delete on auth_session, login_attempt to nsgfw_runtime, nsgfw_api;
 grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
@@ -23,16 +26,25 @@ grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_a
 grant insert on deployed_state to nsgfw_runtime;
 grant select, insert(environment_id,version) on arm_deployment to nsgfw_api, nsgfw_runtime;
 grant select, insert, update on arm_write_budget to nsgfw_runtime;
-grant select,insert,update on arm_environment_lease to nsgfw_runtime;
-grant select,delete on arm_deployment_retry to nsgfw_runtime;
 grant update on arm_deployment to nsgfw_runtime;
 grant select, insert, update on arm_resource_write to nsgfw_runtime;
+grant select(environment_id,version,id,position,resource_id,kind,status,error,last_error,attempts,confirmed_at,dependencies,scopes,succeeded_at,due_at,retry_started_at,legacy_settle) on arm_resource_write to nsgfw_api;
+grant select, insert, update on arm_environment_lease to nsgfw_runtime;
+grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
+grant select, insert on arm_deployment_retry to nsgfw_api;
 grant select on nsgfw_instance to nsgfw_runtime;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin
   if has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
+    or has_column_privilege('nsgfw_api','arm_resource_write','operation','SELECT')
+    or has_column_privilege('nsgfw_api','arm_resource_write','target','SELECT')
+    or has_table_privilege('nsgfw_api','arm_deployment_retry','DELETE')
+    or has_table_privilege('nsgfw_api','arm_environment_lease','UPDATE')
+    or has_table_privilege('nsgfw_api','zone_import_snapshot','UPDATE,DELETE')
+    or has_table_privilege('nsgfw_runtime','zone_import_snapshot','UPDATE,DELETE')
+    or not has_table_privilege('nsgfw_api','zone_import_snapshot','INSERT')
     or has_table_privilege('nsgfw_api','arm_resource_write','UPDATE')
     or not has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
     then raise exception 'ARM Deployment role boundary failed'; end if;

@@ -13,7 +13,7 @@ import { pinnedTranslation } from "./draft-previews.js";
 import { baseline } from "./rule-edits.js";
 import {
   approvalLevel,
-  commitSettingValues,
+  publicationFacts,
   publishVersion,
   lockPublicationAuthors,
   retryPublication,
@@ -31,7 +31,7 @@ import {
   type AccessActor,
 } from "./access.js";
 import { type AuditEvent } from "@nsgfw/model";
-import { translationValues, versionEntities } from "./version-values.js";
+import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
@@ -280,25 +280,6 @@ async function processRule(
     rule,
     current.first_version,
   );
-  // A worker can run with just the database connection. Preserve settings
-  // already pinned by the API, including fields introduced by newer versions.
-  const prior = await sql<{
-    id: string;
-    value: unknown;
-  }>`select id,value from version_fact where kind='setting' and end_version is null`.execute(
-    db,
-  );
-  const settingsFacts = prior.rows.length
-    ? prior.rows
-        .filter((row) => row.id !== "approvalLevel")
-        .map((row) => ({ kind: "setting", ...row }))
-        .concat([{ kind: "setting", id: "approvalLevel", value: level }])
-    : commitSettingValues(
-        { publicOrigin: "", accessContact: "", ...settings, tenantId: tenant },
-        level,
-        candidate.internalAddressSpace,
-      );
-  const facts = [...translationValues(next), ...settingsFacts];
   // Preserve Folder layout and every other stored Rule base value verbatim.
   const values = (await versionEntities(db, head.number).execute()).map(
     (row) =>
@@ -317,7 +298,12 @@ async function processRule(
       description: `Disable expired allow Rule ${id}`,
     },
     values,
-    facts,
+    await publicationFacts(
+      db,
+      { ...settings, tenantId: tenant, approvalLevel: level },
+      next,
+      policy.additions,
+    ),
     reviewToolPaths(setId, 1, policy, settings.paths ?? []).reviewKey,
     next,
     record,

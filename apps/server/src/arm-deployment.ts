@@ -15,6 +15,7 @@ import {
   dueArmDeployments,
   environmentCatalog,
   runArmDeployment,
+  type ArmWorkerClock,
   type ArmWrite,
   type WriteResult,
   type WritePermit,
@@ -160,6 +161,7 @@ async function deliver(
   arm: Adapter,
   step: ArmWrite,
   start: () => Promise<WritePermit>,
+  succeeded: () => Promise<void>,
   beforeImportSend: () => Promise<boolean>,
 ): Promise<WriteResult> {
   try {
@@ -179,6 +181,7 @@ async function deliver(
       operationFailed = poll.failed === true;
       operationReason = poll.reason;
       terminal = poll.terminal === true;
+      if (terminal && !operationFailed) await succeeded();
       if (!poll.done)
         return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
     }
@@ -234,20 +237,6 @@ async function deliver(
       typeof live?.location !== "string"
     )
       return { status: "failed", reason: "Missing pinned NSG location." };
-    const permit = await start();
-    if (permit === "superseded")
-      return step.status === "inflight"
-        ? retry("Waiting for target readback.")
-        : { status: "superseded" };
-    if (permit === "outsideEnvironment")
-      return { status: "failed", reason: "Environment membership changed." };
-    if (permit === "uncertain")
-      return {
-        status: "failed",
-        reason: "Conflicting ARM operation remains unresolved.",
-      };
-    if (permit === "busy")
-      return { status: "retry", delay: 600, deferred: true };
     if (imported) {
       if (step.target?.kind === "nsg") {
         const observed = step.onboarding?.source;
@@ -301,15 +290,31 @@ async function deliver(
         return eligibility.status === "retry"
           ? { ...eligibility, rejected: true }
           : { ...eligibility, resolved: true };
-      if (!(await beforeImportSend()))
-        return {
-          status: "retry",
-          delay: 250,
-          rejected: true,
-          reason: "Scoped subnet inventory changed before write.",
-        };
     }
+    const permit = await start();
+    if (permit === "superseded")
+      return step.status === "inflight"
+        ? retry("Waiting for target readback.")
+        : { status: "superseded" };
+    if (permit === "outsideEnvironment")
+      return { status: "failed", reason: "Environment membership changed." };
+    if (permit === "uncertain")
+      return {
+        status: "failed",
+        reason: "Conflicting ARM operation remains unresolved.",
+      };
+    if (permit === "busy")
+      return { status: "retry", delay: 600, deferred: true };
+    if (imported && !(await beforeImportSend()))
+      return {
+        status: "retry",
+        delay: 250,
+        rejected: true,
+        reason: "Scoped subnet inventory changed before write.",
+      };
+
     const result = await arm.write(step.resource_id, live, step.target);
+    if (result.succeeded) await succeeded();
     return {
       status: "retry",
       operation: result.operation,
@@ -340,6 +345,7 @@ export function armDeploymentJobs(
   azure: EnvironmentAccess,
   arm: Adapter,
 ) {
+  const clock: ArmWorkerClock = {};
   return {
     due: () => dueArmDeployments(db, tenant),
     async deploy(requestTenant: string, env: string) {
@@ -376,7 +382,7 @@ export function armDeploymentJobs(
         db,
         tenant,
         env,
-        async (step, start, beforeImportSend) => {
+        async (step, start, succeeded, beforeImportSend) => {
           for (const id of [
             step.resource_id,
             step.onboarding?.subnetId,
@@ -386,7 +392,7 @@ export function armDeploymentJobs(
             const denied = await access(id);
             if (denied) return denied;
           }
-          return deliver(arm, step, start, beforeImportSend);
+          return deliver(arm, step, start, succeeded, beforeImportSend);
         },
         async (id, target) => {
           try {
@@ -407,6 +413,8 @@ export function armDeploymentJobs(
             );
           }
         },
+        undefined,
+        clock,
       );
     },
   };

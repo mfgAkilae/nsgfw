@@ -61,6 +61,35 @@ export const environmentInput = z.strictObject({
     );
   }),
 });
+export const operationalDefaults = {
+  driftPollMinutes: 5,
+  automaticOverwrite: false,
+  hitsWindowDays: 30,
+  flushConnection: false,
+};
+export const environmentSettingsInput = environmentInput
+  .pick({ nsgPattern: true, resourceGroupPattern: true })
+  .extend({
+    driftPollMinutes: z.int().min(1).max(1440),
+    flushConnection: z.boolean(),
+    automaticOverwrite: z.boolean(),
+    hitsWindowDays: z.int().min(1).max(730),
+  });
+// History accepts previously recorded (including empty) inventories and selects only public fields.
+export const recordedEnvironment = z.object({
+  id: z.string(),
+  name: z.string(),
+  deploymentMode: z.literal("ARM"),
+  scope: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("managementGroup"), groupId: z.string() }),
+    z.object({
+      kind: z.literal("subscriptions"),
+      subscriptionIds: z.array(z.string()),
+    }),
+  ]),
+  ...environmentSettingsInput.shape,
+});
+export type EnvironmentSettings = z.infer<typeof environmentSettingsInput>;
 export type EnvironmentScope = z.infer<typeof environmentScope>;
 export type EnvironmentInput = z.infer<typeof environmentInput>;
 export const roleCheck = z.object({
@@ -77,6 +106,11 @@ export const permissionCheck = z.object({
 export type RoleCheck = z.infer<typeof roleCheck>;
 export type PermissionCheck = z.infer<typeof permissionCheck>;
 export const environmentView = environmentInput.extend({
+  ...environmentSettingsInput.partial().pick({
+    driftPollMinutes: true,
+    automaticOverwrite: true,
+    hitsWindowDays: true,
+  }).shape,
   id: z.string(),
   subscriptionIds: z.array(subscriptionId),
   check: permissionCheck,

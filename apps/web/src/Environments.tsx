@@ -1,3 +1,4 @@
+import { EnvironmentForm } from "./AdminSettings.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type SubmitEvent } from "react";
 import { useIntl } from "react-intl";
@@ -87,7 +88,13 @@ function Report({ check }: { check: PermissionCheck }) {
   );
 }
 
-export function Environments() {
+export function Environments({
+  canAdd = true,
+  scopeKey = "",
+}: {
+  canAdd?: boolean;
+  scopeKey?: string;
+}) {
   const t = useText(),
     client = useQueryClient();
   const [step, setStep] = useState<"list" | "scope" | "settings">("list");
@@ -104,25 +111,14 @@ export function Environments() {
       await client.invalidateQueries({ queryKey: ["session"] });
   };
   const list = useQuery({
-    queryKey: ["environments"],
+    queryKey: ["environments", scopeKey],
+    gcTime: 0,
     queryFn: async ({ signal }) => {
       const res = await fetch(endpoint, { signal, cache: "no-store" });
       await invalidateSession(res);
       if (!res.ok) throw new Error("Cannot load Environments.");
       return environmentView.array().parse(await res.json());
     },
-  });
-  const updateFlush = useMutation({
-    mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) => {
-      const res = await fetch(endpoint + "/" + id + "/flush-connection", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ flushConnection: enabled }),
-      });
-      await invalidateSession(res);
-      if (!res.ok) throw new Error("Could not update flushConnection.");
-    },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["environments"] }),
   });
   const mutation = useMutation({
     mutationFn: async ({
@@ -204,14 +200,9 @@ export function Environments() {
   const error = mutation.error;
   return (
     <div className="environment-admin">
-      <nav aria-label={t("adminArea")}>
-        <a href="#/admin/environments" aria-current="page">
-          {t("environments")}
-        </a>
-      </nav>
       <div className="environment-heading">
         <h2>{t(step === "list" ? "environments" : "newEnvironment")}</h2>
-        {step === "list" && (
+        {step === "list" && canAdd && (
           <button className="primary-action" onClick={open}>
             {t("newEnvironment")}
           </button>
@@ -254,24 +245,8 @@ export function Environments() {
                 {t("resourceGroupPattern")} ·{" "}
                 <code>{env.resourceGroupPattern}</code>
               </p>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={env.flushConnection ?? false}
-                  disabled={updateFlush.isPending}
-                  onChange={(e) => {
-                    updateFlush.mutate({
-                      id: env.id,
-                      enabled: e.target.checked,
-                    });
-                  }}
-                />
-                {t("flushConnection")}
-              </label>
-              {updateFlush.isError && updateFlush.variables.id === env.id && (
-                <p role="alert">{t("failure")}</p>
-              )}
               <Report check={env.check} />
+              <EnvironmentForm env={env} />
             </details>
           ))}
         </>

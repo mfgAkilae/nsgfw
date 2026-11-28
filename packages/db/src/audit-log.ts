@@ -1,3 +1,5 @@
+import { hasRole, scopePath, type AccessGrant } from "@nsgfw/model/access";
+import { scopeNodes } from "./access.js";
 import type { Writable } from "node:stream";
 import { createHash } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
@@ -252,8 +254,17 @@ export async function auditHistory(
   db: Db,
   tenant: string,
   filter: AuditFilter,
+  grants: AccessGrant[],
 ) {
   let query = db.selectFrom("audit_entry").where("tenantId", "=", tenant);
+  if (!hasRole(grants, "viewer", ["instance"])) {
+    const tree = await scopeNodes(db, tenant);
+    const scopes = [...tree.keys()].filter((key) =>
+      hasRole(grants, "viewer", scopePath(tree, key)),
+    );
+    if (hasRole(grants, "admin")) scopes.push("instance");
+    query = query.where(sql<boolean>`scopes && ${scopes}::text[]`);
+  }
   if (filter.q) {
     const needle = filter.q.toLowerCase();
     query = query.where(

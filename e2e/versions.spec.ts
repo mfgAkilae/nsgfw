@@ -9,7 +9,7 @@ test("publishes a described Change set, reopens its Version and compares the sto
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Test Rule editor" }).click();
-  await page.goto("/#/admin/environments");
+  await page.goto("/#/admin/instance");
   const level = page.getByLabel("Instance Approval level");
   await expect(level).toHaveValue("four-eyes");
   await level.selectOption("none");
@@ -176,7 +176,7 @@ test("resumes the selected Approval level after interactive sign-in and saves di
 }) => {
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Access administrator" }).click();
-  await page.goto("/#/admin/environments");
+  await page.goto("/#/admin/instance");
   const setting = page.getByLabel("Instance Approval level");
   await expect(setting).toBeEnabled();
   const original = await setting.inputValue();
