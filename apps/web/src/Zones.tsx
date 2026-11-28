@@ -5,6 +5,7 @@ import type { ZoneOverview } from "@nsgfw/model/inventory";
 import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import "./zones.css";
+import { ZoneOnboarding } from "./ZoneOnboarding.js";
 
 export function Zones() {
   const [viewKey] = useState(() => crypto.randomUUID());
@@ -28,9 +29,10 @@ export function Zones() {
     if (inventory.error && isAccessFailure(inventory.error))
       void client.invalidateQueries({ queryKey: ["session"] });
   }, [inventory.error, client]);
-  const detail = inventory.data
-    ?.flatMap((env) => env.subnets)
-    .find((s) => s.id === selected);
+  const environment = inventory.data?.find((env) =>
+    env.subnets.some((s) => s.id === selected),
+  );
+  const detail = environment?.subnets.find((s) => s.id === selected);
   useEffect(() => {
     if (detail && !dialog.current?.open) dialog.current?.showModal();
   }, [detail]);
@@ -158,6 +160,17 @@ export function Zones() {
           <h2 id="subnet-title">{detail.name}</h2>
           <p>{t(detail.classification)}</p>
           <code>{detail.id}</code>
+          {environment?.status === "complete" &&
+            detail.classification === "notZone" &&
+            detail.nsgId === null && (
+              <ZoneOnboarding
+                target={{
+                  environmentId: environment.environmentId,
+                  subnetId: detail.id,
+                }}
+                close={() => dialog.current?.close()}
+              />
+            )}
           {detail.reasons.length > 0 && (
             <>
               <h3>{t("evidence")}</h3>

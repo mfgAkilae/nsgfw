@@ -1,4 +1,5 @@
 export { resolveCoverage } from "./coverage.js";
+export { filtersPrivateEndpoints } from "./private-endpoints.js";
 export type {
   ManagedNsg,
   NsgRule,

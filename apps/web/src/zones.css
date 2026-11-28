@@ -49,3 +49,15 @@
 .zone-overview dialog::backdrop {
   background: rgb(15 20 30 / 35%);
 }
+.zone-onboarding,
+.zone-onboarding label:has(input:not([type="checkbox"]), select) {
+  display: grid;
+  gap: 0.5rem;
+}
+.zone-onboarding {
+  margin: 1.5rem 0;
+  gap: 0.9rem;
+}
+.zone-onboarding p {
+  margin: 0;
+}
