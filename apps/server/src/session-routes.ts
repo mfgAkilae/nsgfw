@@ -5,6 +5,7 @@ import {
   expiryReport,
   claimExpiryProposal,
   expiryNoticesFor,
+  expiryProposalsFor,
   endSession,
   replaceSession,
   startLogin,
@@ -137,6 +138,16 @@ export async function sessionRoutes(
       return reply.code(403).send();
     return expiryReport(options.db, options.tenantId);
   });
+  app.get("/api/me/rule-expiry/proposals", async (request, reply) => {
+    const active = await session(request);
+    if (!active || !options) return reply.code(401).send();
+    reply.header("Cache-Control", "no-store");
+    if (!active.objectId || !active.sessionHash) return [];
+    return expiryProposalsFor(options.db, options.tenantId, {
+      id: active.objectId,
+      sessionHash: active.sessionHash,
+    });
+  });
   app.post<{ Params: { id: string } }>(
     "/api/instance/rule-expiry/:id/claim",
     {
@@ -155,7 +166,7 @@ export async function sessionRoutes(
       if (
         !active.objectId ||
         !active.sessionHash ||
-        !hasRole(active.grants, "admin", ["instance"])
+        !hasRole(active.grants, "editor")
       )
         return reply.code(403).send();
       const status = await claimExpiryProposal(
