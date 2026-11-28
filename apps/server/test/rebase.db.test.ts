@@ -808,22 +808,23 @@ it("completes a Preview while publication rebases its open Change Set", async ()
   if (!artifact) throw new Error("Missing computed Preview");
   const { publication } = await db.transaction().execute(async (preview) => {
     const {
-      rows: [{ pid }],
+      rows: [claimRow],
     } = await sql<{
       pid: number;
     }>`select pg_backend_pid() pid from preview_request
         where set_id=${claim.set_id} and claim=${claim.claim} for update`.execute(
       preview,
     );
+    if (!claimRow) throw new Error("Preview claim missing before publication");
     const publication = Promise.resolve(post(replica, publisher, publishing));
     await vi.waitFor(
       async () => {
         const {
-          rows: [{ waiting }],
+          rows: [activity],
         } = await sql<{ waiting: boolean }>`select exists(
-          select from pg_stat_activity a where ${pid}=any(pg_blocking_pids(a.pid))
+          select from pg_stat_activity a where ${claimRow.pid}=any(pg_blocking_pids(a.pid))
           and a.query like 'update "change_set" set %') waiting`.execute(db);
-        expect(waiting).toBe(true);
+        expect(activity?.waiting).toBe(true);
       },
       { timeout: 2500, interval: 20 },
     );
