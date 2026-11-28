@@ -119,7 +119,7 @@ Migration 008 adds the Preview cache, Version translation snapshots and resource
 
 Open a managed Zone and select **Settings** to edit its Egress posture, Extra prefixes or Inherited defaults. Save to your Change set, then open **Review** to inspect the Preview. An Extra prefix inside the Zone’s own subnet is invalid. An overlap with another readable Zone’s subnet is allowed and the warning identifies both prefixes and the other Zone. A posture change affects its own Zone.
 
-Under **Admin → Internal address space**, a reader with an Instance Role can inspect the prefix list. An editor with that visibility can draft an update. The Preview includes every destination-enforced Zone and Commit applies the ordinary Approval policy. Concurrent changes to the same Zone or to the Internal address space use the Rebase conflict dialog.
+Under **Admin → Internal address space**, a reader with an Instance Role can inspect the prefix list. An editor at the Instance Scope can draft an update. The **Instance** settings page links to Internal address space and Tool paths. Changing the Internal address space creates a new Preview revision and requires confirmation for that revision if it closes a Tool path. The Preview includes every destination-enforced Zone and Commit applies the ordinary Approval policy. Concurrent changes to the same Zone or to the Internal address space use the Rebase conflict dialog.
 
 Migration `019-policy-settings` lets Rebase record an Internal address space conflict. On upgrade it copies DELETE grants from `zone_operation` to `internal_space_operation`. For newly provisioned runtime roles that resolve conflicts, grant DELETE on both tables alongside their existing SELECT and INSERT privileges.
 
