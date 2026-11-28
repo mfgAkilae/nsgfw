@@ -5,12 +5,13 @@ import {
   verifyAuditIfDue,
   migrate,
   migrateJobQueue,
+  runRuleExpiry,
   startInstanceWorker,
   sharedReadBudget,
   openDatabase,
 } from "@nsgfw/db";
 import type { FastifyInstance } from "fastify";
-import { readConfig, StartupError } from "./config.js";
+import { readConfig, readExpiryPaths, StartupError } from "./config.js";
 
 async function main(): Promise<void> {
   const config = readConfig(process.argv.slice(2), process.env);
@@ -116,8 +117,20 @@ async function main(): Promise<void> {
         await import("./network-inventory.js");
       const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
       const { armDeploymentJobs } = await import("./arm-deployment.js");
+      const paths = readExpiryPaths(process.env.NSGFW_TOOL_PATHS);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         auditVerification: () => verifyAuditIfDue(db),
+        expiry: () =>
+          runRuleExpiry(db, {
+            ...(identity && {
+              tenantId: identity.tenantId,
+              toolClientId: identity.clientId,
+            }),
+            toolSubnetIds: ownSubnets,
+            publicOrigin: process.env.PUBLIC_ORIGIN ?? "",
+            accessContact: process.env.ACCESS_CONTACT ?? "",
+            ...(paths && { paths }),
+          }),
         ...(identity &&
           credential &&
           azure && {

@@ -56,6 +56,13 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
       0,
     );
     await expect(console.getByRole("checkbox")).toHaveCount(0);
+    await console.getByRole("link", { name: "Admin", exact: true }).click();
+    await expect(
+      console.getByRole("heading", { name: "Health" }),
+    ).toBeVisible();
+    await expect(
+      console.getByRole("region", { name: "Audit chain" }),
+    ).toHaveCount(0);
     await console.getByRole("link", { name: "Zones", exact: true }).click();
     await expect(
       console.getByRole("heading", { name: "App networks" }),

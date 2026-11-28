@@ -8,8 +8,8 @@ import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
 import * as preview from "./migrations/008-draft-preview.js";
 import * as audit from "./migrations/011-audit-log.js";
-import * as bearerRefresh from "./migrations/014c-bearer-refresh.js";
-import * as bearerAccess from "./migrations/014b-bearer-access.js";
+import * as bearerRefresh from "./migrations/015c-bearer-refresh.js";
+import * as bearerAccess from "./migrations/015b-bearer-access.js";
 export * from "./bearer-access.js";
 import * as auditVerification from "./migrations/013b-audit-verification.js";
 import type { AuditVerificationTable } from "./audit-verification.js";
@@ -23,7 +23,7 @@ import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
-import * as stepUp from "./migrations/014a-session-auth-time.js";
+import * as stepUp from "./migrations/015a-session-auth-time.js";
 export * from "./access.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
@@ -32,6 +32,8 @@ export {
   objectOperations,
   lockDraftPublication,
 } from "./effective-operations.js";
+import * as expiry from "./migrations/015-rule-expiry.js";
+export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -119,9 +121,10 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "014-rebase": rebase,
-  "014a-session-auth-time": stepUp,
-  "014b-bearer-access": bearerAccess,
-  "014c-bearer-refresh": bearerRefresh,
+  "015-rule-expiry": expiry,
+  "015a-session-auth-time": stepUp,
+  "015b-bearer-access": bearerAccess,
+  "015c-bearer-refresh": bearerRefresh,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -122,12 +122,16 @@ test("resumes the selected Approval level after interactive sign-in and saves di
   const dialog = page.getByRole("dialog", { name: "Confirm sign-in" });
   await expect(dialog).toContainText("Instance Approval level");
   const abandoned = page.waitForEvent("popup");
-  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Sign in with Microsoft", exact: true })
+    .click();
   await (await abandoned).close();
   await expect(dialog).toHaveCount(0);
   await save.click();
   const opened = page.waitForEvent("popup");
-  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Sign in with Microsoft", exact: true })
+    .click();
   const popup = await opened;
   await popup.getByRole("link", { name: "Access administrator" }).click();
   await expect(dialog).toHaveCount(0);

@@ -2,8 +2,10 @@ import { randomUUID, createHash } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import {
-  migrateJobQueue,
+  runRuleExpiry,
   startInstanceWorker,
+  migrateJobQueue,
+  type ApprovalLevel,
   sharedReadBudget,
   historyDraft,
   type AuditEntry,
@@ -19,6 +21,10 @@ import {
   type ManagedNsg,
   type DraftPreview,
 } from "@nsgfw/engine";
+import {
+  expiryAccessFixture,
+  revokeExpiryAccess,
+} from "../../../packages/db/test/expiry-access-fixture.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
@@ -58,8 +64,11 @@ import {
   vnetId,
   subscriptionId,
   readyPreview,
+  options,
   type Cookies,
 } from "./publication-fixture.js";
+const ownerGroup = randomUUID(),
+  editorId = randomUUID();
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -992,6 +1001,69 @@ it("publishes one Version across two replicas, preserves a stale private draft a
   ]);
 }, 30000);
 
+async function addSecondZone(otherId: string) {
+  const otherZone = {
+    ...zone,
+    id: otherId,
+    name: "Second",
+    subnetId: "subnet-b",
+    managedNsgId: "nsg-b",
+    prefixes: ["10.0.1.0/24"],
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: otherId,
+      kind: "zone",
+      value: JSON.stringify(otherZone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const facts = {
+    ...inventory,
+    subnets: [
+      ...inventory.subnets,
+      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
+    ],
+  };
+  const snapshot = createTranslationSnapshot(
+    { ...base, zones: [zone, otherZone] },
+    facts,
+  );
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(facts),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const actual = versionWriteState(snapshot);
+  await db
+    .insertInto("deployed_state")
+    .values([
+      ...actual.nsgs
+        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
+        .map((n) => ({
+          kind: "nsg" as const,
+          resource_id: n.managedNsgId,
+          value: JSON.stringify(n),
+          environment_id: envId,
+        })),
+      ...actual.subnets
+        .filter((s) => s.subnetId === otherZone.subnetId)
+        .map((s) => ({
+          kind: "subnet" as const,
+          resource_id: s.subnetId,
+          value: JSON.stringify(s),
+          environment_id: envId,
+        })),
+    ])
+    .execute();
+}
+
 it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
   const root = await session("bootstrap"),
     id = randomUUID(),
@@ -1069,66 +1141,7 @@ it("inherits Roles across the Scope tree and gates publication on every Affected
     cookies: root,
     payload: { level: "none" },
   });
-  const otherZone = {
-    ...zone,
-    id: otherId,
-    name: "Second",
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
-    prefixes: ["10.0.1.0/24"],
-  };
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      id: otherId,
-      kind: "zone",
-      value: JSON.stringify(otherZone),
-      first_version: 0,
-      end_version: null,
-    })
-    .execute();
-  const facts = {
-    ...inventory,
-    subnets: [
-      ...inventory.subnets,
-      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
-    ],
-  };
-  const snapshot = createTranslationSnapshot(
-    { ...base, zones: [zone, otherZone] },
-    facts,
-  );
-  await db
-    .updateTable("legacy_version_translation")
-    .set({
-      inventory: JSON.stringify(facts),
-      nsgs: JSON.stringify(snapshot.nsgs),
-      usage: JSON.stringify(snapshot.usage),
-    })
-    .where("version", "=", 0)
-    .execute();
-  const actual = versionWriteState(snapshot);
-  await db
-    .insertInto("deployed_state")
-    .values([
-      ...actual.nsgs
-        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
-        .map((n) => ({
-          kind: "nsg" as const,
-          resource_id: n.managedNsgId,
-          value: JSON.stringify(n),
-          environment_id: envId,
-        })),
-      ...actual.subnets
-        .filter((s) => s.subnetId === otherZone.subnetId)
-        .map((s) => ({
-          kind: "subnet" as const,
-          resource_id: s.subnetId,
-          value: JSON.stringify(s),
-          environment_id: envId,
-        })),
-    ])
-    .execute();
+  await addSecondZone(otherId);
   const draft = await edit(editor, "scope-test", "Across both Zones", "create");
   expect((await post(app, editor, draft)).json()).toEqual({
     reason: "editorRequired",
@@ -1461,6 +1474,861 @@ it("keeps the reviewed artifact and requests a fresh Preview if the Deployed sta
     await app.inject({ url: "/api/versions", cookies: owner })
   ).json<VersionHeader[]>();
   expect(versions.map((v) => v.number)).toEqual([0]);
+}, 20000);
+
+const expiryPath = {
+  source: { address: "10.0.0.17", managedNsgId: zone.managedNsgId },
+  destination: { address: "203.0.113.19" },
+  protocol: "tcp",
+  port: 443,
+} as const;
+const expirySettings = {
+  tenantId,
+  publicOrigin: origin,
+  accessContact: options.accessContact,
+  paths: [expiryPath],
+};
+async function policy(cookies: Cookies, level: ApprovalLevel) {
+  expect(
+    (
+      await app.inject({
+        url: "/api/instance/approval",
+        method: "PUT",
+        headers: { origin },
+        cookies,
+        payload: { level },
+      })
+    ).statusCode,
+  ).toBe(204);
+}
+const sweep = (day: string, paths = expirySettings.paths) =>
+  runRuleExpiry(db, { ...expirySettings, paths }, new Date(day + "T00:00:00Z"));
+async function report(cookies: Cookies) {
+  const response = await app.inject({
+    url: "/api/instance/rule-expiry",
+    cookies,
+  });
+  expect(response.statusCode).toBe(200);
+  return response.json<{
+    notices: { kind: string; audience: string; recipientId: string }[];
+    prepared: { setId: string; ruleId: string; proposedRule: Rule }[];
+  }>();
+}
+
+it.each(["none", "approver", "four-eyes"] as const)(
+  "disables only a safe expired allow at %s and snapshots the effective level",
+  async (level) => {
+    const human = await session("admin");
+    await policy(human, "none");
+    const request = await edit(
+      human,
+      "inbound",
+      "Temporary inbound",
+      "create",
+      {
+        source: [anyAddress.id],
+        destination: [zone.id],
+        action: "allow",
+        owner: { kind: "group", id: ownerGroup },
+        expiryDate: "2099-03-15",
+      },
+    );
+    expect((await post(app, human, request)).statusCode).toBe(201);
+    await policy(human, level);
+    await sweep("2099-02-28");
+    expect((await report(human)).notices).toEqual([]);
+    if (level !== "approver")
+      await Promise.all([sweep("2099-03-01"), sweep("2099-03-01")]);
+    await sweep("2099-03-10");
+    expect((await report(human)).notices).toEqual([
+      expect.objectContaining({
+        kind: "upcoming",
+        audience: "group",
+        recipientId: ownerGroup,
+      }),
+      expect.objectContaining({
+        kind: "upcoming",
+        audience: "zoneEditors",
+        recipientId: zone.id,
+      }),
+    ]);
+    const member = await session("group-owner", false),
+      editor = await session(editorId, false);
+    await expiryAccessFixture(db, tenantId, envId, ownerGroup, editorId);
+    for (const [cookies, expected] of [
+      [member, 1],
+      [editor, 1],
+      [await session("viewer", false), 0],
+    ] as const) {
+      const inbox = await app.inject({
+        url: "/api/me/rule-expiry?editorZoneIds=edge",
+        cookies,
+      });
+      expect(inbox.statusCode).toBe(200);
+      expect(inbox.json<unknown[]>()).toHaveLength(expected);
+    }
+    await revokeExpiryAccess(db, tenantId, editorId);
+    for (const cookies of [member, editor]) {
+      expect(
+        (await app.inject({ url: "/api/me/rule-expiry", cookies })).json<
+          unknown[]
+        >(),
+      ).toEqual([]);
+    }
+    const expired = await session(editorId, false);
+    await db
+      .updateTable("auth_session")
+      .set({ expires_at: new Date(0) })
+      .where(
+        "session_hash",
+        "=",
+        createHash("sha256")
+          .update(expired["__Host-nsgfw-session"])
+          .digest("base64url"),
+      )
+      .execute();
+    expect(
+      (await app.inject({ url: "/api/me/rule-expiry", cookies: expired }))
+        .statusCode,
+    ).toBe(401);
+    if (level === "approver") {
+      await runRuleExpiry(
+        db,
+        { ...expirySettings, tenantId: randomUUID() },
+        new Date("2099-03-15"),
+      );
+      await sweep("2099-03-15", []);
+      expect((await report(human)).notices).toContainEqual(
+        expect.objectContaining({ kind: "held", reason: "missingToolPaths" }),
+      );
+    }
+    await Promise.all([sweep("2099-03-16"), sweep("2099-03-16")]);
+    const versions = (
+      await app.inject({ url: "/api/versions", cookies: human })
+    ).json<VersionHeader[]>();
+    expect(versions.map((v) => v.number)).toEqual([2, 1, 0]);
+    expect(versions[0]).toMatchObject({
+      actorId: "tool:rule-expiry",
+      actor: "Rule expiry",
+    });
+    const changes = (
+      await app.inject({
+        url: "/api/versions/compare?from=1&to=2",
+        cookies: human,
+      })
+    ).json<{ changes: unknown[] }>();
+    expect(changes.changes).toContainEqual(
+      expect.objectContaining({
+        kind: "rule",
+        id: "inbound",
+        before: expect.objectContaining({ enabled: true }) as unknown,
+        after: expect.objectContaining({ enabled: false }) as unknown,
+      }),
+    );
+    if (level !== "none")
+      expect(changes.changes).toContainEqual(
+        expect.objectContaining({
+          kind: "setting",
+          id: "approvalLevel",
+          after: level,
+        }),
+      );
+  },
+  20000,
+);
+
+it("holds a closing Tool path and prepares a private deny change once, even after an outage", async () => {
+  const human = await session("operator");
+  await policy(human, "none");
+  for (const [id, action] of [
+    ["outbound", "allow"],
+    ["fallback", "deny"],
+  ] as const) {
+    expect(
+      (
+        await post(
+          app,
+          human,
+          await edit(human, id, id, "create", {
+            action,
+            owner: { kind: "user", id: "legacy-id" },
+            expiryDate: "2099-03-15",
+          }),
+        )
+      ).statusCode,
+    ).toBe(201);
+  }
+  const queueSchema = schema + "_expiry";
+  await migrateJobQueue(address.href, queueSchema);
+  const stop = await startInstanceWorker(
+    address.href,
+    { permissions: async () => {}, expiry: () => sweep("2099-03-22") },
+    queueSchema,
+  );
+  try {
+    await expect
+      .poll(async () => (await report(human)).prepared.length, {
+        timeout: 10000,
+      })
+      .toBe(1);
+  } finally {
+    await stop();
+    await root.schema.dropSchema(queueSchema).cascade().execute();
+  }
+  await sweep("2099-03-23");
+  const result = await report(human);
+  expect(result.prepared).toEqual([
+    expect.objectContaining({
+      ruleId: "fallback",
+      proposedRule: expect.objectContaining({
+        enabled: false,
+        action: "deny",
+      }) as unknown,
+    }),
+  ]);
+  expect(result.notices).toEqual([
+    expect.objectContaining({ kind: "held", audience: "instanceAdmins" }),
+    expect.objectContaining({
+      kind: "held",
+      audience: "user",
+      recipientId: "legacy-id",
+      targetStatus: "unresolvedOwner",
+      severity: "high",
+      reason: "closingToolPath",
+    }),
+  ]);
+  expect(
+    (
+      await app.inject({ url: "/api/rule-base", cookies: human })
+    ).json<RuleWorkspace>().changeSet,
+  ).toBeNull();
+  expect(
+    (await app.inject({ url: "/api/versions", cookies: human })).json<
+      VersionHeader[]
+    >(),
+  ).toHaveLength(3);
+  expect(
+    (
+      await app.inject({
+        url: "/api/instance/rule-expiry",
+        cookies: await session("outsider", false),
+      })
+    ).statusCode,
+  ).toBe(403);
+  const proposal = result.prepared[0];
+  if (!proposal) throw new Error("Missing prepared Change set");
+  const { setId } = proposal;
+  const delegated = await session(editorId, false);
+  const claim = (cookies = delegated) =>
+    app.inject({
+      method: "POST",
+      url: "/api/instance/rule-expiry/" + setId + "/claim",
+      cookies,
+      headers: { origin },
+    });
+  expect((await claim()).statusCode).toBe(403);
+  expect(
+    (
+      await app.inject({
+        url: "/api/access/assignments",
+        method: "PUT",
+        cookies: human,
+        headers: { origin },
+        payload: {
+          scope: "instance",
+          role: "admin",
+          kind: "user",
+          principalId: editorId,
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await report(delegated)).prepared).toHaveLength(1);
+  expect((await claim()).statusCode).toBe(200);
+  expect((await claim()).statusCode).toBe(200);
+  const audit = (
+    await app.inject({
+      url: "/api/audit-log?q=claimExpiredDeny",
+      cookies: human,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toMatchObject([
+    { action: "claimExpiredDeny", setId, actorId: editorId },
+  ]);
+  const workspace = (
+    await app.inject({ url: "/api/rule-base", cookies: delegated })
+  ).json<RuleWorkspace>();
+  if (!workspace.changeSet) throw new Error("Missing claimed Change set");
+  expect(workspace.changeSet.id).toBe(setId);
+  expect((await report(human)).prepared).toEqual([]);
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: delegated,
+          })
+        ).json<{ summary: { status: string } | null }>().summary?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+
+  expect(
+    (
+      await post(app, delegated, {
+        setId,
+        token: workspace.token,
+        revision: workspace.changeSet.revision,
+        description: "Operator approved deny removal",
+      })
+    ).statusCode,
+  ).toBe(201);
+}, 30000);
+
+it("discovers and claims an expired deny using every currently affected Zone", async () => {
+  const admin = await session("bootstrap");
+  const editor = await session(editorId, false);
+  const partialId = randomUUID();
+  const partial = await session(partialId, false);
+  const second = "second-zone";
+  await addSecondZone(second);
+  const assign = async (
+    scope: string,
+    principalId: string,
+    role: string,
+    kind = "user",
+  ) => {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: { scope, principalId, role, kind },
+    });
+    expect(result.statusCode, result.body).toBe(204);
+  };
+  await assign("environment:" + envId, editorId, "editor");
+  await assign("zone:" + zone.id, partialId, "editor");
+  await policy(admin, "none");
+  const address = {
+    id: "expiry-target",
+    name: "Expiry target",
+    kind: "ip",
+    address: "10.0.0.5",
+  };
+  const saveAddress = async (verb: string, ip: string) => {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/" + address.id,
+      headers: { origin },
+      cookies: editor,
+      payload: {
+        verb,
+        token: (await workspace(editor)).token,
+        object: { ...address, address: ip },
+      },
+    });
+    expect(result.statusCode, result.body).toBe(200);
+    return result.json<RuleWorkspace>();
+  };
+  await saveAddress("create", address.address);
+  const create = await edit(
+    editor,
+    "temporary-deny",
+    "Temporary deny",
+    "create",
+    { destination: [address.id], expiryDate: "2099-03-15" },
+  );
+  expect((await post(app, editor, create)).statusCode).toBe(201);
+  await sweep("2099-03-16");
+  const endpoint = await replica.listen({ host: "127.0.0.1", port: 0 });
+  const headers = (cookies: Cookies) => ({
+    cookie: "__Host-nsgfw-session=" + cookies["__Host-nsgfw-session"],
+    origin,
+  });
+  const proposals = async (cookies: Cookies) => {
+    const result = await fetch(endpoint + "/api/me/rule-expiry/proposals", {
+      headers: headers(cookies),
+    });
+    expect(result.status).toBe(200);
+    return (await result.json()) as { setId: string; ruleId: string }[];
+  };
+  const [proposal] = await proposals(partial);
+  if (!proposal) throw Error("Missing proposal for original Zone");
+  const { setId } = proposal;
+  const claim = (cookies: Cookies, id = setId) =>
+    fetch(endpoint + "/api/instance/rule-expiry/" + id + "/claim", {
+      method: "POST",
+      headers: headers(cookies),
+    });
+  const unrelatedId = randomUUID();
+  const unrelated = await session(unrelatedId, false);
+  await assign("zone:" + second, unrelatedId, "editor");
+  expect(await proposals(unrelated)).toEqual([]);
+  expect((await claim(unrelated)).status).toBe(404);
+  const changed = await saveAddress("edit", "10.0.1.5");
+  await readyPreview(editor);
+  if (!changed.changeSet) throw Error("Missing address edit");
+  expect((await claim(editor)).status).toBe(409);
+  expect((await workspace(editor)).changeSet?.id).toBe(changed.changeSet.id);
+  expect(
+    (
+      await post(app, editor, {
+        token: changed.token,
+        setId: changed.changeSet.id,
+        revision: changed.changeSet.revision,
+        description: "Move target to second Zone",
+      })
+    ).statusCode,
+  ).toBe(201);
+  expect(await proposals(partial)).toEqual([]);
+  expect((await claim(partial)).status).toBe(404);
+  expect((await claim(partial, randomUUID())).status).toBe(404);
+  await assign("zone:" + second, ownerGroup, "editor", "group");
+  await db
+    .updateTable("auth_session")
+    .set({ group_ids: [ownerGroup], group_checked_at: new Date() })
+    .where("object_id", "=", partialId)
+    .execute();
+  expect(await proposals(partial)).toMatchObject([{ setId }]);
+  await db
+    .updateTable("auth_session")
+    .set({ group_checked_at: new Date(Date.now() - 16 * 60_000) })
+    .where("object_id", "=", partialId)
+    .execute();
+  expect((await claim(partial)).status).toBe(404);
+  expect(await proposals(partial)).toEqual([]);
+  await assign("environment:" + envId, editorId, "viewer");
+  expect(await proposals(editor)).toEqual([]);
+  expect((await claim(editor)).status).toBe(403);
+  await assign("environment:" + envId, editorId, "editor");
+  expect(await proposals(editor)).toMatchObject([
+    { setId, ruleId: "temporary-deny" },
+  ]);
+  expect(
+    (await app.inject({ url: "/api/instance/rule-expiry", cookies: editor }))
+      .statusCode,
+  ).toBe(403);
+  expect((await claim(editor)).status).toBe(200);
+  expect((await claim(editor)).status).toBe(200);
+  expect(await proposals(editor)).toEqual([]);
+  const audit = (
+    await app.inject({
+      url: "/api/audit-log?q=claimExpiredDeny",
+      cookies: admin,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toMatchObject([
+    {
+      setId,
+      actorId: editorId,
+      scopes: [
+        "environment:" + envId,
+        "subscription:" + subscriptionId,
+        "vnet:" + vnetId,
+        "zone:" + zone.id,
+        "zone:" + second,
+      ].sort(),
+    },
+  ]);
+  // A claimed proposal is now an editor's private Change set. An unrelated publication
+  // rotates its token, while replaying the claim still returns the same workspace.
+  const beforeRebase = await workspace(editor);
+  expect(
+    (
+      await post(
+        app,
+        admin,
+        await edit(admin, "independent", "Independent", "create"),
+      )
+    ).statusCode,
+  ).toBe(201);
+  const claimed = await workspace(editor);
+  expect(claimed.changeSet).toMatchObject({ id: setId, baseVersion: 3 });
+  expect(claimed.token).not.toBe(beforeRebase.token);
+  expect((await claim(editor)).status).toBe(200);
+  if (!claimed.changeSet) throw Error("Missing claimed Change set");
+  await readyPreview(editor);
+  const commit = {
+    setId,
+    revision: claimed.changeSet.revision,
+    token: claimed.token,
+    description: "Disable expired deny",
+  };
+  await policy(admin, "approver");
+  expect((await post(app, editor, commit)).json()).toEqual({
+    reason: "approvalRequired",
+  });
+  await policy(admin, "none");
+  expect((await post(app, editor, commit)).statusCode).toBe(201);
+  for (const [version, enabled] of [
+    [1, true],
+    [2, true],
+    [3, true],
+    [4, false],
+  ] as const) {
+    const historical = await app.inject({
+      url: "/api/versions/" + String(version) + "/export",
+      cookies: admin,
+    });
+    expect(historical.json()).toMatchObject({
+      rules: expect.arrayContaining([
+        expect.objectContaining({ id: "temporary-deny", enabled }),
+      ]) as unknown,
+    });
+  }
+}, 30000);
+
+it("allows only one editor to claim a prepared deny across replicas", async () => {
+  const owner = await session("proposal-publisher");
+  await policy(owner, "none");
+  const request = await edit(
+    owner,
+    "expiring-deny",
+    "Temporary deny",
+    "create",
+    { expiryDate: "2099-03-15" },
+  );
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await sweep("2099-03-16");
+  const [proposal] = (await report(owner)).prepared;
+  if (!proposal) throw new Error("Missing prepared deny");
+  const editors = await Promise.all([
+    session("claimant-a"),
+    session("claimant-b"),
+  ]);
+  const claim = (replica: typeof app, cookies: Cookies) =>
+    replica.inject({
+      method: "POST",
+      url: "/api/instance/rule-expiry/" + proposal.setId + "/claim",
+      headers: { origin },
+      cookies,
+    });
+  const responses = await Promise.all([
+    claim(app, editors[0]),
+    claim(replica, editors[1]),
+  ]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+  const [winner, other] =
+    responses[0].statusCode === 200 ? editors : [editors[1], editors[0]];
+  expect((await workspace(winner)).changeSet?.id).toBe(proposal.setId);
+  expect((await workspace(other)).changeSet).toBeNull();
+  expect((await claim(app, winner)).statusCode).toBe(200);
+  const entries = await db
+    .selectFrom("audit_entry")
+    .select("id")
+    .where("action", "=", "claimExpiredDeny")
+    .where("setId", "=", proposal.setId)
+    .where("result", "=", "success")
+    .execute();
+  expect(entries).toHaveLength(1);
+}, 20000);
+
+it("invalidates a prepared deny proposal and a held allow when a later human Commit extends their expiry", async () => {
+  const admin = await session("admin");
+  await policy(admin, "none");
+  for (const [id, action] of [
+    ["deny", "deny"],
+    ["allow", "allow"],
+  ] as const) {
+    expect(
+      (
+        await post(
+          app,
+          admin,
+          await edit(admin, id, id, "create", {
+            action,
+            expiryDate: "2099-03-15",
+          }),
+        )
+      ).statusCode,
+    ).toBe(201);
+  }
+  await sweep("2099-03-15", []);
+  const before = await report(admin);
+  const old = before.prepared[0]?.setId;
+  if (!old) throw Error("Missing original deny proposal");
+  expect(before.notices).toContainEqual(
+    expect.objectContaining({ kind: "held", reason: "missingToolPaths" }),
+  );
+  for (const [id, action] of [
+    ["deny", "deny"],
+    ["allow", "allow"],
+  ] as const) {
+    expect(
+      (
+        await post(
+          app,
+          admin,
+          await edit(admin, id, id, "edit", {
+            action,
+            expiryDate: "2099-04-30",
+          }),
+        )
+      ).statusCode,
+    ).toBe(201);
+  }
+  await sweep("2099-03-16");
+  expect(
+    await db
+      .selectFrom("change_set")
+      .select(["discarded", "base_version"])
+      .where("id", "=", old)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ discarded: true, base_version: 3 });
+  expect((await report(admin)).prepared).toEqual([]);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/instance/rule-expiry/" + old + "/claim",
+        cookies: admin,
+        headers: { origin },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (await app.inject({ url: "/api/versions", cookies: admin }))
+      .json<VersionHeader[]>()
+      .map((v) => v.number),
+  ).toEqual([4, 3, 2, 1, 0]);
+}, 20000);
+
+it("rebases private drafts and reports whole-Rule conflicts when the tool publishes expiry", async () => {
+  const publisher = await session("expiry-publisher");
+  const independent = await session("independent-author");
+  const overlapping = await session("overlapping-author");
+  await policy(publisher, "none");
+  const temporary: Partial<Rule> = {
+    source: [anyAddress.id],
+    destination: [zone.id],
+    action: "allow",
+    expiryDate: "2099-03-15",
+  };
+  const initial = await edit(
+    publisher,
+    "temporary",
+    "Temporary",
+    "create",
+    temporary,
+  );
+  expect((await post(app, publisher, initial)).statusCode).toBe(201);
+  const unrelated = await edit(independent, "separate", "Separate", "create");
+  const related = await edit(
+    overlapping,
+    "temporary",
+    "Private rename",
+    "edit",
+    temporary,
+  );
+
+  // A preceding replica may already own the author row before it requests the policy lock.
+  await db.transaction().execute(async (older) => {
+    await older
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", tenantId)
+      .where("object_id", "=", "independent-author")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    await expect(sweep("2099-03-15")).rejects.toMatchObject({
+      errors: [{ code: "55P03" }],
+    });
+    expect(
+      (
+        await sql<{
+          number: number;
+        }>`select number from version_commit order by number`.execute(older)
+      ).rows,
+    ).toEqual([{ number: 1 }]);
+  });
+  await sweep("2099-03-15");
+  await sweep("2099-03-15");
+
+  const rebased = await workspace(independent);
+  expect(rebased.changeSet).toMatchObject({
+    id: unrelated.setId,
+    baseVersion: 2,
+  });
+  expect(rebased.token).not.toBe(unrelated.token);
+  expect(rebased.rules.find((r) => r.id === "temporary")).toMatchObject({
+    enabled: false,
+  });
+  expect(rebased.rules.find((r) => r.id === "separate")).toMatchObject({
+    name: "Separate",
+  });
+  expect((await post(app, independent, unrelated)).statusCode).toBe(409);
+  const conflict = await app.inject({
+    url: "/api/change-sets/current/conflicts",
+    cookies: overlapping,
+  });
+  expect(conflict.statusCode).toBe(200);
+  expect(conflict.json()).toMatchObject({
+    setId: related.setId,
+    baseVersion: 2,
+    conflicts: [
+      {
+        kind: "rule",
+        entity_id: "temporary",
+        ours: { name: "Private rename", enabled: true },
+        theirs: { name: "Temporary", enabled: false },
+      },
+    ],
+  });
+  await readyPreview(independent);
+  if (!rebased.changeSet) throw new Error("Missing rebased draft");
+  const committed = await post(app, independent, {
+    ...unrelated,
+    revision: rebased.changeSet.revision,
+    token: rebased.token,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  expect(committed.json()).toMatchObject({ number: 3 });
+}, 20000);
+
+it("serializes an expiry Commit with an administrator extending the same Rule", async () => {
+  const admin = await session("author");
+  await policy(admin, "none");
+  const expiryDate = "2099-03-15";
+  const expiry = (date: string): Partial<Rule> => ({
+    source: [anyAddress.id],
+    destination: [zone.id],
+    action: "allow",
+    expiryDate: date,
+  });
+  expect(
+    (
+      await post(
+        app,
+        admin,
+        await edit(
+          admin,
+          "temporary",
+          "Temporary",
+          "create",
+          expiry(expiryDate),
+        ),
+      )
+    ).statusCode,
+  ).toBe(201);
+  const extending = await edit(
+    admin,
+    "temporary",
+    "Temporary",
+    "edit",
+    expiry("2099-06-15"),
+  );
+  const [human] = await Promise.all([
+    post(app, admin, extending),
+    sweep("2099-03-15"),
+  ]);
+  expect([201, 409]).toContain(human.statusCode);
+  const published = (
+    await app.inject({
+      url: "/api/versions/compare?from=1&to=2",
+      cookies: admin,
+    })
+  ).json<{ changes: { kind: string; after?: Rule }[] }>();
+  expect(published.changes.find((c) => c.kind === "rule")?.after).toMatchObject(
+    human.statusCode === 201
+      ? { enabled: true, expiryDate: "2099-06-15" }
+      : { enabled: false, expiryDate },
+  );
+  await sweep("2099-03-16");
+  const versions = (
+    await app.inject({ url: "/api/versions", cookies: admin })
+  ).json<VersionHeader[]>();
+  expect(versions.map((v) => v.number)).toEqual([2, 1, 0]);
+}, 20000);
+
+it("enables Commit in Review for an Environment editor onboarding a new Zone", async () => {
+  const admin = await session("bootstrap"),
+    editor = await session(editorId, false);
+  const observed = onboardingFixture();
+  await db
+    .updateTable("environment")
+    .set({ resource_group_pattern: "{vnetResourceGroup}" })
+    .where("id", "=", envId)
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
+    })
+    .execute();
+  await saveNetworkRead(db, envId, 1, observed);
+  await policy(admin, "none");
+  expect(
+    (
+      await app.inject({
+        url: "/api/access/assignments",
+        method: "PUT",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          scope: "environment:" + envId,
+          role: "editor",
+          kind: "user",
+          principalId: editorId,
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const target = {
+    environmentId: envId,
+    subnetId: onboardingVnetId + "/subnets/blue",
+  };
+  const proposal = (
+    await app.inject({
+      url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+      cookies: editor,
+    })
+  ).json<ZoneProposal>();
+  const saved = await app.inject({
+    url: "/api/zones/onboarding",
+    method: "POST",
+    cookies: editor,
+    headers: { origin },
+    payload: {
+      ...target,
+      token: proposal.token,
+      proposalKey: proposal.proposalKey,
+      name: "Workload",
+      includeDns: false,
+      egressPosture: "strict",
+    },
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+  const reviewed = async () =>
+    (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: editor,
+      })
+    ).json<{
+      summary: { status: string } | null;
+      missingEditorScopes: string[];
+      token: string;
+      setId: string;
+      revision: number;
+    }>();
+  await expect
+    .poll(async () => (await reviewed()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { missingEditorScopes, token, setId, revision } = await reviewed();
+  expect(missingEditorScopes).toEqual([]);
+  expect(
+    (
+      await post(app, editor, {
+        token,
+        setId,
+        revision,
+        description: "Onboard private subnet",
+      })
+    ).statusCode,
+  ).toBe(201);
 }, 20000);
 
 const workspace = async (cookies: Cookies) =>
@@ -2135,7 +3003,7 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
     "later-rule",
     "Unrelated Rule",
     "create",
-    { source: [anyAddress.id] },
+    { source: [anyAddress.id], action: "allow", expiryDate: "2099-03-15" },
   );
   const queue = db.$extendTables<{
     preview_request: { set_id: string; due_at: Date };
@@ -2231,7 +3099,27 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
       await app.inject({ url: "/api/versions/6/export", cookies: owner })
     ).json(),
   ).toMatchObject({ generatedNsgs: [nsg] });
-  expect((await history("5/revert", 6, [zone.id])).statusCode).toBe(201);
+  await runRuleExpiry(
+    db,
+    {
+      tenantId,
+      paths: [
+        {
+          source: { address: "192.0.2.4" },
+          destination: { address: "198.51.100.53" },
+          protocol: "udp",
+          port: 53,
+        },
+      ],
+    },
+    new Date("2099-03-16T00:00:00Z"),
+  );
+  const expired = await download(7);
+  expect(expired.json()).toMatchObject({ generatedNsgs: [nsg] });
+  expect((await workspace(owner)).rules).toContainEqual(
+    expect.objectContaining({ id: "later-rule", enabled: false }),
+  );
+  expect((await history("5/revert", 7, [zone.id])).statusCode).toBe(201);
   await publishHistory(owner, "Onboard the Retired NSG again");
   expect((await workspace(owner)).zones).toMatchObject([
     { id: zone.id, prefixes: pinnedSubnet.prefixes },

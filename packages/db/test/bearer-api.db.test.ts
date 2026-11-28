@@ -319,6 +319,34 @@ it("resolves current direct and transitive grants for users and workload identit
   expect((await call(delegated, "/api/audit-log/export")).status).toBe(403);
   members.set(workload, [group]);
   expect((await call(app, "/api/zones")).status).toBe(200);
+  await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id)
+    values (${tenantId},'own','2027-01-01','upcoming','user',${id}),
+      (${tenantId},'group','2027-01-01','upcoming','group',${group}),
+      (${tenantId},'person','2027-01-01','upcoming','user',${workload})`.execute(
+    db,
+  );
+  async function notices(token: string) {
+    const response = await call(token, "/api/me/rule-expiry");
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { ruleId: string }[]).map(
+      (n) => n.ruleId,
+    );
+  }
+  expect(await notices(delegated)).toEqual(["group", "own"]);
+  expect(await notices(app)).toEqual(["group"]);
+  expect((await call(app, "/api/instance/rule-expiry")).status).toBe(403);
+  expect((await call(app, "/api/me/rule-expiry/proposals")).status).toBe(200);
+  expect(
+    (
+      await call(
+        app,
+        "/api/instance/rule-expiry/" + randomUUID() + "/claim",
+        0,
+        "POST",
+      )
+    ).status,
+  ).toBe(404);
+
   expect((await call(app, "/api/audit-log/export")).status).toBe(403);
   await grant(workload, "servicePrincipal", "viewer");
   const page = await call(app, "/api/audit-log/export");

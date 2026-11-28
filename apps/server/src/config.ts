@@ -1,3 +1,4 @@
+import { toolPathsSchema } from "@nsgfw/model";
 import { parseArgs } from "node:util";
 
 export class StartupError extends Error {}
@@ -50,4 +51,15 @@ export function readConfig(args: string[], env: NodeJS.ProcessEnv) {
   if (appPort === healthPort)
     throw new StartupError("APP_PORT and HEALTH_PORT must differ.");
   return { role, databaseUrl, healthPort, appPort } as const;
+}
+
+export function readExpiryPaths(input: string | undefined) {
+  if (!input) return;
+  try {
+    return toolPathsSchema.parse(JSON.parse(input));
+  } catch {
+    throw new StartupError(
+      "NSGFW_TOOL_PATHS must contain a nonempty JSON array of Tool path flows.",
+    );
+  }
 }

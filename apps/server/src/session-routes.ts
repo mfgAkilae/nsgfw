@@ -4,6 +4,10 @@ import {
   accessSession,
   resolveBearer,
   auditTransaction,
+  expiryReport,
+  claimExpiryProposal,
+  expiryNoticesFor,
+  expiryProposalsFor,
   endSession,
   replaceSession,
   startLogin,
@@ -260,6 +264,53 @@ export async function sessionRoutes(
   ruleRoutes(app, options, principal, stepUp);
   auditCollectionRoutes(app, options, principal);
   inventoryRoutes(app, options, principal);
+
+  app.get("/api/instance/rule-expiry", async (request, reply) => {
+    const active = await principal(request);
+    if (!active || !options) return reply.code(401).send();
+    if (!hasRole(active.grants, "admin", ["instance"]))
+      return reply.code(403).send();
+    return expiryReport(options.db, options.tenantId);
+  });
+  app.get("/api/me/rule-expiry/proposals", async (request, reply) => {
+    const active = await principal(request);
+    if (!active || !options) return reply.code(401).send();
+    reply.header("Cache-Control", "no-store");
+    return expiryProposalsFor(options.db, options.tenantId, active.actor);
+  });
+  app.post<{ Params: { id: string } }>(
+    "/api/instance/rule-expiry/:id/claim",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: { id: { type: "string", format: "uuid" } },
+          required: ["id"],
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!options || !acceptsOrigin(request, options.origin))
+        return reply.code(403).send();
+      const active = await principal(request);
+      if (!active) return reply.code(401).send();
+      if (!hasRole(active.grants, "editor")) return reply.code(403).send();
+      const status = await claimExpiryProposal(
+        options.db,
+        options.tenantId,
+        active.actor,
+        request.params.id,
+      );
+      return reply
+        .code(status)
+        .send(status === 200 ? { setId: request.params.id } : undefined);
+    },
+  );
+  app.get("/api/me/rule-expiry", async (request, reply) => {
+    const active = await principal(request);
+    if (!active || !options) return reply.code(401).send();
+    return expiryNoticesFor(options.db, options.tenantId, active.actor);
+  });
 
   environmentRoutes(
     app,

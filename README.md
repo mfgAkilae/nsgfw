@@ -50,9 +50,9 @@ Configure the API app registration for version 2 access tokens, expose the deleg
 
 Send the access token as `Authorization: Bearer <token>`. The server verifies the configured tenant issuer, RS256 signature, client ID audience, token times and token type. An invalid Authorization header returns 401 even when a Session cookie is present. A verified caller uses the same scoped Role assignments as the console. Replicas share directory membership for 15 minutes. A failed lookup drops group grants and retries on demand after 30 seconds. One replica refreshes a principal at a time. If it stops mid-lookup, another can take over after 30 seconds. Role assignment and Approval level changes require a browser Session.
 
-For each tenant and object ID with no Role, the first five authenticated requests per UTC clock hour return 403. Further requests return 429 with `Retry-After` in seconds until the next hour. Every denied request counts, including retries. A newly assigned Role applies on the next request, even within a limited hour. Revocation resumes the existing count. PostgreSQL holds the open counter across restarts. After the hour closes, audit delivery appends one `bearerNoRole` entry with the hour and final count. Reapply the audit runtime grants after migration `014b-bearer-access`.
+For each tenant and object ID with no Role, the first five authenticated requests per UTC clock hour return 403. Further requests return 429 with `Retry-After` in seconds until the next hour. Every denied request counts, including retries. A newly assigned Role applies on the next request, even within a limited hour. Revocation resumes the existing count. PostgreSQL holds the open counter across restarts. After the hour closes, audit delivery appends one `bearerNoRole` entry with the hour and final count. Reapply the audit runtime grants after migrations `015b-bearer-access` and `015c-bearer-refresh` have run.
 
-Changing a Role assignment or the Instance Approval level requires an interactive Session and an ID token with a verified `auth_time` at most 15 minutes old. Configure the optional `auth_time` ID token claim on the sign-in app registration. **Admin → Health** reports whether the current Session received a valid claim. Sessions created before migration `014a-session-auth-time` can continue normal work and must confirm sign-in for these actions. Drain older API replicas before relying on this enforcement. The console keeps the selected change while Microsoft confirms sign-in. The API then rechecks the current grant, Scope and assignment or Approval level before applying the change. The migration preserves existing assignment writers’ access to the per-assignment generation. For new runtime roles that manage assignments, grant SELECT, INSERT and UPDATE(generation) on scope_assignment_generation.
+Changing a Role assignment or the Instance Approval level requires an interactive Session and an ID token with a verified `auth_time` at most 15 minutes old. Configure the optional `auth_time` ID token claim on the sign-in app registration. **Admin → Health** reports whether the current Session received a valid claim. Sessions created before migration `015a-session-auth-time` can continue normal work and must confirm sign-in for these actions. Drain older API replicas before relying on this enforcement. The console keeps the selected change while Microsoft confirms sign-in. The API then rechecks the current grant, Scope and assignment or Approval level before applying the change. The migration preserves existing assignment writers’ access to the per-assignment generation. For new runtime roles that manage assignments, grant SELECT, INSERT and UPDATE(generation) on scope_assignment_generation.
 
 ### Environment onboarding
 
@@ -126,6 +126,27 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 - SELECT on `version_commit`, `version_fact`, `legacy_version_translation`, `version_translation`, `rule_base_version` and `instance_commit_policy`.
 - INSERT on `version_commit`, `version_fact`, `rule_base_value`, `rule_base_version` and `instance_approval_event`.
 - UPDATE on `end_version` in both interval tables and on `approval_level` in `instance_commit_policy`.
+
+#### Rule expiry
+
+The worker checks enabled Rules at midnight UTC and on startup. It records each notice once per tenant, Rule, expiry date and audience. Destination Zone audiences follow the Rule's destination Coverage. The window includes the fourteenth day and catches up until the expiry date. The worker then prepares an expired deny Rule for a person or commits the disable of an expired allow Rule at the current Approval level.
+
+Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies source and destination addresses, protocol and destination port. Include the managed NSG ID for each endpoint covered by a Zone, and its pinned ASG IDs if the policy references ASGs. List all applicable source addresses and dependencies. The following flow protects a DNS lookup.
+
+```json
+[
+  {
+    "source": { "address": "10.10.0.4" },
+    "destination": { "address": "10.20.0.5", "managedNsgId": "dns-nsg" },
+    "protocol": "udp",
+    "port": 53
+  }
+]
+```
+
+An absent path configuration, unavailable pinned translation, uncertain verdict or newly denied flow holds the allow Rule and records a high-severity notice for its owner and Instance admins. The next sweep evaluates it again. `GET /api/instance/rule-expiry` shows Instance admins the durable notices and outstanding deny proposals, including their Change set IDs and proposed Rules. `GET /api/me/rule-expiry/proposals` lists current deny proposals for which the caller holds Editor access in every Affected Zone. A proposal without Affected Zones requires Instance Editor access. A same-origin POST to `/api/instance/rule-expiry/{setId}/claim` checks the current Version and grants again before moving the proposal into the caller’s empty private workspace for ordinary Review and Commit. `GET /api/me/rule-expiry` returns only the authenticated recipient's notices. The API resolves recipient access from the active Session, fresh Entra group membership and inherited Role assignments. Audit entries record the first notices, holds, proposals, claims and successful expiry Commits in the same transaction as each change. Legacy owner IDs remain visible in the admin report for correction. Inbox presentation and external delivery consume these notices.
+
+Migration 015 adds `rule_expiry_notice` and `rule_expiry_action`. Grant the worker SELECT and INSERT on both tables, INSERT on `user_preferences`, `change_set` and `rule_operation`, the Version publication privileges, SELECT on `access_scope` for proposal Audit, and SELECT on `zone_operation` and `internal_space_operation` for the deferred Commit checks. The API needs SELECT on the two expiry tables. Claiming a proposal also requires UPDATE on `change_set.owner_id`, `base_version` and `revision`, alongside the usual private workspace pointer privileges. The worker needs the same publication and Rebase grants as an API publisher, including row locking on `user_preferences`, updating private Change sets, archiving operations, and writing conflicts and Audit entries. Apply these grants before enabling the expiry worker. A pending deny proposal stays pinned to its source Rule interval until claim. Once an editor claims it, publications rebase it with their other private edits.
 
 #### Zone onboarding
 

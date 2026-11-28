@@ -219,6 +219,8 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("013b-audit-verification");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("015-rule-expiry");
+  expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const access = await sql<{
@@ -249,9 +251,10 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014-rebase",
-    "014a-session-auth-time",
-    "014b-bearer-access",
-    "014c-bearer-refresh",
+    "015-rule-expiry",
+    "015a-session-auth-time",
+    "015b-bearer-access",
+    "015c-bearer-refresh",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -818,5 +821,15 @@ it("keeps a pre-migration Session usable and requires fresh sign-in for critical
       })
     ).statusCode,
   ).toBe(428);
-  expect((await app.inject({url:"/api/instance/approval",method:"PUT",headers:{origin},cookies,payload:{level:"none"}})).statusCode).toBe(428);
+  expect(
+    (
+      await app.inject({
+        url: "/api/instance/approval",
+        method: "PUT",
+        headers: { origin },
+        cookies,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(428);
 });
