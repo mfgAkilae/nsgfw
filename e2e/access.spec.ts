@@ -95,6 +95,9 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
         .or(console.getByRole("rowheader", { name: "V0" })),
     ).toBeVisible();
     await expect(console.locator("a[download]")).toHaveCount(0);
+    await expect(
+      console.getByRole("columnheader", { name: "Aktionen" }),
+    ).toHaveCount(0);
     await console.goto("/#/objects");
     await expect(console.getByRole("table")).toBeVisible();
     await expect(

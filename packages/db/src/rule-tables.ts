@@ -18,6 +18,8 @@ export interface RuleTables {
     base_version: number;
     revision: Generated<number>;
     discarded: Generated<boolean>;
+    history_action: "restore" | "revert" | null;
+    history_version: number | null;
   };
   current_change_set: {
     tenant_id: string;

@@ -1,6 +1,9 @@
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  historyDraft,
+  type HistoryAction,
+  type HistorySelection,
   approvalLevel,
   setApprovalLevel,
   versionList,
@@ -82,6 +85,60 @@ export function versionRoutes(
         req.query.to,
       );
       return result ? result : reply.code(404).send();
+    },
+  );
+  const historyParams = {
+    type: "object",
+    required: ["version", "action"],
+    properties: { version: integer, action: { enum: ["restore", "revert"] } },
+  };
+  type HistoryParams = { version: number; action: HistoryAction };
+  app.get<{ Params: HistoryParams }>(
+    "/api/versions/:version/:action",
+    { schema: { params: historyParams } },
+    async (req, reply) => {
+      if (!hasRole(actor(req).grants, "editor"))
+        return reply.code(403).send({ reason: "editorRequired" });
+      const result = await historyDraft(
+        db,
+        tenantId,
+        actor(req),
+        req.params.version,
+        req.params.action,
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
+  app.post<{ Params: HistoryParams; Body: HistorySelection }>(
+    "/api/versions/:version/:action",
+    {
+      schema: {
+        params: historyParams,
+        body: {
+          type: "object",
+          required: ["head", "zoneIds"],
+          additionalProperties: false,
+          properties: {
+            head: integer,
+            zoneIds: {
+              type: "array",
+              uniqueItems: true,
+              items: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await historyDraft(
+        db,
+        tenantId,
+        actor(req),
+        req.params.version,
+        req.params.action,
+        req.body,
+      );
+      return reply.code(result.status).send(result.body);
     },
   );
   app.get("/api/instance/approval", async () => ({
