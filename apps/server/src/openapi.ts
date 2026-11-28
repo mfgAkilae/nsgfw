@@ -2,6 +2,7 @@ import { ruleBaseSchema } from "@nsgfw/model";
 import { environmentInput } from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
+import { zoneOverviewResponse, zoneRulesResponse } from "./zone-openapi.js";
 import { browserOnly } from "./api-principal.js";
 
 const empty = (description: string) => ({ type: "null", description });
@@ -90,6 +91,12 @@ function successResponses(url: string, method: string) {
       },
     };
   }
+  if (url === "/api/zones") return { 200: zoneOverviewResponse };
+  if (url === "/api/zones/:id/rules")
+    return {
+      200: zoneRulesResponse,
+      404: empty("Zone absent or outside the granted Scope"),
+    };
   if (url === "/api/audit-log/export")
     return {
       200: {

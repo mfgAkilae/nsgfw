@@ -179,7 +179,23 @@ await db
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
 if (onboarding) {
-  await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: zone.environmentId,
+      resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
+    })
+    .execute();
+  const snapshot = onboardingFixture();
+  for (const subnet of snapshot.subnets) {
+    if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
+    if (subnet.name === "green") {
+      subnet.privateEndpointNetworkPolicies = "Disabled";
+      subnet.privateEndpointIps = ["10.26.3.4"];
+      snapshot.privateEndpointSubnetIds.push(subnet.id);
+    }
+  }
+  await saveNetworkRead(db, zone.environmentId, 1, snapshot);
   await db
     .updateTable("instance_commit_policy")
     .set({ approval_level: "none" })
@@ -251,6 +267,30 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+// Simulate a later complete inventory read on this isolated browser fixture.
+if (onboarding)
+  app.post<{ Params: { name: string } }>(
+    "/fixture/drop-subnet/:name",
+    async (req) => {
+      const { snapshot } = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", zone.environmentId)
+        .executeTakeFirstOrThrow();
+      if (!snapshot) throw new Error("Missing fixture observation");
+      const removed = snapshot.subnets.find((s) => s.name === req.params.name);
+      if (!removed) throw new Error("Missing fixture subnet");
+      await saveNetworkRead(db, zone.environmentId, 1, {
+        ...snapshot,
+        subnets: snapshot.subnets.filter((s) => s.id !== removed.id),
+        privateEndpointSubnetIds: snapshot.privateEndpointSubnetIds.filter(
+          (id) => id !== removed.id,
+        ),
+      });
+      return {};
+    },
+  );
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });

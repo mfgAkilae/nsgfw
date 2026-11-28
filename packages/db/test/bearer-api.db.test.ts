@@ -165,6 +165,45 @@ it("publishes the registered script operations and cookie-only operations", asyn
     openapi: "3.1.0",
     security: [{ bearer: [] }, { session: [] }],
     paths: {
+      "/api/zones": {
+        get: {
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "array",
+                    items: { properties: { subnets: { type: "array" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/zones/{id}/rules": {
+        get: {
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: {
+                      zone: { type: "object" },
+                      version: { type: "integer" },
+                      rules: { type: "array" },
+                      directions: {
+                        anyOf: [{ type: "null" }, { type: "object" }],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "404": {},
+          },
+        },
+      },
       "/api/access/assignments": {
         put: { security: [{ session: [] }], responses: { "428": {} } },
         delete: { security: [{ session: [] }], responses: { "428": {} } },
@@ -255,6 +294,100 @@ it("rejects invalid claims and signatures before resolving a principal", async (
     expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
   }
   expect(groups).not.toHaveBeenCalledWith(id, expect.anything());
+});
+it("reads only granted committed Zones from the Overview and detail across replicas", async () => {
+  const environmentId = randomUUID(),
+    subscription = "/subscriptions/" + randomUUID(),
+    vnetId =
+      subscription +
+      "/resourcegroups/net/providers/microsoft.network/virtualnetworks/spoke";
+  await db
+    .insertInto("environment")
+    .values({
+      id: environmentId,
+      name: "Published network",
+      tenant_id: tenantId,
+      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+      deployment_mode: "ARM",
+      nsg_pattern: "safe",
+      resource_group_pattern: "fixture",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({ environment_id: environmentId, resource: subscription })
+    .execute();
+  const published = [randomUUID(), randomUUID()] as const;
+  for (const id of published) {
+    const zone = {
+      id,
+      name: "Zone " + id,
+      environmentId,
+      vnetId,
+      subnetId: vnetId + "/subnets/" + id,
+      managedNsgId: "nsg-" + id,
+      prefixes: ["10.0.0.0/24"],
+      settings: {
+        egressPosture: "strict",
+        extraPrefixes: [],
+        inheritedDefaults: {
+          inboundFromVirtualNetwork: false,
+          outboundToVirtualNetwork: false,
+          outboundToInternet: false,
+        },
+      },
+    };
+    await db
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id,
+        value: JSON.stringify(zone),
+        first_version: 0,
+        end_version: null,
+      })
+      .execute();
+  }
+  const user = randomUUID(),
+    workload = randomUUID();
+  await grant(user, "user", "viewer", "environment:" + environmentId);
+  await grant(workload, "servicePrincipal", "viewer", "zone:" + published[0]);
+  const delegated = signed(user, { scp: "access_as_user" }),
+    collector = signed(workload, { idtyp: "app" });
+  async function overviewIds(token: string) {
+    const r = await call(token, "/api/zones", 1);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const body = (await r.json()) as { subnets: { zoneId: string }[] }[];
+    return body
+      .flatMap((environment) => environment.subnets.map((s) => s.zoneId))
+      .sort();
+  }
+  expect(await overviewIds(delegated)).toEqual([...published].sort());
+  expect(await overviewIds(collector)).toEqual([published[0]]);
+  const path = (id: string) => "/api/zones/" + id + "/rules";
+  const allowed = await call(collector, path(published[0]));
+  expect(allowed.status).toBe(200);
+  expect(await allowed.json()).toMatchObject({
+    zone: { id: published[0] },
+    version: 0,
+    directions: null,
+    rules: [],
+  });
+  expect((await call(collector, path(published[1]), 1)).status).toBe(404);
+  expect((await call(collector, path(randomUUID()))).status).toBe(404);
+  expect((await call(delegated, path(published[1]))).status).toBe(200);
+  expect(
+    (await call(collector, "/api/environments/" + environmentId + "/inventory"))
+      .status,
+  ).toBe(403);
+  await sql`delete from scope_assignment where principal_id=${workload}::uuid`.execute(
+    db,
+  );
+  expect((await call(collector, path(published[0]), 1)).status).toBe(403);
 });
 it("resolves current direct and transitive grants for users and workload identities", async () => {
   const id = randomUUID(),

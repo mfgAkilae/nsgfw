@@ -41,13 +41,18 @@ export async function scopeNodes(db: Db, tenant: string) {
   return new Map(rows.map((row) => [row.key, row]));
 }
 
-export function activePrincipal(tenant: string, actor: AccessActor) {
+type GrantReadMode = "lock" | "snapshot";
+export function activePrincipal(
+  tenant: string,
+  actor: AccessActor,
+  mode: GrantReadMode = "lock",
+) {
   return "sessionHash" in actor
     ? sql`
       select object_id,instance_admin,'user' as kind,
         case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
       from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
-        and least(expires_at,idle_until)>clock_timestamp() for share`
+        and least(expires_at,idle_until)>clock_timestamp() ${mode === "lock" ? sql`for share` : sql``}`
     : sql`
       select ${actor.id}::text as object_id,${actor.instanceAdmin}::boolean as instance_admin,
         ${actor.kind}::text as kind,
@@ -55,9 +60,13 @@ export function activePrincipal(tenant: string, actor: AccessActor) {
       from bearer_membership where tenant_id=${tenant} and object_id=${actor.id}::uuid
         and tenant_id=${actor.tenantId} and to_timestamp(${actor.expiresAt})>clock_timestamp()`;
 }
-function grantsQuery(tenant: string, actor: AccessActor) {
+function grantsQuery(
+  tenant: string,
+  actor: AccessActor,
+  mode: GrantReadMode = "lock",
+) {
   return sql<AccessGrant>`
-    with active as (${activePrincipal(tenant, actor)})
+    with active as (${activePrincipal(tenant, actor, mode)})
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on
       (a.kind=s.kind and a.principal_id::text=lower(s.object_id)) or
@@ -69,8 +78,9 @@ export async function sessionGrants(
   db: Db,
   tenant: string,
   actor: AccessActor,
+  mode: GrantReadMode = "lock",
 ) {
-  return (await grantsQuery(tenant, actor).execute(db)).rows;
+  return (await grantsQuery(tenant, actor, mode).execute(db)).rows;
 }
 
 type CandidateZone = { id: string; vnetId: string; environmentId: string };
