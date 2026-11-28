@@ -8,6 +8,7 @@ import { request } from "./session.js";
 import { Access } from "./Access.js";
 import { AuditChain } from "./AuditChain.js";
 import { AuditLog } from "./AuditLog.js";
+import { PolicySettings } from "./PolicySettings.js";
 import { Environments } from "./Environments.js";
 import { InstancePanel, readAdmin } from "./AdminSettings.js";
 import "./admin.css";
@@ -136,7 +137,9 @@ export function Admin({
   grants,
   fresh,
   freshUntil,
+  reset,
 }: {
+  reset: number;
   fresh: boolean;
   freshUntil: number | null;
   page: string;
@@ -185,6 +188,8 @@ export function Admin({
     ["health", "stepUpHealth", true],
     ["environments", "environments", environment],
     ["instance", "instance", instance],
+    ["tool-paths", "toolPathsTitle", instance],
+    ["internal-address-space", "spaceTitle", instanceViewer],
     ["alert-channel", "alertChannel", instance],
   ];
   const requested = page.slice("#/admin/".length);
@@ -197,8 +202,7 @@ export function Admin({
         : "audit-log";
   const current =
     tabs.some(([id, , allowed]) => id === requested && allowed) ||
-    (requested === "setup" && instance && !setup.data?.hidden) ||
-    (requested === "tool-paths" && instance)
+    (requested === "setup" && instance && !setup.data?.hidden)
       ? requested
       : requested === "setup" && instance && setup.data?.hidden
         ? "instance"
@@ -274,6 +278,14 @@ export function Admin({
         />
       ) : current === "environments" ? (
         <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
+      ) : current === "internal-address-space" ? (
+        <section className="sheet">
+          <h2>{t("spaceTitle")}</h2>
+          <PolicySettings
+            key={reset}
+            canEdit={hasRole(grants, "editor", ["instance"])}
+          />
+        </section>
       ) : current === "tool-paths" ? (
         <Suspense fallback={<p>{t("loading")}</p>}>
           <ToolPaths />
@@ -284,6 +296,8 @@ export function Admin({
         <InstancePanel key="instance" fresh={fresh}>
           <h3>{t("paths")}</h3>
           <a href={url("tool-paths")}>{t("managePaths")}</a>
+          {" · "}
+          <a href={url("internal-address-space")}>{t("spaceTitle")}</a>
           {!showSetup && (
             <button
               disabled={visibility.isPending}

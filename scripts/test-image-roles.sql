@@ -7,7 +7,7 @@ grant select, insert, update on network_observation to nsgfw_runtime;
 grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
 grant select, insert, update, delete on preview_request to nsgfw_runtime, nsgfw_api;
 grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
-grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
+grant select, insert, delete on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_api,nsgfw_runtime;

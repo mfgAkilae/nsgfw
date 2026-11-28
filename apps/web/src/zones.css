@@ -16,7 +16,9 @@
   background: var(--surface);
   color: var(--ink);
   border: 0;
-  border-bottom: 3px solid var(--accent);
+  border-bottom: 3px solid transparent;
+  text-decoration: none;
+  display: inline-block;
   padding: 0.6rem 1rem;
   font: inherit;
 }
@@ -83,4 +85,36 @@
 }
 .zone-onboarding p {
   margin: 0;
+}
+.zone-tabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+}
+.policy-settings {
+  max-width: 44rem;
+}
+.policy-settings fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.policy-settings legend {
+  font-weight: 600;
+}
+.policy-settings label {
+  display: block;
+  margin: 0.5rem 0;
+}
+.policy-settings input {
+  margin-right: 0.5rem;
+}
+.policy-settings label span {
+  display: block;
+  margin-left: 1.5rem;
+  color: var(--secondary);
+}
+.policy-settings textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+  font: inherit;
 }

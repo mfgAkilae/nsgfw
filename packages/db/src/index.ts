@@ -43,6 +43,7 @@ export {
 } from "./effective-operations.js";
 import * as retiredScopeRead from "./migrations/016b-retired-scope-read.js";
 import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
+import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -145,6 +146,7 @@ const migrations = {
   "017a-deployment-reads": deploymentReads,
   "017b-deployment-recovery": recovery,
   "018-admin-settings": adminSettings,
+  "019-policy-settings": policySettingsGuard,
   "020-write-order": writeOrder,
   "020b-write-order-cycle": writeOrderCycle,
 } satisfies Record<string, Migration>;
