@@ -215,11 +215,15 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(true);
   const access = await sql<{
     can_dispatch: boolean;
+    can_read_error: boolean;
+    can_read_operation: boolean;
     can_complete: boolean;
     can_confirm: boolean;
     can_onboard: boolean;
   }>`select
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
+    has_column_privilege(current_user,'arm_resource_write','error','SELECT') as can_read_error,
+    has_column_privilege(current_user,'arm_resource_write','operation','SELECT') as can_read_operation,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
     has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
@@ -228,6 +232,8 @@ beforeAll(async () => {
   expect(access.rows).toEqual([
     {
       can_dispatch: true,
+      can_read_error: true,
+      can_read_operation: false,
       can_complete: false,
       can_confirm: false,
       can_onboard: true,
@@ -252,6 +258,7 @@ beforeAll(async () => {
     "014-rebase",
     "015-rule-expiry",
     "017-tool-paths",
+    "017a-deployment-reads",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
