@@ -5,3 +5,8 @@ dist/
 *.tsbuildinfo
 test-results/
 playwright-report/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json

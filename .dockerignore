@@ -2,6 +2,7 @@
 .github
 .trail
 .claude
+infra
 docs
 **/node_modules
 **/dist
