@@ -301,6 +301,7 @@ export function Versions() {
               <th>{t("versionActor")}</th>
               <th>{t("versionTime")}</th>
               <th>{t("versionEngine")}</th>
+              <th>{t("versionExport")}</th>
             </tr>
           </thead>
           <tbody>
@@ -324,6 +325,15 @@ export function Versions() {
                   )}
                 </td>
                 <td>{v.engineVersion ?? "—"}</td>
+                <td>
+                  <a
+                    href={`/api/versions/${String(v.number)}/export`}
+                    download
+                    aria-label={t("downloadVersion", { version: v.number })}
+                  >
+                    JSON
+                  </a>
+                </td>
               </tr>
             ))}
           </tbody>
