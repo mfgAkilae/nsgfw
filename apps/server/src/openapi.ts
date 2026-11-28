@@ -2,7 +2,11 @@ import { ruleBaseSchema } from "@nsgfw/model";
 import { environmentInput } from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
-import { zoneOverviewResponse, zoneRulesResponse } from "./zone-openapi.js";
+import {
+  zoneOverviewResponse,
+  zoneRemovalResponse,
+  zoneRulesResponse,
+} from "./zone-openapi.js";
 import { browserOnly } from "./api-principal.js";
 
 const empty = (description: string) => ({ type: "null", description });
@@ -97,6 +101,45 @@ function successResponses(url: string, method: string) {
     };
   }
   if (url === "/api/zones") return { 200: zoneOverviewResponse };
+  if (url === "/api/zones/:id/removal") {
+    const absent = empty("Zone or Environment absent");
+    if (method === "GET") {
+      return {
+        200: zoneRemovalResponse,
+        404: absent,
+        409: empty("Draft needs Rebase or already contains a Zone edit"),
+      };
+    }
+    return {
+      204: empty("Zone removal staged"),
+      404: absent,
+      409: {
+        description: "Draft or proposal changed, or Rebase conflicts remain",
+        anyOf: [
+          { type: "null" },
+          {
+            type: "object",
+            required: ["reason"],
+            properties: { reason: { const: "unresolvedConflicts" } },
+          },
+        ],
+      },
+      422: {
+        description: "Reference cleanup or Rule validation required",
+        oneOf: [
+          zoneRemovalResponse,
+          {
+            type: "object",
+            required: ["reason", "id"],
+            properties: {
+              reason: { const: "pastExpiry" },
+              id: { type: "string" },
+            },
+          },
+        ],
+      },
+    };
+  }
   if (url === "/api/zones/:id/rules")
     return {
       200: zoneRulesResponse,

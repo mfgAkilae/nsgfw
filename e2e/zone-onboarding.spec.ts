@@ -280,3 +280,115 @@ for (const [language, subnet] of [
     await expect(rollback).toContainText(/Revert.*Commit/);
   });
 }
+
+test("a scoped Editor reviews the Rules using a Zone and commits its retirement", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test administrator" }).click();
+  await expect(page.getByRole("searchbox")).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  const [group] = (await (
+    await page.request.get("/api/access/principals?kind=group&q=Network")
+  ).json()) as { id: string }[];
+  const zones = (await (
+    await page.request.get("/api/zones")
+  ).json()) as ZoneOverview[];
+  const target = zones
+    .flatMap((e) => e.subnets)
+    .find((z) => z.zoneName === "App subnet");
+  if (!target || !group) throw new Error("Missing Zone or directory group");
+  const grant = {
+    scope: "vnet:" + target.vnetId,
+    principalId: group.id,
+    kind: "group",
+    role: "editor",
+  };
+  expect(
+    (
+      await page.request.put("/api/access/assignments", {
+        headers: { origin },
+        data: grant,
+      })
+    ).status(),
+  ).toBe(204);
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const editor = await context.newPage();
+    await editor.goto("/auth/login");
+    await editor.getByRole("link", { name: "Scoped viewer" }).click();
+    const english = editor.getByRole("button", {
+      name: "English",
+      exact: true,
+    });
+    await expect(editor.getByRole("searchbox")).toBeVisible();
+    if (await english.isVisible()) await english.click();
+    await editor.goto("/#/zones");
+    const row = editor.getByRole("row").filter({
+      has: editor.getByRole("link", { name: "App subnet", exact: true }),
+    });
+    await row.getByRole("button", { name: "Remove Zone" }).click();
+    const dialog = editor.getByRole("dialog");
+    await expect(dialog).toContainText("App subnet health check");
+    await expect(dialog).toContainText(
+      "Delete Rule (empty source or destination)",
+    );
+    await dialog.getByRole("button", { name: /Remove from all Rules/ }).click();
+    await expect(dialog).toHaveCount(0);
+    await editor.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(dialog).toContainText("App subnet health check");
+    await dialog.getByRole("button").first().click();
+    await editor.getByRole("button", { name: "Commit", exact: true }).click();
+    await dialog.getByLabel("Description").fill("Retire App subnet");
+    await dialog.getByRole("button", { name: "Create Version" }).click();
+    await expect(editor).toHaveURL(/#\/versions$/);
+    await editor.goto("/#/zones");
+    const retired = editor.getByRole("row").filter({ hasText: "Retired NSG" });
+    await expect(retired).toContainText("nsg-a");
+    const onboarding = await editor.request.get("/api/zones/onboarding", {
+      params: {
+        environmentId: "aaa00000-0000-4000-8000-000000000001",
+        subnetId: target.id,
+      },
+    });
+    expect(onboarding.status()).toBe(200);
+    await retired.getByRole("button", { name: "subnet-a" }).click();
+    await expect(dialog).toContainText("nsg-a");
+    await expect(
+      dialog.getByRole("button", { name: "Remove Zone" }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole("button", { name: "Add Zone to Change set" }),
+    ).toBeVisible();
+    await editor.keyboard.press("Escape");
+    await editor.getByRole("button", { name: "Deutsch", exact: true }).click();
+    await retired.getByRole("button", { name: "subnet-a" }).click();
+    await expect(dialog).toContainText("früheren Rollenzuweisungen");
+    await dialog
+      .getByRole("button", { name: "Zone zum Change set hinzufügen" })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await editor.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(dialog).toContainText("subnet-a");
+    await dialog.getByRole("button").first().click();
+    await editor.getByRole("button", { name: "Commit", exact: true }).click();
+    await dialog.getByLabel("Beschreibung").fill("Subnetz wieder aufnehmen");
+    await dialog.getByRole("button", { name: "Version erstellen" }).click();
+    await expect(editor).toHaveURL(/#\/versions$/);
+    await editor.goto("/#/zones");
+    await expect(
+      editor.getByRole("link", { name: "subnet-a", exact: true }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+    await page.request.delete("/api/access/assignments", {
+      headers: { origin },
+      data: {
+        scope: grant.scope,
+        kind: grant.kind,
+        principalId: grant.principalId,
+      },
+    });
+  }
+});

@@ -88,6 +88,21 @@ export function zonePath(
     : [];
 }
 
+// Only persisted Zone identities can fall back to their recorded Environment
+// after subscription discovery or membership loses their current hierarchy.
+export function committedZonePath(
+  nodes: ReadonlyMap<string, ScopeNode>,
+  zone: CandidateZone,
+  retired = false,
+) {
+  const environment = "environment:" + zone.environmentId;
+  if (!nodes.has(environment)) return [];
+  const path = retired
+    ? scopePath(nodes, "vnet:" + zone.vnetId.toLowerCase())
+    : zonePath(nodes, zone.id, zone);
+  return path.includes(environment) ? path : [environment, "instance"];
+}
+
 export async function missingEditorScopes(
   db: Db,
   tenant: string,
@@ -99,17 +114,29 @@ export async function missingEditorScopes(
   if (hasRole(grants, "editor", ["instance"])) return [];
   if (!zoneIds.length) return ["instance"];
   const nodes = await scopeNodes(db, tenant);
+  const missing = zoneIds.filter((id) => !nodes.has("zone:" + id));
+  const committed = new Map<string, CandidateZone>();
+  if (missing.length) {
+    const rows = await db
+      .selectFrom("rule_base_value")
+      .select(["id", "value"])
+      .where("kind", "=", "zone")
+      .where("end_version", "is", null)
+      .where("id", "in", missing)
+      .execute();
+    for (const row of rows) committed.set(row.id, row.value as CandidateZone);
+  }
   let stagedZones: readonly CandidateZone[];
   if ("setId" in candidates) {
     // New Zones have no committed Scope yet. Resolve only their parents from
     // the author's reviewed revision, then check the current Scope tree below.
-    const pending = zoneIds.filter((id) => !nodes.has("zone:" + id));
+    const pending = missing.filter((id) => !committed.has(id));
     stagedZones = pending.length
       ? (
           await sql<CandidateZone>`select distinct on (zone_id) zone_id as id,
           value->>'vnetId' as "vnetId", value->>'environmentId' as "environmentId"
           from zone_operation where set_id=${candidates.setId} and revision<=${candidates.revision}
-            and author_tenant=${tenant} and zone_id=any(${pending}::text[])
+            and author_tenant=${tenant} and verb in ('onboard','reinstate') and zone_id=any(${pending}::text[])
           order by zone_id, revision desc`.execute(db)
         ).rows
       : [];
@@ -119,7 +146,10 @@ export async function missingEditorScopes(
   const staged = new Map(stagedZones.map((z) => [z.id, z]));
   return zoneIds
     .filter((id) => {
-      const path = zonePath(nodes, id, staged.get(id));
+      const recorded = committed.get(id);
+      const path = recorded
+        ? committedZonePath(nodes, recorded)
+        : zonePath(nodes, id, staged.get(id));
       return !hasRole(grants, "editor", path);
     })
     .map((id) => "zone:" + id);

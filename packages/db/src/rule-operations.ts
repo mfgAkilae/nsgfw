@@ -99,7 +99,7 @@ export function replayRules(
   return rules;
 }
 
-function operation(
+export function ruleOperation(
   verb: Operation["verb"],
   value: Rule,
   previous?: Rule,
@@ -141,7 +141,7 @@ export function planRuleOperations(
         return { operations: [] };
       // Store each member's neighbours in the resulting global order.
       operations = selected.map((r, i) =>
-        operation(
+        ruleOperation(
           "move",
           r,
           selected[i - 1] ?? rest[at - 1],
@@ -154,7 +154,7 @@ export function planRuleOperations(
         if (!ids.has(rule.id)) continue;
         if (edit.verb === "clone")
           operations.push(
-            operation(
+            ruleOperation(
               "create",
               { ...rule, id: randomUUID() },
               rule,
@@ -163,12 +163,12 @@ export function planRuleOperations(
           );
         else if (edit.verb === "delete")
           operations.push(
-            operation("delete", rule, rules[i - 1], rules[i + 1]),
+            ruleOperation("delete", rule, rules[i - 1], rules[i + 1]),
           );
         else {
           const enabled = edit.verb === "enable";
           if (rule.enabled !== enabled)
-            operations.push(operation("edit", { ...rule, enabled }));
+            operations.push(ruleOperation("edit", { ...rule, enabled }));
         }
       }
       // Bulk clones and toggles use the same model and catalog checks as the
@@ -202,8 +202,8 @@ export function planRuleOperations(
     if (isDeepStrictEqual(rule, rules[i])) return { operations: [] };
     operations = [
       edit.verb === "edit"
-        ? operation("edit", rule)
-        : operation("create", rule, rules[after], rules[after + 1]),
+        ? ruleOperation("edit", rule)
+        : ruleOperation("create", rule, rules[after], rules[after + 1]),
     ];
   }
   const expired = operations.find(

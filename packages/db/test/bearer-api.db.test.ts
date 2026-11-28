@@ -209,6 +209,47 @@ it("publishes the registered script operations and cookie-only operations", asyn
           },
         },
       },
+      "/api/zones/{id}/removal": {
+        get: {
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: { required: ["token", "gateway", "rules", "groups"] },
+                },
+              },
+            },
+            "404": {},
+            "409": {},
+          },
+        },
+        post: {
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: { required: ["token", "removeReferences"] },
+              },
+            },
+          },
+          responses: {
+            "204": {},
+            "404": {},
+            "409": {},
+            "422": {
+              content: {
+                "application/json": {
+                  schema: {
+                    oneOf: [
+                      { required: ["token", "gateway", "rules", "groups"] },
+                      { required: ["reason", "id"] },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       "/api/access/assignments": {
         put: { security: [{ session: [] }], responses: { "428": {} } },
         delete: { security: [{ session: [] }], responses: { "428": {} } },
@@ -750,6 +791,11 @@ it("projects cross-Zone draft overlap only for its script author and rechecks a 
   const initial = await read(script);
   expect(initial.ruleNumbers).toEqual({ "local-a": 1, "local-b": 4 });
   expect(initial.changeSet).toBeNull();
+  const removalUrl = "/api/zones/" + home.id + "/removal";
+  const proposal = await call(script, removalUrl);
+  expect(proposal.status).toBe(200);
+  expect(await proposal.json()).toMatchObject({ token: initial.token });
+  expect((await call(viewer, removalUrl)).status).toBe(403);
   expect(
     await db
       .selectFrom("user_preferences")

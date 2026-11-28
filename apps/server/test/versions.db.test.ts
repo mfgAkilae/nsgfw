@@ -3566,6 +3566,14 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
     subnet,
     "Deployed Zone",
   );
+  // Another author can retain an old proposal with the original Zone ID.
+  const competing = await stageDeploymentZone(
+    await session("other-onboarder"),
+    envId,
+    subnet,
+    "Competing Zone",
+  );
+  expect(competing.added.id).toBe(added.id);
   expect((await post(app, guest, request)).statusCode).toBe(403);
   await db.schema
     .alterTable("audit_entry")
@@ -3826,6 +3834,25 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   });
   expect(retirement.statusCode).toBe(201);
   const { setId: retirementId } = retirement.json<{ setId: string }>();
+  // A staged retirement still reserves its NSG if the naming inventory lags.
+  await db
+    .updateTable("environment")
+    .set({ nsg_pattern: "nsg-blue" })
+    .where("id", "=", envId)
+    .execute();
+  const neighbor = await app.inject({
+    url:
+      "/api/zones/onboarding?" +
+      new URLSearchParams({
+        environmentId: envId,
+        subnetId: onboardingVnetId + "/subnets/green",
+      }).toString(),
+    cookies: owner,
+  });
+  expect(neighbor.json<ZoneProposal>()).toMatchObject({
+    nsgName: "nsg-blue",
+    needsNsgName: true,
+  });
   await publishHistory(owner, "Retire the deployed Zone");
   const beforeRetirement = fake.writes.length;
   const stdout = vi.spyOn(process.stdout, "write");
@@ -3893,6 +3920,101 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   } finally {
     stdout.mockRestore();
   }
+  // The observation can lag the deployed checkpoint. The recorded subnet/NSG
+  // pair chooses the same target even if today's naming pattern has changed.
+  await db
+    .updateTable("environment")
+    .set({ nsg_pattern: "different" })
+    .where("id", "=", envId)
+    .execute();
+  const inspect = (subnetId = subnet) =>
+    app.inject({
+      url:
+        "/api/zones/onboarding?" +
+        new URLSearchParams({ environmentId: envId, subnetId }).toString(),
+      cookies: owner,
+    });
+  expect((await inspect()).json<ZoneProposal>()).toMatchObject({
+    nsgName: "nsg-blue",
+    needsNsgName: false,
+  });
+  observedSubnet.nsgId = nsg.toUpperCase();
+  observed.naming?.nsgIds.push(nsg);
+  const other = observed.subnets.find((s) => s.id !== subnet);
+  if (!other) throw new Error("Missing second subnet");
+  other.nsgId = nsg;
+  await saveNetworkRead(db, envId, 1, observed);
+  expect((await inspect()).statusCode).toBe(409);
+  expect((await inspect(other.id)).statusCode).toBe(409);
+  other.nsgId = null;
+  observedSubnet.nsgId = nsg + "-different";
+  await saveNetworkRead(db, envId, 1, observed);
+  expect((await inspect()).statusCode).toBe(409);
+  observedSubnet.nsgId = nsg;
+  await saveNetworkRead(db, envId, 1, observed);
+  const proposal = (await inspect()).json<ZoneProposal>();
+  expect(proposal).not.toHaveProperty("existing");
+  const rename = await app.inject({
+    method: "POST",
+    url: "/api/zones/onboarding",
+    headers: { origin },
+    cookies: owner,
+    payload: {
+      environmentId: envId,
+      subnetId: subnet,
+      token: proposal.token,
+      proposalKey: proposal.proposalKey,
+      name: "Replacement Zone",
+      nsgName: "different",
+      includeDns: false,
+      egressPosture: "strict",
+    },
+  });
+  expect(rename.statusCode).toBe(422);
+  const restored = await stageDeploymentZone(
+    owner,
+    envId,
+    subnet,
+    "Replacement Zone",
+  );
+  expect(restored.added.id).not.toBe(added.id);
+  expect(restored.added.managedNsgId).toBe(nsg);
+  const detail = await app.inject({
+    url:
+      "/api/change-sets/" +
+      restored.request.setId +
+      "/previews/" +
+      String(restored.request.revision),
+    cookies: owner,
+  });
+  expect(detail.json()).toMatchObject({
+    artifact: {
+      preview: { associations: [] },
+      plan: { writes: [{ kind: "updateNsg", resourceId: nsg }] },
+    },
+  });
+  observedSubnet.reasons.push({ code: "toolSubnet", evidence: subnet });
+  await saveNetworkRead(db, envId, 1, observed);
+  expect((await post(app, owner, restored.request)).statusCode).toBe(409);
+  observedSubnet.reasons = [];
+  await saveNetworkRead(db, envId, 1, observed);
+  const recommit = await post(app, owner, restored.request);
+  expect(recommit.statusCode, recommit.body).toBe(201);
+  const beforeReonboard = fake.writes.length;
+  await expect
+    .poll(
+      async () => {
+        await run();
+        return (await jobs()).at(-1)?.status;
+      },
+      { timeout: 7500 },
+    )
+    .toBe("deployed");
+  expect(fake.writes.slice(beforeReonboard)).toEqual([nsg]);
+  expect(fake.resources.get(nsg)?.tags?.["nsgfw-zone"]).toBe(restored.added.id);
+  expect(fake.resources.get(subnet)?.properties.networkSecurityGroup).toEqual({
+    id: nsg,
+  });
   for (const [index, request] of fake.history.entries()) {
     if (request.method === "PUT")
       expect(fake.history[index - 1]).toEqual({
@@ -3900,7 +4022,7 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
         method: "GET",
       });
   }
-}, 45000);
+}, 60000);
 
 async function onboard(owner: Cookies, name: string) {
   const id = randomUUID(),

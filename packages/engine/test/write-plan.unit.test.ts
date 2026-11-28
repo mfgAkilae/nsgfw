@@ -483,3 +483,16 @@ describe("Deployment write order", () => {
     expect(outcomes).toEqual(new Set([0, 1, 2]));
   });
 });
+
+it("updates the NSG ownership tag when a replacement Zone keeps the existing rules and association", () => {
+  const policy = nsg("web");
+  const before = { ...policy, zoneId: "former" },
+    after = { ...policy, zoneId: "replacement" };
+  const plan = planWrites(
+    state([before], [{ ...web, zoneId: before.zoneId }]),
+    state([after], [{ ...web, zoneId: after.zoneId }]),
+  );
+  expect(plan.writes).toEqual([
+    { id: "nsg:web", kind: "updateNsg", resourceId: "web" },
+  ]);
+});
