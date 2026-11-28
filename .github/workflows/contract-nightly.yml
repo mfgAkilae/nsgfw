@@ -1,0 +1,64 @@
+name: Nightly Terraform Data contract apply
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly-contract
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.repository == 'mfgAkilae/nsgfw' && github.ref == 'refs/heads/main' && vars.NSGFW_CONTRACT_APPLY == '1'
+    environment: azure-nightly
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        cli: [terraform, tofu]
+        major: [4, 5]
+    env:
+      NSGFW_CONTRACT_APPLY: ${{ vars.NSGFW_CONTRACT_APPLY }}
+      NSGFW_TEST_SUBSCRIPTION_ID: ${{ vars.NSGFW_TEST_SUBSCRIPTION_ID }}
+      NSGFW_TEST_REGION: ${{ vars.NSGFW_TEST_REGION }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.NSGFW_TEST_SUBSCRIPTION_ID }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_USE_OIDC: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: matrix.cli == 'terraform'
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.15.7
+          terraform_wrapper: false
+      - if: matrix.cli == 'tofu'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -b packages/contract
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+      - name: Apply and read back the sandbox fixture
+        env:
+          CLI: ${{ matrix.cli }}
+          MAJOR: ${{ matrix.major }}
+        run: bash packages/contract/test/nightly/apply.sh "$CLI" "$MAJOR"

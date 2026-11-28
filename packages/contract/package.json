@@ -5,6 +5,10 @@
   "license": "MIT",
   "exports": "./dist/index.js",
   "files": [
-    "dist"
-  ]
+    "dist",
+    "hcl/nsgfw.tf"
+  ],
+  "dependencies": {
+    "@nsgfw/engine": "workspace:*"
+  }
 }

@@ -1,0 +1,111 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Data contract v1 > uses the same ARM rule properties for all providers and stable ordered UTF-8 bytes 1`] = `
+"{
+  "contractVersion": 1,
+  "revision": "step-3",
+  "engineVersion": "1",
+  "nsgs": {
+    "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/networksecuritygroups/web": {
+      "name": "Web",
+      "resourceGroupId": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example",
+      "location": "eastus",
+      "flushConnection": false,
+      "tags": {
+        "nsgfw-managed-by": "test-instance",
+        "nsgfw-version": "3",
+        "nsgfw-zone": "web"
+      },
+      "securityRules": [
+        {
+          "name": "nsgfw-order-a",
+          "properties": {
+            "priority": 2000,
+            "direction": "Inbound",
+            "access": "Allow",
+            "protocol": "Tcp",
+            "sourcePortRange": "*",
+            "sourceAddressPrefixes": [
+              "10.1.0.0/24",
+              "10.2.0.0/24"
+            ],
+            "destinationApplicationSecurityGroups": [
+              {
+                "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/applicationSecurityGroups/App"
+              }
+            ],
+            "destinationPortRanges": [
+              "443",
+              "8000-8099"
+            ],
+            "description": "Rule A"
+          }
+        },
+        {
+          "name": "nsgfw-default",
+          "properties": {
+            "priority": 4096,
+            "direction": "Inbound",
+            "access": "Deny",
+            "protocol": "*",
+            "sourcePortRange": "*",
+            "sourceAddressPrefix": "*",
+            "destinationAddressPrefix": "*",
+            "destinationPortRange": "*"
+          }
+        },
+        {
+          "name": "nsgfw-default-out",
+          "properties": {
+            "priority": 4096,
+            "direction": "Outbound",
+            "access": "Deny",
+            "protocol": "*",
+            "sourcePortRange": "*",
+            "sourceAddressPrefix": "*",
+            "destinationAddressPrefix": "*",
+            "destinationPortRange": "*"
+          }
+        }
+      ]
+    }
+  },
+  "subnetAssociations": {
+    "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/virtualnetworks/vnet/subnets/web": {
+      "subnetId": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/virtualNetworks/Vnet/subnets/Web",
+      "vnetId": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/virtualNetworks/Vnet",
+      "nsgKey": "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/networksecuritygroups/web"
+    }
+  },
+  "asgs": {
+    "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/applicationsecuritygroups/app": {
+      "name": "App",
+      "resourceGroupId": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example",
+      "resourceGroupName": "Example",
+      "location": "eastus",
+      "tags": {
+        "nsgfw-managed-by": "test-instance",
+        "nsgfw-version": "1"
+      }
+    }
+  },
+  "asgMemberships": {
+    "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/networkinterfaces/app01|/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/applicationsecuritygroups/app": {
+      "networkInterfaceId": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/networkInterfaces/App01",
+      "asgKey": "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/applicationsecuritygroups/app"
+    }
+  },
+  "imports": {
+    "nsgs": {
+      "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/networksecuritygroups/web": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/networkSecurityGroups/Web"
+    },
+    "asgs": {
+      "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/applicationsecuritygroups/app": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/applicationSecurityGroups/App"
+    },
+    "asgMemberships": {
+      "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/networkinterfaces/app01|/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/example/providers/microsoft.network/applicationsecuritygroups/app": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/networkInterfaces/App01|/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/Example/providers/Microsoft.Network/applicationSecurityGroups/App"
+    }
+  }
+}
+"
+`;
