@@ -16,11 +16,13 @@ import {
   environmentCatalog,
   runArmDeployment,
   type ArmWrite,
+  type DeploymentPrecheck,
   type WriteResult,
   type WritePermit,
   type openDatabase,
 } from "@nsgfw/db";
 
+import { deploymentPrecheck } from "./deployment-precheck.js";
 type Adapter = ReturnType<typeof deploymentArm>;
 type Resource = Awaited<ReturnType<Adapter["get"]>>;
 function provisioning(live: Resource) {
@@ -140,7 +142,7 @@ function onboardingCheck(
 async function deliver(
   arm: Adapter,
   step: ArmWrite,
-  start: () => Promise<WritePermit>,
+  start: (region?: string | null) => Promise<WritePermit>,
 ): Promise<WriteResult> {
   try {
     let operationReason: string | undefined;
@@ -211,7 +213,17 @@ async function deliver(
       typeof live?.location !== "string"
     )
       return { status: "failed", reason: "Missing pinned NSG location." };
-    const permit = await start();
+    const permit = await start(
+      step.region ??
+        (typeof live?.location === "string" ? live.location : null),
+    );
+    if (typeof permit === "object")
+      return { status: "retry", delay: permit.waitMs, deferred: true };
+    if (permit === "unknownRegion")
+      return {
+        status: "failed",
+        reason: "Missing regional write budget scope.",
+      };
     if (permit === "superseded")
       return step.status === "inflight"
         ? retry("Waiting for target readback.")
@@ -255,6 +267,7 @@ export function armDeploymentJobs(
   tenant: string,
   azure: EnvironmentAccess,
   arm: Adapter,
+  policy?: DeploymentPrecheck,
 ) {
   return {
     due: () => dueArmDeployments(db, tenant),
@@ -312,6 +325,14 @@ export function armDeploymentJobs(
               error instanceof ArmFailure ? error.retryMs : undefined,
             );
           }
+        },
+        async (resources, context) => {
+          for (const { resourceId } of resources) {
+            const denied = await access(resourceId);
+            if (denied)
+              return denied.reason ?? "Deployment permissions unavailable.";
+          }
+          return deploymentPrecheck(arm, policy)(resources, context);
         },
       );
     },

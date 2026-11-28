@@ -257,12 +257,16 @@ export async function prepareDeployment(
       const id = write.resourceId.toLowerCase(),
         subnet = write.kind === "associateSubnet";
       const zone = (subnet ? bySubnet : byNsg).get(id);
-      const owner = zone?.environmentId ?? owners.get(id)?.environment_id;
+      const previous = owners.get(id);
+      const owner = zone?.environmentId ?? previous?.environment_id;
+      const baseline = previous?.arm_state;
+      const region =
+        regions.get(zone?.subnetId.toLowerCase() ?? id) ??
+        (baseline?.kind === "nsg" ? baseline.location : null);
       if (!owner) throw new Error("Deployment resource without Environment.");
       const value = subnet ? associations.get(id) : policies.get(id);
       let arm: ArmTarget | null = null;
       if (value && "managedNsgId" in value) {
-        const region = zone && regions.get(zone.subnetId.toLowerCase());
         arm = {
           kind: "nsg",
           rules: armSecurityRules(value),
@@ -276,7 +280,8 @@ export async function prepareDeployment(
         };
       } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
       return {
-        previous_value: owners.get(id)?.value ?? null,
+        region,
+        previous_value: previous?.value ?? null,
         due_at: deadlines.has(write.id)
           ? new Date(deadlines.get(write.id) ?? 0).toISOString()
           : null,
@@ -370,10 +375,10 @@ export async function prepareDeployment(
       );
     const local = writes.filter((w) => w.environment_id === env);
     for (let offset = 0; offset < local.length; offset += 100) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,region)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,region
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb)`.execute(
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb, region text)`.execute(
         trx,
       );
     }

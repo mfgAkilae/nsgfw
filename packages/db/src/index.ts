@@ -17,6 +17,7 @@ import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as recovery from "./migrations/019-deployment-recovery.js";
+import * as prechecks from "./migrations/022-deployment-prechecks.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -38,6 +39,12 @@ export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
+export { verifiedPrecheckScopes } from "./precheck.js";
+export type {
+  DeploymentPrecheck,
+  PrecheckResource,
+  PrecheckContext,
+} from "./precheck.js";
 export { exportVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
@@ -94,6 +101,7 @@ const migrations = {
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
   "019-deployment-recovery": recovery,
+  "022-deployment-prechecks": prechecks,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

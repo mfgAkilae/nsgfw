@@ -27,6 +27,7 @@ export function deploymentFixture(subnet: string) {
   const history: { method: string; id: string }[] = [];
   const control = {
     retryAfter: 0,
+    nsgLimit: 5000,
     visible: false,
     loseResponse: false,
     concurrentRouteChange: false,
@@ -44,7 +45,17 @@ export function deploymentFixture(subnet: string) {
         body: unknown;
       if (request.method === "GET") {
         reads.push(id);
-        if (id === "/operations/fixture")
+        if (id.endsWith("/usages"))
+          body = {
+            value: [
+              {
+                name: { value: "NetworkSecurityGroups" },
+                currentValue: 0,
+                limit: control.nsgLimit,
+              },
+            ],
+          };
+        else if (id === "/operations/fixture")
           body = { status: control.completed ? "Succeeded" : "InProgress" };
         else {
           body = resources.get(id);
@@ -97,4 +108,29 @@ export function deploymentFixture(subnet: string) {
     },
   };
   return { resources, writes, reads, history, control, transport };
+}
+
+// Exercise the production credential, pipeline and parsers against an HTTP
+// fixture. Only the resource path and query are forwarded to the loopback host.
+export function loopbackReadTransport(port: number): HttpClient {
+  return {
+    async sendRequest(request) {
+      const url = new URL(request.url);
+      if (
+        url.origin !== "https://management.azure.com" ||
+        request.method !== "GET"
+      )
+        throw new Error("Unexpected provider request.");
+      const response = await fetch(
+        "http://127.0.0.1:" + String(port) + url.pathname + url.search,
+        { redirect: "error" },
+      );
+      return {
+        request,
+        status: response.status,
+        headers: createHttpHeaders(Object.fromEntries(response.headers)),
+        bodyAsText: await response.text(),
+      };
+    },
+  };
 }

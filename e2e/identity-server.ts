@@ -185,6 +185,7 @@ if (onboarding) {
     .execute();
 }
 const app = await buildAppServer(undefined, {
+  commitPrecheck: () => Promise.resolve(null),
   db,
   origin,
   tenantId,

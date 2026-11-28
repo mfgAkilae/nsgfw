@@ -11,6 +11,8 @@ import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
 
+import { regionalWriteBudget } from "./write-budget.js";
+import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 
 type Db = Kysely<Database>;
@@ -18,6 +20,7 @@ export interface ArmWrite {
   id: string;
   version: number;
   resource_id: string;
+  region: string | null;
   kind: string;
   target: ArmTarget | null;
   status: "pending" | "inflight";
@@ -53,14 +56,20 @@ export type WriteResult =
       deferred?: boolean;
     };
 export type WritePermit =
-  "ready" | "superseded" | "busy" | "outsideEnvironment" | "uncertain";
+  | { waitMs: number }
+  | "unknownRegion"
+  | "ready"
+  | "superseded"
+  | "busy"
+  | "outsideEnvironment"
+  | "uncertain";
 type Verify = (
   resource: string,
   target: ArmBaseline | null,
 ) => Promise<WriteResult>;
 type Execute = (
   step: ArmWrite,
-  start: () => Promise<WritePermit>,
+  start: (region?: string | null) => Promise<WritePermit>,
 ) => Promise<WriteResult>;
 export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
@@ -75,6 +84,71 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   );
   return rows;
 }
+// A recovery worker can encounter a plan materialized before migration 022.
+const writeRegion = sql<
+  string | null
+>`coalesce(w.region, w.target->>'location', s.arm_state->>'location',
+  (select p->>'region' from version_translation v, lateral jsonb_array_elements(v.inventory->'subnets') p
+   where w.kind='associateSubnet' and v.version=w.version and lower(p->>'id')=lower(w.resource_id) limit 1))`;
+
+async function checkDeploymentStart(
+  db: Db,
+  tenant: string,
+  env: string,
+  guard: LeaseGuard,
+  check: DeploymentPrecheck,
+) {
+  const gate = await sql<{
+    version: number;
+    started: boolean;
+  }>`select version,exists(select from arm_resource_write w where
+      (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('confirmed','inflight','uncertain')) started
+    from arm_deployment d where environment_id=${env} and status='running'
+    and not prechecked order by version desc limit 1`.execute(db);
+  const job = gate.rows[0];
+  if (!job) return;
+
+  const { rows: writes } = await sql<
+    Pick<ArmWrite, "resource_id" | "region" | "kind"> & {
+      arm_state: ArmTarget | null;
+      value: Parameters<typeof deployedBaseline>[1];
+    }
+  >`select w.resource_id,${writeRegion} region,w.kind,s.arm_state,s.value
+      from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
+      where w.environment_id=${env} and w.version=${job.version} order by w.position`.execute(
+    db,
+  );
+  let failure: string | null;
+  try {
+    // Existing pre-022 deployments can already have an accepted operation.
+    // Reconcile it using the original lease protocol before any new plan.
+    failure = job.started
+      ? null
+      : await check(
+          writes.map((w) => ({
+            environmentId: env,
+            resourceId: w.resource_id,
+            region: w.region,
+            kind: w.kind,
+            previous: deployedBaseline(w.arm_state, w.value),
+          })),
+          { stage: "deployment", version: job.version, environmentId: env },
+        );
+  } catch {
+    failure = "Deployment pre-check unavailable.";
+  }
+  await auditTransaction(db, async (trx, record) => {
+    await publicationLock.execute(trx);
+    await guard(trx);
+    const result =
+      await sql<DeploymentChange>`update arm_deployment set prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
+        where environment_id=${env} and version=${job.version} and status='running' and not exists
+        (select from arm_deployment where environment_id=${env} and version>${job.version})
+        returning environment_id,version,status,error`.execute(trx);
+    if (failure) await auditDeployment(trx, record, tenant, result.rows);
+  });
+}
+
 async function runWrites(
   db: Db,
   tenant: string,
@@ -82,8 +156,11 @@ async function runWrites(
   execute: Execute,
   verify: Verify,
   guard: LeaseGuard,
+  check: DeploymentPrecheck,
 ) {
   await prepareDeployment(db, tenant, env, guard);
+  await checkDeploymentStart(db, tenant, env, guard, check);
+  const reserve = regionalWriteBudget();
   const { rows } = await sql<
     ArmWrite & {
       engine_value: unknown;
@@ -92,11 +169,12 @@ async function runWrites(
       has_prior: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select w.*,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+  >`select w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
+    w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     case when s.kind='nsg' and s.arm_state is null then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
-    where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running'))
+    where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running' and d.prechecked))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
@@ -119,7 +197,7 @@ async function runWrites(
       resource: { id: step.resource_id, kind: step.kind, scopes: step.scopes },
     });
     // Persist intent BEFORE sending. A process may die after Azure accepts it.
-    const start = async () => {
+    const start = async (region = step.region) => {
       const permit = await auditTransaction(db, async (trx, record) => {
         await publicationLock.execute(trx);
         await guard(trx);
@@ -146,13 +224,11 @@ async function runWrites(
           order by status desc limit 1`.execute(trx);
         if (active.rows[0]?.status === "uncertain") return "uncertain" as const;
         if (active.rows.length) return "busy" as const;
-        // Pace the documented 500 writes / 5 minutes across all regions of a subscription.
-        const permit =
-          await sql`insert into arm_write_budget(subscription,available_at) values(${step.resource_id.split("/")[2]?.toLowerCase()},clock_timestamp()+interval '600 milliseconds')
-        on conflict(subscription) do update set available_at=excluded.available_at where arm_write_budget.available_at<=clock_timestamp() returning subscription`.execute(
-            trx,
-          );
-        if (!permit.rows.length) return "busy" as const;
+        const subscription = step.resource_id.split("/")[2];
+        if (!subscription || !region || !/^[a-z0-9]+$/i.test(region))
+          return "unknownRegion" as const;
+        const waitMs = await reserve(trx, subscription, region);
+        if (waitMs) return { waitMs };
         await sql`update arm_resource_write set status='inflight',recovering=false,retry_started_at=case when recovering then clock_timestamp() else coalesce(retry_started_at,clock_timestamp()) end,accepted=false,operation=null where ${where}`.execute(
           trx,
         );
@@ -235,7 +311,7 @@ async function runWrites(
           await sql`update arm_resource_write set attempts=${attempts},retry_started_at=case when ${busy === true} then retry_started_at else coalesce(retry_started_at,clock_timestamp()) end,error=${outcome.reason ?? null},
             status=case when ${outcome.rejected ?? false} then 'pending' else status end,
             accepted=coalesce(${outcome.accepted ?? null},accepted),operation=coalesce(${outcome.operation ?? null},operation),
-            due_at=least(clock_timestamp()+${Math.max(backoff, outcome.delay)}::float8*interval '1 millisecond',coalesce(retry_started_at,clock_timestamp())+interval '30 minutes') where ${where}`.execute(
+            due_at=clock_timestamp()+${Math.max(backoff, outcome.delay)}::float8*interval '1 millisecond' where ${where}`.execute(
             trx,
           );
           if (outcome.rejected)
@@ -337,7 +413,7 @@ async function runWrites(
       await db.transaction().execute(async (trx) => {
         await guard(trx);
         await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
-        verify_due_at=clock_timestamp()+${Math.min(1800000, Math.max(250, result.delay))}::float8*interval '1 millisecond',
+        verify_due_at=clock_timestamp()+${Math.max(250, result.delay)}::float8*interval '1 millisecond',
         error=${result.reason ?? null} where environment_id=${env} and version=${job.version} and status='running'`.execute(
           trx,
         );
@@ -363,13 +439,15 @@ export async function runArmDeployment(
   env: string,
   execute: Execute,
   verify: Verify,
+  check: DeploymentPrecheck,
   leaseMs?: number,
 ) {
   return withDeploymentLease(
     db,
     tenant,
     env,
-    (conn, guard) => runWrites(conn, tenant, env, execute, verify, guard),
+    (conn, guard) =>
+      runWrites(conn, tenant, env, execute, verify, guard, check),
     leaseMs,
   );
 }

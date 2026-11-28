@@ -1,10 +1,11 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   createDefaultHttpClient,
   createPipelineRequest,
 } from "@azure/core-rest-pipeline";
 import type { TokenCredential } from "@azure/identity";
 import type { AzureReadBudget } from "@nsgfw/model/inventory";
-import { arm, armPipeline, record, retryDelay } from "./read.js";
+import { arm, armPipeline, azureRead, record, retryDelay } from "./read.js";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ArmTarget, ArmBaseline } from "@nsgfw/model/environments";
@@ -154,6 +155,7 @@ export function deploymentArm(
   transport = createDefaultHttpClient(),
 ) {
   const pipeline = armPipeline(credential);
+  const read = azureRead(credential, budget, transport);
   function resourceUrl(id: string) {
     if (
       !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:networkSecurityGroups\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
@@ -176,13 +178,13 @@ export function deploymentArm(
     const req = createPipelineRequest({
       url: url.href,
       method,
-      abortSignal: AbortSignal.timeout(15000),
       ...(body && { body: JSON.stringify(body) }),
     });
     if (body) req.headers.set("Content-Type", "application/json");
     if (etag) req.headers.set("If-Match", etag);
     else if (create) req.headers.set("If-None-Match", "*");
     async function send() {
+      req.abortSignal = AbortSignal.timeout(15000);
       const response = await pipeline.sendRequest(transport, req);
       const delay = retryDelay(response.headers.get("retry-after"), 0);
       return {
@@ -190,14 +192,26 @@ export function deploymentArm(
         cooldownMs: response.status === 429 ? delay : 0,
       };
     }
-    const { response, delay } =
-      method === "GET"
-        ? await budget.run(
-            "arm:" +
-              (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
-            send,
-          )
-        : (await send()).value;
+    const sendWithBudget = () =>
+      budget.run(
+        "arm:" + (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
+        send,
+      );
+    let { response, delay } =
+      method === "GET" ? await sendWithBudget() : (await send()).value;
+    // Writes return to the durable worker for a fresh GET and another permit.
+    // A read may retry in place once the provider's cooldown has elapsed.
+    for (
+      let attempt = 0;
+      method === "GET" &&
+      response.status === 429 &&
+      delay <= 15000 &&
+      attempt < 2;
+      attempt++
+    ) {
+      await sleep(delay);
+      ({ response, delay } = await sendWithBudget());
+    }
     if (
       response.status !== 404 &&
       (response.status < 200 || response.status >= 300)
@@ -220,6 +234,52 @@ export function deploymentArm(
     return { response, delay };
   }
   return {
+    async nsgUsage(subscription: string, region: string) {
+      if (
+        !/^[a-f0-9-]{36}$/i.test(subscription) ||
+        !/^[a-z0-9]+$/i.test(region)
+      )
+        throw new Error("Invalid ARM quota scope.");
+      const path =
+        "/subscriptions/" +
+        subscription +
+        "/providers/Microsoft.Network/locations/" +
+        region +
+        "/usages";
+      let next = new URL(path + "?api-version=2026-01-01", arm);
+      const seen = new Set<string>();
+      for (;;) {
+        if (
+          next.origin !== arm ||
+          next.pathname.toLowerCase() !== path.toLowerCase() ||
+          seen.has(next.href) ||
+          seen.size >= 100
+        )
+          throw new Error("Invalid ARM usage continuation.");
+        seen.add(next.href);
+        const page = await read(next);
+        if (!Array.isArray(page.value))
+          throw new Error("Invalid ARM usage list.");
+        for (const item of page.value) {
+          const row = record(item);
+          if (key(record(row.name).value) !== "networksecuritygroups") continue;
+          const { currentValue, limit } = row;
+          if (
+            typeof currentValue !== "number" ||
+            !Number.isSafeInteger(currentValue) ||
+            currentValue < 0 ||
+            typeof limit !== "number" ||
+            !Number.isSafeInteger(limit) ||
+            limit < 0
+          )
+            throw new Error("Invalid NSG usage.");
+          return { currentValue, limit };
+        }
+        if (typeof page.nextLink !== "string" || !page.nextLink)
+          throw new Error("Missing NSG usage.");
+        next = new URL(page.nextLink, arm);
+      }
+    },
     async get(id: string) {
       const { response } = await request(resourceUrl(id), "GET");
       if (response.status === 404) return null;

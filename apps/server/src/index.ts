@@ -97,6 +97,15 @@ async function main(): Promise<void> {
           process.env.NSGFW_TOOL_SUBNET_IDS,
         ),
         ...(azure && { azure }),
+        ...(credential && {
+          commitPrecheck: (
+            await import("./deployment-precheck.js")
+          ).commitPrecheck(
+            db,
+            entra.tenantId,
+            deploymentArm(credential, budget),
+          ),
+        }),
         identityProvider: (await import("./identity.js")).entraIdentityProvider(
           entra,
         ),

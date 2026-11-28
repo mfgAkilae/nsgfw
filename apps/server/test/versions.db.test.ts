@@ -1,5 +1,7 @@
+import { createServer } from "node:http";
+import { commitPrecheck } from "../src/deployment-precheck.js";
 import { Worker } from "node:worker_threads";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import type { ArmWrite } from "@nsgfw/db";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -32,7 +34,10 @@ import {
 } from "@nsgfw/engine";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
-import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
+import {
+  deploymentFixture,
+  loopbackReadTransport,
+} from "../../../packages/azure/test/deployment-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
@@ -67,6 +72,7 @@ const options = {
   tenantId,
   origin,
   accessContact: "contact-one",
+  commitPrecheck: () => Promise.resolve(null),
   identityProvider: {
     credential: "fixture-only-identity-credential",
     authorizationUrl() {
@@ -2834,13 +2840,21 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   expect(fake.writes).toHaveLength(5);
   adopted.properties.securityRules = originalRules;
   await publishRule("throttled-rule");
-  fake.control.retryAfter = 120;
+  fake.control.retryAfter = 3600;
   await expect
     .poll(async () => {
       await run();
       return fake.control.retryAfter;
     })
     .toBe(0);
+  const throttled = await deployments
+    .selectFrom("arm_resource_write")
+    .select("due_at")
+    .where("environment_id", "=", envId)
+    .where("version", "=", 6)
+    .where("status", "=", "pending")
+    .executeTakeFirstOrThrow();
+  expect(throttled.due_at.getTime() - Date.now()).toBeGreaterThan(3590000);
   const calls = fake.history.length;
   await run();
   expect(fake.history).toHaveLength(calls);
@@ -2942,7 +2956,7 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   }
 }, 45000);
 
-async function onboard(owner: Cookies, name: string) {
+async function onboard(owner: Cookies, name: string, region = "eastus") {
   const id = randomUUID(),
     subscription = randomUUID();
   const observation = JSON.parse(
@@ -2951,6 +2965,8 @@ async function onboard(owner: Cookies, name: string) {
       subscription,
     ),
   ) as ReturnType<typeof onboardingFixture>;
+  for (const item of [...observation.subnets, ...observation.vnets])
+    item.region = region;
   const subnet =
     onboardingVnetId.replace(
       "aaa00000-0000-4000-8000-000000000002",
@@ -2982,7 +2998,7 @@ async function onboard(owner: Cookies, name: string) {
     })
     .execute();
   await saveNetworkRead(db, id, 1, observation);
-  const { request } = await stageDeploymentZone(owner, id, subnet, name);
+  const { added, request } = await stageDeploymentZone(owner, id, subnet, name);
   const fake = deploymentFixture(subnet),
     access = deploymentAccess();
   fake.control.visible = true;
@@ -2993,7 +3009,17 @@ async function onboard(owner: Cookies, name: string) {
     access,
     deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
   );
-  return { id, request, fake, access, worker, subnet, observation };
+  return {
+    id,
+    request,
+    fake,
+    access,
+    worker,
+    subnet,
+    observation,
+    subscription,
+    nsg: added.managedNsgId,
+  };
 }
 it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
   const owner = await session("multi-environment");
@@ -3294,11 +3320,19 @@ it("exposes independent writes and atomically retries failed writes through loop
     id: green,
     properties: { ...blue.properties, addressPrefix: "10.26.3.0/24" },
   });
-  fake.resources.set(added.managedNsgId, {
-    id: added.managedNsgId,
-    properties: { provisioningState: "Succeeded" },
-    etag: '"foreign"',
-  });
+  // Introduce drift after the all-resource start gate, before the conditional PUT.
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (req) => {
+    const result = await send(req);
+    if (new URL(req.url).pathname.endsWith("/usages")) {
+      fake.resources.set(added.managedNsgId, {
+        id: added.managedNsgId,
+        properties: { provisioningState: "Succeeded" },
+        etag: '"foreign"',
+      });
+    }
+    return result;
+  };
   async function finish(status: string) {
     await expect
       .poll(
@@ -3683,3 +3717,291 @@ it("replays an acknowledged subnet write from a fresh ETag after a long outage",
     id: "after-outage",
   });
 }, 18000);
+
+it("checks every pinned resource and regional usage through loopback before publishing the human Commit", async () => {
+  const owner = await armSession();
+  const north = await onboard(owner, "North", "westus");
+  const south = await onboard(owner, "South");
+  const { request } = south;
+  let drift = true,
+    full = true,
+    throttle = true;
+  const reads: { id: string; time: number }[] = [];
+  const provider = createServer((req, res) => {
+    const id = new URL(req.url ?? "/", "http://localhost").pathname;
+    reads.push({ id, time: Date.now() });
+    if (throttle) {
+      throttle = false;
+      res.writeHead(429, { "retry-after": "1" }).end();
+    } else if (id.endsWith("/usages")) {
+      res.end(
+        JSON.stringify({
+          value: [
+            {
+              name: { value: "NetworkSecurityGroups" },
+              currentValue:
+                full &&
+                id.startsWith("/subscriptions/" + south.subscription + "/")
+                  ? 100
+                  : 99,
+              limit: 100,
+            },
+          ],
+        }),
+      );
+    } else if (id === north.subnet || id === south.subnet) {
+      res.end(
+        JSON.stringify({
+          id,
+          properties: {
+            provisioningState: "Succeeded",
+            networkSecurityGroup:
+              drift && id === south.subnet ? { id: "foreign" } : null,
+          },
+        }),
+      );
+    } else res.writeHead(404).end();
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const socket = provider.address();
+  if (!socket || typeof socket === "string")
+    throw new Error("Missing fixture port.");
+  const reader = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    loopbackReadTransport(socket.port),
+  );
+  const api = await buildAppServer(undefined, {
+    ...options,
+    commitPrecheck: commitPrecheck(db, tenantId, reader),
+  });
+  try {
+    const baseUrl = await api.listen({ host: "127.0.0.1", port: 0 });
+    const publish = () =>
+      fetch(baseUrl + "/api/versions", {
+        method: "POST",
+        headers: {
+          cookie: "__Host-nsgfw-session=" + owner["__Host-nsgfw-session"],
+          origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(request),
+      });
+    const unchanged = async () => {
+      expect((await workspace(owner)).changeSet).toMatchObject({
+        id: request.setId,
+        revision: request.revision,
+      });
+      expect((await workspace(owner)).token).toBe(request.token);
+      expect(
+        await db.selectFrom("rule_base_version").select("number").execute(),
+      ).toEqual([{ number: 0 }]);
+      expect(
+        await deployments
+          .selectFrom("arm_deployment")
+          .select("version")
+          .execute(),
+      ).toEqual([]);
+    };
+    const blocked = await publish();
+    expect(await blocked.json()).toMatchObject({
+      reason: "precheckFailed",
+      detail: "Drift: " + south.subnet,
+    });
+    expect(blocked.status).toBe(409);
+    const [first, retry] = reads;
+    if (!first || !retry) throw new Error("Missing throttled read or retry.");
+    expect(first.id).toBe(retry.id);
+    expect(retry.time - first.time).toBeGreaterThanOrEqual(990);
+    expect(new Set(reads.map((r) => r.id))).toEqual(
+      new Set([
+        north.nsg,
+        north.subnet,
+        south.nsg,
+        south.subnet,
+        "/subscriptions/" +
+          north.subscription +
+          "/providers/Microsoft.Network/locations/westus/usages",
+        "/subscriptions/" +
+          south.subscription +
+          "/providers/Microsoft.Network/locations/eastus/usages",
+      ]),
+    );
+    await unchanged();
+    drift = false;
+    const limited = await publish();
+    expect(await limited.json()).toMatchObject({
+      reason: "precheckFailed",
+      detail: "NSG limit exceeded in " + south.subscription + "/eastus",
+    });
+    await unchanged();
+    full = false;
+    expect((await publish()).status).toBe(201);
+    const before = reads.length;
+    expect((await publish()).status).toBe(200);
+    expect(reads).toHaveLength(before);
+  } finally {
+    await api.close();
+    await new Promise<void>((resolve, reject) => {
+      provider.close((err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+}, 30000);
+
+it("blocks the whole Deployment on later-subnet drift and reruns the gate on REST retry", async () => {
+  const owner = await armSession();
+  const { worker, fake, id, request, subnet } = await onboard(owner, "Drift");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const live = fake.resources.get(subnet);
+  if (!live) throw new Error("Missing fixture subnet.");
+  live.properties.networkSecurityGroup = { id: "foreign" };
+  await worker.deploy(tenantId, id);
+  expect(await jobFor(id)).toMatchObject({
+    status: "failed",
+    error: "Drift: " + subnet,
+  });
+  expect(fake.writes).toEqual([]);
+  delete live.properties.networkSecurityGroup;
+  fake.control.nsgLimit = 0;
+  const retry = () =>
+    app.inject({
+      method: "POST",
+      url: "/api/deployments/" + id + "/1/retry",
+      headers: { origin },
+      cookies: owner,
+    });
+  expect((await retry()).statusCode).toBe(202);
+  await worker.deploy(tenantId, id);
+  const limited = await jobFor(id);
+  expect(limited.status).toBe("failed");
+  expect(limited.error).toContain("NSG limit exceeded");
+  expect(fake.writes).toEqual([]);
+  fake.control.nsgLimit = 1;
+  expect((await retry()).statusCode).toBe(202);
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toHaveLength(1);
+}, 20000);
+
+it("rebuilds the regional budget at takeover and defers the 501st write until a reservation expires", async () => {
+  const owner = await armSession();
+  const { id, request, worker, fake, subnet } = await onboard(owner, "Budget");
+  const subscription = subnet.split("/")[2];
+  if (!subscription) throw new Error("Missing fixture subscription.");
+  const prefix = subscription + "/eastus/";
+  const budget = db.$extendTables<{
+    arm_write_budget: { subscription: string; available_at: Date };
+  }>();
+  await budget
+    .insertInto("arm_write_budget")
+    .values(
+      Array.from({ length: 499 }, (_, slot) => ({
+        subscription: prefix + String(slot),
+        available_at: new Date(Date.now() + 300000),
+      })),
+    )
+    .execute();
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toHaveLength(1);
+  const last = await budget
+    .selectFrom("arm_write_budget")
+    .select("available_at")
+    .where("subscription", "=", prefix + "499")
+    .executeTakeFirstOrThrow();
+  expect(last.available_at.getTime() - Date.now()).toBeGreaterThan(290000);
+  const leases = db.$extendTables<{
+    arm_deployment: { environment_id: string; prechecked: boolean };
+    arm_resource_write: { environment_id: string; region: string | null };
+    arm_environment_lease: {
+      environment_id: string;
+      owner: string;
+      expires_at: Date;
+    };
+  }>();
+  // Simulate an accepted pre-022 intent. Its new columns still have the migration defaults.
+  await leases
+    .updateTable("arm_deployment")
+    .set({ prechecked: false })
+    .where("environment_id", "=", id)
+    .execute();
+  await leases
+    .updateTable("arm_resource_write")
+    .set({ region: null })
+    .where("environment_id", "=", id)
+    .execute();
+  await leases
+    .updateTable("arm_environment_lease")
+    .set({ owner: randomUUID(), expires_at: new Date(0) })
+    .where("environment_id", "=", id)
+    .execute();
+  await worker.deploy(tenantId, id);
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toHaveLength(1);
+  const pending = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", id)
+    .where("status", "=", "pending")
+    .executeTakeFirstOrThrow();
+  expect(pending.due_at.getTime() - Date.now()).toBeGreaterThan(290000);
+  await budget
+    .updateTable("arm_write_budget")
+    .set({ available_at: new Date(0) })
+    .where("subscription", "=", prefix + "0")
+    .execute();
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({ due_at: new Date(0) })
+    .where("id", "=", pending.id)
+    .execute();
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toHaveLength(2);
+}, 20000);
+
+it.each(["revision", "head"] as const)(
+  "revalidates the %s after Stage 1 without blocking interactive changes",
+  async (change) => {
+    const owner = await armSession();
+    const request = await edit(owner, "first", "First", "create");
+    const peer = await session("concurrent");
+    const other =
+      change === "head"
+        ? await edit(peer, "other", "Other", "create")
+        : undefined;
+    const signals = new EventEmitter();
+    const checking = once(signals, "checking");
+    const released = once(signals, "release");
+    const api = await buildAppServer(undefined, {
+      ...options,
+      commitPrecheck: async () => {
+        signals.emit("checking");
+        await released;
+        return null;
+      },
+    });
+    try {
+      const publishing = post(api, owner, request).then((r) => r);
+      try {
+        await checking;
+        if (other) expect((await post(app, peer, other)).statusCode).toBe(201);
+        else await edit(owner, "first", "Revised", "edit");
+      } finally {
+        signals.emit("release");
+      }
+      const result = await publishing;
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toEqual({
+        reason: change === "head" ? "rebaseRequired" : "staleRevision",
+      });
+      expect((await workspace(owner)).changeSet?.id).toBe(request.setId);
+    } finally {
+      signals.emit("release");
+      await api.close();
+    }
+  },
+  20000,
+);

@@ -21,6 +21,7 @@ try {
     () => {
       throw new Error("Unexpected final verification");
     },
+    async () => null,
     1200,
   );
 } finally {

@@ -1,3 +1,5 @@
+import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
+import { publicationLock } from "./deployment-plan.js";
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
@@ -178,6 +180,7 @@ export async function commitVersion(
   actor: AccessActor & { name: string },
   settings: CommitSettings,
   request: CommitRequest,
+  check: DeploymentPrecheck,
 ) {
   const { tenantId } = settings;
   const prior = await receipt(db, tenantId, actor.id, request);
@@ -220,6 +223,70 @@ export async function commitVersion(
   });
   for (const [id, value] of Object.entries(historicalSettings))
     facts.push({ kind: "setting", id, value });
+  if (actual.status === "ready" && actual.plan.writes.length) {
+    const grants = await sessionGrants(db, tenantId, actor);
+    const missing = await missingEditorScopes(
+      db,
+      tenantId,
+      grants,
+      translated.preview.affectedZoneIds,
+      draft.candidate.zones,
+    );
+    if (missing.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missing },
+      } as const;
+    const zones = new Map(
+      [...draft.baseline.zones, ...draft.candidate.zones].flatMap((z) =>
+        [z.subnetId, z.managedNsgId].map(
+          (id) => [id.toLowerCase(), z] as const,
+        ),
+      ),
+    );
+    const pins = new Map(
+      translated.snapshot.inventory.subnets?.map((p) => [
+        p.id.toLowerCase(),
+        p.region,
+      ]),
+    );
+    const previous = new Map(
+      source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
+    );
+    const resources = actual.plan.writes.map((w) => {
+      const id = w.resourceId.toLowerCase(),
+        zone = zones.get(id),
+        prior = previous.get(id);
+      const baseline = deployedBaseline(
+        prior?.arm_state ?? null,
+        prior?.value ?? null,
+      );
+      return {
+        resourceId: w.resourceId,
+        kind: w.kind,
+        environmentId: zone?.environmentId ?? prior?.environment_id ?? "",
+        region:
+          pins.get(zone?.subnetId.toLowerCase() ?? id) ??
+          (baseline?.kind === "nsg" ? baseline.location : null),
+        previous:
+          baseline ??
+          (w.kind === "associateSubnet"
+            ? { kind: "subnet" as const, nsgId: null }
+            : null),
+      };
+    });
+    const failure = await check(resources, {
+      stage: "commit",
+      setId: request.setId,
+      revision: request.revision,
+      baseVersion: source.baseVersion,
+    });
+    if (failure)
+      return {
+        status: 409,
+        body: { reason: "precheckFailed", detail: failure },
+      } as const;
+  }
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenantId, actor);
@@ -266,6 +333,7 @@ export async function commitVersion(
       JSON.stringify([set.token, set.base]) !== request.token
     )
       return { status: 409, body: { reason: "staleRevision" } } as const;
+    await publicationLock.execute(trx);
     const head = await trx
       .selectFrom("rule_base_version")
       .select("number")

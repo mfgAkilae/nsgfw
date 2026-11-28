@@ -198,10 +198,16 @@ export function loadPreview(
         .where("version", "=", set.base_version)
         .executeTakeFirst();
       const resources = await sql<
-        | { kind: "nsg"; value: WriteState["nsgs"][number] }
-        | { kind: "subnet"; value: WriteState["subnets"][number] }
+        {
+          environment_id: string;
+          resource_id: string;
+          arm_state: ArmTarget | null;
+        } & (
+          | { kind: "nsg"; value: WriteState["nsgs"][number] }
+          | { kind: "subnet"; value: WriteState["subnets"][number] }
+        )
       >`
-      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
+      select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
       where e.tenant_id=${set.tenant_id} order by d.kind,d.resource_id`.execute(
         trx,
       );
@@ -211,6 +217,7 @@ export function loadPreview(
         trx,
       );
       return {
+        baseVersion: set.base_version,
         base,
         zones,
         rules,

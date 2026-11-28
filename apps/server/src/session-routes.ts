@@ -24,6 +24,7 @@ export interface SessionOptions {
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
   azure?: EnvironmentAccess;
+  commitPrecheck?: import("@nsgfw/db").DeploymentPrecheck;
   db: ReturnType<typeof openDatabase>;
   origin: string;
   tenantId: string;
