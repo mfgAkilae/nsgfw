@@ -20,7 +20,7 @@ export function changedFlows(
   if (!existing.size && !cycles.length) return;
   const origins = new Map(provenance.map((p) => [p.ruleId, p.origin]));
   const nsgIds = new Map(snapshots.map((s) => [s.zoneId, s.nsg?.id ?? null]));
-  for (const target of placementTargets(base, inventory)) {
+  for (const target of placementTargets(base, inventory).targets) {
     const { zoneId, managedNsgId } = target.fixed;
     const policy = policies.get(zoneId);
     if (!policy) continue;

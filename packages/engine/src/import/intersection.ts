@@ -92,7 +92,7 @@ export function placementOverlap(
   };
   const index = new Map<string, Map<number, PackedRule[]>>();
   const scopes: { own: string[]; inbound: boolean }[] = [];
-  for (const target of placementTargets(sorted, inventory)) {
+  for (const target of placementTargets(sorted, inventory).targets) {
     const own = zonePrefixes.get(target.fixed.zoneId);
     if (!own) throw new RangeError("Missing Zone prefixes");
     for (const direction of ["inbound", "outbound"] as const) {

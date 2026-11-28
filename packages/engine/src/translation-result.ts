@@ -11,6 +11,7 @@ import type {
   ManagedNsg,
   PackedRule,
   PlacementInventory,
+  ProjectedUsage,
   PreviousNsg,
 } from "./types.js";
 
@@ -21,14 +22,9 @@ interface Target {
   outbound: PackedRule[];
 }
 
-export function translationResult(
-  rules: readonly Rule[],
-  targets: readonly Target[],
-  inventory: PlacementInventory,
-  previous: readonly PreviousNsg[],
-) {
-  const stored = new Map(
-    previous.map((nsg) => [nsg.managedNsgId.toLowerCase(), nsg]),
+export function targetInventory(inventory: PlacementInventory) {
+  const gateways = new Set(
+    inventory.applicationGatewayV2SubnetIds.map((id) => id.toLowerCase()),
   );
   const pePresence = new Map<string, boolean>();
   for (const subnet of inventory.subnets ?? []) {
@@ -40,6 +36,34 @@ export function translationResult(
   }
   for (const id of inventory.privateEndpointSubnetIds ?? [])
     pePresence.set(id.toLowerCase(), true);
+  const projected = new Map<string, ProjectedUsage[]>();
+  for (const usage of inventory.projectedUsage ?? []) {
+    const id = usage.managedNsgId.toLowerCase();
+    const records = projected.get(id) ?? [];
+    records.push(usage);
+    projected.set(id, records);
+  }
+  return (zone: { subnetId: string; managedNsgId: string }) => {
+    const subnet = zone.subnetId.toLowerCase();
+    return {
+      gateway: gateways.has(subnet),
+      hasPrivateEndpoint:
+        pePresence.get(subnet) ??
+        (inventory.privateEndpointSubnetIds === undefined ? undefined : false),
+      projected: projected.get(zone.managedNsgId.toLowerCase()) ?? [],
+    };
+  };
+}
+
+export function translationResult(
+  rules: readonly Rule[],
+  targets: readonly Target[],
+  localFacts: ReturnType<typeof targetInventory>,
+  previous: readonly PreviousNsg[],
+) {
+  const stored = new Map(
+    previous.map((nsg) => [nsg.managedNsgId.toLowerCase(), nsg]),
+  );
   const ruleCosts = new Map(
     rules.map((r) => [
       r.id,
@@ -51,14 +75,12 @@ export function translationResult(
   const nsgs: ManagedNsg[] = [];
   for (const { fixed, subnetId, inbound, outbound } of targets) {
     const id = fixed.managedNsgId.toLowerCase();
+    const facts = localFacts({ managedNsgId: fixed.managedNsgId, subnetId });
     const measured = measureNsg(
       fixed.managedNsgId,
       [...fixed.inbound, ...inbound, ...outbound, ...fixed.outbound],
-      pePresence.get(subnetId.toLowerCase()) ??
-        (inventory.privateEndpointSubnetIds === undefined ? undefined : false),
-      inventory.projectedUsage?.filter(
-        (u) => u.managedNsgId.toLowerCase() === id,
-      ),
+      facts.hasPrivateEndpoint,
+      facts.projected,
     );
     usage.push(measured.usage);
     for (const finding of measured.findings) findings.push(finding);
