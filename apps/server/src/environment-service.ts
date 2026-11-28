@@ -5,9 +5,11 @@ import {
   subscriptionScope,
   type EnvironmentAccess,
   type GroupInventory,
+  type ServiceTagAccess,
 } from "@nsgfw/azure";
 import {
   environmentCatalog,
+  refreshServiceTagCatalog,
   duePermissionTenants,
   saveObservations,
   type openDatabase,
@@ -209,4 +211,17 @@ async function refreshTenant(
   });
   if (!(await saveObservations(db, tenantId, before, updates)))
     throw new Error("Environment catalog changed during the daily check.");
+}
+
+export async function refreshEnvironmentServiceTags(
+  db: EnvironmentContext["db"],
+  tenantId: string,
+  azure: ServiceTagAccess,
+) {
+  const catalog = await environmentCatalog(db, tenantId);
+  await refreshServiceTagCatalog(
+    db,
+    catalog.flatMap(({ environment }) => environment.subscriptionIds),
+    azure,
+  );
 }

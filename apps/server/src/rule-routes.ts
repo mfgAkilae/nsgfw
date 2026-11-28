@@ -75,6 +75,51 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.route<{
+      Params: {
+        collection: "addresses" | "services" | "serviceGroups";
+        id: string;
+      };
+      Body: { token: string; verb?: "create" | "edit"; object?: unknown };
+    }>({
+      method: ["PUT", "DELETE"],
+      url: "/api/objects/:collection/:id",
+      schema: {
+        params: {
+          type: "object",
+          required: ["collection", "id"],
+          properties: {
+            collection: { enum: ["addresses", "services", "serviceGroups"] },
+            id: { type: "string" },
+          },
+        },
+        body: {
+          type: "object",
+          required: ["token"],
+          additionalProperties: false,
+          properties: {
+            token: { type: "string" },
+            verb: { enum: ["create", "edit"] },
+            object: { type: "object" },
+          },
+        },
+      },
+      async handler(req, reply) {
+        const action = req.method === "DELETE" ? "delete" : req.body.verb;
+        if (!action || (action !== "delete" && !req.body.object))
+          return reply.code(400).send();
+        const result = await workspace(req, {
+          ...req.params,
+          token: req.body.token,
+          verb: "object",
+          action,
+          value: req.body.object,
+        });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    });
     scope.delete<{ Body: { token: string } }>(
       "/api/change-sets/current",
       {

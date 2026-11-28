@@ -8,8 +8,11 @@ import * as environments from "./migrations/004-environments.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
 export * from "./job-queue.js";
+import * as objects from "./migrations/005-objects.js";
+import type { ObjectTables } from "./object-edits.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
+export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export {
   accessSession,
@@ -20,7 +23,8 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables, RuleTables, EnvironmentTables {
+export interface Database
+  extends SessionTables, RuleTables, EnvironmentTables, ObjectTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -30,6 +34,7 @@ const migrations = {
   "002-sessions": sessions,
   "003-rule-edits": ruleEdits,
   "004-environments": environments,
+  "005-objects": objects,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

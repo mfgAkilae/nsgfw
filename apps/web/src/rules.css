@@ -121,3 +121,19 @@
     )
     left / 4px 100% no-repeat;
 }
+.object-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.object-table td,
+.object-table th {
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 0.6rem;
+  border-top: 1px solid var(--line);
+}
+.object-table button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

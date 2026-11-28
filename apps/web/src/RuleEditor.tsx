@@ -4,6 +4,9 @@ import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
 import { writeRule, type FieldError, type RuleWorkspace } from "./rule-api.js";
 
+import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
+import { ObjectPicker } from "./ObjectPicker.js";
+
 const validation: Record<string, MessageId> = {
   emptySelection: "emptySelection",
   unknownReference: "badReference",
@@ -34,6 +37,16 @@ export function RuleEditor({
     [incompleteExpiry, setIncompleteExpiry] = useState(false),
     [failure, setFailure] = useState<"editFailure" | "stale" | null>(null),
     [busy, setBusy] = useState(false);
+  type Selection = "source" | "destination" | "service";
+  const [objectDraft, setObjectDraft] = useState<
+    (ObjectDraft & { field: Selection }) | null
+  >(null);
+  async function openObject(draft: ObjectDraft, field: Selection) {
+    setBusy(true);
+    await queue.current;
+    if (!stale.current) setObjectDraft({ ...draft, field });
+    setBusy(false);
+  }
   const token = useRef(data.token),
     last = useRef<Rule | undefined>(creating ? undefined : initial);
   const queue = useRef(Promise.resolve(true)),
@@ -148,173 +161,198 @@ export function RuleEditor({
     );
   }
   return (
-    <dialog
-      className="rule-editor"
-      ref={dialog}
-      aria-labelledby="rule-editor-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (busy) return;
-        if (creating || stale.current) void close();
-        else void done();
-      }}
-    >
-      <form
-        noValidate
-        onSubmit={(e) => {
+    <>
+      <dialog
+        className="rule-editor"
+        ref={dialog}
+        aria-labelledby="rule-editor-title"
+        onCancel={(e) => {
           e.preventDefault();
-          void done();
-        }}
-        onBlur={(e) => {
-          if (
-            !creating &&
-            !stale.current &&
-            e.target.matches("input,textarea,select")
-          )
-            void persist(rule);
+          if (busy) return;
+          if (creating || stale.current) void close();
+          else void done();
         }}
       >
-        <header>
-          <h2 id="rule-editor-title">{t(creating ? "newRule" : "editRule")}</h2>
-          <small>ID · {rule.id}</small>
-        </header>
-        <fieldset disabled={busy || failure === "stale"}>
-          {field("name", "name", (props) => (
-            <input
-              {...props}
-              value={rule.name}
-              onChange={(e) => {
-                change("name", e.target.value);
-              }}
-            />
-          ))}
-          {field("action", "action", (props) => (
-            <select
-              {...props}
-              value={rule.action}
-              onChange={(e) => {
-                change("action", e.target.value as Rule["action"]);
-              }}
-            >
-              <option>allow</option>
-              <option>deny</option>
-            </select>
-          ))}
-          <label className="enabled-check">
-            <input
-              type="checkbox"
-              checked={rule.enabled}
-              onChange={(e) => {
-                change("enabled", e.target.checked);
-              }}
-            />
-            {t("enabled")}
-          </label>
-          {(["source", "destination", "service"] as const).map((key) => (
-            <div key={key}>
-              {field(key, key, (props) => (
-                <select
-                  {...props}
-                  multiple
-                  size={
-                    Math.min(
-                      4,
-                      (key === "service" ? data.services : data.addresses)
-                        .length,
-                    ) || 1
-                  }
-                  value={rule[key]}
-                  onChange={(e) => {
-                    change(
-                      key,
-                      Array.from(e.target.selectedOptions, (o) => o.value),
-                    );
-                  }}
-                >
-                  {(key === "service" ? data.services : data.addresses).map(
-                    (o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.name}
-                      </option>
-                    ),
-                  )}
-                </select>
-              ))}
-            </div>
-          ))}
-          {field("ticketReference", "ticket", (props) => (
-            <input
-              {...props}
-              value={rule.ticketReference}
-              onChange={(e) => {
-                change("ticketReference", e.target.value);
-              }}
-            />
-          ))}
-          {field("owner.kind", "ownerKind", (props) => (
-            <select
-              {...props}
-              value={rule.owner.kind}
-              onChange={(e) => {
-                change("owner", {
-                  ...rule.owner,
-                  kind: e.target.value as "group" | "user",
-                });
-              }}
-            >
-              <option>user</option>
-              <option>group</option>
-            </select>
-          ))}
-          {field("owner.id", "owner", (props) => (
-            <input
-              {...props}
-              value={rule.owner.id}
-              onChange={(e) => {
-                change("owner", { ...rule.owner, id: e.target.value });
-              }}
-            />
-          ))}
-          {field("expiryDate", "expiry", (props) => (
-            <input
-              ref={expiryInput}
-              type="date"
-              {...props}
-              value={rule.expiryDate ?? ""}
-              onChange={(e) => {
-                change("expiryDate", e.target.value || undefined);
-              }}
-            />
-          ))}
-          {field("comment", "comment", (props) => (
-            <textarea
-              {...props}
-              value={rule.comment}
-              onChange={(e) => {
-                change("comment", e.target.value);
-              }}
-            />
-          ))}
-        </fieldset>
-        {failure && <p role="alert">{t(failure)}</p>}
-        <footer>
-          {(creating || errors.length > 0 || incompleteExpiry || failure) && (
-            <button
-              className="basic-button"
-              type="button"
-              disabled={busy}
-              onClick={() => void close()}
-            >
-              {t(creating ? "cancel" : "close")}
-            </button>
-          )}
-          {failure !== "stale" && (
-            <button className="primary-button" disabled={busy}>
-              {t(creating ? "addRule" : "done")}
-            </button>
-          )}
-        </footer>
-      </form>
-    </dialog>
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            void done();
+          }}
+          onBlur={(e) => {
+            if (
+              !creating &&
+              !stale.current &&
+              e.target.matches("input,textarea,select")
+            )
+              void persist(rule);
+          }}
+        >
+          <header>
+            <h2 id="rule-editor-title">
+              {t(creating ? "newRule" : "editRule")}
+            </h2>
+            <small>ID · {rule.id}</small>
+          </header>
+          <fieldset disabled={busy || failure === "stale"}>
+            {field("name", "name", (props) => (
+              <input
+                {...props}
+                value={rule.name}
+                onChange={(e) => {
+                  change("name", e.target.value);
+                }}
+              />
+            ))}
+            {field("action", "action", (props) => (
+              <select
+                {...props}
+                value={rule.action}
+                onChange={(e) => {
+                  change("action", e.target.value as Rule["action"]);
+                }}
+              >
+                <option>allow</option>
+                <option>deny</option>
+              </select>
+            ))}
+            <label className="enabled-check">
+              <input
+                type="checkbox"
+                checked={rule.enabled}
+                onChange={(e) => {
+                  change("enabled", e.target.checked);
+                }}
+              />
+              {t("enabled")}
+            </label>
+            {(["source", "destination", "service"] as const).map((key) => (
+              <div key={key}>
+                {field(key, key, (props) => (
+                  <ObjectPicker
+                    data={data}
+                    service={key === "service"}
+                    selection={rule[key]}
+                    control={props}
+                    change={(ids) => {
+                      change(key, ids);
+                    }}
+                    open={(draft) => void openObject(draft, key)}
+                  />
+                ))}
+              </div>
+            ))}
+            {field("ticketReference", "ticket", (props) => (
+              <input
+                {...props}
+                value={rule.ticketReference}
+                onChange={(e) => {
+                  change("ticketReference", e.target.value);
+                }}
+              />
+            ))}
+            {field("owner.kind", "ownerKind", (props) => (
+              <select
+                {...props}
+                value={rule.owner.kind}
+                onChange={(e) => {
+                  change("owner", {
+                    ...rule.owner,
+                    kind: e.target.value as "group" | "user",
+                  });
+                }}
+              >
+                <option>user</option>
+                <option>group</option>
+              </select>
+            ))}
+            {field("owner.id", "owner", (props) => (
+              <input
+                {...props}
+                value={rule.owner.id}
+                onChange={(e) => {
+                  change("owner", { ...rule.owner, id: e.target.value });
+                }}
+              />
+            ))}
+            {field("expiryDate", "expiry", (props) => (
+              <input
+                ref={expiryInput}
+                type="date"
+                {...props}
+                value={rule.expiryDate ?? ""}
+                onChange={(e) => {
+                  change("expiryDate", e.target.value || undefined);
+                }}
+              />
+            ))}
+            {field("comment", "comment", (props) => (
+              <textarea
+                {...props}
+                value={rule.comment}
+                onChange={(e) => {
+                  change("comment", e.target.value);
+                }}
+              />
+            ))}
+          </fieldset>
+          {failure && <p role="alert">{t(failure)}</p>}
+          <footer>
+            {(creating || errors.length > 0 || incompleteExpiry || failure) && (
+              <button
+                className="basic-button"
+                type="button"
+                disabled={busy}
+                onClick={() => void close()}
+              >
+                {t(creating ? "cancel" : "close")}
+              </button>
+            )}
+            {failure !== "stale" && (
+              <button className="primary-button" disabled={busy}>
+                {t(creating ? "addRule" : "done")}
+              </button>
+            )}
+          </footer>
+        </form>
+      </dialog>
+      {objectDraft && (
+        <ObjectEditor
+          data={data}
+          draft={objectDraft}
+          onClose={() => {
+            setObjectDraft(null);
+          }}
+          onSave={(next, obj) => {
+            token.current = next.token;
+            onUpdate(next);
+            if (objectDraft.creating && obj) {
+              const field = objectDraft.field;
+              change(field, [
+                ...rule[field].filter(
+                  (id) =>
+                    id !==
+                    (field === "service"
+                      ? "builtin:any-service"
+                      : "builtin:any-address"),
+                ),
+                obj.id,
+              ]);
+            } else if (!obj) {
+              setRule((prev) => ({
+                ...prev,
+                ...Object.fromEntries(
+                  (["source", "destination", "service"] as const).map((k) => [
+                    k,
+                    prev[k].filter((id) => id !== objectDraft.object.id),
+                  ]),
+                ),
+              }));
+            }
+            setObjectDraft(null);
+          }}
+        />
+      )}
+    </>
   );
 }
