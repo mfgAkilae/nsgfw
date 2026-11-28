@@ -29,6 +29,9 @@ export interface ReviewEntry {
   canWithdraw: boolean;
   scopes: {
     scope: string;
+    environment?: string;
+    name: string;
+    excludedAuthor: boolean;
     level: "none" | "approver" | "four-eyes";
     missing: boolean;
     approvals: { approver: string; at: string; revision: number }[];
@@ -135,6 +138,13 @@ export function ReviewDecision({
       setBusy(false);
     }
   }
+  const byEnvironment = new Map<string, ReviewEntry["scopes"]>();
+  for (const scope of entry?.scopes ?? []) {
+    const key = scope.environment ?? "Instance";
+    const group = byEnvironment.get(key);
+    if (group) group.push(scope);
+    else byEnvironment.set(key, [scope]);
+  }
   return (
     <section>
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
@@ -184,41 +194,47 @@ export function ReviewDecision({
               entry.state === "approved" ? "approvedReview" : "submittedReview",
             )}
           </h3>
-          <ul>
-            {entry.scopes.map((r) => (
-              <li key={r.scope}>
-                {r.scope} ·{" "}
-                {t(
-                  r.level === "none"
-                    ? "versionNone"
-                    : r.level === "four-eyes"
-                      ? "versionFourEyes"
-                      : "versionApprover",
-                )}{" "}
-                ·{" "}
-                {t(
-                  r.missing
-                    ? "missingApproval"
-                    : r.level === "none"
-                      ? "versionNone"
-                      : "approvedReview",
-                )}
-                {r.approvals.map((a) => (
-                  <span key={a.approver}>
-                    {" "}
-                    · {a.approver} ·{" "}
-                    {a.revision !== revision &&
-                      t("approvedEarlierPreview", {
-                        revision: a.revision,
-                      })}{" "}
-                    <time dateTime={a.at}>
-                      {new Date(a.at).toLocaleString()}
-                    </time>
-                  </span>
+          {Array.from(byEnvironment, ([environment, scopes]) => (
+            <details open key={environment}>
+              <summary>{environment}</summary>
+              <ul>
+                {scopes.map((r) => (
+                  <li key={r.scope}>
+                    {r.name} ·{" "}
+                    {t(
+                      r.level === "none"
+                        ? "versionNone"
+                        : r.level === "four-eyes"
+                          ? "versionFourEyes"
+                          : "versionApprover",
+                    )}{" "}
+                    ·{" "}
+                    {t(
+                      r.missing
+                        ? "missingApproval"
+                        : r.level === "none"
+                          ? "versionNone"
+                          : "approvedReview",
+                    )}
+                    {r.excludedAuthor && <> · {t("excludedReviewAuthor")}</>}
+                    {r.approvals.map((a) => (
+                      <span key={a.approver}>
+                        {" "}
+                        · {a.approver} ·{" "}
+                        {a.revision !== revision &&
+                          t("approvedEarlierPreview", {
+                            revision: a.revision,
+                          })}{" "}
+                        <time dateTime={a.at}>
+                          {new Date(a.at).toLocaleString()}
+                        </time>
+                      </span>
+                    ))}
+                  </li>
                 ))}
-              </li>
-            ))}
-          </ul>
+              </ul>
+            </details>
+          ))}
           {entry.policy && (
             <section>
               <h4>

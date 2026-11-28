@@ -374,6 +374,9 @@ export async function publishVersion(
       reason: request.toolPathConfirmation.reason,
     }),
   };
+  await sql`select set_config('nsgfw.reviewed_publication',${request.setId},true)`.execute(
+    trx,
+  );
   await trx.insertInto("rule_base_version").values({ number }).execute();
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
       values(${number},${request.setId},${request.revision},${request.token},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
@@ -389,6 +392,20 @@ export async function publishVersion(
     actor,
     record,
   );
+  // The expiry compatibility trigger already advanced these proposals before
+  // rebaseOpenSets enumerated drafts on older Versions.
+  const toolReviews = await sql<{
+    id: string;
+    revision: number;
+    tenant_id: string;
+  }>`select s.id,s.revision,s.tenant_id from change_set s
+    where s.owner_id='tool:rule-expiry' and s.base_version=${number} and not s.discarded
+    and exists(select from change_set_submission u where u.set_id=s.id and u.policy_pending)
+    and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)`.execute(
+    trx,
+  );
+  for (const set of toolReviews.rows)
+    await invalidateRebasedApprovals(trx, set.tenant_id, set.id, set.revision);
   for (const person of selections)
     await selectRemainingDraft(trx, {
       tenant: person.tenant_id,

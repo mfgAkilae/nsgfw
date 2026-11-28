@@ -419,6 +419,13 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
         (await decision(other, "approve", rebased.revision)).statusCode,
     )
     .toBe(204);
+  const changedPreview = await app.inject({
+    url: path + "/previews/" + String(rebased.revision),
+    cookies: other,
+  });
+  expect(changedPreview.json()).toMatchObject({
+    approvalChanges: [{ scope: "zone:" + zone.id, revision: draft.revision }],
+  });
   expect(await inbox()).toMatchObject([{ state: "approved" }]);
   const backup = await session(randomUUID());
   expect((await decision(backup, "approve", rebased.revision)).statusCode).toBe(

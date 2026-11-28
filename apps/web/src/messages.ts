@@ -10,6 +10,8 @@ import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
+  excludedReviewAuthor: "Another approver must review your edits",
+  approvalChanges: "{scope} · Show changes since approved Preview {revision}",
   submittedPolicy: "Policy check at Submit · Revision {revision}",
   approvedEarlierPreview: "Approved on Preview revision {revision}",
   submitPolicyDenied:
@@ -228,6 +230,9 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...adminMessages.de,
+  excludedReviewAuthor: "Eine andere Person muss Ihre Änderungen freigeben",
+  approvalChanges:
+    "{scope} · Änderungen seit freigegebener Vorschau {revision} anzeigen",
   submittedPolicy: "Policy-Prüfung beim Einreichen · Revision {revision}",
   approvedEarlierPreview: "Freigegeben für Vorschau-Revision {revision}",
   submitPolicyDenied:

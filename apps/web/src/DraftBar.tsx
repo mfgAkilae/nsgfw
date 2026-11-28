@@ -176,6 +176,21 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
     </section>
   );
 }
+type ReviewedRule = Pick<
+  PolicyRow,
+  | "access"
+  | "protocol"
+  | "source"
+  | "destination"
+  | "sourcePorts"
+  | "destinationPorts"
+>;
+interface ApprovalChange {
+  scope: string;
+  revision: number;
+  before: Record<"inbound" | "outbound", ReviewedRule[]>;
+  after: Record<"inbound" | "outbound", ReviewedRule[]>;
+}
 export function Review({
   set,
   close,
@@ -185,6 +200,7 @@ export function Review({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null);
+  const [approvalChanges, setApprovalChanges] = useState<ApprovalChange[]>([]);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
   async function importAction(endpoint: string, payload: object) {
@@ -217,9 +233,18 @@ export function Review({
         String(set.revision),
       { signal: controller.signal },
     )
-      .then((r) => r.json() as Promise<{ artifact: DraftPreview | null }>)
+      .then(
+        (r) =>
+          r.json() as Promise<{
+            artifact: DraftPreview | null;
+            approvalChanges?: ApprovalChange[];
+          }>,
+      )
       .then((r) => {
-        if (!controller.signal.aborted) setArtifact(r.artifact);
+        if (!controller.signal.aborted) {
+          setArtifact(r.artifact);
+          setApprovalChanges(r.approvalChanges ?? []);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -251,6 +276,38 @@ export function Review({
           closing={artifact.toolPaths?.hold === "closingToolPath"}
         />
       )}
+      {approvalChanges.map((change) => (
+        <details key={change.scope}>
+          <summary>
+            {t("approvalChanges", {
+              scope: change.scope,
+              revision: change.revision,
+            })}
+          </summary>
+          {(["inbound", "outbound"] as const).map((direction) => (
+            <section key={direction}>
+              <h4>{direction}</h4>
+              {(["before", "after"] as const).map((side) => (
+                <div key={side}>
+                  <strong>
+                    {t(side === "before" ? "previewBefore" : "previewAfter")}
+                  </strong>
+                  <ol>
+                    {change[side][direction].map((r, i) => (
+                      <li key={i}>
+                        {r.access} · {r.source.join(", ")} →{" "}
+                        {r.destination.join(", ")} · {r.protocol} ·{" "}
+                        {r.sourcePorts && formatPorts(r.sourcePorts) + " → "}
+                        {formatPorts(r.destinationPorts)}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </section>
+          ))}
+        </details>
+      ))}
       {set.rejection && (
         <p role="status">
           {t("reviewComment")} · {set.rejection}

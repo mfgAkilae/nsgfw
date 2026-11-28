@@ -30,6 +30,8 @@ export type Requirements = {
   scope: string;
   path: string[];
   level: import("./commit-policy.js").ApprovalLevel;
+  environment?: string;
+  zoneName?: string;
   artifact: object;
 }[];
 export async function approvalRequirements(
@@ -95,6 +97,12 @@ export async function approvalRequirements(
           }),
         );
     return {
+      ...(zone && {
+        environment:
+          nodes.get("environment:" + zone.environmentId)?.name ??
+          zone.environmentId,
+        zoneName: zone.name,
+      }),
       scope: "zone:" + id,
       path,
       level: effectiveApprovalLevel(levels, levelPath),
@@ -444,6 +452,12 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
           .filter((r) => hasRole(access.grants, "viewer", r.path))
           .map((r) => ({
             scope: r.scope,
+            environment: r.environment,
+            name: r.zoneName ?? r.scope,
+            excludedAuthor:
+              author &&
+              r.level === "four-eyes" &&
+              hasRole(access.grants, "approver", r.path),
             level: r.level,
             missing: missing.includes(r.scope),
             approvals: valid

@@ -542,18 +542,60 @@ for (const language of ["en", "de"] as const) {
             exact: true,
           })
           .click();
-        await review
-          .getByRole("button", {
-            name: de ? "Freigeben" : "Approve",
-            exact: true,
-          })
-          .click();
+        if (de) {
+          const independent = await browser.newContext({ baseURL });
+          try {
+            const reviewer = await independent.newPage();
+            await reviewer.goto("/auth/login");
+            await reviewer
+              .getByRole("link", { name: "Access administrator" })
+              .click();
+            await reviewer.getByRole("button", { name: "Deutsch" }).click();
+            await reviewer.goto("/#/changes");
+            await reviewer
+              .locator("p")
+              .filter({ hasText: first.slice(0, 8) })
+              .getByRole("button", { name: "Review", exact: true })
+              .click();
+            await reviewer
+              .getByRole("dialog", { name: "Review", exact: true })
+              .getByRole("button", { name: "Freigeben", exact: true })
+              .click();
+            const challenge = reviewer.getByRole("dialog", {
+              name: "Anmeldung bestätigen",
+            });
+            const opening = reviewer.waitForEvent("popup");
+            await challenge
+              .getByRole("button", {
+                name: "Mit Microsoft anmelden",
+                exact: true,
+              })
+              .click();
+            await (
+              await opening
+            )
+              .getByRole("link", { name: "Access administrator" })
+              .click();
+            await expect(challenge).toHaveCount(0);
+            await expect(
+              reviewer.getByRole("heading", {
+                name: "Freigegeben",
+                exact: true,
+              }),
+            ).toBeVisible();
+          } finally {
+            await independent.close();
+          }
+        } else
+          await review
+            .getByRole("button", { name: "Approve", exact: true })
+            .click();
         await expect(
           review.getByRole("heading", {
             name: de ? "Freigegeben" : "Approved",
             exact: true,
           }),
-        ).toBeVisible();
+        ).toBeVisible({ timeout: 12000 });
         await review
           .getByRole("button", {
             name: de ? "Review schließen" : "Close Review",

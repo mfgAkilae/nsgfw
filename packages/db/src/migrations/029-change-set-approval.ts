@@ -7,6 +7,21 @@ export async function up(db: Kysely<unknown>) {
     level text not null check (level in ('none','approver','four-eyes')),
     primary key (tenant_id,scope)
   )`.execute(db);
+  // A pre-029 API checks only the Instance default. Fence its Commit when
+  // a scoped override could tighten that default during a rolling upgrade.
+  await sql`create function require_scoped_approval_publisher() returns trigger language plpgsql as $$
+    begin
+      if current_setting('nsgfw.reviewed_publication',true) is distinct from new.set_id::text
+        and new.actor_id is distinct from 'tool:rule-expiry' and exists(
+          select 1 from change_set s join scope_approval_level p on p.tenant_id=s.tenant_id
+          where s.id=new.set_id and p.level<>'none'
+        ) then raise exception 'Commit requires a publisher that checks scoped Approvals'; end if;
+      return new;
+    end $$`.execute(db);
+  await sql`create trigger require_scoped_approval_publisher before insert on version_commit
+    for each row execute function require_scoped_approval_publisher()`.execute(
+    db,
+  );
   await sql`create table change_set_submission (
     set_id uuid primary key references change_set(id),
     revision integer not null,
@@ -62,6 +77,12 @@ export async function up(db: Kysely<unknown>) {
   await sql`create trigger update_review_revision after update of revision on change_set
     for each row execute function update_review_revision()`.execute(db);
   await sql`do $$ declare principal record; begin
+    for principal in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from pg_class c,lateral aclexplode(c.relacl) a where c.oid='change_set_coeditor'::regclass
+      and a.grantee<>c.relowner and a.privilege_type='SELECT'
+    loop
+      execute format('grant select on scope_approval_level,change_set_submission,change_set_approval to %s',principal.name);
+    end loop;
     for principal in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end as name
       from pg_class c,lateral aclexplode(c.relacl) a where c.oid='change_set_coeditor'::regclass
         and a.grantee<>c.relowner and a.privilege_type='INSERT'
