@@ -1,4 +1,5 @@
 export { resolveCoverage } from "./coverage.js";
+export { placementOverlap } from "./import/intersection.js";
 export type {
   ManagedNsg,
   NsgRule,

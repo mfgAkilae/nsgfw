@@ -17,7 +17,7 @@ export type RuleEdit = {
   value: unknown;
   after?: string;
 };
-type Operation = {
+export type Operation = {
   verb: "create" | "edit" | "delete" | "move";
   value: Rule;
   previous_id: string | null;
