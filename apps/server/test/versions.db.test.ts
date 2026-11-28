@@ -5,6 +5,7 @@ import {
   migrateJobQueue,
   startInstanceWorker,
   sharedReadBudget,
+  armWriteWaits,
   migrate,
   replaceSession,
   historyDraft,
@@ -21,6 +22,7 @@ import {
   type Rule,
 } from "@nsgfw/model";
 import {
+  armSecurityRules,
   createTranslationSnapshot,
   versionWriteState,
   engineVersion,
@@ -28,6 +30,7 @@ import {
   type DraftPreview,
 } from "@nsgfw/engine";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { up as upgradeWriteOrder } from "../../../packages/db/src/migrations/020-write-order.js";
 import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
@@ -3041,6 +3044,7 @@ it("dispatches independent Environment jobs for one Commit and isolates a Writer
 
 const deployments = db.$extendTables<{
   arm_deployment: {
+    settle_sweep_active: boolean;
     environment_id: string;
     version: number;
     status: string;
@@ -3053,7 +3057,10 @@ const deployments = db.$extendTables<{
     status: string;
     error: string | null;
     due_at: Date;
+    dependencies: string;
     retry_started_at: Date;
+    succeeded_at: Date | null;
+    confirmed_at: Date | null;
   };
 }>();
 async function armSession() {
@@ -3250,3 +3257,527 @@ it.each([
   },
   20000,
 );
+
+// Example 11 of the planner's worked examples, through a real edit, preview,
+// publication and the normal ARM worker. Subscribe both NSGs to the mock only.
+async function crossingDeployment(cycle = false) {
+  const owner = await armSession();
+  const nsgRoot = vnetId.replace(
+    /virtualnetworks\/estate$/,
+    "networksecuritygroups/",
+  );
+  const makeZone = (id: string, prefix: string) => ({
+    ...zone,
+    id,
+    name: id,
+    subnetId: vnetId + "/subnets/" + id,
+    managedNsgId: nsgRoot + id,
+    prefixes: [prefix],
+  });
+  // The opening NSG sorts first by ID. Only the plan puts the closer first.
+  const web = makeZone("web", "10.0.1.0/24"),
+    api = makeZone("api", "10.0.2.0/24");
+  const ssh = {
+    kind: "service",
+    id: "ssh",
+    name: "SSH",
+    protocol: "tcp",
+    ports: { from: 22, to: 22 },
+  };
+  const rdp = {
+    ...ssh,
+    id: "rdp",
+    name: "RDP",
+    ports: { from: 3389, to: 3389 },
+  };
+  const outbound = (id: string, source: string): Rule => ({
+    id,
+    name: id,
+    enabled: true,
+    action: "allow",
+    source: [source],
+    destination: ["vnet"],
+    service: [id],
+    owner: { kind: "group", id: "net" },
+    comment: "",
+    ticketReference: "",
+  });
+  const initial = ruleBaseSchema.parse({
+    ...base,
+    zones: [web, api],
+    rules: [
+      outbound("ssh", web.id),
+      ...(cycle ? [outbound("rdp", api.id)] : []),
+    ],
+    addresses: [
+      {
+        kind: "serviceTag",
+        id: "vnet",
+        name: "Virtual network",
+        tag: "VirtualNetwork",
+      },
+    ],
+    services: [ssh, rdp],
+  });
+  const pins = {
+    ...inventory,
+    subnets: initial.zones.map((z) => ({
+      id: z.subnetId,
+      vnetId,
+      prefixes: z.prefixes,
+      region: "eastus",
+    })),
+  };
+  const compiled = createTranslationSnapshot(initial, pins);
+  const state = versionWriteState(compiled);
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(pins),
+      nsgs: JSON.stringify(compiled.nsgs),
+      usage: JSON.stringify(compiled.usage),
+      placements: JSON.stringify(compiled.placements),
+    })
+    .where("version", "=", 0)
+    .execute();
+  for (const [kind, values] of [
+    ["zone", initial.zones],
+    ["address", initial.addresses],
+    ["service", initial.services],
+    ["rule", initial.rules],
+  ] as const)
+    for (const value of values)
+      await db
+        .insertInto("rule_base_value")
+        .values({
+          kind,
+          id: value.id,
+          value: JSON.stringify(value),
+          first_version: 0,
+          end_version: null,
+        })
+        .execute();
+  const fake = deploymentFixture(web.subnetId);
+  fake.control.visible = true;
+  for (const value of state.nsgs) {
+    const id = value.managedNsgId;
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "nsg",
+        resource_id: id,
+        value: JSON.stringify(value),
+      })
+      .execute();
+    fake.resources.set(id, {
+      id,
+      etag: '"old"',
+      location: "eastus",
+      properties: {
+        securityRules: armSecurityRules(value),
+        provisioningState: "Succeeded",
+      },
+    });
+  }
+  for (const value of state.subnets) {
+    const id = value.subnetId;
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: envId,
+        kind: "subnet",
+        resource_id: id,
+        value: JSON.stringify(value),
+      })
+      .execute();
+    fake.resources.set(id, {
+      id,
+      etag: '"subnet"',
+      properties: {
+        networkSecurityGroup: { id: value.nsgId },
+        provisioningState: "Succeeded",
+      },
+    });
+  }
+  const makeWorker = () =>
+    armDeploymentJobs(
+      db,
+      tenantId,
+      deploymentAccess(),
+      deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+    );
+  const moveToInbound = (id: string, destination: string, ready: boolean) =>
+    edit(
+      owner,
+      id,
+      id,
+      "edit",
+      {
+        ...outbound(id, destination),
+        source: ["vnet"],
+        destination: [destination],
+      },
+      ready,
+    );
+  let request = await moveToInbound("ssh", api.id, !cycle);
+  if (cycle) request = await moveToInbound("rdp", web.id, false);
+  const preview = async () =>
+    (
+      await app.inject({
+        cookies: owner,
+        url:
+          "/api/change-sets/" +
+          request.setId +
+          "/previews/" +
+          String(request.revision),
+      })
+    ).json<{ artifact: DraftPreview | null }>().artifact;
+  const waiting = () =>
+    armWriteWaits(db, tenantId, envId, 1, ["nsg:" + api.managedNsgId]);
+  const closing = () =>
+    deployments
+      .selectFrom("arm_resource_write")
+      .selectAll()
+      .where("version", "=", 1)
+      .where("id", "=", "nsg:" + web.managedNsgId)
+      .executeTakeFirstOrThrow();
+  return {
+    owner,
+    request,
+    preview,
+    fake,
+    makeWorker,
+    openingId: api.managedNsgId,
+    closingId: web.managedNsgId,
+    waiting,
+    closing,
+  };
+}
+
+it("blocks a cyclic Change set at validation and reports each causal flow through REST", async () => {
+  const { owner, request, preview } = await crossingDeployment(true);
+  await expect
+    .poll(async () => (await preview())?.status, { timeout: 10000 })
+    .toBe("blocked");
+  const artifact = await preview();
+  if (artifact?.status !== "blocked" || artifact.reason !== "notOrderable")
+    throw new Error("Expected a write cycle");
+  expect(
+    artifact.cycle.flatMap((edge) =>
+      edge.crossings.map((c) => [
+        c.sourceZone,
+        c.destinationZone,
+        c.witness.destinationPort,
+      ]),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      ["web", "api", 22],
+      ["api", "web", 3389],
+    ]),
+  );
+  const response = await post(app, owner, request);
+  expect(response.statusCode).toBe(409);
+  expect(response.json()).toEqual({
+    reason: "notOrderable",
+    cycle: artifact.cycle,
+  });
+  expect(
+    await deployments.selectFrom("arm_deployment").selectAll().execute(),
+  ).toEqual([]);
+}, 20000);
+
+it("holds the opening write behind a failed closer with its error and Crossing flow", async () => {
+  const { owner, request, fake, makeWorker, closingId, openingId, waiting } =
+    await crossingDeployment();
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  // The worker consumes the same immutable Version fact that #99 publishes.
+  await db
+    .$extendTables<{
+      version_fact: {
+        kind: string;
+        id: string;
+        first_version: number;
+        value: string;
+      };
+    }>()
+    .updateTable("version_fact")
+    .set({ value: JSON.stringify(7) })
+    .where("kind", "=", "setting")
+    .where("id", "=", "settleSeconds")
+    .where("first_version", "=", 1)
+    .execute();
+  const live = fake.resources.get(closingId);
+  if (!live) throw new Error("Missing closing NSG.");
+  delete live.etag;
+  const worker = makeWorker();
+  await worker.deploy(tenantId, envId);
+  await worker.deploy(tenantId, envId);
+  expect(fake.writes).toEqual([]);
+  expect(await jobFor(envId)).toMatchObject({ status: "failed" });
+  expect(await waiting()).toMatchObject([
+    {
+      writeId: "nsg:" + openingId,
+      dependencyId: "nsg:" + closingId,
+      dependencyStatus: "failed",
+      dependencyError: "Missing or invalid ARM resource ETag.",
+      readyAt: null,
+      seconds: 7,
+      wait: "settle",
+      crossings: [{ witness: { destinationPort: 22 } }],
+    },
+  ]);
+  expect(
+    await armWriteWaits(db, randomUUID(), envId, 1, ["nsg:" + openingId]),
+  ).toEqual([]);
+}, 20000);
+
+it("durably checkpoints Succeeded, takes a full Settle time on restart and releases the opening write once", async () => {
+  const {
+    owner,
+    request,
+    preview,
+    fake,
+    makeWorker,
+    closingId,
+    openingId,
+    waiting,
+    closing,
+  } = await crossingDeployment();
+  expect(await preview()).toMatchObject({
+    status: "ready",
+    plan: { steps: [["nsg:" + closingId], ["nsg:" + openingId]] },
+  });
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const first = makeWorker();
+  await first.deploy(tenantId, envId);
+  expect(fake.writes).toEqual([closingId]);
+  expect(await closing()).toMatchObject({
+    status: "inflight",
+    succeeded_at: null,
+  });
+  fake.control.completed = true;
+  const target = fake.resources.get(closingId);
+  if (!target) throw new Error("Missing target NSG.");
+  target.properties.provisioningState = "Updating"; // Monitor Succeeded, but the target GET still lags.
+  await expect
+    .poll(
+      async () => {
+        await first.deploy(tenantId, envId);
+        return (await closing()).succeeded_at;
+      },
+      { timeout: 4000 },
+    )
+    .not.toBeNull();
+  const succeeded = (await closing()).succeeded_at;
+  if (!succeeded) throw new Error("Missing ARM success timestamp.");
+  expect((await closing()).confirmed_at).toBeNull();
+  expect(await waiting()).toMatchObject([
+    { dependencyStatus: "inflight", readyAt: null },
+  ]);
+  target.properties.provisioningState = "Succeeded";
+  await expect
+    .poll(
+      async () => {
+        await first.deploy(tenantId, envId);
+        return (await closing()).status;
+      },
+      { timeout: 5000 },
+    )
+    .toBe("confirmed");
+  const [before] = await waiting();
+  if (!before?.readyAt) throw new Error("Missing Crossing deadline.");
+  expect(before.readyAt.getTime()).toBe(succeeded.getTime() + 10000);
+  const replacement = makeWorker();
+  await replacement.deploy(tenantId, envId);
+  const [after] = await waiting();
+  const due = after?.readyAt?.getTime();
+  if (!due) throw new Error("Missing recovery deadline.");
+  expect(due).toBeGreaterThan(before.readyAt.getTime());
+  await replacement.deploy(tenantId, envId);
+  expect((await waiting())[0]?.readyAt?.getTime()).toBe(due);
+  // Model a worker losing its connection inside the locked sweep. An older
+  // standby must take a fresh interval too, then keep it on subsequent sweeps.
+  await deployments
+    .updateTable("arm_deployment")
+    .set({ settle_sweep_active: true })
+    .where("environment_id", "=", envId)
+    .where("version", "=", 1)
+    .execute();
+  await first.deploy(tenantId, envId);
+  const takeoverDue = (await waiting())[0]?.readyAt?.getTime();
+  if (!takeoverDue) throw new Error("Missing takeover deadline.");
+  expect(takeoverDue).toBeGreaterThan(due);
+  await replacement.deploy(tenantId, envId);
+  expect((await waiting())[0]?.readyAt?.getTime()).toBe(takeoverDue);
+  expect((await closing()).succeeded_at).toEqual(succeeded);
+  expect(fake.writes).toEqual([closingId]);
+  await expect
+    .poll(
+      async () => {
+        await replacement.deploy(tenantId, envId);
+        return fake.writes;
+      },
+      { timeout: 14000, interval: 150 },
+    )
+    .toEqual([closingId, openingId]);
+  await expect
+    .poll(
+      async () => {
+        await replacement.deploy(tenantId, envId);
+        return (await jobFor(envId)).status;
+      },
+      { timeout: 4000 },
+    )
+    .toBe("deployed");
+  const opening = await deployments
+    .selectFrom("arm_resource_write")
+    .select("retry_started_at")
+    .where("id", "=", "nsg:" + openingId)
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  expect(opening.retry_started_at.getTime()).toBeGreaterThanOrEqual(
+    takeoverDue,
+  );
+  expect(fake.writes).toEqual([closingId, openingId]);
+}, 30000);
+
+it("starts a plain subnet dependency after confirmation without a Settle time on restart", async () => {
+  const owner = await armSession();
+  const { id, request, worker, fake, subnet } = await onboard(owner, "Plain");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await worker.deploy(tenantId, id);
+  const [closer] = fake.writes;
+  if (!closer) throw new Error("Missing NSG write.");
+  expect(
+    await armWriteWaits(db, tenantId, id, 1, ["subnet:" + subnet]),
+  ).toMatchObject([
+    {
+      dependencyId: "nsg:" + closer.toLowerCase(),
+      dependencyStatus: "inflight",
+      seconds: 0,
+      wait: "succeeded",
+      readyAt: null,
+      crossings: [],
+    },
+  ]);
+  const replacement = armDeploymentJobs(
+    db,
+    tenantId,
+    deploymentAccess(),
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  await expect
+    .poll(
+      async () => {
+        await replacement.deploy(tenantId, id);
+        return fake.writes;
+      },
+      { timeout: 5000 },
+    )
+    .toEqual([closer, subnet]);
+  const writes = await deployments
+    .selectFrom("arm_resource_write")
+    .selectAll()
+    .where("environment_id", "=", id)
+    .orderBy("id")
+    .execute();
+  const [created, associated] = writes;
+  if (!created?.confirmed_at || !associated?.retry_started_at)
+    throw new Error("Missing association timestamps.");
+  const elapsed =
+    associated.retry_started_at.getTime() - created.confirmed_at.getTime();
+  expect(elapsed).toBeGreaterThanOrEqual(0);
+  expect(elapsed).toBeLessThan(10000);
+}, 15000);
+
+it("carries the confirmed Crossing predecessor into a superseding Version", async () => {
+  const {
+    owner,
+    request,
+    makeWorker,
+    fake,
+    closingId,
+    openingId,
+    closing,
+    waiting,
+  } = await crossingDeployment();
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const worker = makeWorker();
+  fake.control.completed = true;
+  await worker.deploy(tenantId, envId);
+  await expect
+    .poll(
+      async () => {
+        await worker.deploy(tenantId, envId);
+        return (await closing()).status;
+      },
+      { timeout: 4000 },
+    )
+    .toBe("confirmed");
+  const [firstWait] = await waiting();
+  if (!firstWait?.readyAt) throw new Error("Missing Crossing deadline.");
+  const second = await edit(owner, "unused", "Disabled proposal", "create", {
+    enabled: false,
+    source: ["web"],
+  });
+  expect((await post(app, owner, second)).statusCode).toBe(201);
+  await worker.deploy(tenantId, envId);
+  expect(fake.writes).toEqual([closingId]);
+  expect(
+    await armWriteWaits(db, tenantId, envId, 2, ["nsg:" + openingId]),
+  ).toMatchObject([
+    {
+      dependencyVersion: 1,
+      dependencyId: "nsg:" + closingId,
+      dependencyStatus: "confirmed",
+      readyAt: firstWait.readyAt,
+      wait: "settle",
+      seconds: 10,
+      crossings: [{ witness: { destinationPort: 22 } }],
+    },
+  ]);
+
+  // A pre-020 planner only persisted this inherited deadline. Restore that
+  // precise storage shape, then run the actual upgrade over the live plan.
+  const { confirmed_at: oldConfirmation } = await closing();
+  if (!oldConfirmation) throw new Error("Missing legacy confirmation.");
+  const legacyDue = new Date(oldConfirmation.getTime() + 10000);
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({ dependencies: "[]", due_at: legacyDue })
+    .where("id", "=", "nsg:" + openingId)
+    .where("version", "=", 2)
+    .execute();
+  await db.schema
+    .alterTable("arm_resource_write")
+    .dropColumn("succeeded_at")
+    .execute();
+  await db.schema
+    .alterTable("arm_deployment")
+    .dropColumn("settle_from")
+    .dropColumn("settle_sweep_active")
+    .dropColumn("write_order_recorded")
+    .execute();
+  await db.transaction().execute(upgradeWriteOrder);
+  const legacyWaits = () =>
+    armWriteWaits(db, tenantId, envId, 2, ["nsg:" + openingId]);
+  expect(await legacyWaits()).toMatchObject([
+    {
+      dependencyId: null,
+      dependencyVersion: null,
+      dependencyStatus: "confirmed",
+      seconds: 10,
+      readyAt: legacyDue,
+    },
+  ]);
+  const restarted = makeWorker();
+  await restarted.deploy(tenantId, envId);
+  expect((await legacyWaits())[0]?.readyAt?.getTime()).toBeGreaterThan(
+    legacyDue.getTime(),
+  );
+  expect(fake.writes).toEqual([closingId]);
+}, 15000);

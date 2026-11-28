@@ -2,7 +2,8 @@ import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
   planWrites,
-  remainingSettleTimes,
+  remainingSettleDependencies,
+  type WriteEdge,
   type RecentWrite,
   WriteOrderError,
   versionWriteState,
@@ -29,7 +30,8 @@ export async function prepareDeployment(
     } = await sql<{
       version: number;
       status: string;
-    }>`select version,status from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
+      write_order_recorded: boolean;
+    }>`select version,status,write_order_recorded from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
       trx,
     );
     if (!job) return;
@@ -41,7 +43,20 @@ export async function prepareDeployment(
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
-    if (job.status !== "queued") return;
+    if (job.status !== "queued") {
+      // 013c marked unsent local descendants failed. Repair them while holding
+      // the worker lease; schema migration itself never mutates leased rows.
+      if (
+        !job.write_order_recorded &&
+        ["running", "failed"].includes(job.status)
+      )
+        await sql`update arm_resource_write set status='pending',error=null
+          where environment_id=${env} and version=${job.version} and status='failed'
+          and error='Dependency failed.' and retry_started_at is null and jsonb_array_length(dependencies)>0`.execute(
+          trx,
+        );
+      return;
+    }
     // A later Version gets one read-only reconciliation of an expired intent.
     // Keep the original deadline so a nonterminal monitor cannot start another retry window.
     await sql`update arm_resource_write set status='inflight',due_at=clock_timestamp(),rechecked_for=${job.version}
@@ -150,7 +165,15 @@ export async function prepareDeployment(
     } catch (error) {
       const reason =
         error instanceof WriteOrderError
-          ? "Write order cycle."
+          ? "Not orderable. " +
+            error.cycle
+              .flatMap((edge) =>
+                edge.crossings.map(
+                  ({ sourceZone, destinationZone, witness }) =>
+                    `${sourceZone} → ${destinationZone} (${witness.source} → ${witness.destination}, ${witness.protocol}/${String(witness.destinationPort)})`,
+                ),
+              )
+              .join(", ")
           : "Incomplete write plan inputs.";
       const failed =
         await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason} where version=${version} and environment_id=${env} and status='queued' returning environment_id,version,status,error`.execute(
@@ -185,12 +208,13 @@ export async function prepareDeployment(
     const seconds = new Map(timing.rows.map((s) => [s.id, s.seconds]));
     const settle = seconds.get("settleSeconds") ?? 10,
       privateSettle = seconds.get("privateEndpointSettleSeconds") ?? 30;
-    const recent =
-      await sql<RecentWrite>`select w.id,w.previous_value as previous,w.confirmed_at as "confirmedAt" from arm_resource_write w join environment e on e.id=w.environment_id
+    const recent = await sql<
+      RecentWrite & { version: number }
+    >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
       where e.tenant_id=${tenant} and w.version<=${version} and w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'`.execute(
-        trx,
-      );
-    const deadlines = remainingSettleTimes(
+      trx,
+    );
+    const inherited = remainingSettleDependencies(
       deployed,
       target,
       facts,
@@ -198,17 +222,37 @@ export async function prepareDeployment(
       settle,
       privateSettle,
     );
-    const dependencies = new Map<string, { id: string; seconds: number }[]>();
-    for (const edge of plan.edges) {
-      const wait =
-        edge.wait === "succeeded"
-          ? 0
-          : edge.wait === "settle"
-            ? settle
-            : privateSettle;
-      const deps = dependencies.get(edge.after) ?? [];
-      deps.push({ id: edge.before, seconds: wait });
-      dependencies.set(edge.after, deps);
+    type Dependency = Pick<WriteEdge, "wait" | "crossings"> & {
+      id: string;
+      seconds: number;
+      version?: number;
+    };
+    const dependencies = new Map<string, Dependency[]>();
+    function addDependency(after: string, dep: Dependency) {
+      const deps = dependencies.get(after) ?? [];
+      deps.push(dep);
+      dependencies.set(after, deps);
+    }
+    // Keep the absolute floor for pending rows consumed by pre-020 workers.
+    const due = new Map<string, number>();
+    for (const { after, predecessor, wait, crossings, seconds } of inherited) {
+      const at =
+        (predecessor.succeededAt ?? predecessor.confirmedAt).getTime() +
+        seconds * 1000 +
+        1;
+      due.set(after, Math.max(at, due.get(after) ?? 0));
+      addDependency(after, {
+        id: predecessor.id,
+        version: predecessor.version,
+        wait,
+        crossings,
+        seconds,
+      });
+    }
+    for (const { before, after, wait, crossings } of plan.edges) {
+      const seconds =
+        wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
+      addDependency(after, { id: before, wait, crossings, seconds });
     }
     const writes = plan.writes.map((write, position) => {
       const id = write.resourceId.toLowerCase(),
@@ -234,8 +278,8 @@ export async function prepareDeployment(
       } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
       return {
         previous_value: owners.get(id)?.value ?? null,
-        due_at: deadlines.has(write.id)
-          ? new Date(deadlines.get(write.id) ?? 0).toISOString()
+        due_at: due.has(write.id)
+          ? new Date(due.get(write.id) ?? 0).toISOString()
           : null,
         scopes: zone ? zoneScopes([zone]) : ["environment:" + owner],
         environment_id: owner,
@@ -335,7 +379,7 @@ export async function prepareDeployment(
       );
     }
     const started =
-      await sql<DeploymentChange>`update arm_deployment set status='running' where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
+      await sql<DeploymentChange>`update arm_deployment set status='running',write_order_recorded=true where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
         trx,
       );
     await auditDeployment(trx, record, tenant, started.rows);

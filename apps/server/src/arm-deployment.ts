@@ -15,6 +15,7 @@ import {
   dueArmDeployments,
   environmentCatalog,
   runArmDeployment,
+  type ArmWorkerClock,
   type ArmWrite,
   type WriteResult,
   type WritePermit,
@@ -141,6 +142,7 @@ async function deliver(
   arm: Adapter,
   step: ArmWrite,
   start: () => Promise<WritePermit>,
+  succeeded: () => Promise<void>,
 ): Promise<WriteResult> {
   try {
     let operationFailed = false,
@@ -149,6 +151,7 @@ async function deliver(
       const poll = await arm.poll(step.operation);
       operationFailed = poll.failed === true;
       terminal = poll.terminal === true;
+      if (terminal && !operationFailed) await succeeded();
       if (!poll.done)
         return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
     }
@@ -245,6 +248,7 @@ export function armDeploymentJobs(
   azure: EnvironmentAccess,
   arm: Adapter,
 ) {
+  const clock: ArmWorkerClock = {};
   return {
     due: () => dueArmDeployments(db, tenant),
     async deploy(requestTenant: string, env: string) {
@@ -281,8 +285,9 @@ export function armDeploymentJobs(
         db,
         tenant,
         env,
-        async (step, start) =>
-          (await access(step.resource_id)) ?? deliver(arm, step, start),
+        async (step, start, succeeded) =>
+          (await access(step.resource_id)) ??
+          deliver(arm, step, start, succeeded),
         async (id, target) => {
           try {
             const denied = await access(id);
@@ -302,6 +307,7 @@ export function armDeploymentJobs(
             );
           }
         },
+        clock,
       );
     },
   };

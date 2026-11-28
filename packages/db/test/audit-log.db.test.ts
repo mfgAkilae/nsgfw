@@ -238,11 +238,10 @@ beforeAll(async () => {
       await owner
         .selectFrom("kysely_migration")
         .select("name")
+        .where("name", ">=", "011-audit-log")
         .orderBy("name")
         .execute()
-    )
-      .slice(-6)
-      .map((row) => row.name),
+    ).map((row) => row.name),
   ).toEqual([
     "011-audit-log",
     "012-history-zone-operations",
@@ -250,6 +249,7 @@ beforeAll(async () => {
     "013-scope-assignments",
     "013b-audit-verification",
     "013c-arm-deployment",
+    "020-write-order",
   ]);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,

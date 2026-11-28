@@ -400,11 +400,84 @@ export interface RecentWrite {
   id: string;
   previous: WriteState["nsgs"][number] | PlanSubnet | null;
   confirmedAt: Date;
+  succeededAt?: Date;
 }
 
 /** Checkpoints can precede a superseding Version by less than one Settle time.
  * Reconstruct those transitions to find crossings no longer visible in the
  * current Deployed state. The caller supplies only the unexpired time window. */
+export function remainingSettleDependencies<T extends RecentWrite>(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts,
+  recent: readonly T[],
+  settle: number,
+  privateSettle: number,
+) {
+  const barriers: {
+    after: string;
+    predecessor: T;
+    wait: WriteEdge["wait"];
+    seconds: number;
+    crossings: WriteEdge["crossings"];
+  }[] = [];
+  if (!recent.length || target.subnets.length < 2) return barriers;
+  const nsgs = indexed(deployed.nsgs, (n) => n.managedNsgId),
+    subnets = indexed(deployed.subnets, (s) => s.subnetId);
+  const confirmed = new Map<string, T>();
+  // Undo newest first so repeated writes end at their earliest preimage.
+  const newestFirst = [...recent].sort(
+    (a, b) => b.confirmedAt.getTime() - a.confirmedAt.getTime(),
+  );
+  for (const write of newestFirst) {
+    const id = write.id.slice(write.id.indexOf(":") + 1);
+    if (write.id.startsWith("nsg:")) nsgs.delete(id);
+    else subnets.delete(id);
+    const old = write.previous;
+    if (old && "managedNsgId" in old) nsgs.set(id, old);
+    else if (old) subnets.set(id, old);
+    if (!confirmed.has(write.id)) confirmed.set(write.id, write);
+  }
+  try {
+    const earlier = {
+      nsgs: [...nsgs.values()],
+      subnets: [...subnets.values()],
+    };
+    for (const edge of planWrites(earlier, target, facts).edges) {
+      const predecessor = confirmed.get(edge.before);
+      if (predecessor && edge.wait !== "succeeded") {
+        barriers.push({
+          after: edge.after,
+          predecessor,
+          wait: edge.wait,
+          crossings: edge.crossings,
+          seconds: edge.wait === "settle" ? settle : privateSettle,
+        });
+      }
+    }
+    if (confirmed.size === recent.length) return barriers;
+  } catch {
+    // The preimage can predate subnet onboarding or contain a crossing cycle.
+  }
+  // An ambiguous preimage requires the longest propagation window.
+  barriers.length = 0;
+  const latest = recent.reduce((a, b) =>
+    (a.succeededAt ?? a.confirmedAt) >= (b.succeededAt ?? b.confirmedAt)
+      ? a
+      : b,
+  );
+  const wait = privateSettle >= settle ? "privateEndpointSettle" : "settle";
+  for (const { id } of planWrites(deployed, target, facts).writes)
+    barriers.push({
+      after: id,
+      predecessor: latest,
+      wait,
+      seconds: Math.max(settle, privateSettle),
+      crossings: [],
+    });
+  return barriers;
+}
+
 export function remainingSettleTimes(
   deployed: WriteState,
   target: WriteState,
@@ -414,48 +487,18 @@ export function remainingSettleTimes(
   privateSettle: number,
 ) {
   const deadlines = new Map<string, number>();
-  if (!recent.length || target.subnets.length < 2) return deadlines;
-  const nsgs = indexed(deployed.nsgs, (n) => n.managedNsgId),
-    subnets = indexed(deployed.subnets, (s) => s.subnetId);
-  const confirmed = new Map<string, number>();
-  // Undo newest first so repeated writes end at their earliest preimage.
-  for (const write of [...recent].sort(
-    (a, b) => b.confirmedAt.getTime() - a.confirmedAt.getTime(),
+  for (const { after, predecessor, seconds } of remainingSettleDependencies(
+    deployed,
+    target,
+    facts,
+    recent,
+    settle,
+    privateSettle,
   )) {
-    const id = write.id.slice(write.id.indexOf(":") + 1);
-    if (write.id.startsWith("nsg:")) nsgs.delete(id);
-    else subnets.delete(id);
-    const old = write.previous;
-    if (old && "managedNsgId" in old) nsgs.set(id, old);
-    else if (old) subnets.set(id, old);
-    if (!confirmed.has(write.id))
-      confirmed.set(write.id, write.confirmedAt.getTime());
+    const until =
+      (predecessor.succeededAt ?? predecessor.confirmedAt).getTime() +
+      1000 * seconds;
+    deadlines.set(after, Math.max(until, deadlines.get(after) ?? 0));
   }
-  try {
-    const earlier = {
-      nsgs: [...nsgs.values()],
-      subnets: [...subnets.values()],
-    };
-    for (const edge of planWrites(earlier, target, facts).edges) {
-      const at = confirmed.get(edge.before);
-      if (at !== undefined && edge.wait !== "succeeded") {
-        const until =
-          at + 1000 * (edge.wait === "settle" ? settle : privateSettle);
-        deadlines.set(
-          edge.after,
-          Math.max(deadlines.get(edge.after) ?? 0, until),
-        );
-      }
-    }
-    if (confirmed.size === recent.length) return deadlines;
-  } catch {
-    // The preimage can predate subnet onboarding or contain a crossing cycle.
-  }
-  // The earlier plan was unavailable or contains multiple transitions for one resource.
-  // Wait out their propagation before starting this otherwise orderable plan.
-  let latest = 0;
-  for (const at of confirmed.values()) latest = Math.max(latest, at);
-  for (const { id } of planWrites(deployed, target, facts).writes)
-    deadlines.set(id, latest + 1000 * Math.max(settle, privateSettle));
   return deadlines;
 }

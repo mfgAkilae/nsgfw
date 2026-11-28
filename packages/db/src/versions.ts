@@ -12,6 +12,7 @@ import {
 } from "@nsgfw/engine";
 import {
   currentPreview,
+  readDraftPreview,
   loadPreview,
   materializePreview,
 } from "./draft-previews.js";
@@ -190,6 +191,23 @@ export async function commitVersion(
     );
   if (current.revision !== request.revision || current.token !== request.token)
     return { status: 409, body: { reason: "staleRevision" } } as const;
+  if (current.summary?.reason === "notOrderable") {
+    const review = await readDraftPreview(
+      db,
+      tenantId,
+      actor.id,
+      request.setId,
+      request.revision,
+    );
+    if (
+      review?.result?.status === "blocked" &&
+      review.result.reason === "notOrderable"
+    )
+      return {
+        status: 409,
+        body: { reason: review.result.reason, cycle: review.result.cycle },
+      } as const;
+  }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   if ((await approvalLevel(db)) !== "none")
