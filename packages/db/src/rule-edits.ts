@@ -11,6 +11,7 @@ import {
   type TableAction,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
+import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
@@ -37,19 +38,11 @@ type Edit =
     ))
   | { verb: "proposeZone"; environmentId: string; subnetId: string };
 
-type Value = { id: string } & (
-  | { kind: "rule"; value: Rule }
-  | { kind: "placement"; value: { position: number } }
-  | { kind: "address"; value: RuleBase["addresses"][number] }
-  | { kind: "service"; value: RuleBase["services"][number] }
-  | { kind: "serviceGroup"; value: RuleBase["serviceGroups"][number] }
-  | { kind: "zone"; value: RuleBase["zones"][number] }
-);
-
 export async function baseline(db: Kysely<Database>, version: number) {
-  const { rows } = await sql<Value>`select kind,id,value from rule_base_value
-    where first_version <= ${version} and (end_version is null or end_version > ${version})
-    order by kind,id`.execute(db);
+  const rows = await versionEntities(db, version)
+    .orderBy("kind")
+    .orderBy("id")
+    .execute();
   const rules: Rule[] = [],
     zones: RuleBase["zones"] = [],
     addresses: RuleBase["addresses"] = [],

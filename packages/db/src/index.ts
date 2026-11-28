@@ -29,6 +29,7 @@ export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
+export { exportVersion } from "./version-export.js";
 export {
   accessSession,
   endSession,
