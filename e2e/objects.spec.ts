@@ -78,20 +78,28 @@ for (const de of [false, true])
       const row = page
         .locator(".ag-row")
         .filter({ has: page.getByRole("gridcell", { name: /^DNS/ }) });
-      await row.locator('[col-id="destination"]').dblclick();
+      const destinationCell = row.locator('[col-id="destination"]');
+      await destinationCell.click();
+      await destinationCell.press("F2");
       const inline = page.locator(".grid-picker");
       await inline.getByRole("searchbox").fill("10.0.0.8");
       const choices = inline.getByRole("listbox", { name: "Destination" });
       await choices.selectOption({ label: "Core resolver" });
-      await inline
-        .getByRole("button", { name: de ? "Fertig" : "Done" })
-        .click();
+      await inline.getByRole("button", { name: "Core resolver" }).click();
+      await objectPanel
+        .getByLabel("Name", { exact: true })
+        .fill("Updated resolver");
+      await objectPanel.getByRole("button", { name: save }).click();
+      await expect(choices.locator("option:checked")).toHaveText(
+        "Updated resolver",
+      );
+      await choices.press("Enter");
       await expect(row.locator('[col-id="destination"]')).toHaveText(
-        "Core resolver",
+        "Updated resolver",
       );
       await page.reload();
       await expect(row.locator('[col-id="destination"]')).toHaveText(
-        "Core resolver",
+        "Updated resolver",
       );
       await expect(
         page
@@ -100,7 +108,7 @@ for (const de of [false, true])
           .locator('[col-id="destination"]'),
       ).toHaveText("any");
       await page.getByRole("link", { name: "Objects", exact: true }).click();
-      await page.getByRole("button", { name: "Core resolver" }).click();
+      await page.getByRole("button", { name: "Updated resolver" }).click();
       await dialog.getByRole("button", { name: remove }).click();
       await expect(dialog.getByRole("alert")).toContainText("DNS");
     },
