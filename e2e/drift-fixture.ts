@@ -4,10 +4,7 @@ import {
   azureRead,
   deploymentArm,
 } from "../packages/azure/dist/index.js";
-import {
-  sharedReadBudget,
-  type openDatabase,
-} from "../packages/db/dist/index.js";
+import { sharedReadBudget, openDatabase } from "../packages/db/dist/index.js";
 import { driftJobs } from "../apps/server/dist/drift-worker.js";
 import type { Zone } from "../packages/model/dist/index.js";
 import { driftFixture } from "../packages/azure/test/drift-fixture.ts";
@@ -16,6 +13,7 @@ export async function observeBrowserDrift(
   db: ReturnType<typeof openDatabase>,
   tenant: string,
   template: Zone,
+  workerUrl?: string,
 ) {
   const subscription = randomUUID();
   const resourceId = (value: string) =>
@@ -110,14 +108,19 @@ export async function observeBrowserDrift(
         expiresOnTimestamp: Date.now() + 60000,
       }),
   };
-  const budget = sharedReadBudget(db);
-  const read = azureRead(credential, budget, fake.transport);
-  const jobs = driftJobs(
-    db,
-    tenant,
-    azureEnvironmentAccess(tenant, read),
-    read,
-    deploymentArm(credential, budget, fake.transport),
-  );
-  await jobs.observe(tenant, zone.environmentId);
+  const worker = workerUrl ? openDatabase(workerUrl) : db;
+  try {
+    const budget = sharedReadBudget(worker);
+    const read = azureRead(credential, budget, fake.transport);
+    const jobs = driftJobs(
+      worker,
+      tenant,
+      azureEnvironmentAccess(tenant, read),
+      read,
+      deploymentArm(credential, budget, fake.transport),
+    );
+    await jobs.observe(tenant, zone.environmentId);
+  } finally {
+    if (workerUrl) await worker.destroy();
+  }
 }

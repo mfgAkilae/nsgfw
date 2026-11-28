@@ -73,7 +73,7 @@ function markerTags(resource: Document) {
   );
 }
 
-export function armDifferences(resource: Document | null, target: ArmTarget) {
+export function armDifferences(resource: Document | null, target: ArmBaseline) {
   const changes: { field: string; deployed: string; azure: string }[] = [];
   function compare(field: string, deployed: unknown, azure: unknown) {
     if (!isDeepStrictEqual(deployed, azure))
@@ -110,7 +110,12 @@ export function armDifferences(resource: Document | null, target: ArmTarget) {
     compare("securityRules/" + name, expected.get(name), observed.get(name));
   const tags = markerTags(resource);
   for (const name of markers)
-    compare("tags/" + name, target.tags[name], tags[name]);
+    compare(
+      "tags/" + name,
+      target.kind === "nsg" ? target.tags[name] : undefined,
+      tags[name],
+    );
+  if (target.kind === "adoptedNsg") return changes;
   if (typeof resource.location !== "string")
     throw new Error("Missing resource location.");
   if (target.location !== null)

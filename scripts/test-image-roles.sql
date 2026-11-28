@@ -35,9 +35,6 @@ grant select(environment_id,version,id,position,resource_id,kind,status,error,la
 grant select, insert, update on arm_environment_lease to nsgfw_runtime;
 grant select, insert, delete on arm_deployment_retry to nsgfw_runtime;
 grant select, insert on arm_deployment_retry to nsgfw_api;
-grant select on drift_check, resource_drift to nsgfw_api, nsgfw_runtime;
-grant insert, update on drift_check to nsgfw_runtime;
-grant insert, update, delete on resource_drift to nsgfw_runtime;
 grant select on nsgfw_instance to nsgfw_runtime;
 grant update, delete on deployed_state to nsgfw_runtime;
 do $$ begin

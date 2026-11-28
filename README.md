@@ -213,6 +213,17 @@ Open **Deployments** to filter the history by Environment and follow a Version i
 
 Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or a Zone affected by the committed plan or Version changes before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
 
+#### Drift runtime grants
+
+Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
+
+```sh
+psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql
+psql -v runtime_role=nsgfw_runtime -v drift_worker=true -f scripts/grant-drift-runtime.sql
+```
+
+The worker compares ARM GETs with the last confirmed resource checkpoint. For a legacy subnet checkpoint, the expected NSG is the stored association. For a legacy NSG, the detector uses the same compiled rule conversion as Deployment verification.
+
 #### Tool paths and no self-lockout
 
 **Admin → Instance → Manage Tool paths** shows the deployment flows and own subnet IDs read-only. An admin at Instance Scope, including a delegated admin, can add, edit or remove additional flows immediately. The REST resource is `/api/instance/tool-paths`. PUT accepts the last read `revision` and the complete `additions` list. A competing edit returns HTTP 409. The audit log records each change and its actor.
