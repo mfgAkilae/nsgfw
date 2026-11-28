@@ -136,6 +136,7 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
 }
 
 export interface DriftReader {
+  authorizeMembership(environment: Environment): Promise<void>;
   authorize(environment: Environment): Promise<void>;
   changes(
     subscriptions: readonly string[],
@@ -209,12 +210,15 @@ async function checkEnvironment(
   const targets = layerTargets(watchedZones, subs);
   let layerFacts: SecurityLayerFacts | undefined;
   const observations: Observation[] = [];
+  let membershipVerified = false;
   let authorized = false;
   let changes: ReadonlySet<string> | undefined;
   let readsComplete = true;
   try {
     if (environment.check.inventory !== "verified")
       throw new Error("Unverified Environment.");
+    await reader.authorizeMembership(environment);
+    membershipVerified = true;
     await reader.authorize(environment);
     authorized = true;
   } catch {
@@ -227,7 +231,7 @@ async function checkEnvironment(
       // Association and daily GETs remain available if Resource Graph is down.
     }
   }
-  if (authorized && targets.avnm.length) {
+  if (membershipVerified && targets.avnm.length) {
     try {
       layerFacts = await reader.securityLayers(subs, targets);
     } catch {

@@ -33,7 +33,10 @@ export type LayerRead<T> =
   | { status: "unavailable"; attemptedAt: string; observedAt: string | null }
   | { status: "pending"; attemptedAt: null; observedAt: null };
 
+export type AvnmApplicability = "applies" | "exempt" | "unknown";
+
 export interface ZoneSecurityLayers {
   avnm: LayerRead<AdminLayerRule[]>;
+  avnmApplicability: { status: AvnmApplicability; observedAt: string | null };
   nic: LayerRead<NicLayerFacts>;
 }

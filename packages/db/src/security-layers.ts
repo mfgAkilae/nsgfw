@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type {
   AdminLayerRule,
+  AvnmApplicability,
   LayerRead,
   NicLayerFacts,
   Zone,
@@ -11,6 +12,7 @@ import type { Database } from "./index.js";
 type Db = Kysely<Database>;
 export interface SecurityLayerFacts {
   avnm: ReadonlyMap<string, AdminLayerRule[] | null>;
+  applicability: ReadonlyMap<string, AvnmApplicability | null>;
   nic: ReadonlyMap<string, NicLayerFacts | null>;
 }
 
@@ -47,14 +49,24 @@ export async function saveSecurityLayers(
   targets: ReturnType<typeof layerTargets>,
   facts: SecurityLayerFacts | undefined,
 ) {
-  for (const layer of ["avnm", "nic"] as const) {
-    const ids = targets[layer];
+  const avnm = [
+    ...targets.avnm.map((id) => ({ id, facts: facts?.avnm.get(id) ?? null })),
+    ...targets.nic.map((id) => ({
+      id,
+      facts: facts?.applicability.get(id) ?? null,
+    })),
+  ];
+  const nic = targets.nic.map((id) => {
+    const value = facts?.nic.get(id);
+    return { id, facts: value ? { ...value, evidence: "arm" } : null };
+  });
+  for (const [layer, reads] of [
+    ["avnm", avnm],
+    ["nic", nic],
+  ] as const) {
+    const ids = reads.map(({ id }) => id);
     await sql`delete from security_layer_read where environment_id=${environment} and layer=${layer}
       and not(resource_id=any(${ids}::text[]))`.execute(db);
-    const reads = ids.map((id) => ({
-      id,
-      facts: facts?.[layer].get(id) ?? null,
-    }));
     await sql`insert into security_layer_read as r
         (environment_id, environment_revision, layer, resource_id, attempted_at, observed_at, complete, facts)
         select ${environment}::uuid,${revision},${layer},read.id,${attemptedAt}::timestamptz,
@@ -73,6 +85,7 @@ export async function saveSecurityLayers(
 
 interface StoredRead {
   layer: "avnm" | "nic";
+  resource_id: string;
   complete: boolean;
   attempted_at: Date;
   observed_at: Date | null;
@@ -94,16 +107,29 @@ export async function securityLayersForZone(
   tenant: string,
   zone: Zone,
 ): Promise<ZoneSecurityLayers> {
+  const vnet = zone.vnetId.toLowerCase();
+  const subnet = zone.subnetId.toLowerCase();
   const { rows } = await sql<StoredRead>`
-    select s.layer,s.complete,s.attempted_at,s.observed_at,s.facts
+    select s.layer,s.resource_id,s.attempted_at,
+      case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then false else s.complete end as complete,
+      case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then null else s.observed_at end as observed_at,
+      case when s.layer='nic' then s.facts-'evidence' else s.facts end as facts
     from environment e join security_layer_read s
       on s.environment_id=e.id and s.environment_revision=e.revision
     where e.tenant_id=${tenant} and e.id=${zone.environmentId}
-      and ((s.layer='avnm' and s.resource_id=${zone.vnetId.toLowerCase()})
-        or (s.layer='nic' and s.resource_id=${zone.subnetId.toLowerCase()}))
+      and ((s.layer='avnm' and s.resource_id=${vnet}) or s.resource_id=${subnet})
   `.execute(db);
+  const applicability = view<AvnmApplicability>(
+    rows.find((row) => row.layer === "avnm" && row.resource_id === subnet),
+  );
   return {
-    avnm: view<AdminLayerRule[]>(rows.find((row) => row.layer === "avnm")),
+    avnm: view<AdminLayerRule[]>(
+      rows.find((row) => row.layer === "avnm" && row.resource_id === vnet),
+    ),
+    avnmApplicability:
+      applicability.status === "complete"
+        ? { status: applicability.facts, observedAt: applicability.observedAt }
+        : { status: "unknown", observedAt: null },
     nic: view<NicLayerFacts>(rows.find((row) => row.layer === "nic")),
   };
 }

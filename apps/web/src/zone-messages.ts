@@ -111,8 +111,11 @@ export const zoneMessages = {
     zoneLayerNic: "NIC-level NSGs",
     zoneLayerPending: "Awaiting first read",
     zoneLayerUnavailable: "Cannot read",
-    zoneLayerAvnmScope:
-      "Effective rules for the VNet. Subnet and private endpoint exceptions can apply.",
+    zoneLayerApplies: "AVNM rules apply to this subnet.",
+    zoneLayerExempt: "This subnet is exempt from AVNM rules.",
+    zoneLayerApplicabilityUnknown:
+      "AVNM applicability is unknown for this subnet. Private endpoints are exempt.",
+    zoneLayerLastObserved: "Last observed",
     zoneLayerSourcePorts: "Source ports",
     zoneLayerDestinationPorts: "Destination ports",
     zoneLayerDefault: "Azure default",
@@ -293,8 +296,11 @@ export const zoneMessages = {
     zoneLayerNic: "NIC-Level-NSGs",
     zoneLayerPending: "Erster Read ausstehend",
     zoneLayerUnavailable: "Lesen nicht möglich",
-    zoneLayerAvnmScope:
-      "Effektive Rules für das VNet. Ausnahmen für Subnets und Private Endpoints können gelten.",
+    zoneLayerApplies: "AVNM Rules gelten für dieses Subnet.",
+    zoneLayerExempt: "Dieses Subnet ist von AVNM Rules ausgenommen.",
+    zoneLayerApplicabilityUnknown:
+      "AVNM-Anwendbarkeit für dieses Subnet unbekannt. Private Endpoints sind ausgenommen.",
+    zoneLayerLastObserved: "Zuletzt beobachtet",
     zoneLayerSourcePorts: "Source Ports",
     zoneLayerDestinationPorts: "Destination Ports",
     zoneLayerDefault: "Azure Default",

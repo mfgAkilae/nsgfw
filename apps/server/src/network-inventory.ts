@@ -17,6 +17,14 @@ export async function verifyInventoryReadAccess(
   azure: EnvironmentAccess,
   env: Environment,
 ) {
+  await verifyInventoryReader(azure, env);
+  await verifyEnvironmentMembership(azure, env);
+}
+
+export async function verifyInventoryReader(
+  azure: EnvironmentAccess,
+  env: Environment,
+) {
   // ARG silently filters inaccessible resources. Confirm current Reader access
   // at each subscription before treating missing rows as observed absence.
   for (const sub of env.subscriptionIds) {
@@ -26,14 +34,24 @@ export async function verifyInventoryReadAccess(
     if (!reader || reader.missing.length || reader.unverified.length)
       throw new Error("Reader unverified.");
   }
-  if (env.scope.kind === "managementGroup") {
-    const tree = await azure.groupInventory(env.scope.groupId);
-    if (
-      tree.subscriptions.length !== env.subscriptionIds.length ||
-      tree.subscriptions.some((sub) => !env.subscriptionIds.includes(sub))
-    )
-      throw new Error("Environment membership changed.");
-  }
+}
+
+export async function verifyEnvironmentMembership(
+  azure: EnvironmentAccess,
+  env: Environment,
+) {
+  // Explicit scopes use the verified catalog membership. Management groups
+  // can gain or lose subscriptions between catalog refreshes.
+  if (env.scope.kind !== "managementGroup") return;
+  const { subscriptions } = await azure.groupInventory(env.scope.groupId);
+  const members = new Set(env.subscriptionIds.map((sub) => sub.toLowerCase()));
+  if (
+    subscriptions.length !== members.size ||
+    new Set(subscriptions.map((sub) => sub.toLowerCase())).size !==
+      members.size ||
+    subscriptions.some((sub) => !members.has(sub.toLowerCase()))
+  )
+    throw new Error("Environment membership changed.");
 }
 
 export function inventoryJobs(

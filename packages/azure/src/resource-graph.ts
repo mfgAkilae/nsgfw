@@ -82,7 +82,6 @@ async function graphRows(
   read: AzureRead,
   batch: string[],
   rows: Map<string, Record<string, unknown>>,
-  statement = query,
 ) {
   const allowed = new Set(batch);
   const tokens = new Set<string>();
@@ -92,7 +91,7 @@ async function graphRows(
   do {
     const page = await read(graphUrl, {
       subscriptions: batch,
-      query: statement,
+      query,
       options: {
         resultFormat: "objectArray",
         allowPartialScopes: false,
@@ -145,42 +144,6 @@ async function graphRows(
   for (const sub of batch)
     if (id(rows.get("/subscriptions/" + sub)?.type) !== subscriptions)
       incomplete();
-}
-
-export async function readNicAssociations(
-  read: AzureRead,
-  subscriptionIds: readonly string[],
-) {
-  const rows = new Map<string, Record<string, unknown>>();
-  const statement = `Resources | where type =~ '${interfaces}'
-| union (ComputeResources | where type =~ '${scaleSetInterfaces}')
-| union (ResourceContainers | where type =~ '${subscriptions}')
-| project id, type, properties
-| order by id asc`;
-  for (let i = 0; i < subscriptionIds.length; i += 200)
-    await graphRows(
-      read,
-      subscriptionIds
-        .slice(i, i + 200)
-        .map((value) => subscriptionId.parse(value)),
-      rows,
-      statement,
-    );
-  return [...rows].flatMap(([nicId, row]) => {
-    const type = id(row.type);
-    if (type === subscriptions) return [];
-    if (type !== interfaces && type !== scaleSetInterfaces) incomplete();
-    const properties = record(row.properties);
-    const subnetIds = list(properties.ipConfigurations).map((item) =>
-      ref(record(record(item).properties).subnet),
-    );
-    if (!subnetIds.length) incomplete();
-    const nsgId =
-      properties.networkSecurityGroup == null
-        ? null
-        : ref(properties.networkSecurityGroup);
-    return [{ id: nicId, subnetIds: [...new Set(subnetIds)], nsgId }];
-  });
 }
 
 export async function readNetworkInventory(

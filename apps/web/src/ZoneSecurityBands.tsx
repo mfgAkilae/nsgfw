@@ -4,6 +4,7 @@ import type {
   ZoneSecurityLayers,
 } from "@nsgfw/model";
 import { useText } from "./messages.js";
+import { useIntl } from "react-intl";
 
 function name(id: string) {
   return id.split("/").at(-1);
@@ -58,10 +59,8 @@ function LayerTable({ rules }: { rules: LayerRule[] }) {
 }
 
 function AdminRules({ rules }: { rules: AdminLayerRule[] }) {
-  const t = useText();
   return (
     <>
-      <p>{t("zoneLayerAvnmScope")}</p>
       {rules.length > 0 && (
         <ul>
           {rules.map((rule) => (
@@ -84,17 +83,50 @@ function AdminRules({ rules }: { rules: AdminLayerRule[] }) {
   );
 }
 
+function ObservationAge({
+  observedAt,
+  referenceTime,
+}: {
+  observedAt: string | null | undefined;
+  referenceTime: number;
+}) {
+  const intl = useIntl();
+  if (!observedAt) return null;
+  const minutes = Math.floor(
+    Math.max(0, referenceTime - Date.parse(observedAt)) / 60000,
+  );
+  const unit = minutes >= 1440 ? "day" : minutes >= 60 ? "hour" : "minute";
+  const divisor = unit === "day" ? 1440 : unit === "hour" ? 60 : 1;
+  return (
+    <time
+      dateTime={observedAt}
+      title={intl.formatDate(new Date(observedAt), {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })}
+    >
+      {intl.formatRelativeTime(-Math.floor(minutes / divisor), unit, {
+        numeric: "auto",
+        style: "short",
+      })}
+    </time>
+  );
+}
+
 export function ZoneSecurityBand({
   layers,
   layer,
   direction,
+  referenceTime,
 }: {
   layers: ZoneSecurityLayers | undefined;
-  layer: keyof ZoneSecurityLayers;
+  layer: "avnm" | "nic";
   direction: LayerRule["direction"];
+  referenceTime: number;
 }) {
   const t = useText();
-  const state = layers?.[layer].status ?? "pending";
+  const read = layers?.[layer];
+  const state = read?.status ?? "pending";
   const status =
     state === "pending" ? t("zoneLayerPending") : t("zoneLayerUnavailable");
   const avnm =
@@ -103,12 +135,42 @@ export function ZoneSecurityBand({
       : [];
   const nic = layers?.nic.status === "complete" ? layers.nic.facts : null;
   const count = layer === "avnm" ? avnm.length : (nic?.groups.length ?? 0);
+  const applicability = layers?.avnmApplicability;
+  const applicabilityLabel = {
+    applies: "zoneLayerApplies",
+    exempt: "zoneLayerExempt",
+    unknown: "zoneLayerApplicabilityUnknown",
+  } as const;
   return (
     <details className="zone-security-band">
       <summary>
         {t(layer === "avnm" ? "zoneLayerAvnm" : "zoneLayerNic")}
         {state === "complete" ? ` (${String(count)})` : ` · ${status}`}
       </summary>
+      {read?.observedAt && (
+        <p>
+          {t("zoneLayerLastObserved")} ·{" "}
+          <ObservationAge
+            observedAt={read.observedAt}
+            referenceTime={referenceTime}
+          />
+        </p>
+      )}
+      {layer === "avnm" && (
+        <p>
+          {t(applicabilityLabel[applicability?.status ?? "unknown"])}
+          {applicability?.observedAt && (
+            <>
+              {" "}
+              ·{" "}
+              <ObservationAge
+                observedAt={applicability.observedAt}
+                referenceTime={referenceTime}
+              />
+            </>
+          )}
+        </p>
+      )}
       {state !== "complete" ? (
         <p>{status}</p>
       ) : layer === "avnm" ? (
