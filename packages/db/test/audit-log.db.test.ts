@@ -250,6 +250,7 @@ beforeAll(async () => {
     "013b-audit-verification",
     "013c-arm-deployment",
     "014-rebase",
+    "018-admin-settings",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
@@ -267,6 +268,17 @@ beforeAll(async () => {
   await sql`revoke update(anchor_hash) on audit_verification from ${identifiers.role}`.execute(
     owner,
   );
+  // The existing non-owner sign-in role keeps just its required new privileges.
+  expect(
+    (
+      await sql<{
+        ok: boolean;
+      }>`select has_column_privilege(current_user,'instance_settings','bootstrap_seen','UPDATE') and
+    not has_column_privilege(current_user,'instance_settings','overrides','UPDATE') as ok`.execute(
+        writer,
+      )
+    ).rows[0]?.ok,
+  ).toBe(true);
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
   await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
     owner,

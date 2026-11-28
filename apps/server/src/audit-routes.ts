@@ -7,12 +7,14 @@ import {
 } from "@nsgfw/db";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
-// Registered inside the authenticated InstanceAdmin route scope.
+import type { AccessGrant } from "@nsgfw/model/access";
+
+// Registered inside the signed-in console scope.
 export function auditRoutes(
   app: FastifyInstance,
   db: ReturnType<typeof openDatabase>,
   tenantId: string,
-  canRead: (req: FastifyRequest) => boolean,
+  grants: (req: FastifyRequest) => AccessGrant[],
 ) {
   app.get<{ Querystring: AuditFilter }>(
     "/api/audit-log",
@@ -33,14 +35,13 @@ export function auditRoutes(
       },
     },
     async (req, reply) => {
-      if (!canRead(req)) return reply.code(403).send();
       const { before, from, to } = req.query;
       if (
         (before && BigInt(before) > 9223372036854775807n) ||
         (from && to && Date.parse(from) > Date.parse(to))
       )
         return reply.code(400).send();
-      return auditHistory(db, tenantId, req.query);
+      return auditHistory(db, tenantId, req.query, grants(req));
     },
   );
 }

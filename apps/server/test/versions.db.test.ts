@@ -197,6 +197,20 @@ it("downloads stable historical policy and only the recorded public settings thr
       privateEndpointSettleSeconds: 30,
       alertChannel: null,
     },
+    environmentSettings: [
+      {
+        id: envId,
+        name: "Versions",
+        scope: { kind: "subscriptions", subscriptionIds: [] },
+        deploymentMode: "ARM",
+        nsgPattern: "safe",
+        resourceGroupPattern: "test",
+        driftPollMinutes: 5,
+        hitsWindowDays: 30,
+        flushConnection: false,
+        automaticOverwrite: false,
+      },
+    ],
     generatedNsgs: document.generatedNsgs,
   });
   expect(v1.body).not.toContain(owner["__Host-nsgfw-session"]);
@@ -205,11 +219,61 @@ it("downloads stable historical policy and only the recorded public settings thr
   expect((await approval("four-eyes")).statusCode).toBe(204);
   expect((await download(1, replica)).body).toBe(v1.body);
   expect((await approval("none")).statusCode).toBe(204);
+  const editedSettings = {
+    accessContact: "Network desk",
+    settleSeconds: 21,
+    privateEndpointSettleSeconds: 55,
+    fanOutThreshold: 24,
+    managementPorts: [{ protocol: "udp", port: 1194 }],
+    alertChannel: {
+      kind: "webhook",
+      format: "teams",
+      secretName: "alert-endpoint",
+    },
+  };
+  const patchSettings = (url: string, payload: object) =>
+    app.inject({
+      method: "PATCH",
+      url,
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+  expect(
+    (
+      await patchSettings("/api/instance/settings", {
+        alertChannel: {
+          ...editedSettings.alertChannel,
+          url: "https://forbidden.example/secret",
+        },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await patchSettings("/api/instance/settings", editedSettings)).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await patchSettings("/api/environments/" + envId + "/settings", {
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      })
+    ).statusCode,
+  ).toBe(204);
   const two = await edit(owner, "r-a", "Second policy", "edit");
   expect((await post(replica, owner, two)).statusCode).toBe(201);
   expect((await download(2)).json()).toMatchObject({
     version: 2,
-    instanceSettings: { accessContact: "contact-two" },
+    instanceSettings: editedSettings,
+    environmentSettings: [
+      expect.objectContaining({
+        id: envId,
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      }),
+    ],
     rules: [{ name: "Second policy" }],
   });
   expect((await download(1)).body).toBe(v1.body);

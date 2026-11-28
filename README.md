@@ -28,7 +28,7 @@ Configure the following environment settings on the API process. Register the ex
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `PUBLIC_ORIGIN`                         | The HTTPS origin where users open the console.                                                                                                                           |
 | `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID` | The tenant and application (client) IDs of the app registration.                                                                                                         |
-| `ACCESS_CONTACT`                        | The access contact shown to signed-in users without a Role.                                                                                                              |
+| `ACCESS_CONTACT`                        | Initial access contact for signed-in users without a Role. An Instance admin can change it under **Admin → Instance**.                                                   |
 | `ENTRA_CERTIFICATE_PATH`                | For certificate authentication, the path to the read-only mounted PEM containing the certificate and private key. Register its public certificate with Entra.            |
 | `ENTRA_MANAGED_IDENTITY_CLIENT_ID`      | For managed identity authentication in Azure, the client ID of the user-assigned managed identity configured as a federated identity credential of the app registration. |
 
@@ -44,7 +44,11 @@ The app registration uses application permissions `GroupMember.Read.All` for tra
 
 ### Environment onboarding
 
-Open **Admin → Environments** as an `InstanceAdmin`. Choose a management group ID or enter subscription IDs. Check Azure access, set the Managed NSG and resource group patterns, then save. Saving repeats the check against current membership. A verified Reader is required. Missing Writer actions appear beside the subscription where they are needed. The Environment keeps its ARM Deployment mode.
+**Admin → Setup** lists the outstanding steps for the Instance. Each step opens the corresponding console page. An Instance admin can hide the checklist and reopen it under **Admin → Instance**. The alert channel stores a recipient or a Key Vault secret name for the webhook. Setup reports whether a channel has been configured. Delivery belongs to the notification service.
+
+An Environment admin can edit the naming patterns, Drift poll interval, `flushConnection`, automatic Overwrite and hits window in their Environments. Automatic Overwrite applies to lost subnet associations and marker tags. Instance admins manage the access contact, both Settle times, management ports and Managed NSG warning threshold. Commit records the effective settings in the [Version export](docs/version-export.md).
+
+To onboard an Environment, open **Admin → Environments** with the admin Role in the instance Scope. Choose a management group ID or enter subscription IDs. Check Azure access, set the Managed NSG and resource group patterns, then save. Saving repeats the check against current membership. A verified Reader is required. Missing Writer actions appear beside the subscription where they are needed. The Environment keeps its ARM Deployment mode.
 
 The API exposes `GET /api/environments`, `POST /api/environments/check` and `POST /api/environments`. Both POSTs take the same settings and require a same-origin admin Session. The check endpoint returns a report without saving. Each role and scope lists confirmed missing actions and actions that could not be verified. Onboarding returns 422 for an unsuccessful Reader or inventory check, 409 for overlapping or concurrently changed scopes and 503 when an existing management group's membership cannot be established.
 
@@ -111,6 +115,7 @@ After the Audit log migration 011, migration 012 adds Version history operations
 
 Migration 009 stores changed values in half-open intervals and retains the committed Change set operations. Schema 008 readers can read the compiled policy through the compatibility view. Alongside existing edit and Preview access, API and combined database roles need:
 
+- Admin settings require SELECT, INSERT and UPDATE on `instance_settings`, SELECT on `instance_approval_event`, and UPDATE of `user_preferences.setup_hidden`. The API reads the Environment catalog and permission checks. In addition to onboarding grants, it updates the naming patterns, `drift_poll_minutes`, `flush_connection`, `automatic_overwrite`, `hits_window_days` and `revision` in `environment`. Naming changes also mark the network observation incomplete and due for refresh.
 - SELECT on `version_commit`, `version_fact`, `legacy_version_translation`, `version_translation`, `rule_base_version` and `instance_commit_policy`.
 - INSERT on `version_commit`, `version_fact`, `rule_base_value`, `rule_base_version` and `instance_approval_event`.
 - UPDATE on `end_version` in both interval tables and on `approval_level` in `instance_commit_policy`.

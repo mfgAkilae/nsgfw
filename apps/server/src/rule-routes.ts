@@ -17,6 +17,7 @@ import {
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
@@ -67,9 +68,15 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
+    if (options) adminRoutes(scope, options, actor);
+    else
+      scope.get("/api/environments", (_req, reply) => reply.code(401).send());
     if (options)
-      auditRoutes(scope, options.db, options.tenantId, (req) =>
-        hasRole(actor(req).grants, "admin", ["instance"]),
+      auditRoutes(
+        scope,
+        options.db,
+        options.tenantId,
+        (req) => actor(req).grants,
       );
     versionRoutes(scope, options, actor);
     function author(req: FastifyRequest) {

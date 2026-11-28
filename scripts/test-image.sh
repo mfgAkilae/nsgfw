@@ -81,13 +81,16 @@ grant select, insert on change_set_preview to nsgfw_runtime, nsgfw_api;
 grant select, insert on internal_space_operation to nsgfw_runtime, nsgfw_api;
 grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to nsgfw_runtime, nsgfw_api;
-grant select,update(flush_connection) on environment to nsgfw_api;
-grant select, insert, update(language, theme) on user_preferences to nsgfw_runtime, nsgfw_api;
+grant select, insert, update(language, theme, setup_hidden) on user_preferences to nsgfw_runtime, nsgfw_api;
 grant select, insert, delete on auth_session, login_attempt to nsgfw_runtime, nsgfw_api;
 grant update(idle_until,group_ids,group_checked_at) on auth_session to nsgfw_runtime, nsgfw_api;
 grant select on service_tag_catalog to nsgfw_runtime, nsgfw_api;
 grant insert on change_set, current_change_set to nsgfw_runtime, nsgfw_api;
 grant update(discarded) on change_set to nsgfw_runtime, nsgfw_api;
+grant select on environment, environment_member, permission_check to nsgfw_api;
+grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to nsgfw_api;
+grant select,insert,update on instance_settings to nsgfw_runtime,nsgfw_api;
+grant select on instance_approval_event to nsgfw_runtime,nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert(environment_id,kind,resource_id,value) on deployed_state to nsgfw_api;
 grant insert on deployed_state to nsgfw_runtime;

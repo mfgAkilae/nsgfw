@@ -1,12 +1,13 @@
+import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { pastExpiry } from "./rule-operations.js";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { recordedEnvironment } from "@nsgfw/model/environments";
 import { versionSettingsSchema } from "@nsgfw/model";
 import {
   engineVersion,
-  defaultWarningSettings,
   translateDraft,
   computeDraftPreview,
   type DraftPreview,
@@ -51,6 +52,57 @@ export interface CommitSettings {
   toolClientId?: string;
   toolSubnetIds?: readonly string[];
 }
+// Publication holds the shared Access lock. Settings and catalog mutations take its exclusive counterpart.
+export async function commitSettingValues(
+  trx: Db,
+  settings: CommitSettings,
+  level: ApprovalLevel,
+  internalAddressSpace: readonly string[],
+): Promise<VersionValue[]> {
+  const { tenantId } = settings;
+  const facts: VersionValue[] = [];
+  const historicalSettings = versionSettingsSchema.parse({
+    approvalLevel: level,
+    ...(await instanceSettings(trx, tenantId, settings.accessContact)),
+    tenantId: settings.tenantId,
+    publicOrigin: settings.publicOrigin,
+    toolClientId: settings.toolClientId ?? null,
+    toolSubnetIds: settings.toolSubnetIds ?? [],
+    internalAddressSpace,
+  });
+  for (const [id, value] of Object.entries(historicalSettings))
+    facts.push({ kind: "setting", id, value });
+
+  const environments = await trx
+    .selectFrom("environment")
+    .select([
+      "id",
+      "name",
+      "scope",
+      "deployment_mode as deploymentMode",
+      "nsg_pattern as nsgPattern",
+      "resource_group_pattern as resourceGroupPattern",
+      "drift_poll_minutes as driftPollMinutes",
+      "flush_connection as flushConnection",
+      "automatic_overwrite as automaticOverwrite",
+      "hits_window_days as hitsWindowDays",
+    ])
+    .where("tenant_id", "=", tenantId)
+    .orderBy("id")
+    .execute();
+  for (const env of environments)
+    facts.push({
+      kind: "environmentSetting",
+      id: env.id,
+      value: recordedEnvironment.parse(env),
+    });
+  facts.push({
+    kind: "environmentSettingsRecorded",
+    id: "recorded",
+    value: true,
+  });
+  return facts;
+}
 export interface VersionHeader {
   number: number;
   committedAt: Date | null;
@@ -90,7 +142,7 @@ export function setApprovalLevel(
     )
       return 403;
     const before = await approvalLevel(trx, true);
-    if (before === level) return 204;
+    if (before === level && (await approvalChosen(trx, tenant))) return 204;
     await sql`update instance_commit_policy set approval_level=${level} where singleton`.execute(
       trx,
     );
@@ -386,21 +438,6 @@ export async function commitVersion(
       } as const;
     const baseValues = ruleBaseValues(translated.snapshot.base);
     const facts = translationValues(translated.snapshot);
-    const historicalSettings = versionSettingsSchema.parse({
-      approvalLevel: "none",
-      accessContact: settings.accessContact,
-      tenantId: settings.tenantId,
-      publicOrigin: settings.publicOrigin,
-      toolClientId: settings.toolClientId ?? null,
-      toolSubnetIds: settings.toolSubnetIds ?? [],
-      internalAddressSpace: draft.candidate.internalAddressSpace,
-      ...defaultWarningSettings,
-      settleSeconds: 10,
-      privateEndpointSettleSeconds: 30,
-      alertChannel: null,
-    });
-    for (const [id, value] of Object.entries(historicalSettings))
-      facts.push({ kind: "setting", id, value });
     const number = head.number + 1;
     await trx.insertInto("rule_base_version").values({ number }).execute();
     await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
@@ -408,7 +445,19 @@ export async function commitVersion(
       trx,
     );
     await replaceValues(trx, "rule_base_value", number, baseValues);
-    await replaceValues(trx, "version_fact", number, facts);
+    await replaceValues(
+      trx,
+      "version_fact",
+      number,
+      facts.concat(
+        await commitSettingValues(
+          trx,
+          settings,
+          level,
+          draft.candidate.internalAddressSpace,
+        ),
+      ),
+    );
     // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
     for (const { verb, value: zone } of source.zones) {
       if (verb !== "onboard") continue;
@@ -472,7 +521,9 @@ async function historicalValues(db: Db, version: number) {
     await sql<VersionValue>`
     select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
     union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
-      and kind not in ('usage','coverage')`.execute(db)
+      and kind not in ('usage','coverage','environmentSettingsRecorded')`.execute(
+      db,
+    )
   ).rows;
   const legacy = await db
     .selectFrom("legacy_version_translation")
@@ -526,7 +577,7 @@ export async function compareVersions(
     }>`
       with vals as not materialized (
         select kind,id,first_version,end_version,value from rule_base_value
-        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage')
+        union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage','environmentSettingsRecorded')
       ), touched as (
         select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})
           or (end_version>${lo} and end_version<=${hi})
