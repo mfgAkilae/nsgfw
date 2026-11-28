@@ -1,5 +1,39 @@
 export const zoneMessages = {
   en: {
+    zoneSettingsTab: "Settings",
+    spaceTitle: "Internal address space",
+    extraTitle: "Extra prefixes",
+    settingsStaged: "In your Change set",
+    settingsCommitted: "committed",
+    settingsFlowCountsUnavailable:
+      "Flow counts for the last 30 days are unavailable.",
+    settingsSave: "Save to Change set",
+    settingsReload: "Reload settings",
+    settingsLoadError: "Could not load these settings.",
+    settingsStale:
+      "The Change set has changed. Reload the current values before saving.",
+    settingsConflict:
+      "Resolve the Rebase conflict in the Change set before saving.",
+    settingsOwnSubnet: "An Extra prefix is already inside this Zone’s subnet.",
+    settingsInvalidValue:
+      "Enter valid network prefixes with a CIDR length and no host bits.",
+    spaceEffect:
+      "This instance-wide list applies to the egress allow of every destination-enforced Zone.",
+    strictEffect: "The source Zone must explicitly allow outbound traffic.",
+    destinationEffect:
+      "Outbound traffic to the Internal address space is allowed unless a Rule denies it. The destination enforces inbound traffic.",
+    opensEgress:
+      "Opening this Zone’s egress is subject to its Approval policy.",
+    inboundFromVirtualNetwork: "Inbound from VirtualNetwork",
+    outboundToVirtualNetwork: "Outbound to VirtualNetwork",
+    outboundToInternet: "Outbound to Internet",
+    prefixFormat:
+      "One CIDR prefix per line. Remove a line to remove its prefix.",
+    subnetOverlap:
+      "{prefix} overlaps subnet prefix {other} in Zone {zone}. Matching Address objects cover both Zones, and the Intra-zone default treats the Extra prefix as local.",
+    sharedExtra:
+      "{prefix} is also an Extra prefix in Zone {zone}. A Rule between these Zones can allow each Zone’s own copy of the range.",
+
     zoneGatewayException:
       "Azure requires open outbound access for Application Gateway v2. The managed NSG omits outbound deny rules.",
     zoneGatewayUnknown:
@@ -74,6 +108,38 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
+    zoneSettingsTab: "Settings",
+    spaceTitle: "Internal address space",
+    extraTitle: "Extra prefixes",
+    settingsStaged: "In deinem Change set",
+    settingsCommitted: "committed",
+    settingsFlowCountsUnavailable:
+      "Flow Counts für die letzten 30 Tage sind nicht verfügbar.",
+    settingsSave: "Im Change set speichern",
+    settingsReload: "Settings neu laden",
+    settingsLoadError: "Diese Settings konnten nicht geladen werden.",
+    settingsStale:
+      "Das Change set hat sich geändert. Lade die aktuellen Werte vor dem Speichern neu.",
+    settingsConflict: "Löse zuerst den Rebase-Konflikt im Change set.",
+    settingsOwnSubnet: "Ein Extra prefix liegt bereits im Subnet dieser Zone.",
+    settingsInvalidValue:
+      "Gib gültige Network Prefixes mit CIDR-Länge und ohne gesetzte Host-Bits ein.",
+    spaceEffect:
+      "Diese Liste gilt für die gesamte Instance. Jede destination-enforced Zone verwendet sie für ihren Egress Allow.",
+    strictEffect: "Die Source Zone muss Outbound Traffic explizit erlauben.",
+    destinationEffect:
+      "Outbound Traffic zum Internal address space ist erlaubt, sofern keine Rule ihn blockiert. Die Destination entscheidet über Inbound Traffic.",
+    opensEgress: "Für das Öffnen des Egress gilt die Approval Policy der Zone.",
+    inboundFromVirtualNetwork: "Inbound von VirtualNetwork",
+    outboundToVirtualNetwork: "Outbound zu VirtualNetwork",
+    outboundToInternet: "Outbound zum Internet",
+    prefixFormat:
+      "Ein CIDR-Prefix pro Zeile. Entferne die Zeile, um den Prefix zu löschen.",
+    subnetOverlap:
+      "{prefix} überlappt den Subnet-Prefix {other} in Zone {zone}. Passende Address Objects decken beide Zones ab. Der Intra-zone default behandelt den Extra prefix als lokal.",
+    sharedExtra:
+      "{prefix} ist auch in Zone {zone} ein Extra prefix. Eine Rule zwischen diesen Zones kann jeweils die eigene Kopie des Bereichs erlauben.",
+
     zoneGatewayException:
       "Azure verlangt offenen ausgehenden Zugriff für Application Gateway v2. Die Managed NSG lässt ausgehende Deny-Regeln weg.",
     zoneGatewayUnknown:

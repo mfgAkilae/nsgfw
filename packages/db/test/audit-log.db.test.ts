@@ -211,6 +211,9 @@ beforeAll(async () => {
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrateThrough("013b-audit-verification");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant delete on zone_operation to ${identifiers.role}`.execute(
+    owner,
+  );
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const access = await sql<{
@@ -218,10 +221,12 @@ beforeAll(async () => {
     can_complete: boolean;
     can_confirm: boolean;
     can_onboard: boolean;
+    can_resolve_space: boolean;
   }>`select
     has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
     has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
+    has_table_privilege(current_user,'internal_space_operation','DELETE') as can_resolve_space,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
     writer,
   );
@@ -231,6 +236,7 @@ beforeAll(async () => {
       can_complete: false,
       can_confirm: false,
       can_onboard: true,
+      can_resolve_space: true,
     },
   ]);
   expect(
@@ -251,6 +257,7 @@ beforeAll(async () => {
     "013c-arm-deployment",
     "014-rebase",
     "015-rule-expiry",
+    "019-policy-settings",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,

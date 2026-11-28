@@ -51,3 +51,5 @@ export {
 
 export * from "./import/index.js";
 export { expiryPathHold } from "./expiry-paths.js";
+
+export { extraPrefixWarnings } from "./extra-prefix-warnings.js";

@@ -99,6 +99,14 @@ Each Rule or Object edit updates its author's Preview request in the same Postgr
 
 Migration 008 adds the Preview cache, Version translation snapshots and resource-level Deployed state. Before accepting edits after migration, grant the API database roles SELECT, INSERT, UPDATE and DELETE on `preview_request`, SELECT and INSERT on `change_set_preview`, and SELECT on `version_translation` and `deployed_state`, alongside their existing access to Change sets, Versions, Environments and network observations. A PostgreSQL trigger schedules edits from older API replicas during a rolling upgrade. The write plan uses the stored Deployed state. Missing subnet or attached NSG state blocks the Preview and identifies the missing resource in Review.
 
+#### Zone settings and Internal address space
+
+Open a managed Zone and select **Settings** to edit its Egress posture, Extra prefixes or Inherited defaults. Save to your Change set, then open **Review** to inspect the Preview. An Extra prefix inside the Zone’s own subnet is invalid. An overlap with another readable Zone’s subnet is allowed and the warning identifies both prefixes and the other Zone. A posture change affects its own Zone.
+
+Under **Admin → Internal address space**, a reader with an Instance Role can inspect the prefix list. An editor with that visibility can draft an update. The Preview includes every destination-enforced Zone and Commit applies the ordinary Approval policy. Concurrent changes to the same Zone or to the Internal address space use the Rebase conflict dialog.
+
+Migration `019-policy-settings` lets Rebase record an Internal address space conflict. On upgrade it copies DELETE grants from `zone_operation` to `internal_space_operation`. For newly provisioned runtime roles that resolve conflicts, grant DELETE on both tables alongside their existing SELECT and INSERT privileges.
+
 #### Commits and Versions
 
 An admin in the Instance Scope can change the Instance Approval level under Admin. It starts at **Four-eyes**. Select **None** to allow a person with the editor Role in every Affected Zone to commit directly. A Change set with no Affected Zones needs the editor Role at the Instance. The Approver and Four-eyes levels require the Approval workflow.

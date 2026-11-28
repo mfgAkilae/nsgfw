@@ -138,6 +138,7 @@ function canReadConflict(
   view: Awaited<ReturnType<typeof draftVisibility>>,
   access: CoverageAccess,
 ) {
+  if (f.kind === "setting") return access.instance;
   if (access.instance || f.kind === "object" || f.kind === "zone") return true;
   if (f.kind === "position")
     return view.visible.has(f.entity_id) && view.visible.has(f.peer);
@@ -285,6 +286,16 @@ export function resolveConflict(
     if (conflict.kind === "rule" || conflict.kind === "position") {
       const status = await resolveRule(trx, set, owner, conflict, request);
       if (status !== 200) return status;
+    } else if (conflict.kind === "setting") {
+      if (request.choice === "theirs")
+        await archiveOperations(
+          trx,
+          "internal_space",
+          set.id,
+          set.base_version,
+          set.revision + 1,
+        );
+      else if (request.choice !== "ours") return 422;
     } else if (request.choice === "theirs") {
       await archiveOperations(
         trx,

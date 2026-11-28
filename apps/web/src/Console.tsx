@@ -24,6 +24,7 @@ import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
+import { PolicySettings } from "./PolicySettings.js";
 import { ZoneRules, zoneRulesPath } from "./ZoneRules.js";
 import { Environments } from "./Environments.js";
 import { Access } from "./Access.js";
@@ -87,9 +88,12 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   if (
-    ["#/admin/access", "#/admin/audit-log", "#/admin/health"].includes(
-      window.location.hash,
-    )
+    [
+      "#/admin/access",
+      "#/admin/audit-log",
+      "#/admin/health",
+      "#/admin/internal-address-space",
+    ].includes(window.location.hash)
   )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
@@ -130,6 +134,7 @@ export function ConsoleShell({
       : requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
   const zoneId = zoneRulesPath.exec(page)?.[1];
+  const space = instanceViewer && page === "#/admin/internal-address-space";
   const audit = page === "#/admin/audit-log" && instanceAdmin;
   const health = instanceViewer && (page === "#/admin/health" || !canAdmin);
   const accessTab = page === "#/admin/access" || !instanceAdmin;
@@ -251,7 +256,12 @@ export function ConsoleShell({
             </Suspense>
           ) : section.id === "zones" ? (
             zoneId ? (
-              <ZoneRules key={zoneId} encodedId={zoneId} />
+              <ZoneRules
+                key={zoneId + String(reset)}
+                encodedId={zoneId}
+                settings={page.endsWith("/settings")}
+                canEdit={canEdit}
+              />
             ) : (
               <Zones key={String(canEdit)} canEdit={canEdit} />
             )
@@ -269,6 +279,14 @@ export function ConsoleShell({
                     {t("auditLog")}
                   </a>
                 )}
+                {instanceViewer && (
+                  <a
+                    href="#/admin/internal-address-space"
+                    aria-current={space ? "page" : undefined}
+                  >
+                    {t("spaceTitle")}
+                  </a>
+                )}
                 {canAdmin && <a href="#/admin/access">{t("accessView")}</a>}
                 {instanceViewer && (
                   <a
@@ -279,7 +297,12 @@ export function ConsoleShell({
                   </a>
                 )}
               </nav>
-              {audit ? (
+              {space ? (
+                <section className="sheet">
+                  <h2>{t("spaceTitle")}</h2>
+                  <PolicySettings key={reset} canEdit={canEdit} />
+                </section>
+              ) : audit ? (
                 <AuditLog />
               ) : health ? (
                 <section className="sheet">

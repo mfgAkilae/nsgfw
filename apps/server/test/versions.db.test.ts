@@ -66,6 +66,10 @@ import {
   vnetId,
   subscriptionId,
   readyPreview,
+  addSecondZone,
+  workspace,
+  allowCommit,
+  previousPublisher,
   options,
   type Cookies,
 } from "./publication-fixture.js";
@@ -1256,69 +1260,6 @@ it("publishes one Version across two replicas, preserves a stale private draft a
     { first_version: 2, end_version: null },
   ]);
 }, 30000);
-
-async function addSecondZone(otherId: string) {
-  const otherZone = {
-    ...zone,
-    id: otherId,
-    name: "Second",
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
-    prefixes: ["10.0.1.0/24"],
-  };
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      id: otherId,
-      kind: "zone",
-      value: JSON.stringify(otherZone),
-      first_version: 0,
-      end_version: null,
-    })
-    .execute();
-  const facts = {
-    ...inventory,
-    subnets: [
-      ...inventory.subnets,
-      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
-    ],
-  };
-  const snapshot = createTranslationSnapshot(
-    { ...base, zones: [zone, otherZone] },
-    facts,
-  );
-  await db
-    .updateTable("legacy_version_translation")
-    .set({
-      inventory: JSON.stringify(facts),
-      nsgs: JSON.stringify(snapshot.nsgs),
-      usage: JSON.stringify(snapshot.usage),
-    })
-    .where("version", "=", 0)
-    .execute();
-  const actual = versionWriteState(snapshot);
-  await db
-    .insertInto("deployed_state")
-    .values([
-      ...actual.nsgs
-        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
-        .map((n) => ({
-          kind: "nsg" as const,
-          resource_id: n.managedNsgId,
-          value: JSON.stringify(n),
-          environment_id: envId,
-        })),
-      ...actual.subnets
-        .filter((s) => s.subnetId === otherZone.subnetId)
-        .map((s) => ({
-          kind: "subnet" as const,
-          resource_id: s.subnetId,
-          value: JSON.stringify(s),
-          environment_id: envId,
-        })),
-    ])
-    .execute();
-}
 
 it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
   const root = await session("bootstrap"),
@@ -2587,18 +2528,6 @@ it("enables Commit in Review for an Environment editor onboarding a new Zone", a
   ).toBe(201);
 }, 20000);
 
-const workspace = async (cookies: Cookies) =>
-  (await app.inject({ url: "/api/rule-base", cookies })).json<RuleWorkspace>();
-async function allowCommit(cookies: Cookies) {
-  const result = await app.inject({
-    url: "/api/instance/approval",
-    method: "PUT",
-    cookies,
-    headers: { origin },
-    payload: { level: "none" },
-  });
-  expect(result.statusCode).toBe(204);
-}
 async function tableAction(
   cookies: Cookies,
   verb: string,
@@ -2618,18 +2547,6 @@ async function tableAction(
     },
   });
   expect(result.statusCode, result.body).toBe(200);
-}
-function previousPublisher(number: number, request: CommitRequest) {
-  return {
-    number,
-    set_id: request.setId,
-    revision: request.revision,
-    edit_token: request.token,
-    actor_name: "Previous replica",
-    engine_version: "1.0.0",
-    description: request.description,
-    ticket: "",
-  };
 }
 const publishHistory = async (owner: Cookies, description: string) => {
   await readyPreview(owner);

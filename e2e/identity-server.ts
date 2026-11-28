@@ -12,18 +12,21 @@ import type { Zone } from "../packages/model/dist/index.js";
 
 const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
+const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = coverage
-  ? Number(process.env.COVERAGE_PORT ?? "18088")
-  : onboarding
-    ? Number(process.env.ONBOARDING_PORT ?? 18086)
-    : versionFixture
-      ? 18084
-      : Number(
-          process.env.NSGFW_ACCESS_TEST_PORT ??
-            process.env.IDENTITY_FIXTURE_PORT ??
-            18082,
-        );
+const appPort = settings
+  ? Number(process.env.SETTINGS_PORT ?? "18102")
+  : coverage
+    ? Number(process.env.COVERAGE_PORT ?? "18088")
+    : onboarding
+      ? Number(process.env.ONBOARDING_PORT ?? 18086)
+      : versionFixture
+        ? 18084
+        : Number(
+            process.env.NSGFW_ACCESS_TEST_PORT ??
+              process.env.IDENTITY_FIXTURE_PORT ??
+              18082,
+          );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -92,7 +95,7 @@ const provider = createServer((req, res) => {
 // Publishing a Version changes the shared baseline for every editor. Give the
 // publication browser flow its own Instance so other suites can run concurrently.
 const isolated =
-  versionFixture || onboarding || coverage
+  versionFixture || onboarding || coverage || settings
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -120,7 +123,7 @@ const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: coverage ? homeVnet : "vnet-a",
+  vnetId: coverage || settings ? homeVnet : "vnet-a",
   subnetId: "subnet-a",
   managedNsgId: "nsg-a",
   prefixes: ["10.0.0.0/24"],
@@ -182,7 +185,12 @@ await db
   })
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
-if (coverage) await seedCoverage(db, zone);
+if (coverage || settings) await seedCoverage(db, zone);
+if (settings)
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
 if (onboarding) {
   await db
     .insertInto("environment_member")
