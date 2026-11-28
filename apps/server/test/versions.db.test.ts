@@ -7135,7 +7135,7 @@ it("carries an active recovery deadline past the confirmation window across supe
     openingId,
     waiting,
   } = await crossingDeployment();
-  await setCrossingSettle(owner, 3);
+  await setCrossingSettle(owner, 10);
   expect((await post(app, owner, request)).statusCode).toBe(201);
   fake.control.synchronous = true;
   const first = makeWorker();
@@ -7157,15 +7157,15 @@ it("carries an active recovery deadline past the confirmation window across supe
     .where("id", "=", "nsg:" + closingId)
     .execute();
   // The normal and private-endpoint confirmation windows have both elapsed.
-  const replacement = makeWorker();
-  await replacement.deploy(tenantId, envId);
-  const due = (await waiting())[0]?.readyAt;
-  assert.instanceOf(due, Date);
   const second = await edit(owner, "disabled", "Disabled proposal", "create", {
     enabled: false,
     source: ["web"],
   });
   await setCrossingSettle(owner, 1);
+  const replacement = makeWorker();
+  await replacement.deploy(tenantId, envId);
+  const due = (await waiting())[0]?.readyAt;
+  assert.instanceOf(due, Date);
   expect((await post(app, owner, second)).statusCode).toBe(201);
   await replacement.deploy(tenantId, envId);
   expect(
@@ -7174,7 +7174,7 @@ it("carries an active recovery deadline past the confirmation window across supe
     {
       dependencyVersion: 1,
       dependencyId: "nsg:" + closingId,
-      seconds: 3,
+      seconds: 10,
       readyAt: due,
     },
   ]);
@@ -7185,7 +7185,7 @@ it("carries an active recovery deadline past the confirmation window across supe
         await replacement.deploy(tenantId, envId);
         return (await jobFor(envId)).status;
       },
-      { timeout: 7000, interval: 100 },
+      { timeout: 18000, interval: 100 },
     )
     .toBe("deployed");
   const oldOpener = await deployments
@@ -7205,7 +7205,7 @@ it("carries an active recovery deadline past the confirmation window across supe
     due.getTime(),
   );
   expect(fake.writes).toEqual([closingId, openingId]);
-}, 20000);
+}, 35000);
 
 it("persists cross-Environment cycle evidence separately from the scoped Deployment error and audit reason", async () => {
   const peer = randomUUID();
