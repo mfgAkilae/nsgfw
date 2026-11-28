@@ -20,5 +20,5 @@ We decided:
 ## Consequences
 
 - Removing a Zone closes its subnet: it falls to deny-all. A Retired NSG has no Inherited defaults.
-- A Retired NSG denies outbound, so a removed Zone is one of the cases in which Crossing flows order the writes ([ADR 0023](0023-writes-are-ordered-only-by-crossing-flows-with-a-settle-time.md)).
+- A Retired NSG normally denies outbound, so a removed Zone is one of the cases in which Crossing flows order the writes. On an Application Gateway v2 subnet, the Retired NSG keeps outbound open as required for that platform. [Translation design](../design/translation-engine.md#step-6-the-posture-of-every-managed-nsg) and [ADR 0023](0023-writes-are-ordered-only-by-crossing-flows-with-a-settle-time.md).
 - The tool does not give a subnet back to its state before onboarding: the Retired NSG stays on the subnet, and the legacy NSG rules do not return.

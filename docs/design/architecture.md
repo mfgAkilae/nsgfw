@@ -124,7 +124,7 @@ In:
 
 Out:
 
-- the target content of every Managed NSG and Retired NSG, with names and priorities, every NSG rule belonging to exactly one Rule;
+- the target content of every Managed NSG and Retired NSG, with names and priorities. Each generated NSG rule identifies its source Rule or its fixed posture element, as defined in the [translation design](translation-engine.md#step-6-the-posture-of-every-managed-nsg).
 - Managed ASGs, their memberships and the subnet associations;
 - validation errors and warnings as codes with parameters, limit counts, Affected Zones and the Preview diff;
 - the write order: dependency edges, Crossing-flow edges and the two member steps, or "not orderable" with the flows that cause it.
@@ -152,7 +152,7 @@ After each Drift poll the tool translates the latest Version again with the obse
 
 A Zone whose subnet is deleted in Azure, and a subscription that leaves its Environment, are flags outside Adopt: the tool prepares no Adopt for them ([Zone lifecycle and marker tags](#zone-lifecycle-and-marker-tags)).
 
-Whether a Version stores its Azure inventory as a full copy or as changes is part of the data model.
+The database stores the inventory recorded with each Version in half-open validity ranges. Observed inventory advances independently per Environment. [ADR 0030](../adr/0030-version-history-as-validity-ranges.md)
 
 ## Identities and permissions
 
