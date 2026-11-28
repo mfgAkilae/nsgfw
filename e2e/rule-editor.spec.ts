@@ -32,6 +32,14 @@ for (const language of ["en", "de"] as const) {
       german ? "Gib einen gültigen Wert ein." : "Enter a valid value.",
     );
     await name.fill("DNS policy");
+    const expiry = dialog.getByLabel(german ? "Ablaufdatum" : "Expiry date");
+    const badDate = german
+      ? "Gib ein gültiges Datum ein."
+      : "Enter a valid date.";
+    await expiry.focus();
+    await expiry.press("ArrowUp");
+    await submit.click();
+    await expect(expiry).toHaveAccessibleDescription(badDate);
     await dialog.getByLabel("Action", { exact: true }).selectOption("allow");
     for (const label of ["Source", "Destination", "Service"])
       await expect(
@@ -46,9 +54,7 @@ for (const language of ["en", "de"] as const) {
     await dialog
       .getByLabel(german ? "Ticket-Referenz" : "Ticket reference")
       .fill("INC-474");
-    await dialog
-      .getByLabel(german ? "Ablaufdatum" : "Expiry date")
-      .fill("2099-02-01");
+    await expiry.fill("2099-02-01");
     await submit.click();
     await expect(dialog).toHaveCount(0);
     const cell = page.getByRole("gridcell", {
@@ -60,6 +66,17 @@ for (const language of ["en", "de"] as const) {
         page.getByRole("gridcell", { name: "—", exact: true }),
       ).toBeVisible();
     await cell.click();
+    await expect(expiry).toHaveValue("2099-02-01");
+    await expiry.focus();
+    await expiry.press("Delete");
+    await name.focus();
+    await expect(expiry).toHaveAccessibleDescription(badDate);
+    await dialog
+      .getByRole("button", { name: german ? "Schließen" : "Close" })
+      .click();
+    await cell.click();
+    await expect(expiry).toHaveValue("2099-02-01");
+    await expiry.fill("");
     await expect(
       dialog.getByLabel(german ? "Ticket-Referenz" : "Ticket reference"),
     ).toHaveValue("INC-474");
@@ -75,9 +92,11 @@ for (const language of ["en", "de"] as const) {
       .click();
     await expect(dialog).toHaveCount(0);
     await page.reload();
-    await expect(
-      page.getByRole("gridcell", { name: /^DNS policy revised/ }),
-    ).toBeVisible();
+    await page.getByRole("gridcell", { name: /^DNS policy revised/ }).click();
+    await expect(expiry).toHaveValue("");
+    await dialog
+      .getByRole("button", { name: german ? "Fertig" : "Done" })
+      .click();
     await page.getByRole("link", { name: "Change sets" }).click();
     page.once("dialog", (alert) => alert.accept());
     await page

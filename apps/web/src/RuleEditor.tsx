@@ -27,9 +27,11 @@ export function RuleEditor({
   onClose: () => void;
 }) {
   const t = useText(),
-    dialog = useRef<HTMLDialogElement>(null);
+    dialog = useRef<HTMLDialogElement>(null),
+    expiryInput = useRef<HTMLInputElement>(null);
   const [rule, setRule] = useState(initial),
     [errors, setErrors] = useState<FieldError[]>([]),
+    [incompleteExpiry, setIncompleteExpiry] = useState(false),
     [failure, setFailure] = useState<"editFailure" | "stale" | null>(null),
     [busy, setBusy] = useState(false);
   const token = useRef(data.token),
@@ -41,6 +43,13 @@ export function RuleEditor({
     dialog.current?.querySelector("input")?.focus();
   }, []);
   function persist(value: Rule) {
+    // A partially filled native date control also returns an empty value.
+    // Check the control before queuing a write that would clear the expiry.
+    if (expiryInput.current?.validity.badInput) {
+      setIncompleteExpiry(true);
+      return Promise.resolve(false);
+    }
+    setIncompleteExpiry(false);
     async function send() {
       if (stale.current) return false;
       if (
@@ -117,18 +126,22 @@ export function RuleEditor({
     const error = errors.find(
       (e) => e.params.path.slice(0, id.split(".").length).join(".") === id,
     );
+    const message =
+      id === "expiryDate" && incompleteExpiry
+        ? "badDate"
+        : error && (validation[error.code] ?? "badField");
     const input = "edit-" + id;
     return (
       <div className="rule-field">
         <label htmlFor={input}>{t(label)}</label>
         {control({
           id: input,
-          "aria-invalid": Boolean(error),
-          ...(error && { "aria-describedby": input + "-error" }),
+          "aria-invalid": Boolean(message),
+          ...(message && { "aria-describedby": input + "-error" }),
         })}
-        {error && (
+        {message && (
           <small id={input + "-error"} role="alert">
-            {t(validation[error.code] ?? "badField")}
+            {t(message)}
           </small>
         )}
       </div>
@@ -264,6 +277,7 @@ export function RuleEditor({
           ))}
           {field("expiryDate", "expiry", (props) => (
             <input
+              ref={expiryInput}
               type="date"
               {...props}
               value={rule.expiryDate ?? ""}
@@ -284,7 +298,7 @@ export function RuleEditor({
         </fieldset>
         {failure && <p role="alert">{t(failure)}</p>}
         <footer>
-          {(creating || errors.length > 0 || failure) && (
+          {(creating || errors.length > 0 || incompleteExpiry || failure) && (
             <button
               className="basic-button"
               type="button"
