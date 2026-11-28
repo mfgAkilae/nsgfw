@@ -13,6 +13,7 @@ import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { sql } from "kysely";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 import {
+  hasRequiredSchema,
   migrate,
   openDatabase,
   replaceSession,
@@ -45,7 +46,7 @@ const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
   legacyToken = randomUUID(),
   legacyOwner = "principal-410";
-async function seedLegacyDraft() {
+async function migrateThrough(name: string) {
   const legacy = new Migrator({
     db: owner,
     migrationTableSchema: schema,
@@ -58,8 +59,12 @@ async function seedLegacyDraft() {
       ),
     }),
   });
-  const { error } = await legacy.migrateTo("010-zone-onboarding");
-  if (error) throw new Error("Cannot seed schema 010", { cause: error });
+  const { error } = await legacy.migrateTo(name);
+  if (error)
+    throw new Error("Cannot migrate through " + name, { cause: error });
+}
+async function seedLegacyDraft() {
+  await migrateThrough("010-zone-onboarding");
   const zone = {
     id: "legacy-zone",
     name: "Legacy",
@@ -146,7 +151,7 @@ beforeAll(async () => {
   await sql`grant select,insert on object_operation to ${identifiers.role}`.execute(
     owner,
   );
-  await migrate(owner);
+  await migrateThrough("011-audit-log");
   await sql`grant usage on schema ${identifiers.schema} to ${identifiers.role}`.execute(
     owner,
   );
@@ -168,6 +173,37 @@ beforeAll(async () => {
   await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
     owner,
   );
+  await requireAuditRuntime(writer);
+  await session(510);
+  const published = await writer
+    .selectFrom("audit_entry")
+    .selectAll()
+    .executeTakeFirstOrThrow();
+  await migrateThrough("012-history-zone-operations");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrate(owner);
+  expect(await hasRequiredSchema(owner)).toBe(true);
+  expect(
+    (
+      await owner
+        .selectFrom("kysely_migration")
+        .select("name")
+        .orderBy("name")
+        .execute()
+    )
+      .slice(-3)
+      .map((row) => row.name),
+  ).toEqual([
+    "011-audit-log",
+    "012-history-zone-operations",
+    "012b-history-retirement-guard",
+  ]);
+  expect(
+    await writer
+      .selectFrom("audit_entry")
+      .selectAll()
+      .executeTakeFirstOrThrow(),
+  ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
     db: writer,
@@ -227,7 +263,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await history({})).statusCode).toBe(401);
     expect((await history(await session(20, false))).statusCode).toBe(403);
     const all = (await history(admin)).json<{ entries: AuditEntry[] }>();
-    expect(all.entries).toHaveLength(17);
+    expect(all.entries).toHaveLength(18);
     expect(all.entries[0]).toMatchObject({
       kind: "denied",
       action: "signIn",
@@ -266,7 +302,9 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
       .split("\n")
       .filter((l) => l.startsWith('{"id"'))
       .map((l) => JSON.parse(l) as AuditEntry);
-    expect(lines).toEqual(entries);
+    // The first sign-in was emitted on schema 011, before the stdout spy.
+    expect(entries[0]?.actorId).toBe("principal-510");
+    expect(lines).toEqual(entries.slice(1));
     for (const actor of actors)
       expect(output).not.toContain(actor["__Host-nsgfw-session"]);
     const search = (
@@ -298,7 +336,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await prefs(admin)).statusCode).toBe(200);
     expect(
       (await history(admin)).json<{ entries: AuditEntry[] }>().entries,
-    ).toHaveLength(17);
+    ).toHaveLength(18);
   } finally {
     stdout.mockRestore();
   }

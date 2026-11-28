@@ -90,7 +90,7 @@ Use **JSON** on a Version row to download the recorded policy, generated NSG rul
 
 Use **Restore** or **Revert** on a Version row to prepare a private Change set. Review each optional Zone addition or removal before selecting it. Preview and Commit use the ordinary publication flow. The Audit log records the chosen action, source Version, head Version, selected Zone IDs, editor and Scopes. The publication entry carries the Commit description and ticket.
 
-Migration 012 follows the Audit log migration 011. It carries SELECT and INSERT grants on `object_operation` over to `internal_space_operation`. Provision the same two grants for new editor roles.
+After the Audit log migration 011, migration 012 adds Version history operations. The separate migration `012b-history-retirement-guard` carries SELECT and INSERT grants on `object_operation` over to `internal_space_operation` and guards publication by older replicas, including installations already at 012. It checks that Previews read history operations, enabled Rule edits have current expiry dates, and untouched retired NSGs keep their facts. Provision SELECT and INSERT on both operation tables for new editor roles.
 
 Migration 009 stores changed values in half-open intervals and retains the committed Change set operations. Schema 008 readers can read the compiled policy through the compatibility view. Alongside existing edit and Preview access, API and combined database roles need:
 
