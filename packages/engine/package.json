@@ -8,6 +8,7 @@
     "dist"
   ],
   "dependencies": {
-    "@nsgfw/model": "workspace:*"
+    "@nsgfw/model": "workspace:*",
+    "ipaddr.js": "2.5.0"
   }
 }

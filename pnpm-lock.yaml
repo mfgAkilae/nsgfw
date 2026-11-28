@@ -114,6 +114,9 @@ importers:
       '@nsgfw/model':
         specifier: workspace:*
         version: link:../model
+      ipaddr.js:
+        specifier: 2.5.0
+        version: 2.5.0
 
   packages/git: {}
 
