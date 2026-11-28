@@ -118,16 +118,24 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
                     {rows.map((s) => (
                       <tr key={s.id}>
                         <td>
-                          <button
-                            className="basic-button"
-                            onClick={() => {
-                              setSelected(s.id);
-                            }}
-                          >
-                            {s.name}
-                          </button>
+                          {s.classification === "zone" ? (
+                            <a
+                              href={`#/zones/${encodeURIComponent(s.zoneId)}/rules`}
+                            >
+                              {s.zoneName}
+                            </a>
+                          ) : (
+                            <button
+                              className="basic-button"
+                              onClick={() => {
+                                setSelected(s.id);
+                              }}
+                            >
+                              {s.name}
+                            </button>
+                          )}
                           {s.zoneName && s.zoneName !== s.name && (
-                            <small>{s.zoneName}</small>
+                            <small>{s.name}</small>
                           )}
                         </td>
                         <td>{s.vnetId.split("/").at(-1)}</td>

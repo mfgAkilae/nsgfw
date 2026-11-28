@@ -93,8 +93,10 @@ export async function finishPreview(
   const result = await sql`with owned as (
     delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
     returning set_id,revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,result,summary) select set_id,revision,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
-    from owned on conflict do nothing returning set_id`.execute(db);
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,result,summary) select owned.set_id,owned.revision,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb || jsonb_build_object('readBaseVersion',s.base_version)
+    from owned join change_set s on s.id=owned.set_id on conflict do nothing returning set_id`.execute(
+    db,
+  );
   return result.rows.length === 1;
 }
 
@@ -111,7 +113,7 @@ export async function currentPreview(db: Db, tenant: string, author: string) {
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(

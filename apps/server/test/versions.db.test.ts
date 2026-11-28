@@ -19,6 +19,8 @@ import {
   createTranslationSnapshot,
   versionWriteState,
   engineVersion,
+  azureDefaults,
+  type EvaluationRow,
   type ManagedNsg,
   type DraftPreview,
 } from "@nsgfw/engine";
@@ -86,6 +88,259 @@ async function withoutAudit(work: () => Promise<unknown>) {
   }
 }
 
+it("reads only the selected Zone's committed NSG rules and global Rule numbers as a scoped Viewer", async () => {
+  const owner = await session("publisher"),
+    readerId = randomUUID(),
+    viewer = await session(readerId, false);
+  const get = (id: string, cookies?: Cookies) =>
+    app.inject({
+      url: "/api/zones/" + id + "/rules",
+      ...(cookies && { cookies }),
+    });
+  expect((await get(zone.id, undefined)).statusCode).toBe(401);
+  expect((await get(zone.id, viewer)).statusCode).toBe(403);
+  const grant = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      scope: "zone:" + zone.id,
+      principalId: readerId,
+      kind: "user",
+      role: "viewer",
+    },
+  });
+  expect(grant.statusCode).toBe(204);
+  const legacy = (await get(zone.id, viewer)).json<{
+    version: number;
+    directions: { inbound: EvaluationRow[] };
+  }>();
+  expect(legacy.version).toBe(0);
+  expect(legacy.directions.inbound.map((row) => row.name)).toContain(
+    "nsgfw-platform-lb",
+  );
+  await allowCommit(owner);
+  const peer = await onboard(owner, "Peer");
+  const staged = await workspace(owner);
+  const peerZone = staged.zones.find((z) => z.subnetId === peer.subnet);
+  if (!peerZone) throw new Error("Missing peer Zone");
+  await edit(
+    owner,
+    "hidden-peer",
+    "Peer only",
+    "create",
+    { source: [peerZone.id], destination: [peerZone.id] },
+    false,
+  );
+  await edit(
+    owner,
+    "visible",
+    "Edge only",
+    "create",
+    {
+      source: [zone.id],
+      destination: [zone.id],
+    },
+    false,
+  );
+  const crossing = await edit(owner, "crossing", "Edge to peer", "create", {
+    source: [zone.id],
+    destination: [peerZone.id],
+  });
+  expect((await post(app, owner, crossing)).statusCode).toBe(201);
+  const snapshot = onboardingFixture();
+  const [sample] = snapshot.subnets;
+  if (!sample) throw new Error("Missing fixture subnet");
+  const observed = {
+    ...sample,
+    id: zone.subnetId.toUpperCase(),
+    name: "current subnet",
+    vnetId: zone.vnetId,
+  };
+  await saveNetworkRead(db, envId, 1, { ...snapshot, subnets: [observed] });
+  const overview = () => app.inject({ url: "/api/zones", cookies: viewer });
+  expect((await overview()).json()).toEqual([
+    expect.objectContaining({
+      environmentId: envId,
+      subnets: [
+        expect.objectContaining({ zoneId: zone.id, name: observed.name }),
+      ],
+    }),
+  ]);
+  await saveNetworkRead(db, envId, 1, { ...snapshot, subnets: [] });
+  expect((await overview()).json()).toEqual([
+    expect.objectContaining({
+      environmentId: envId,
+      status: "complete",
+      subnets: [
+        expect.objectContaining({
+          zoneId: zone.id,
+          zoneName: zone.name,
+          id: zone.subnetId,
+          prefixes: zone.prefixes,
+        }),
+      ],
+    }),
+  ]);
+  const response = await get(zone.id, viewer);
+  expect(response.json()).toMatchObject({
+    exceptions: { gateway: false, unfilteredEndpoints: false },
+  });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  const detail = response.json<{
+    version: number;
+    rules: { number: number; id: string; name: string }[];
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(detail.version).toBe(1);
+  expect(detail.rules).toEqual([
+    { id: "visible", name: "Edge only", number: 2 },
+    { id: "crossing", name: "Edge to peer", number: 3 },
+  ]);
+  const committed = (
+    await app.inject({ url: "/api/versions/1/export", cookies: owner })
+  ).json<{ generatedNsgs: ManagedNsg[] }>();
+  const nsg = committed.generatedNsgs.find((n) => n.zoneId === zone.id);
+  if (!nsg) throw new Error("Missing committed NSG");
+  for (const d of ["inbound", "outbound"] as const) {
+    expect(detail.directions[d]).toEqual(
+      [...nsg[d], ...azureDefaults[d]].sort((a, b) => a.priority - b.priority),
+    );
+    expect(detail.directions[d]).toContainEqual(
+      expect.objectContaining({ origin: { kind: "rule", ruleId: "visible" } }),
+    );
+  }
+  const crossingOrigin = { kind: "rule", ruleId: "crossing" };
+  expect(detail.directions.inbound.map((row) => row.origin)).not.toContainEqual(
+    crossingOrigin,
+  );
+  expect(detail.directions.outbound.map((row) => row.origin)).toContainEqual(
+    crossingOrigin,
+  );
+  expect(response.payload).not.toContain("hidden-peer");
+  expect(response.payload).not.toContain("Peer only");
+  const denied = await get(peerZone.id, viewer);
+  expect(denied.statusCode).toBe(404);
+  expect(denied.payload).toBe((await get("absent", viewer)).payload);
+}, 30000);
+it("reads Gateway and private endpoint exceptions from the published Version after the subnet disappears", async () => {
+  const owner = await session("posture-publisher");
+  const pinned = {
+    ...inventory,
+    applicationGatewayV2SubnetIds: [zone.subnetId.toUpperCase()],
+    privateEndpointSubnetIds: [zone.subnetId.toUpperCase()],
+    subnets: [
+      {
+        id: zone.subnetId,
+        vnetId,
+        prefixes: zone.prefixes,
+        region: "westindia",
+        privateEndpointNetworkPolicies: "Enabled" as const,
+      },
+    ],
+  };
+  const initial = createTranslationSnapshot(base, pinned);
+  await db
+    .updateTable("legacy_version_translation")
+    .where("version", "=", 0)
+    .set({
+      inventory: JSON.stringify(pinned),
+      nsgs: JSON.stringify(initial.nsgs),
+      usage: JSON.stringify(initial.usage),
+    })
+    .execute();
+  await allowCommit(owner);
+  const request = await edit(owner, "new", "Publish Version", "create");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await saveNetworkRead(db, envId, 1, { ...onboardingFixture(), subnets: [] });
+  const response = await app.inject({
+    url: "/api/zones/" + zone.id + "/rules",
+    cookies: owner,
+  });
+  expect(response.json()).toMatchObject({
+    version: 1,
+    zone: { settings: { egressPosture: "strict" } },
+    exceptions: { gateway: true, unfilteredEndpoints: true },
+  });
+  const { directions } = response.json<{
+    directions: { outbound: EvaluationRow[] };
+  }>();
+  expect(
+    directions.outbound.some(
+      (row) => row.access === "deny" && row.origin.kind !== "azureDefault",
+    ),
+  ).toBe(false);
+});
+it("reads recorded posture and Azure defaults in evaluation order, including Versions without a translation", async () => {
+  const owner = await session("posture-reader");
+  const dualStack = {
+    ...zone,
+    prefixes: [...zone.prefixes, "2001:db8::/64"],
+    settings: {
+      ...zone.settings,
+      egressPosture: "destination-enforced" as const,
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: true,
+        outboundToVirtualNetwork: true,
+        outboundToInternet: true,
+      },
+    },
+  };
+  const translated = createTranslationSnapshot(
+    { ...base, zones: [dualStack] },
+    {
+      ...inventory,
+      subnets: [{ id: zone.subnetId, vnetId, prefixes: dualStack.prefixes }],
+    },
+  );
+  await db
+    .updateTable("rule_base_value")
+    .set({ value: JSON.stringify(dualStack) })
+    .where("kind", "=", "zone")
+    .where("id", "=", zone.id)
+    .execute();
+  await db
+    .updateTable("legacy_version_translation")
+    .set({ nsgs: JSON.stringify(translated.nsgs) })
+    .where("version", "=", 0)
+    .execute();
+  const read = () =>
+    app.inject({ url: "/api/zones/" + zone.id + "/rules", cookies: owner });
+  const { directions } = (await read()).json<{
+    directions: Record<"inbound" | "outbound", EvaluationRow[]>;
+  }>();
+  expect(directions.inbound.map((r) => r.priority)).toEqual([
+    100, 101, 4080, 4081, 4090, 4096, 65000, 65001, 65500,
+  ]);
+  expect(directions.outbound.map((r) => r.priority)).toEqual([
+    4080, 4081, 4090, 4091, 4094, 4095, 4096, 65000, 65001, 65500,
+  ]);
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify({
+        applicationGatewayV2SubnetIds: [],
+        privateEndpointSubnetIds: [zone.subnetId],
+      }),
+    })
+    .where("version", "=", 0)
+    .execute();
+  expect((await read()).json()).toMatchObject({
+    exceptions: { gateway: false, unfilteredEndpoints: null },
+  });
+  await db
+    .deleteFrom("legacy_version_translation")
+    .where("version", "=", 0)
+    .execute();
+  expect((await read()).json()).toMatchObject({
+    version: 0,
+    directions: null,
+    exceptions: { gateway: null, unfilteredEndpoints: null },
+    rules: [],
+  });
+});
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -306,6 +561,24 @@ it("downloads stable historical policy and only the recorded public settings thr
   });
   expect((await download(1)).body).toBe(v1.body);
   expect((await download(0)).body).toBe(genesis.body);
+
+  // A legacy writer recorded private metadata on both sides of the public edit.
+  await sql`update version_fact set value=jsonb_set(value,'{scope,legacyToken}',to_jsonb('private-scope-fixture'::text))
+    where kind='environmentSetting' and id=${envId}`.execute(db);
+  const compared = await get("/api/versions/compare?from=1&to=2", owner);
+  expect(compared.statusCode).toBe(200);
+  expect(compared.body).not.toContain("private-scope-fixture");
+  expect(compared.json()).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        kind: "environmentSetting",
+        id: envId,
+        before: expect.objectContaining({ hitsWindowDays: 30 }) as unknown,
+        after: expect.objectContaining({ hitsWindowDays: 14 }) as unknown,
+      }),
+    ]) as unknown,
+  });
+  expect((await download(1)).body).toBe(v1.body);
 }, 30000);
 
 it("exports a genesis Version even when no translation or settings were recorded", async () => {

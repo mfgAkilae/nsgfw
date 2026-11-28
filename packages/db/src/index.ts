@@ -25,6 +25,7 @@ import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
 import * as toolPaths from "./migrations/017-tool-paths.js";
 export { readToolPaths, setToolPaths } from "./tool-paths.js";
+export { scopedRead } from "./coverage-access.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -37,6 +38,7 @@ export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
+export { zoneRules } from "./zone-rules.js";
 export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
@@ -49,8 +51,9 @@ import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
-export { exportVersion } from "./version-export.js";
+export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,

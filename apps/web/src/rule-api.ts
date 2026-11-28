@@ -9,6 +9,11 @@ export interface Option {
 }
 export interface RuleWorkspace {
   rules: Rule[];
+  ruleNumbers: Record<string, number>;
+  totalRules: number;
+  scoped: boolean;
+  throughChangeSet: string[];
+  zoneNames: Option[];
   objects: LibraryObject[];
   zones: RuleBase["zones"];
   serviceTags: string[];

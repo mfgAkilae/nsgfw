@@ -28,6 +28,7 @@ export function ObjectPicker({
   );
   const match = (text: string) =>
     text.toLowerCase().includes(search.trim().toLowerCase());
+  const prefixes = new Map(data.zones.map((z) => [z.id, z.prefixes.join(" ")]));
   const builtin = service ? anyService : anyAddress;
   const tags = service ? [] : data.serviceTags.filter(match);
   return (
@@ -67,11 +68,11 @@ export function ObjectPicker({
         </optgroup>
         {!service && (
           <optgroup label={t("zones")}>
-            {data.zones
+            {data.zoneNames
               .filter(
                 (z) =>
                   selection.includes(z.id) ||
-                  match(z.name + " " + z.prefixes.join(" ")),
+                  match(z.name + " " + (prefixes.get(z.id) ?? "")),
               )
               .map((z) => (
                 <option key={z.id} value={z.id}>

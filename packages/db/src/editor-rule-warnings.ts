@@ -1,5 +1,4 @@
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
-import { hasRole, scopePath } from "@nsgfw/model/access";
 import {
   resolveCoverage,
   ruleWarnings,
@@ -9,60 +8,45 @@ import {
 import type { Kysely } from "kysely";
 import type { Database } from "./index.js";
 import { instanceSettings } from "./admin-settings.js";
-import { scopeNodes, sessionGrants, type AccessActor } from "./access.js";
+import type { CoverageAccess } from "./coverage-access.js";
 
 export async function readEditorWarningInputs(
   db: Kysely<Database>,
-  author: AccessActor & { tenant: string },
+  tenant: string,
+  access: CoverageAccess,
   accessContact: string,
   rule: Rule,
   draft: Omit<RuleBase, "internalAddressSpace"> & {
     internalAddressSpace: readonly string[] | undefined;
   },
   inventory: PlacementInventory,
-  ownEdit: boolean,
 ) {
-  const grants = await sessionGrants(db, author.tenant, author);
-  if (!hasRole(grants, "viewer")) return { status: 404 } as const;
-  const instanceReader = hasRole(grants, "viewer", ["instance"]);
   const parsed = ruleBaseSchema.safeParse(draft);
-  if (!parsed.success)
-    return { status: instanceReader || ownEdit ? 422 : 404 } as const;
+  if (!parsed.success) return { status: 422 } as const;
   const base = parsed.data;
   let costVisible = true;
-  if (!instanceReader) {
-    const nodes = await scopeNodes(db, author.tenant);
-    // New Zones inherit their VNet's Scope until publication creates their own.
+  if (!access.instance) {
     const readable = new Set(
-      base.zones
-        .filter((zone) => {
-          let path = scopePath(nodes, "zone:" + zone.id);
-          if (!path.length) {
-            path = scopePath(nodes, "vnet:" + zone.vnetId.toLowerCase());
-            if (!path.includes("environment:" + zone.environmentId))
-              return false;
-          }
-          return hasRole(grants, "viewer", path);
-        })
-        .map((zone) => zone.id),
+      base.zones.filter(access.canReadZone).map((zone) => zone.id),
     );
-    let covered: Set<string>;
     try {
-      covered = new Set(
-        resolveCoverage(base, inventory)
-          .addressMembers([...rule.source, ...rule.destination], !rule.enabled)
-          .flatMap((member) => [...member.zones]),
+      const members = resolveCoverage(base, inventory).addressMembers(
+        [...rule.source, ...rule.destination],
+        !rule.enabled,
+        true,
+      );
+      costVisible = members.every(
+        (member) =>
+          !member.unknownPrefixes &&
+          [...member.zones].every((id) => readable.has(id)),
       );
     } catch {
-      return { status: ownEdit ? 422 : 404 } as const;
+      return { status: 422 } as const;
     }
-    if (!ownEdit && ![...covered].some((id) => readable.has(id)))
-      return { status: 404 } as const;
-    costVisible = [...covered].every((id) => readable.has(id));
   }
   const { managementPorts, fanOutThreshold } = await instanceSettings(
     db,
-    author.tenant,
+    tenant,
     accessContact,
   );
   return {

@@ -23,7 +23,7 @@ import { Versions } from "./Versions.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
-
+import { ZoneRules, zoneRulesPath } from "./ZoneRules.js";
 import { hasRole } from "@nsgfw/model/access";
 import { roleLabel } from "./access-messages.js";
 import type { Preferences, Session } from "./session.js";
@@ -90,7 +90,9 @@ function currentSection() {
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
     sections.find(
-      (section) => sectionLink(section.id) === window.location.hash,
+      (section) =>
+        sectionLink(section.id) === window.location.hash ||
+        (section.id === "zones" && zoneRulesPath.test(window.location.hash)),
     ) ?? sections[0]
   );
 }
@@ -117,6 +119,7 @@ export function ConsoleShell({
   const canEdit = hasRole(session.grants, "editor");
   const section = requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
+  const zoneId = zoneRulesPath.exec(page)?.[1];
   const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
@@ -230,7 +233,11 @@ export function ConsoleShell({
               <ObjectLibrary key={reset} readOnly={!canEdit} />
             </Suspense>
           ) : section.id === "zones" ? (
-            <Zones key={String(canEdit)} canEdit={canEdit} />
+            zoneId ? (
+              <ZoneRules key={zoneId} encodedId={zoneId} />
+            ) : (
+              <Zones key={String(canEdit)} canEdit={canEdit} />
+            )
           ) : section.id === "adminArea" ? (
             <Admin
               key={JSON.stringify(session.grants)}
