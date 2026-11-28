@@ -32,6 +32,8 @@ export function dueNetworkReads(db: Kysely<Database>) {
       eb.or([
         eb("next_read_at", "is", null),
         eb("next_read_at", "<=", sql<Date>`now()`),
+        // A previous replica can finish a legacy read after the migration's initial sweep.
+        sql<boolean>`complete and not (snapshot ? 'naming')`,
       ]),
     )
     .orderBy("next_read_at", (ob) => ob.asc().nullsFirst())

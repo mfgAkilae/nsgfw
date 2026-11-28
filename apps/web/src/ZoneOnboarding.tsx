@@ -135,6 +135,7 @@ function OnboardingForm({
         <input
           required
           maxLength={80}
+          readOnly={!proposal.needsNsgName}
           value={nsg}
           onChange={(e) => {
             setNsg(e.target.value);
@@ -142,6 +143,7 @@ function OnboardingForm({
         />
       </label>
       <p>
+        {proposal.needsNsgName && t("invalidNsgName") + " "}
         {t("targetGroup")} · {proposal.resourceGroup}
       </p>
       <label>

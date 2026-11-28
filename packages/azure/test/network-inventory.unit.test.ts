@@ -174,6 +174,16 @@ it("verifies a gateway SKU through the subnet reference and retains evidence if 
   sample.rows.push({
     id: gateway,
     type: "Microsoft.Network/applicationGateways",
+    properties: {},
+  });
+  expect((await read()).subnets[0]?.reasons).toContainEqual({
+    code: "unknownGatewaySku",
+    evidence: gateway.toLowerCase(),
+  });
+  sample.rows.pop();
+  sample.rows.push({
+    id: gateway,
+    type: "Microsoft.Network/applicationGateways",
     properties: { sku: { tier: "WAF_v2" } },
   });
   expect((await read()).subnets[0]).toMatchObject({

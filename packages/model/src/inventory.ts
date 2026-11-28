@@ -75,6 +75,7 @@ export interface ZoneProposal {
   proposalKey: string;
   name: string;
   nsgName: string;
+  needsNsgName: boolean;
   resourceGroup: string;
   dnsServers: readonly string[];
   token: string;

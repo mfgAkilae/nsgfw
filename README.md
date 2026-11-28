@@ -98,6 +98,8 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 
 Under **Zones → Candidates**, select an eligible subnet without an associated NSG. Review the Zone name, Managed NSG name, target resource group and Egress posture. For a VNet with custom DNS, the form proposes an allow Rule to those servers on UDP and TCP port 53. **Add Zone to Change set** makes the Zone, Rule and supporting Objects available in the current draft. Review shows the pinned inventory facts, generated NSG rules and subnet association. Commit publishes the Zone for every editor.
 
+On upgrade, apply the updated Instance Terraform module (or add `Microsoft.Network/applicationGateways/read` to the existing custom Reader role). The Tool identity uses it to verify the SKU for subnets with an Application Gateway. An unknown SKU blocks onboarding that subnet.
+
 Migration 010 schedules a fresh network observation for existing Environments. API and combined database roles need SELECT and INSERT on `zone_operation` and `zone_pin_revision`, INSERT on `deployed_state`, and their existing network observation permissions.
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.

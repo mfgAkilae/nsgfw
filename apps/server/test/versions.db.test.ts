@@ -259,6 +259,15 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     .where("id", "=", envId)
     .execute();
   await observe();
+  const exportVersion = async (number: number) => {
+    const response = await app.inject({
+      url: "/api/versions/" + String(number) + "/export",
+      cookies: owner,
+    });
+    expect(response.statusCode).toBe(200);
+    return response;
+  };
+  const initialExport = (await exportVersion(0)).body;
   await app.inject({
     url: "/api/instance/approval",
     method: "PUT",
@@ -300,6 +309,7 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   expect(proposal).toMatchObject({
     name: "blue",
     nsgName: "edge-Spoke-blue-eastus",
+    needsNsgName: false,
     dnsServers: ["10.26.0.4", "10.26.0.5"],
   });
   expect((await send(payload(blue, proposal, " EDGE "))).json()).toMatchObject({
@@ -315,6 +325,27 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   ).toMatchObject({ reason: "invalidNsgName" });
   const blueSubnet = observed.subnets.find((s) => s.id === blue);
   if (!blueSubnet) throw new Error("Missing fixture subnet");
+  expect(
+    (
+      await send({
+        ...payload(blue, proposal, "Workload"),
+        nsgName: "other-valid-name",
+      })
+    ).json(),
+  ).toEqual({ reason: "invalidNsgName" });
+  if (!observed.naming?.resourceGroups[0])
+    throw new Error("Missing naming inventory");
+  observed.naming.nsgIds.push(
+    observed.naming.resourceGroups[0] +
+      "/providers/Microsoft.Network/networkSecurityGroups/" +
+      proposal.nsgName,
+  );
+  await observe();
+  expect((await send(payload(blue, proposal, "Workload"))).json()).toEqual({
+    reason: "staleZoneProposal",
+  });
+  expect((await propose(blue)).json<ZoneProposal>().needsNsgName).toBe(true);
+  observed.naming.nsgIds.pop();
   blueSubnet.nsgId = "existing-nsg";
   await observe();
   expect(
@@ -538,12 +569,30 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
         .where("version", "=", version)
         .executeTakeFirstOrThrow()
     ).inventory;
+  const firstExport = await exportVersion(1);
+  expect(firstExport.json<{ zones: unknown[] }>().zones).toContainEqual(
+    expect.objectContaining({
+      id: added.id,
+      subnetId: blue,
+      managedNsgId: added.managedNsgId,
+      prefixes: ["10.26.10.0/24"],
+    }),
+  );
+  expect(
+    firstExport
+      .json<{ generatedNsgs: ManagedNsg[] }>()
+      .generatedNsgs.find((n) => n.zoneId === added.id)?.outbound,
+  ).toContainEqual(expect.objectContaining({ name: "nsgfw-denyall-out" }));
+  expect((await exportVersion(0)).body).toBe(initialExport);
   const pinned = await historical(1);
   expect(pinned.subnets?.find((s) => s.id === blue)?.prefixes).toEqual([
     "10.26.10.0/24",
   ]);
   expect((await historical(0)).subnets?.some((s) => s.id === blue)).toBe(false);
   blueSubnet.prefixes = ["10.26.11.0/24"];
+  const gateway = observed.subnets.find((s) => s.id === green);
+  if (!gateway) throw new Error("Missing gateway subnet");
+  gateway.applicationGatewayV2 = true;
   await observe();
   const second = await send(
     payload(
@@ -557,6 +606,17 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   expect(second.json<RuleWorkspace>().rules).toHaveLength(1);
   expect((await publish(await ready())).statusCode).toBe(201);
   expect(await historical(1)).toEqual(pinned);
+  expect((await exportVersion(1)).body).toBe(firstExport.body);
+  expect((await historical(2)).applicationGatewayV2SubnetIds).toContain(green);
+  const gatewayNsg = (await exportVersion(2))
+    .json<{ generatedNsgs: ManagedNsg[] }>()
+    .generatedNsgs.find((n) =>
+      n.managedNsgId.endsWith("edge-Spoke-green-eastus"),
+    );
+  expect(gatewayNsg).toBeDefined();
+  expect(gatewayNsg?.outbound.map((rule) => rule.name)).not.toContain(
+    "nsgfw-denyall-out",
+  );
   expect(
     (await historical(2)).subnets?.find((s) => s.id === blue)?.prefixes,
   ).toEqual(["10.26.10.0/24"]);
@@ -610,6 +670,7 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
   ).json<ZoneProposal>();
   expect(proposal).toMatchObject({
     nsgName: "eastus-Networks-Spoke-blue",
+    needsNsgName: true,
     dnsServers: [],
     resourceGroup: "Development-eastus",
   });
@@ -621,6 +682,15 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
     includeDns: true,
     egressPosture: "strict",
   };
+  subnet.applicationGatewayV2 = true;
+  await saveNetworkRead(db, envId, 1, observed);
+  const conflictingGateway = await app.inject({
+    url: "/api/zones/onboarding?" + new URLSearchParams(req).toString(),
+    cookies: owner,
+  });
+  expect(conflictingGateway.json()).toEqual({ reason: "candidateUnavailable" });
+  delete subnet.applicationGatewayV2;
+  await saveNetworkRead(db, envId, 1, observed);
   const submit = (data: typeof input & { nsgName?: string }) =>
     app.inject({
       url: "/api/zones/onboarding",
@@ -642,6 +712,20 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
   expect(draft.rules).toHaveLength(0);
   if (!draft.changeSet) throw new Error("Missing onboarding Change set");
   const active = draft.changeSet;
+  // A schema-009 worker cannot remove the queued request by saving an incomplete Preview.
+  const legacyArtifact = {
+    set_id: active.id,
+    revision: active.revision,
+    result: "{}",
+    summary: "{}",
+  };
+  await expect(
+    db
+      .$extendTables<{ change_set_preview: typeof legacyArtifact }>()
+      .insertInto("change_set_preview")
+      .values(legacyArtifact)
+      .execute(),
+  ).rejects.toThrow("Preview worker skipped Zone operations");
   const skipped = {
     number: 1,
     set_id: active.id,
