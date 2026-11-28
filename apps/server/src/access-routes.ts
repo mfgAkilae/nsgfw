@@ -1,5 +1,10 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
-import { changeAssignment, readAccess, type accessSession } from "@nsgfw/db";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import {
+  changeAssignment,
+  readAccess,
+  type AssignmentIntent,
+  type accessSession,
+} from "@nsgfw/db";
 import {
   accessRoles,
   hasRole,
@@ -12,6 +17,11 @@ export function accessRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
   session: (request: FastifyRequest) => ReturnType<typeof accessSession>,
+  prepareStepUp: (
+    reply: FastifyReply,
+    sessionHash: string,
+    intent: AssignmentIntent,
+  ) => Promise<{ location: string; state: string }>,
 ) {
   if (!options) {
     app.all("/api/access", (_req, reply) => reply.code(401).send());
@@ -101,10 +111,13 @@ export function accessRoutes(
           },
         },
         handler: async (req, reply) => {
-          const code = await changeAssignment(
+          if (req.headers.authorization !== undefined)
+            return reply.code(403).send();
+          const active = actor(req);
+          const result = await changeAssignment(
             options.db,
             options.tenantId,
-            actor(req),
+            active,
             {
               scope: req.body.scope,
               principalId: req.body.principalId,
@@ -112,7 +125,20 @@ export function accessRoutes(
               ...(method === "PUT" && req.body.role && { role: req.body.role }),
             },
           );
-          return reply.code(code).send();
+          if (result.status === 428 && req.headers.prefer === "interactive") {
+            let challenge: Awaited<ReturnType<typeof prepareStepUp>>;
+            try {
+              challenge = await prepareStepUp(
+                reply,
+                active.sessionHash,
+                result.intent,
+              );
+            } catch {
+              return reply.code(503).send();
+            }
+            return reply.code(428).send(challenge);
+          }
+          return reply.code(result.status).send();
         },
       });
     }

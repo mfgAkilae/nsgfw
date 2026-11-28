@@ -34,6 +34,7 @@ if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
 
 interface Authorization {
+  stepUp?: boolean;
   state: string;
   nonce: string;
   codeChallenge: string;
@@ -242,6 +243,9 @@ const app = await buildAppServer(undefined, {
         tenantId,
         objectId: grant.objectId,
         displayName: grant.isAdmin ? "Test administrator" : "Test guest",
+        ...(grant.stepUp || grant.objectId !== identities.get("/access-admin")
+          ? { authTime: Math.floor(Date.now() / 1000) }
+          : {}),
         roles: grant.isAdmin ? ["InstanceAdmin"] : [],
       });
     },

@@ -16,6 +16,7 @@ import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
+import * as stepUp from "./migrations/014-session-auth-time.js";
 export * from "./access.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -85,6 +86,7 @@ const migrations = {
   "012-history-zone-operations": historyZones,
   "012b-history-retirement-guard": historyGuards,
   "013-scope-assignments": access,
+  "014-session-auth-time": stepUp,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

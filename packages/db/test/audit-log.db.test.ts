@@ -46,6 +46,7 @@ let app: Awaited<ReturnType<typeof buildAppServer>>;
 const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
   legacyToken = randomUUID(),
+  oldSessionCookie = randomBytes(32).toString("base64url"),
   legacyOwner = "principal-410";
 async function migrateThrough(name: string) {
   const legacy = new Migrator({
@@ -98,6 +99,10 @@ async function seedLegacyDraft() {
     .insertInto("user_preferences")
     .values({ tenant_id: tenantId, object_id: legacyOwner })
     .execute();
+  await sql`insert into auth_session(session_hash, tenant_id, object_id, display_name, instance_admin)
+    values (${createHash("sha256").update(oldSessionCookie).digest("base64url")}, ${tenantId}, ${legacyOwner}, 'Legacy admin', true)`.execute(
+    owner,
+  );
   await owner
     .insertInto("change_set")
     .values({
@@ -205,13 +210,14 @@ beforeAll(async () => {
         .orderBy("name")
         .execute()
     )
-      .slice(-4)
+      .slice(-5)
       .map((row) => row.name),
   ).toEqual([
     "011-audit-log",
     "012-history-zone-operations",
     "012b-history-retirement-guard",
     "013-scope-assignments",
+    "014-session-auth-time",
   ]);
   await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
   await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
@@ -255,6 +261,7 @@ async function session(n: number, admin = true) {
     display_name: "Operator " + String(n),
     tenant_id: tenantId,
     instance_admin: admin,
+    auth_time: new Date(),
   });
   return { "__Host-nsgfw-session": token };
 }
@@ -696,3 +703,26 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
     },
   ]);
 }, 20000);
+
+it("keeps a pre-migration Session usable and requires fresh sign-in for its first Role change", async () => {
+  const cookies = { "__Host-nsgfw-session": oldSessionCookie };
+  expect(
+    (await app.inject({ url: "/api/session", cookies })).json(),
+  ).toMatchObject({ status: "signed-in", freshUntil: null });
+  expect(
+    (
+      await app.inject({
+        url: "/api/access/assignments",
+        method: "PUT",
+        headers: { origin },
+        cookies,
+        payload: {
+          scope: "instance",
+          kind: "user",
+          principalId: randomUUID(),
+          role: "viewer",
+        },
+      })
+    ).statusCode,
+  ).toBe(428);
+});

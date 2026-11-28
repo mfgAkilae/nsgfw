@@ -126,6 +126,31 @@ it("passes PKCE and nonce to MSAL and validates claims from the confidential exc
     codeVerifier: "test-verifier",
     scopes: ["openid", "profile"],
   });
+  const now = Math.floor(Date.now() / 1000);
+  for (const value of [
+    undefined,
+    null,
+    "123",
+    0,
+    -1,
+    now - 0.5,
+    now + 60,
+    Number.NaN,
+    Infinity,
+  ]) {
+    exchange.mockResolvedValueOnce({
+      ...tokenResult,
+      idTokenClaims: { ...claims, iat: now, auth_time: value as number },
+    });
+    expect(await redeem()).not.toHaveProperty("authTime");
+  }
+  for (const value of [now, now - 901]) {
+    exchange.mockResolvedValueOnce({
+      ...tokenResult,
+      idTokenClaims: { ...claims, auth_time: value },
+    });
+    expect(await redeem()).toHaveProperty("authTime", value);
+  }
   for (const invalid of [
     { nonce: "wrong" },
     { nonce: undefined },
@@ -194,6 +219,17 @@ it("builds the MSAL authorization redirect and sends the federated assertion and
       codeChallenge: "test-challenge",
     }),
   );
+  expect(redirect.searchParams.has("prompt")).toBe(false);
+  expect(redirect.searchParams.has("max_age")).toBe(false);
+  const forced = new URL(
+    await provider.authorizationUrl({
+      ...request,
+      codeChallenge: "test-challenge",
+      stepUp: true,
+    }),
+  );
+  expect(forced.searchParams.get("prompt")).toBe("login");
+  expect(forced.searchParams.get("max_age")).toBe("900");
   expect(redirect.origin + redirect.pathname).toBe(
     authority + "/oauth2/v2.0/authorize",
   );

@@ -1,5 +1,19 @@
 export const accessMessages = {
   en: {
+    stepUpTitle: "Confirm sign-in",
+    stepUpReason:
+      "Changing a Role assignment requires a sign-in within the last 15 minutes. Sign in with the same account to continue.",
+    stepUpWaiting: "Complete sign-in in the Microsoft window.",
+    stepUpFailed:
+      "Could not confirm this Role change. Check the assignment before trying again.",
+    stepUpClaimFailed:
+      "Microsoft did not confirm a fresh sign-in. Check sign-in status in Health.",
+    stepUpHealth: "Health",
+    stepUpExpired:
+      "Your last sign-in was over 15 minutes ago. Confirm sign-in to change a Role assignment.",
+    stepUpHealthy: "Microsoft supplied a valid sign-in time for this Session.",
+    stepUpUnavailable:
+      "This Session has no verified sign-in time. Role changes require a fresh sign-in with the auth_time ID token claim.",
     accessView: "Access",
     accessScopes: "Scopes",
     accessAssignments: "Role assignments",
@@ -28,6 +42,21 @@ export const accessMessages = {
     accessDirectoryAdmin: "InstanceAdmin is maintained in Entra",
   },
   de: {
+    stepUpTitle: "Anmeldung bestätigen",
+    stepUpReason:
+      "Eine Rollenzuweisung erfordert eine Anmeldung innerhalb der letzten 15 Minuten. Melden Sie sich mit demselben Konto an, um fortzufahren.",
+    stepUpWaiting: "Schließen Sie die Anmeldung im Microsoft-Fenster ab.",
+    stepUpFailed:
+      "Die Rollenänderung konnte nicht bestätigt werden. Prüfen Sie die Zuweisung vor einem neuen Versuch.",
+    stepUpClaimFailed:
+      "Microsoft hat keine aktuelle Anmeldung bestätigt. Prüfen Sie den Anmeldestatus unter Zustand.",
+    stepUpHealth: "Zustand",
+    stepUpExpired:
+      "Ihre letzte Anmeldung liegt mehr als 15 Minuten zurück. Bestätigen Sie die Anmeldung, um eine Rollenzuweisung zu ändern.",
+    stepUpHealthy:
+      "Microsoft hat einen gültigen Anmeldezeitpunkt für diese Session übermittelt.",
+    stepUpUnavailable:
+      "Für diese Session fehlt ein bestätigter Anmeldezeitpunkt. Rollenänderungen erfordern eine aktuelle Anmeldung mit dem ID Token Claim auth_time.",
     accessView: "Zugriff",
     accessScopes: "Scopes",
     accessAssignments: "Rollenzuweisungen",
