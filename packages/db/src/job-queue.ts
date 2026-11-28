@@ -2,6 +2,7 @@ import { PgBoss } from "pg-boss";
 
 import {
   inventoryQueues,
+  driftQueues,
   deploymentQueues,
   migrateEnvironmentJobs,
   startEnvironmentJobs,
@@ -9,6 +10,7 @@ import {
 } from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
 const expiryQueue = "rule-expiry";
+const hitsQueue = "environment-rule-hits";
 const tagQueue = "regional-service-tags";
 const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
@@ -37,7 +39,13 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    for (const name of [permissionQueue, tagQueue, auditQueue, expiryQueue]) {
+    for (const name of [
+      permissionQueue,
+      tagQueue,
+      auditQueue,
+      expiryQueue,
+      hitsQueue,
+    ]) {
       await boss.createQueue(name, {
         policy: "exclusive",
         retryLimit: 3,
@@ -49,9 +57,11 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
+    await boss.schedule(hitsQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
     await migrateEnvironmentJobs(boss, deploymentQueues);
+    await migrateEnvironmentJobs(boss, driftQueues);
   } finally {
     await boss.stop();
   }
@@ -71,8 +81,10 @@ export async function startInstanceWorker(
     permissions: () => Promise<void>;
     auditVerification?: () => Promise<void>;
     expiry?: () => Promise<void>;
+    ruleHits?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
+    drift?: InventoryJobs;
     deployments?: {
       due: InventoryJobs["due"];
       deploy: InventoryJobs["observe"];
@@ -86,6 +98,7 @@ export async function startInstanceWorker(
     const handlers: [string, () => Promise<void>][] = [
       [permissionQueue, jobs.permissions],
     ];
+    if (jobs.ruleHits) handlers.push([hitsQueue, jobs.ruleHits]);
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     if (jobs.auditVerification)
@@ -100,6 +113,13 @@ export async function startInstanceWorker(
         inventoryQueues,
         jobs.inventory.due.bind(jobs.inventory),
         jobs.inventory.observe.bind(jobs.inventory),
+      );
+    if (jobs.drift)
+      await startEnvironmentJobs(
+        boss,
+        driftQueues,
+        jobs.drift.due.bind(jobs.drift),
+        jobs.drift.observe.bind(jobs.drift),
       );
     if (jobs.deployments)
       await startEnvironmentJobs(

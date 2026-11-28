@@ -38,7 +38,14 @@ function normalizeRules(value: unknown) {
           Reflect.deleteProperty(properties, name);
         else if (name !== "description") properties[name] = key(entry);
       }
-      return { name: String(rule.name).toLowerCase(), properties };
+      return {
+        name: String(rule.name).toLowerCase(),
+        properties: Object.fromEntries(
+          Object.keys(properties)
+            .sort()
+            .map((name) => [name, properties[name]]),
+        ),
+      };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -56,30 +63,89 @@ function associationsMatch(
     )
   );
 }
+function subnetAssociation(props: Document) {
+  const id =
+    props.networkSecurityGroup == null
+      ? null
+      : record(props.networkSecurityGroup).id;
+  return id === null || typeof id === "string" ? key(id) : undefined;
+}
+function markerTags(resource: Document) {
+  return Object.fromEntries(
+    Object.entries(record(resource.tags ?? {})).flatMap(([name, value]) =>
+      markers.includes(name.toLowerCase()) ? [[name.toLowerCase(), value]] : [],
+    ),
+  );
+}
+
+export function armDifferences(resource: Document | null, target: ArmBaseline) {
+  const changes: { field: string; deployed: string; azure: string }[] = [];
+  function compare(field: string, deployed: unknown, azure: unknown) {
+    if (!isDeepStrictEqual(deployed, azure))
+      changes.push({
+        field,
+        deployed: JSON.stringify(deployed ?? null),
+        azure: JSON.stringify(azure ?? null),
+      });
+  }
+  if (!resource) {
+    compare("resource", true, false);
+    return changes;
+  }
+  const props = record(resource.properties);
+  if (target.kind === "subnet") {
+    const association = subnetAssociation(props);
+    if (association === undefined || association === "")
+      throw new Error("Incomplete subnet association.");
+    compare("networkSecurityGroup", key(target.nsgId), association);
+    return changes;
+  }
+  const expected = new Map(
+    normalizeRules(target.rules).map((rule) => [rule.name, rule.properties]),
+  );
+  const observed = new Map(
+    normalizeRules(props.securityRules).map((rule) => [
+      rule.name,
+      rule.properties,
+    ]),
+  );
+  for (const name of [
+    ...new Set([...expected.keys(), ...observed.keys()]),
+  ].sort())
+    compare("securityRules/" + name, expected.get(name), observed.get(name));
+  const tags = markerTags(resource);
+  for (const name of markers)
+    compare(
+      "tags/" + name,
+      target.kind === "nsg" ? target.tags[name] : undefined,
+      tags[name],
+    );
+  if (target.kind === "adoptedNsg") return changes;
+  if (typeof resource.location !== "string")
+    throw new Error("Missing resource location.");
+  if (target.location !== null)
+    compare("location", key(target.location), key(resource.location));
+  compare(
+    "flushConnection",
+    target.flushConnection,
+    props.flushConnection ?? false,
+  );
+  return changes;
+}
+
 export function armMatches(
   resource: Document | null,
   target: ArmBaseline | null,
 ) {
   if (!resource || !target) return resource === target;
-  const props = record(resource.properties);
   if (target.kind === "subnet")
-    return (
-      key(
-        props.networkSecurityGroup == null
-          ? null
-          : record(props.networkSecurityGroup).id,
-      ) === key(target.nsgId)
-    );
-  const tags = Object.fromEntries(
-    Object.entries(record(resource.tags ?? {})).map(([name, value]) => [
-      name.toLowerCase(),
-      value,
-    ]),
-  );
+    return subnetAssociation(record(resource.properties)) === key(target.nsgId);
+  const props = record(resource.properties);
   const rulesMatch = isDeepStrictEqual(
     normalizeRules(props.securityRules),
     normalizeRules(target.rules),
   );
+  const tags = markerTags(resource);
   if (target.kind === "adoptedNsg")
     return (
       rulesMatch &&

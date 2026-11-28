@@ -1,12 +1,11 @@
 /// <reference types="vite/client" />
 import { lazy, Suspense, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import type { AuditChainHealth } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
 import { Access } from "./Access.js";
-import { AuditChain } from "./AuditChain.js";
+import { Health } from "./Health.js";
 import { AuditLog } from "./AuditLog.js";
 import { PolicySettings } from "./PolicySettings.js";
 import { Environments } from "./Environments.js";
@@ -32,106 +31,6 @@ type Setup = Record<
   Exclude<(typeof steps)[number][0], "ingress"> | "hidden",
   boolean
 >;
-type Problem = {
-  id: string;
-  name: string;
-  inventory: string;
-  checkedAt: string;
-  scope: string | null;
-  role: string | null;
-  missing: string[] | null;
-  unverified: string[] | null;
-};
-type Readiness = { problems: Problem[]; alertConfigured?: boolean };
-function useReadiness(grants: AccessGrant[]) {
-  return useQuery({
-    queryKey: ["admin-readiness", grants],
-    queryFn: ({ signal }) =>
-      readAdmin<Readiness>("/api/health/readiness", signal),
-    refetchInterval: 60000,
-    gcTime: 0,
-    retry: false,
-  });
-}
-export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
-  const t = useText(),
-    readiness = useReadiness(grants);
-  const health = useQuery({
-    queryKey: ["audit-chain"],
-    queryFn: ({ signal }) =>
-      readAdmin<AuditChainHealth & { canVerify: boolean }>(
-        "/api/health/audit-chain",
-        signal,
-      ),
-    enabled: hasRole(grants, "viewer", ["instance"]),
-    refetchInterval: 60000,
-    gcTime: 0,
-    retry: false,
-  });
-  const broken =
-    hasRole(grants, "viewer", ["instance"]) && health.data?.status === "broken";
-  return broken ||
-    readiness.data?.problems.length ||
-    readiness.data?.alertConfigured === false ? (
-    <i
-      role="img"
-      className={"admin-dot" + (broken ? " broken" : "")}
-      aria-label={t("healthAttention")}
-      title={t("healthAttention")}
-    />
-  ) : null;
-}
-function Health({
-  grants,
-  chain,
-  fresh,
-  freshUntil,
-}: {
-  grants: AccessGrant[];
-  chain: boolean;
-  fresh: boolean;
-  freshUntil: number | null;
-}) {
-  const t = useText(),
-    readiness = useReadiness(grants);
-  return (
-    <section className="sheet">
-      <h2>{t("stepUpHealth")}</h2>
-      {chain && <AuditChain />}
-      {readiness.data?.alertConfigured === false && (
-        <p>{t("alertUnconfigured")}</p>
-      )}
-      <p role="status">
-        {t(
-          freshUntil === null
-            ? "stepUpUnavailable"
-            : fresh
-              ? "stepUpHealthy"
-              : "stepUpExpired",
-        )}
-      </p>
-      <h3>{t("permissionHealth")}</h3>
-      {readiness.isError ? (
-        <p role="alert">{t("failure")}</p>
-      ) : !readiness.data ? (
-        <p>{t("loading")}</p>
-      ) : readiness.data.problems.length ? (
-        <ul>
-          {readiness.data.problems.map((p, i) => (
-            <li key={i}>
-              <strong>{p.name}</strong> · {p.scope} · {p.role} ·{" "}
-              {p.inventory !== "verified" &&
-                t(p.inventory === "overlap" ? "overlap" : "unreadable")}
-              {[...(p.missing ?? []), ...(p.unverified ?? [])].join(", ")}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>{t("noPermissionProblems")}</p>
-      )}
-    </section>
-  );
-}
 export function Admin({
   page,
   grants,
@@ -314,3 +213,5 @@ export function Admin({
     </>
   );
 }
+
+export { AdminIndicator } from "./Health.js";

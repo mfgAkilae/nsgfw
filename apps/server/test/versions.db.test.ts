@@ -15,7 +15,6 @@ import {
   type ApprovalLevel,
   sharedReadBudget,
   armWriteWaits,
-  migrate,
   historyDraft,
   type AuditEntry,
   saveNetworkRead,
@@ -5629,8 +5628,11 @@ it("dispatches independent Environment jobs for one Commit and isolates a Writer
 const deployments = db.$extendTables<{
   arm_deployment: {
     settle_sweep_active: boolean;
-    settle_from: Date;
+    settle_from: Date | null;
+    write_order_recorded: boolean;
     write_order_cycle: WriteEdge[] | null;
+    prechecked: boolean;
+    precheck_due_at: Date | null;
     environment_id: string;
     version: number;
     status: string;
@@ -5647,6 +5649,9 @@ const deployments = db.$extendTables<{
     retry_started_at: Date;
     succeeded_at: Date | null;
     confirmed_at: Date | null;
+    legacy_settle: { seconds: number; confirmedAt: string } | null;
+    region: string | null;
+    precheck_denied: boolean;
   };
 }>();
 async function armSession() {
@@ -7000,7 +7005,7 @@ it("starts a plain subnet dependency after confirmation without a Settle time on
   expect(elapsed).toBeLessThan(10000);
 }, 15000);
 
-it("carries the confirmed Crossing predecessor into a superseding Version", async () => {
+it("carries a confirmed Crossing predecessor into a superseding Version and protects a legacy wait after restart", async () => {
   const {
     owner,
     request,
@@ -7075,112 +7080,42 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     firstWait.readyAt.getTime(),
   );
 
-  // A pre-020 planner only persisted this inherited deadline. Restore that
-  // precise storage shape, then run the actual upgrade over the live plan.
+  // Match the defaults read back by the schema-019 upgrade test. The old
+  // planner stored an inherited deadline in due_at without a dependency edge.
   const { confirmed_at: oldConfirmation } = await closing();
   if (!oldConfirmation) throw new Error("Missing legacy confirmation.");
   const legacyDue = new Date(oldConfirmation.getTime() + 10000);
   await deployments
+    .updateTable("arm_deployment")
+    .set({
+      settle_from: null,
+      settle_sweep_active: false,
+      write_order_recorded: false,
+      write_order_cycle: null,
+      prechecked: false,
+      precheck_due_at: null,
+    })
+    .where("environment_id", "=", envId)
+    .where("version", "in", [1, 2])
+    .execute();
+  await deployments
+    .updateTable("arm_resource_write")
+    .set({
+      succeeded_at: null,
+      legacy_settle: null,
+      region: null,
+      precheck_denied: false,
+    })
+    .where("environment_id", "=", envId)
+    .where("version", "in", [1, 2])
+    .execute();
+  await deployments
     .updateTable("arm_resource_write")
     .set({ dependencies: "[]", due_at: legacyDue })
+    .where("environment_id", "=", envId)
     .where("id", "=", "nsg:" + openingId)
     .where("version", "=", 2)
     .execute();
-  // These fixture operations are private. Restore their original owner FKs
-  // before replaying the complete ordered migration suffix.
-  await sql`drop function check_selected_participant(), invalidate_shared_draft(), record_draft_committer() cascade`.execute(
-    db,
-  );
-  await sql`drop table zone_flow_cache`.execute(db);
-  await sql`drop table change_set_coeditor`.execute(db);
-  await sql`drop index current_set_participants`.execute(db);
-  await sql`alter table current_change_set drop constraint current_change_set_set_id_tenant_id_fkey,
-    add foreign key(set_id,tenant_id,owner_id) references change_set(id,tenant_id,owner_id)`.execute(
-    db,
-  );
-  for (const table of [
-    "object_operation",
-    "zone_operation",
-    "internal_space_operation",
-  ]) {
-    await sql`alter table ${sql.id(table)} drop constraint ${sql.id(table + "_set_id_author_tenant_fkey")},
-      drop constraint ${sql.id(table + "_author_tenant_author_id_fkey")},
-      add foreign key(set_id,author_tenant,author_id) references change_set(id,tenant_id,owner_id)`.execute(
-      db,
-    );
-  }
-  await sql`alter table change_set drop constraint change_set_id_tenant_id_key, drop column description, drop column ticket`.execute(
-    db,
-  );
-  await sql`alter table version_commit drop column actor_id`.execute(db);
-  await sql`alter table instance_commit_policy drop column sharing_enabled`.execute(
-    db,
-  );
-  await db.schema
-    .alterTable("arm_resource_write")
-    .dropColumn("region")
-    .dropColumn("precheck_denied")
-    .dropColumn("succeeded_at")
-    .dropColumn("legacy_settle")
-    .execute();
-  await db.schema
-    .alterTable("arm_deployment")
-    .dropColumn("prechecked")
-    .dropColumn("precheck_due_at")
-    .dropColumn("settle_from")
-    .dropColumn("settle_sweep_active")
-    .dropColumn("write_order_recorded")
-    .dropColumn("write_order_cycle")
-    .execute();
-  await sql`drop function require_ready_imports() cascade`.execute(db);
-  await sql`drop function verify_ready_imports(uuid,int,jsonb)`.execute(db);
-  await sql`drop function require_import_preview() cascade`.execute(db);
-  await sql`drop table zone_import_snapshot`.execute(db);
-  await sql`alter table change_set_preview drop column read_import_operations`.execute(
-    db,
-  );
-  await sql`drop function require_regional_arm_worker() cascade`.execute(db);
-  await sql`drop function guard_legacy_write_budget() cascade`.execute(db);
-  await sql`drop index arm_active_regional_writes`.execute(db);
-  await sql`delete from arm_write_budget where position('/' in subscription)>0`.execute(
-    db,
-  );
-  await sql`alter table arm_write_budget drop column environment_id, drop column version, drop column write_id,
-    drop column reserved_at, drop column closed_at, drop column cooldown_until`.execute(
-    db,
-  );
-  await db
-    .deleteFrom("kysely_migration")
-    .where("name", "in", [
-      "020-write-order",
-      "020b-write-order-cycle",
-      "021-zone-import",
-      "021b-import-review",
-      "022-deployment-prechecks",
-      "022a-regional-write-attempts",
-      "023-change-set-coeditors",
-      "024-zone-flows",
-    ])
-    .execute();
-  await migrate(db);
-  // A worker still running the previous binary can report a cycle after the
-  // migration. Its RETURNING error is also what that worker sends to Audit.
-  const legacyResult = await deployments
-    .updateTable("arm_deployment")
-    .set({ error: "Not orderable. hidden Zone and packet" })
-    .where("environment_id", "=", envId)
-    .where("version", "=", 1)
-    .returning("error")
-    .executeTakeFirstOrThrow();
-  expect(legacyResult.error).toBe("Not orderable.");
-  expect(
-    await deployments
-      .selectFrom("arm_deployment")
-      .select(["error", "write_order_cycle"])
-      .where("environment_id", "=", envId)
-      .where("version", "=", 1)
-      .executeTakeFirstOrThrow(),
-  ).toEqual({ error: "Not orderable.", write_order_cycle: null });
   const legacyWaits = () =>
     armWriteWaits(db, tenantId, envId, 2, ["nsg:" + openingId]);
   expect(await legacyWaits()).toMatchObject([

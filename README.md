@@ -20,6 +20,10 @@ node apps/server/dist/index.js --role all
 
 The console listens on `APP_PORT` (default 8080). The separate `HEALTH_PORT` (default 8081) serves `/livez` and `/readyz`. The image accepts the same role arguments. Use `--role api` or `--role worker` to run the roles in separate processes.
 
+Keep `HEALTH_PORT` internal. Point container liveness probes at `/livez` and readiness probes at `/readyz`. Both return an empty body. Liveness checks the process alone. Readiness checks PostgreSQL and the required schema.
+
+On the app port, **Admin → Health** reads `GET /api/health/readiness` and `GET /api/health/audit-chain` using the existing Session or bearer access. Instance-scoped Roles see the full report. Other signed-in Roles see permission problems and affected committed Zones within their current Scopes. The job report groups retries, failures from the last 24 hours and active jobs past their deadline by queue. Health checks the certificate and matching private key from the same Entra sign-in PEM. A usable certificate triggers a warning within 30 days of expiry. The API reads the PEM from its mounted path on refresh, so rotation takes effect without a restart.
+
 ### Console sign-in
 
 Configure the following environment settings on the API process. Register the exact `PUBLIC_ORIGIN/auth/callback` URL as a **Web** redirect URI in the single-tenant Entra app registration. Define the `InstanceAdmin` app role and assign it to the administrators who need access to the console.
@@ -74,12 +78,13 @@ The Azure adapter reads each management group with its direct children and trave
 
 Opening a Zone's **Flows** tab requests Traffic Analytics for the selected direction and time window. The Tool Identity reads effective VNet, subnet and NIC flow-log configurations and looks up each referenced workspace's customer ID. Assign the conditional **nsgfw Flow Reader** role at those workspaces with the [Environment access module](infra/environment-access/README.md). Five PostgreSQL advisory slots bound concurrent queries across API replicas. The API rechecks the Viewer scope on cache hits and after provider reads. Successful responses are reusable for ten minutes; expired entries are removed on the next uncached query. The table shows up to 500 aggregates ordered by flow end time and retains unmatched ACL names for inspection.
 
-Run `--role migrate` as the schema owner. It provisions the permission and inventory sweep queues (every minute), the per-Environment inventory queue, the regional service-tag queue (midnight UTC) and the pg-boss compatibility queue. On startup the worker checks for overdue work. The service-tag job discovers VNet regions across Environment subscriptions and replaces each regional snapshot after all ARM pages have been read. After migration, use the owner's psql connection to apply the [worker grants](scripts/grant-pgboss-runtime.sql) to the non-owner database role used by `worker` and `all`. An independent API-only login needs no queue grants. Serving roles also read `kysely_migration`, and the worker needs DML on `environment`, `environment_member`, `permission_check` and `service_tag_catalog`. The API reads the service-tag catalog. Both API and worker need SELECT, INSERT and UPDATE on `azure_read_budget` for shared read throttling. The API and combined serving role need SELECT, INSERT, UPDATE and DELETE on `zone_flow_cache` after migration 024. The worker needs SELECT, INSERT and UPDATE on `network_observation`. The API reads observations and may update `complete` and `next_read_at` when Environment membership changes.
+Run `--role migrate` as the schema owner. It provisions the permission and inventory sweep queues (every minute), the per-Environment inventory queue, the regional service-tag queue (midnight UTC) and the pg-boss compatibility queue. On startup the worker checks for overdue work. The service-tag job discovers VNet regions across Environment subscriptions and replaces each regional snapshot after all ARM pages have been read. After migration, use the owner's psql connection to apply the [worker grants](scripts/grant-pgboss-runtime.sql) to the non-owner database role used by `worker` and `all`. Apply the [Health grants](scripts/grant-pgboss-health.sql) to a separate API-only login. Serving roles also read `kysely_migration`, and the worker needs DML on `environment`, `environment_member`, `permission_check` and `service_tag_catalog`. The API reads the service-tag catalog. Both API and worker need SELECT, INSERT and UPDATE on `azure_read_budget` for shared read throttling. The API and combined serving role need SELECT, INSERT, UPDATE and DELETE on `zone_flow_cache` after migration 024. The Rule hits queue checks hourly measurements for each Environment. After migration 025 the worker needs SELECT, INSERT and UPDATE on `environment_rule_hits` and the API needs SELECT. The worker needs SELECT, INSERT and UPDATE on `network_observation`. The API reads observations and may update `complete` and `next_read_at` when Environment membership changes.
 
 The first inventory read becomes due when an Environment is saved. The worker verifies Reader access on every member subscription, checks the membership of management-group Environments and requires a subscription row for each requested scope. It follows every Resource Graph page before publishing a complete snapshot. Successful reads become due after 24 hours. Incomplete reads preserve the last complete snapshot and become due again after five minutes. Set `NSGFW_TOOL_SUBNET_IDS` to the comma-separated ARM IDs of the subnets hosting this Instance. The Zones overview shows those subnets and their exclusion reason. Observations are independent of the inventory pinned by a committed Version.
 
 ```sh
 psql -v runtime_role=nsgfw_runtime -f scripts/grant-pgboss-runtime.sql
+psql -v api_role=nsgfw_api -f scripts/grant-pgboss-health.sql
 ```
 
 The script replaces earlier direct queue grants in one transaction. Check effective privileges with the [PostgreSQL 17 assertions](scripts/test-pgboss-runtime.sql) on the worker connection. Remove broader inherited or public grants at their source. The owner retains queue definitions, the schema version and the background migration commands in `bam`. Workers can advance cron, flow and monitor timestamps on the version row, update schedule cursors and queue counts, and process jobs. The pg-boss 12.40.0 startup patch reads the compatibility queue when migrations are disabled. Index rebuilds run under owner control.
@@ -226,6 +231,17 @@ Migration 017b carries existing Deployment dispatch and worker privileges forwar
 Open **Deployments** to filter the history by Environment and follow a Version into its ordered writes. The console reads persisted ARM results, including partially confirmed plans and worker errors. Each affected Environment on the Versions page links to that Deployment.
 
 Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or a Zone affected by the committed plan or Version changes before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
+
+#### Drift runtime grants
+
+Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
+
+```sh
+psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql
+psql -v runtime_role=nsgfw_runtime -v drift_worker=true -f scripts/grant-drift-runtime.sql
+```
+
+The worker compares ARM GETs with the last confirmed resource checkpoint. For a legacy subnet checkpoint, the expected NSG is the stored association. For a legacy NSG, the detector uses the same compiled rule conversion as Deployment verification.
 
 #### Tool paths and no self-lockout
 

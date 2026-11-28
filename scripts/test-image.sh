@@ -82,6 +82,24 @@ for audit_role in nsgfw_api nsgfw_runtime; do
   if [[ "$audit_role" == nsgfw_runtime ]]; then audit_worker=true; fi
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" -v audit_worker="$audit_worker" < "$script_dir/grant-audit-runtime.sql"
 done
+# Upgrade a worker with inherited Deployed-state reads and direct ARM checkpoint writes.
+sql 'create role deployed_state_reader nologin'
+sql 'grant select on deployed_state to deployed_state_reader'
+sql 'revoke select on deployed_state from nsgfw_runtime'
+sql 'grant deployed_state_reader to nsgfw_runtime'
+[[ $(sql "select has_table_privilege('nsgfw_runtime','deployed_state','SELECT')
+  and has_column_privilege('nsgfw_runtime','arm_resource_write','confirmed_at','UPDATE')
+  and not has_table_privilege('nsgfw_runtime','resource_drift','UPDATE')") == t ]]
+for drift_role in nsgfw_api nsgfw_runtime; do
+  drift_worker=false
+  if [[ "$drift_role" == nsgfw_runtime ]]; then drift_worker=true; fi
+  docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$drift_role" -v drift_worker="$drift_worker" < "$script_dir/grant-drift-runtime.sql"
+done
+[[ $(sql "select has_table_privilege('nsgfw_runtime','resource_drift','UPDATE')
+  and has_table_privilege('nsgfw_runtime','drift_check','UPDATE')
+  and has_table_privilege('nsgfw_api','resource_drift','SELECT')
+  and not has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+  and not has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')") == t ]]
 # Simulate an upgrade where audit privileges are present but a bearer grant is missing.
 sql 'revoke update(refresh_until) on bearer_membership from nsgfw_api'
 app=$(docker run --detach --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
@@ -124,6 +142,10 @@ if partition_error=$(apply_queue_grants 2>&1); then exit 1; fi
 [[ "$partition_error" == *"Review worker grants for dedicated pg-boss job partitions"* ]]
 sql "select pgboss.delete_queue('partition-fixture')"
 docker exec -i "$db" psql -X -d postgres -U nsgfw_runtime < "$script_dir/test-pgboss-runtime.sql"
+docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v api_role=nsgfw_api < "$script_dir/grant-pgboss-health.sql"
+[[ $(sql "select not has_column_privilege('nsgfw_api','pgboss.job','data','select')
+  and not has_column_privilege('nsgfw_api','pgboss.job','output','select')
+  and not has_table_privilege('nsgfw_api','pgboss.job','insert,update,delete')") == t ]]
 
 for role in all api worker; do
   echo "Checking image role $role"
@@ -134,7 +156,7 @@ for role in all api worker; do
     options+=(--env PUBLIC_ORIGIN=https://console.example.test --env ACCESS_CONTACT=fixture
       --env ENTRA_TENANT_ID=00000000-0000-4000-8000-000000000098
       --env ENTRA_CLIENT_ID=00000000-0000-4000-8000-000000000001
-      --env ENTRA_MANAGED_IDENTITY_CLIENT_ID=00000000-0000-4000-8000-000000000002
+      --env ENTRA_CERTIFICATE_PATH=/tmp/health-certificate.pem
       --env 'NSGFW_TOOL_PATHS=[{"source":{"address":"192.0.2.1"},"destination":{"address":"198.51.100.53"},"protocol":"udp","port":53}]')
   fi
   started=$(sql "select clock_timestamp()")
@@ -150,6 +172,7 @@ for role in all api worker; do
       assert.equal(await response.text(), "");
     }
     assert.equal((await fetch("http://127.0.0.1:8081/")).status, 404);
+    assert.equal((await fetch("http://127.0.0.1:8081/api/health/readiness")).status, 404);
     if (process.argv[1] === "worker") {
       await assert.rejects(fetch("http://127.0.0.1:8080/"), error => error.cause?.code === "ECONNREFUSED");
     } else {
@@ -169,10 +192,13 @@ for role in all api worker; do
       and attempted_at >= '$started' and next_read_at between attempted_at + interval '4 minutes 59 seconds'
       and attempted_at + interval '5 minutes 1 second'" 1 100
   else
+    openssl req -x509 -newkey rsa:2048 -noenc -days 10 -subj /CN=HealthFixture -keyout - 2>/dev/null |
+      docker exec -i "$app" sh -c 'cat > /tmp/health-certificate.pem'
     echo "Checking deployed and admin Tool paths through the restricted API"
     docker exec -i --workdir /app/apps/server "$app" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { openDatabase, replaceSession } from "@nsgfw/db";
 
 const admin = openDatabase("postgresql://postgres@127.0.0.1/postgres", "migrate");
@@ -185,6 +211,91 @@ try {
     display_name: "Image fixture", instance_admin: true,
   }, []);
   const headers = { cookie: "__Host-nsgfw-session=" + cookie, origin: process.env.PUBLIC_ORIGIN, "content-type": "application/json" };
+  const health = new URL("/api/health/readiness", url);
+  const anonymous = await fetch(health);
+  assert.equal(anonymous.status, 401);
+  assert.equal(await anonymous.text(), "");
+  await admin.updateTable("environment").set({ tenant_id: process.env.ENTRA_TENANT_ID }).execute();
+  const environment = await admin.selectFrom("environment").select(["id", "scope"]).executeTakeFirstOrThrow();
+  const scope = "/subscriptions/" + environment.scope.subscriptionIds[0];
+  const action = "Microsoft.Network/networkSecurityGroups/write";
+  await admin.insertInto("permission_check").values({
+    environment_id: environment.id, scope, role: "Writer", missing: [action], unverified: [],
+  }).onConflict(oc => oc.columns(["environment_id","scope","role"]).doUpdateSet({ missing: [action], unverified: [] })).execute();
+  await admin.insertInto("environment_member").values({
+    environment_id: environment.id, resource: scope,
+  }).onConflict(oc => oc.doNothing()).execute();
+  const zones = ["fixture-alpha", "fixture-beta", "fixture-peer"];
+  const vnetId = scope + "/resourceGroups/network/providers/Microsoft.Network/virtualNetworks/fixture";
+  await admin.insertInto("rule_base_value").values(zones.map((id, index) => ({
+    kind: "zone", id, first_version: 0,
+    value: JSON.stringify({
+      id, name: id, environmentId: environment.id,
+      vnetId, subnetId: vnetId + "/subnets/" + id,
+      managedNsgId: scope + "/resourceGroups/network/providers/Microsoft.Network/networkSecurityGroups/" + id,
+      prefixes: ["192.0.2." + index + "/32"],
+      settings: {
+        egressPosture: "destination-enforced",
+        extraPrefixes: [],
+        inheritedDefaults: { inboundFromVirtualNetwork: true, outboundToVirtualNetwork: true, outboundToInternet: true },
+      },
+    }),
+  }))).execute();
+  await admin.executeQuery({
+    sql: "insert into pgboss.job (name,state,completed_on,data,output) values ('environment-permissions','failed',now(),'{\"hidden\":true}','{\"hidden\":true}')",
+    parameters: [],
+  });
+  const report = await fetch(health, { headers });
+  assert.equal(report.status, 200);
+  assert.equal(report.headers.get("cache-control"), "no-store");
+  const details = await report.json();
+  const permission = details.problems.find(problem => problem.missing?.includes(action));
+  assert.deepEqual(permission?.zones, zones.map(id => ({ id, name: id })));
+  assert.ok(details.jobs.some(job => job.name === "environment-permissions" && job.failed > 0));
+  assert.equal(details.certificate.status, "expiring");
+  assert.match(details.certificate.expiresAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.doesNotMatch(JSON.stringify(details), /hidden|HealthFixture|health-certificate\.pem/);
+  const pemPath = process.env.ENTRA_CERTIFICATE_PATH;
+  const pem = await readFile(pemPath);
+  const certificate = new X509Certificate(pem).toString();
+  const wrongKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
+  for (const unusable of [certificate, certificate + wrongKey.export({ type: "pkcs8", format: "pem" })]) {
+    await writeFile(pemPath, unusable);
+    const invalid = await fetch(health, { headers });
+    assert.equal(invalid.status, 200);
+    assert.deepEqual((await invalid.json()).certificate, { status: "unavailable" });
+  }
+  await writeFile(pemPath, pem);
+  assert.equal((await (await fetch(health, { headers })).json()).certificate.status, "expiring");
+  const chain = await fetch(new URL("/api/health/audit-chain", url), { headers });
+  assert.equal(chain.status, 200);
+  assert.equal((await chain.json()).status, "intact");
+  const viewer = randomBytes(32).toString("base64url");
+  const viewerId = randomUUID();
+  await replaceSession(admin, undefined, {
+    session_hash: createHash("sha256").update(viewer).digest("base64url"),
+    tenant_id: process.env.ENTRA_TENANT_ID, object_id: viewerId,
+    display_name: "Scoped fixture", instance_admin: false,
+  }, []);
+  await admin.insertInto("scope_assignment").values(zones.slice(0, 2).map(id => ({
+    tenant_id: process.env.ENTRA_TENANT_ID, scope: "zone:" + id,
+    kind: "user", principal_id: viewerId, role: "viewer", assigned_by: "fixture",
+  }))).execute();
+  const viewerHeaders = { cookie: "__Host-nsgfw-session=" + viewer };
+  const scoped = await fetch(health, { headers: viewerHeaders });
+  assert.equal(scoped.status, 200);
+  const { problems, ...instanceDetails } = await scoped.json();
+  assert.deepEqual(instanceDetails, {});
+  assert.equal(problems.length, details.problems.length);
+  for (const problem of problems) assert.deepEqual(problem.zones, permission.zones.slice(0, 2));
+  await admin.deleteFrom("scope_assignment").where("principal_id", "=", viewerId)
+    .where("scope", "=", "zone:fixture-beta").execute();
+  const reduced = await fetch(health, { headers: viewerHeaders });
+  assert.equal(reduced.status, 200);
+  for (const problem of (await reduced.json()).problems) assert.deepEqual(problem.zones, permission.zones.slice(0, 1));
+  const denied = await fetch(new URL("/api/health/audit-chain", url), { headers: viewerHeaders });
+  assert.equal(denied.status, 403);
+  assert.equal(await denied.text(), "");
   assert.equal((await fetch(url)).status, 401);
   const deployment = JSON.parse(process.env.NSGFW_TOOL_PATHS);
   const start = await fetch(url, { headers });

@@ -240,17 +240,40 @@ export async function permissionHealth(
     .orderBy("p.scope")
     .orderBy("p.role")
     .execute();
-  if (!rows.length || hasRole(grants, "viewer", ["instance"])) return rows;
+  if (!rows.length) return [];
   const nodes = await scopeNodes(db, tenant);
+  const instance = hasRole(grants, "viewer", ["instance"]);
   const visible = new Set(grants.flatMap((g) => scopePath(nodes, g.scope)));
-  return rows.filter((r) => {
-    const env = "environment:" + r.id;
-    if (hasRole(grants, "viewer", ["instance", env])) return true;
-    if (!visible.has(env)) return false;
-    if (!r.scope || !r.scope.startsWith("/subscriptions/")) return true;
-    return visible.has(
-      "subscription:" +
-        (r.scope.slice("/subscriptions/".length).split("/")[0] ?? ""),
+  const zonesByScope = new Map<string, { id: string; name: string }[]>();
+  for (const node of nodes.values()) {
+    if (node.kind !== "zone") continue;
+    const path = scopePath(nodes, node.key);
+    if (!hasRole(grants, "viewer", path)) continue;
+    const environment = path.find((scope) => scope.startsWith("environment:"));
+    const subscription = path.find((scope) =>
+      scope.startsWith("subscription:"),
     );
+    if (!environment || !subscription) continue;
+    const zone = { id: node.key.slice("zone:".length), name: node.name };
+    for (const key of [environment, environment + "/" + subscription]) {
+      const zones = zonesByScope.get(key) ?? [];
+      zones.push(zone);
+      zonesByScope.set(key, zones);
+    }
+  }
+  return rows.flatMap((row) => {
+    const env = "environment:" + row.id;
+    const subscription = row.scope
+      ?.toLowerCase()
+      .match(/^\/subscriptions\/([^/]+)/)?.[1];
+    const affected = subscription ? "subscription:" + subscription : env;
+    const visibleInEnvironment =
+      visible.has(env) &&
+      (!subscription ||
+        (nodes.get(affected)?.parent === env && visible.has(affected)));
+    if (!instance && !hasRole(grants, "viewer", [env]) && !visibleInEnvironment)
+      return [];
+    const key = subscription ? env + "/" + affected : env;
+    return [{ ...row, zones: zonesByScope.get(key) ?? [] }];
   });
 }

@@ -125,7 +125,11 @@ interface Log {
   interval: number;
   filtered: boolean;
 }
-export async function flowConfiguration(read: AzureRead, subnetId: string) {
+export async function flowConfiguration(
+  read: AzureRead,
+  subnetId: string,
+  includeNicGroups = true,
+) {
   const { subscription } = subnetParts(subnetId);
   const subnet = subnetId.toLowerCase();
   const vnet = subnet.slice(0, subnet.lastIndexOf("/subnets/"));
@@ -186,15 +190,25 @@ export async function flowConfiguration(read: AzureRead, subnetId: string) {
     )
       throw new Error("Invalid flow-log ID.");
     const p = name.split("/");
+    const recordTypes = detail.recordTypes;
+    const allRecordTypes =
+      recordTypes === undefined ||
+      (typeof recordTypes === "string" &&
+        [
+          ...new Set(
+            recordTypes
+              .toUpperCase()
+              .split(",")
+              .map((type) => type.trim()),
+          ),
+        ]
+          .sort()
+          .join(",") === "B,C,D,E");
     const entry = {
       id: [p[4], p[8], p[10]].join("/"),
       workspace,
       interval,
-      filtered: Boolean(
-        detail.enabledFilteringCriteria ||
-        (detail.recordTypes &&
-          !requiredString(detail.recordTypes).toUpperCase().includes("D")),
-      ),
+      filtered: Boolean(detail.enabledFilteringCriteria) || !allRecordTypes,
     };
     matches.set(target, [...(matches.get(target) ?? []), entry]);
   }
@@ -237,9 +251,10 @@ export async function flowConfiguration(read: AzureRead, subnetId: string) {
   // FlowLogResourceId and the subscription-qualified subnet constrain every row;
   // NIC overrides may send to another workspace or disable Traffic Analytics.
   const logs = [...active].filter((l) => l.workspace !== null);
-  const nicGroups = logs.length
-    ? await nicSecurityGroups(read, subscription, nics)
-    : new Map<string, string[]>();
+  const nicGroups =
+    logs.length && includeNicGroups
+      ? await nicSecurityGroups(read, subscription, nics)
+      : new Map<string, string[]>();
   return {
     logs,
     partial: [...active].some((l) => !l.workspace) || !base.length,

@@ -46,8 +46,34 @@ export const adminMessages = {
     alertSecret: "Key Vault secret name",
     alertDelivery:
       "Channel configuration only. Delivery is unavailable in this release.",
-    permissionHealth: "Azure permission problems",
-    noPermissionProblems: "No recorded permission problems in your Scopes.",
+    healthPermissions: "Azure permissions",
+    healthJobs: "Background jobs",
+    healthCertificate: "Sign-in certificate",
+    healthOk: "OK",
+    healthUnavailable: "Unavailable",
+    healthNotApplicable: "Not applicable",
+    healthExpired: "Expired",
+    healthExpiring: "Expires within 30 days",
+    healthExpiresAt: "Expires {date}",
+    healthPermissionCadence: "Checked daily",
+    healthJobCadence: "Checked when Health refreshes",
+    healthAuditCadence: "Verified daily and on request",
+    healthMissing: "Missing action: {action}",
+    healthAffectedZones: "Affected Zones: {zones}",
+    healthUnverified: "Unverified action: {action}",
+    healthGrantPermission:
+      "Run environment-access again or update the Azure role definition. Missing write permissions can block deployments before their first write.",
+    healthVerifyPermission:
+      "Check Azure access and run the permission check again.",
+    healthFailedJobs: "Investigate failed jobs from the last 24 hours",
+    healthRetryingJobs: "Check jobs awaiting retry",
+    healthStalledJobs: "Check workers for jobs past their execution deadline",
+    healthReadJobs:
+      "Check the PostgreSQL grants used by the API to read job status.",
+    healthReadCertificate:
+      "Check that the mounted sign-in PEM contains a usable certificate and matching private key.",
+    healthRotateCertificate:
+      "Rotate the sign-in certificate and register it with Microsoft Entra.",
     healthAttention: "Health needs attention",
     paths: "Tool paths",
     managePaths: "Manage Tool paths",
@@ -102,9 +128,33 @@ export const adminMessages = {
     alertSecret: "Name des Key-Vault-Secrets",
     alertDelivery:
       "Hier wird der Kanal konfiguriert. Der Versand ist in dieser Version noch nicht verfügbar.",
-    permissionHealth: "Azure-Berechtigungsprobleme",
-    noPermissionProblems:
-      "Keine aufgezeichneten Berechtigungsprobleme in deinen Scopes.",
+    healthPermissions: "Azure Permissions",
+    healthJobs: "Hintergrundjobs",
+    healthCertificate: "Sign-in-Zertifikat",
+    healthOk: "OK",
+    healthUnavailable: "Nicht verfügbar",
+    healthNotApplicable: "Nicht anwendbar",
+    healthExpired: "Abgelaufen",
+    healthExpiring: "Läuft innerhalb von 30 Tagen ab",
+    healthExpiresAt: "Läuft am {date} ab",
+    healthPermissionCadence: "Täglich geprüft",
+    healthJobCadence: "Bei jeder Aktualisierung der Ansicht geprüft",
+    healthAuditCadence: "Täglich und auf Anforderung geprüft",
+    healthMissing: "Fehlende Action: {action}",
+    healthAffectedZones: "Betroffene Zones: {zones}",
+    healthUnverified: "Unbestätigte Action: {action}",
+    healthGrantPermission:
+      "Führe environment-access erneut aus oder aktualisiere die Azure Role Definition. Fehlende Write Permissions können Deployments vor dem ersten Write blockieren.",
+    healthVerifyPermission:
+      "Prüfe den Azure Access und starte den Permission Check erneut.",
+    healthFailedJobs: "Fehlgeschlagene Jobs der letzten 24 Stunden untersuchen",
+    healthRetryingJobs: "Jobs prüfen, die auf einen Retry warten",
+    healthStalledJobs: "Worker für Jobs nach Ablauf der Deadline prüfen",
+    healthReadJobs: "Prüfe die PostgreSQL Grants für den Job-Status der API.",
+    healthReadCertificate:
+      "Prüfe das eingebundene Sign-in-PEM auf ein gültiges Zertifikat und den passenden Private Key.",
+    healthRotateCertificate:
+      "Rotiere das Sign-in-Zertifikat und registriere es bei Microsoft Entra.",
     healthAttention: "Zustand prüfen",
     paths: "Tool paths",
     managePaths: "Tool paths verwalten",

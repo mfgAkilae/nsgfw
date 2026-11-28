@@ -2,6 +2,8 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as driftDetection from "./migrations/026-drift-detection.js";
+export * from "./drift.js";
 import * as adminSettings from "./migrations/018-admin-settings.js";
 export * from "./admin-settings.js";
 import * as sessions from "./migrations/002-sessions.js";
@@ -58,6 +60,7 @@ export * from "./read-budget.js";
 import type { EnvironmentTables } from "./environments.js";
 export * from "./environments.js";
 export * from "./job-queue.js";
+export * from "./job-health.js";
 import * as objects from "./migrations/005-objects.js";
 import type { ObjectTables } from "./object-edits.js";
 import * as ruleTable from "./migrations/006-rule-table.js";
@@ -133,6 +136,8 @@ export interface Database
 import * as importReview from "./migrations/021b-import-review.js";
 import * as zoneImport from "./migrations/021-zone-import.js";
 export { cachedZoneFlows } from "./zone-flows.js";
+export { refreshRuleHits } from "./rule-hits.js";
+import * as ruleHits from "./migrations/025-rule-hits.js";
 import * as zoneFlows from "./migrations/024-zone-flows.js";
 
 const migrations = {
@@ -172,6 +177,8 @@ const migrations = {
   "022a-regional-write-attempts": writeAttempts,
   "023-change-set-coeditors": coeditors,
   "024-zone-flows": zoneFlows,
+  "025-rule-hits": ruleHits,
+  "026-drift-detection": driftDetection,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
