@@ -26,6 +26,12 @@ export function retryDelay(header: string | undefined, attempt: number) {
   return 250 * 2 ** attempt;
 }
 
+export class AzureReadError extends Error {
+  constructor(readonly status: number) {
+    super("Azure read failed.");
+  }
+}
+
 export function armPipeline(credential: TokenCredential) {
   const pipeline = createPipelineFromOptions({
     retryOptions: { maxRetries: 0 },
@@ -72,7 +78,7 @@ export function azureRead(
       });
       if (result.response.status === 200 && result.response.bodyAsText)
         return record(JSON.parse(result.response.bodyAsText));
-      if (!result.retry) throw new Error("Azure read failed.");
+      if (!result.retry) throw new AzureReadError(result.response.status);
       if (attempt >= 2 || result.delay > 15000)
         throw new AzureReadDeferred("Azure read failed.", result.delay);
       await sleep(result.delay);

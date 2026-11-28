@@ -22,6 +22,20 @@
   padding: 0.6rem 1rem;
   font: inherit;
 }
+.zone-tabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+}
+.flow-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+.flow-filters label {
+  display: grid;
+  gap: 0.25rem;
+}
 .zone-rules details {
   border-bottom: 1px solid var(--line);
   padding: 0.8rem 0;

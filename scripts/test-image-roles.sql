@@ -3,6 +3,7 @@ create role nsgfw_api login;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;
+grant select, insert, update, delete on zone_flow_cache to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on network_observation to nsgfw_runtime;
 grant select, update(complete, next_read_at) on network_observation to nsgfw_api;
 grant select, insert, update, delete on preview_request to nsgfw_runtime, nsgfw_api;

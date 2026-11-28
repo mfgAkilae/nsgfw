@@ -264,7 +264,13 @@ export function ConsoleShell({
               <ZoneRules
                 key={zoneId + String(reset)}
                 encodedId={zoneId}
-                settings={page.endsWith("/settings")}
+                activeTab={
+                  page.endsWith("/settings")
+                    ? "settings"
+                    : page.endsWith("/flows")
+                      ? "flows"
+                      : "rules"
+                }
                 canEdit={canEdit}
               />
             ) : (

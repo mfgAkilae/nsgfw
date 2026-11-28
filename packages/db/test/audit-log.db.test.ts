@@ -395,6 +395,7 @@ beforeAll(async () => {
     "021b-import-review",
     "022-deployment-prechecks",
     "022a-regional-write-attempts",
+    "024-zone-flows",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
