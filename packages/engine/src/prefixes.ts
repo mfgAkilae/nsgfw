@@ -6,7 +6,7 @@ export interface AddressRange {
   last: bigint;
 }
 
-function addressRange(prefix: string): AddressRange {
+export function addressRange(prefix: string): AddressRange {
   const [address, length] = prefix.includes("/")
     ? ipaddr.parseCIDR(prefix)
     : [ipaddr.parse(prefix), undefined];
@@ -20,15 +20,31 @@ function addressRange(prefix: string): AddressRange {
   return { family, first, last: first + (1n << hostBits) - 1n };
 }
 
+/** Parsed once per distinct prefix in one translation, including both Versions. */
+export function rangeReader() {
+  const cache = new Map<string, AddressRange>();
+  return (prefix: string) => {
+    let range = cache.get(prefix);
+    if (!range) {
+      range = addressRange(prefix);
+      cache.set(prefix, range);
+    }
+    return range;
+  };
+}
+
 function compare(a: AddressRange, b: AddressRange): number {
   if (a.family !== b.family) return a.family === "ipv4" ? -1 : 1;
   if (a.first !== b.first) return a.first < b.first ? -1 : 1;
   return a.last === b.last ? 0 : a.last > b.last ? -1 : 1;
 }
 
-export function prefixList(prefixes: readonly string[]): string[] {
+export function prefixList(
+  prefixes: readonly string[],
+  read = addressRange,
+): string[] {
   const sorted = prefixes
-    .map((prefix) => ({ prefix, ...addressRange(prefix) }))
+    .map((prefix) => ({ prefix, ...read(prefix) }))
     .sort(
       (a, b) =>
         compare(a, b) ||
@@ -51,9 +67,12 @@ export function prefixList(prefixes: readonly string[]): string[] {
 
 // Adjacent ranges jointly prove coverage, but emitted address lists retain the
 // original prefixes. An IPv4 address can never cover an IPv6 address.
-export function addressUnion(prefixes: Iterable<string>): AddressRange[] {
+export function addressUnion(
+  prefixes: Iterable<string>,
+  read = addressRange,
+): AddressRange[] {
   const ranges: AddressRange[] = [];
-  for (const range of Array.from(prefixes, addressRange).sort(compare)) {
+  for (const range of Array.from(prefixes, read).sort(compare)) {
     const previous = ranges.at(-1);
     if (
       previous &&
@@ -61,7 +80,7 @@ export function addressUnion(prefixes: Iterable<string>): AddressRange[] {
       range.first <= previous.last + 1n
     ) {
       if (range.last > previous.last) previous.last = range.last;
-    } else ranges.push(range);
+    } else ranges.push({ ...range });
   }
   return ranges;
 }
@@ -74,12 +93,81 @@ export function coveredBy(
   part: AddressRange,
   ranges: readonly AddressRange[],
 ): boolean {
-  return ranges.some(
-    (r) =>
-      r.family === part.family && r.first <= part.first && part.last <= r.last,
-  );
+  const hit = firstOverlap(part, ranges);
+  return !!hit && hit.first <= part.first && part.last <= hit.last;
 }
 
+/** Binary search over the sorted, disjoint intervals returned by addressUnion. */
+export function firstOverlap(
+  part: AddressRange,
+  ranges: readonly AddressRange[],
+) {
+  let lo = 0,
+    hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const r = ranges[mid];
+    if (
+      r &&
+      (r.family < part.family ||
+        (r.family === part.family && r.last < part.first))
+    )
+      lo = mid + 1;
+    else hi = mid;
+  }
+  const hit = ranges[lo];
+  return hit && overlaps(hit, part) ? hit : undefined;
+}
+
+/** Managed Zones may overlap. Each subtree stores its greatest end address so
+ * a query visits only branches that can intersect, even with nested prefixes. */
+export function zoneRangeIndex(
+  prefixes: ReadonlyMap<string, readonly string[]>,
+  read: typeof addressRange,
+) {
+  type Entry = { range: AddressRange; zoneId: string; max: bigint };
+  const families: Record<AddressRange["family"], Entry[]> = {
+    ipv4: [],
+    ipv6: [],
+  };
+  for (const [zoneId, values] of prefixes)
+    for (const value of values) {
+      const range = read(value);
+      families[range.family].push({ zoneId, range, max: range.last });
+    }
+  for (const entries of Object.values(families)) {
+    entries.sort((a, b) => compare(a.range, b.range));
+    function build(lo: number, hi: number): bigint {
+      if (lo >= hi) return -1n;
+      const mid = (lo + hi) >>> 1;
+      const root = entries[mid];
+      if (!root) return -1n;
+      for (const end of [build(lo, mid), build(mid + 1, hi)])
+        if (end > root.max) root.max = end;
+      return root.max;
+    }
+    build(0, entries.length);
+  }
+  return (
+    part: AddressRange,
+    visit: (zoneId: string, range: AddressRange) => boolean,
+  ): boolean => {
+    const entries = families[part.family];
+    function every(lo: number, hi: number): boolean {
+      if (lo >= hi) return true;
+      const mid = (lo + hi) >>> 1;
+      const root = entries[mid];
+      if (!root || root.max < part.first) return true;
+      if (!every(lo, mid)) return false;
+      if (root.range.first > part.last) return true;
+      return (
+        (root.range.last < part.first || visit(root.zoneId, root.range)) &&
+        every(mid + 1, hi)
+      );
+    }
+    return every(0, entries.length);
+  };
+}
 export function overlap(
   left: readonly string[],
   right: readonly string[],

@@ -3,6 +3,9 @@ import ipaddr from "ipaddr.js";
 import {
   addressUnion,
   coveredBy,
+  firstOverlap,
+  rangeReader,
+  zoneRangeIndex,
   overlaps,
   type AddressRange,
 } from "./prefixes.js";
@@ -47,13 +50,13 @@ function inboundDestinations(rows: readonly PlacedRow[]) {
   );
 }
 
-export function zoneSpace(
-  zones: readonly Omit<ZonePlacements, "inbound">[],
+export function outsidePrefixes(
+  zones: readonly Zone[],
   inventory: PlacementInventory,
 ) {
   const outside = new Set(inventory.outsideZonePrefixes);
   const zonesBySubnet = new Map(
-    zones.map((z) => [z.zone.subnetId.toLowerCase(), z]),
+    zones.map((z) => [z.subnetId.toLowerCase(), z]),
   );
   const endpointSubnets = new Set(
     inventory.privateEndpointSubnetIds?.map((id) => id.toLowerCase()),
@@ -73,17 +76,23 @@ export function zoneSpace(
   }
   // With presence alone, the endpoint might be anywhere in the subnet.
   for (const id of endpointSubnets) {
-    for (const prefix of zonesBySubnet.get(id)?.zone.prefixes ?? [])
+    for (const prefix of zonesBySubnet.get(id)?.prefixes ?? [])
       outside.add(prefix);
   }
 
+  return outside;
+}
+
+export function zoneSpace(
+  prefixes: ReadonlyMap<string, readonly string[]>,
+  outside: Iterable<string>,
+  read = rangeReader(),
+  intersections = zoneRangeIndex(prefixes, read),
+) {
   return {
-    outside: addressUnion(outside),
-    managed: addressUnion(zones.flatMap((z) => z.prefixes)),
-    zones: zones.map((z) => ({
-      id: z.zone.id,
-      ranges: addressUnion(z.prefixes),
-    })),
+    outside: addressUnion(outside, read),
+    managed: addressUnion(Array.from(prefixes.values()).flat(), read),
+    intersections,
   };
 }
 
@@ -91,13 +100,25 @@ export function prepareEgress(
   internalAddressSpace: readonly string[],
   placements: Iterable<ZonePlacements>,
   inventory: PlacementInventory,
+  getSpace?: () => ReturnType<typeof zoneSpace>,
 ) {
   const zones = Array.from(placements);
   const rows = new Map(zones.map((z) => [z.zone.id, z]));
   const cache = new Map<string, ReturnType<typeof inboundDestinations>>();
+  let space: ReturnType<typeof zoneSpace> | undefined;
   return {
     internal: addressUnion(internalAddressSpace),
-    space: zoneSpace(zones, inventory),
+    get space() {
+      return (space ??= getSpace
+        ? getSpace()
+        : zoneSpace(
+            new Map(zones.map((z) => [z.zone.id, z.prefixes])),
+            outsidePrefixes(
+              zones.map((z) => z.zone),
+              inventory,
+            ),
+          ));
+    },
     inbound(zoneId: string, ruleId: string) {
       let index = cache.get(zoneId);
       if (!index) {
@@ -117,26 +138,23 @@ export function entirelyInside(
   inboundFor: (zoneId: string) => readonly AddressRange[] | "*" | undefined,
 ): boolean {
   for (const part of destination) {
-    if (
-      !coveredBy(part, facts.managed) ||
-      facts.outside.some((range) => overlaps(part, range))
-    )
+    if (!coveredBy(part, facts.managed) || firstOverlap(part, facts.outside))
       return false;
     // A binding or own-side pruning can exclude just one of two Zones with the
     // same addresses. Each overlapping Zone must enforce its own intersection.
-    for (const zone of facts.zones) {
-      for (const own of zone.ranges) {
-        if (!overlaps(own, part)) continue;
-        const inbound = inboundFor(zone.id);
-        if (inbound === "*") continue;
+    if (
+      !facts.intersections(part, (zoneId, own) => {
+        const inbound = inboundFor(zoneId);
+        if (inbound === "*") return true;
         const intersection = {
           family: part.family,
           first: own.first > part.first ? own.first : part.first,
           last: own.last < part.last ? own.last : part.last,
         };
-        if (!inbound || !coveredBy(intersection, inbound)) return false;
-      }
-    }
+        return !!inbound && coveredBy(intersection, inbound);
+      })
+    )
+      return false;
   }
   return true;
 }

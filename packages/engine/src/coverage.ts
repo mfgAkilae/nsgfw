@@ -5,7 +5,8 @@ import {
   type RuleBase,
   type ServiceObject,
 } from "@nsgfw/model";
-import { overlap, prefixList } from "./prefixes.js";
+import { prefixList, rangeReader, zoneRangeIndex } from "./prefixes.js";
+import { outsidePrefixes, zoneSpace } from "./egress.js";
 import type { PlacementInventory } from "./types.js";
 
 export interface AddressSide {
@@ -63,7 +64,11 @@ export function required<T>(
   return value;
 }
 
-export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
+export function resolveCoverage(
+  base: RuleBase,
+  inventory: PlacementInventory,
+  read = rangeReader(),
+) {
   const vnets = resources(inventory.vnets ?? []);
   const subnets = resources(inventory.subnets ?? []);
   const zoneSubnets = new Set(base.zones.map((z) => z.subnetId.toLowerCase()));
@@ -78,10 +83,10 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
       throw new RangeError(
         `Zone VNet differs from inventoried subnet: ${zone.id}`,
       );
-    const prefixes = prefixList([
-      ...(subnet?.prefixes ?? zone.prefixes),
-      ...zone.settings.extraPrefixes,
-    ]);
+    const prefixes = prefixList(
+      [...(subnet?.prefixes ?? zone.prefixes), ...zone.settings.extraPrefixes],
+      read,
+    );
     zonePrefixes.set(zone.id, prefixes);
     leaves.set(zone.id, { zones: new Set([zone.id]), prefixes });
     return subnet ? { ...zone, prefixes: [...subnet.prefixes] } : zone;
@@ -101,6 +106,20 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     base.serviceGroups.map((g) => [g.id, g.members]),
   );
   leaves.set(anyAddress.id, { zones: new Set(zonePrefixes.keys()), any: true });
+  const byId = new Map(zones.map((z) => [z.id, z]));
+  const order = new Map(zones.map((z, i) => [z.id, i]));
+  const zonesByVnet = new Map<string, Set<string>>();
+  for (const z of zones) {
+    const id = z.vnetId.toLowerCase();
+    const members = zonesByVnet.get(id) ?? new Set<string>();
+    members.add(z.id);
+    zonesByVnet.set(id, members);
+  }
+  let index: ReturnType<typeof zoneRangeIndex> | undefined;
+  const intersections = () => (index ??= zoneRangeIndex(zonePrefixes, read));
+  let space: ReturnType<typeof zoneSpace> | undefined;
+  let outside: Set<string> | undefined;
+  const outsideSet = () => (outside ??= outsidePrefixes(zones, inventory));
 
   function resolveLeaf(
     object: Exclude<RuleBase["addresses"][number], { kind: "addressGroup" }>,
@@ -111,11 +130,7 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
         const { addressSpaces } = required(vnets, id, "inventory VNet");
         return {
           prefixes: addressSpaces,
-          zones: new Set(
-            base.zones
-              .filter((z) => z.vnetId.toLowerCase() === id)
-              .map((z) => z.id),
-          ),
+          zones: zonesByVnet.get(id) ?? new Set(),
         };
       }
       case "subnet": {
@@ -136,12 +151,16 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
         const binding =
           object.vnetBinding &&
           new Set(object.vnetBinding.map((id) => id.toLowerCase()));
-        const zones = base.zones.filter(
-          (z) =>
-            (!binding || binding.has(z.vnetId.toLowerCase())) &&
-            overlap(prefixes, required(zonePrefixes, z.id, "Zone prefixes")),
-        );
-        return { prefixes, zones: new Set(zones.map((z) => z.id)) };
+        const covered = new Set<string>();
+        intersections()(read(prefixes[0] ?? ""), (id) => {
+          if (
+            !binding ||
+            binding.has(required(byId, id, "Zone").vnetId.toLowerCase())
+          )
+            covered.add(id);
+          return true;
+        });
+        return { prefixes, zones: covered };
       }
     }
   }
@@ -175,13 +194,7 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
           !vnets.has(object.vnetId.toLowerCase())
         ) {
           member = {
-            zones: new Set(
-              zones
-                .filter(
-                  (z) => z.vnetId.toLowerCase() === object.vnetId.toLowerCase(),
-                )
-                .map((z) => z.id),
-            ),
+            zones: zonesByVnet.get(object.vnetId.toLowerCase()) ?? new Set(),
             unknownPrefixes: true,
           };
         } else {
@@ -211,7 +224,20 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     if (!source.length || !destination.length || !selected.length) return;
     let farSource: AddressSide | undefined;
     let farDestination: AddressSide | undefined;
-    for (const zoneId of targetZoneIds) {
+    let targets = targetZoneIds;
+    const members = [...source, ...destination];
+    if (
+      targetZoneIds instanceof Set &&
+      members.reduce((n, m) => n + m.zones.size, 0) < targetZoneIds.size
+    ) {
+      targets = [...new Set(members.flatMap((m) => [...m.zones]))]
+        .filter((id) => targetZoneIds.has(id))
+        .sort(
+          (a, b) =>
+            required(order, a, "Zone order") - required(order, b, "Zone order"),
+        );
+    }
+    for (const zoneId of targets) {
       const ownSource = source.filter((m) => m.zones.has(zoneId));
       if (ownSource.length)
         yield {
@@ -241,6 +267,18 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
   }
 
   return {
+    read,
+    outsideSet,
+    get space() {
+      return (space ??= zoneSpace(
+        zonePrefixes,
+        outsideSet(),
+        read,
+        intersections(),
+      ));
+    },
+    vnets,
+    subnets,
     zones,
     zonePrefixes,
     outsideZonePrefixes,

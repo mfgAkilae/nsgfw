@@ -9,6 +9,7 @@ import {
 import * as packing from "../src/packing.js";
 import * as priorities from "../src/priorities.js";
 import * as limits from "../src/limits.js";
+import { dependencies, versionContext } from "../src/dependencies.js";
 import {
   compact,
   example,
@@ -180,6 +181,29 @@ it("example 8: isolates priority-only moves and retains the actual moved Rule fo
     translateIncremental(deployed, reordered, compact, ["a"]).preview
       .affectedZoneIds,
   ).toEqual(["app"]);
+});
+
+it("skips Rule scope resolution for a disjoint unmanaged prefix and checks both sides when the prefix overlaps", () => {
+  const base = example([{ ...rule("deny", "web", "nested"), action: "deny" }]);
+  const before = versionContext(base, compact);
+  const oldScope = vi.spyOn(before, "ruleScope");
+  const outside = versionContext(base, {
+    ...compact,
+    outsideZonePrefixes: ["198.51.100.7/32"],
+  });
+  const newScope = vi.spyOn(outside, "ruleScope");
+  expect(dependencies(before, outside, []).targets.size).toBe(0);
+  expect(oldScope).toHaveBeenCalledTimes(0);
+  expect(newScope).toHaveBeenCalledTimes(0);
+
+  const overlap = versionContext(base, {
+    ...compact,
+    outsideZonePrefixes: ["10.1.2.5/32"],
+  });
+  const overlappingScope = vi.spyOn(overlap, "ruleScope");
+  expect(dependencies(before, overlap, []).targets).toEqual(new Set(["web"]));
+  expect(oldScope).toHaveBeenCalledTimes(1);
+  expect(overlappingScope).toHaveBeenCalledTimes(1);
 });
 
 it("restores an elided deny from the unchanged destination NSG and selects the source on loss of endpoint filtering", () => {
