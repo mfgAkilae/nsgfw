@@ -2,7 +2,8 @@ import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
   planWrites,
-  remainingSettleTimes,
+  remainingSettleDependencies,
+  type WriteEdge,
   type RecentWrite,
   WriteOrderError,
   versionWriteState,
@@ -12,6 +13,7 @@ import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
+import { armWriteWaits, recordLegacySettle } from "./arm-write-waits.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import type { Zone } from "@nsgfw/model";
 import { versionEntities } from "./version-values.js";
@@ -24,6 +26,7 @@ export async function prepareDeployment(
   tenant: string,
   env: string,
   guard: LeaseGuard,
+  workerStartedAt: string,
 ) {
   return auditTransaction(db, async (trx, record) => {
     await publicationLock.execute(trx);
@@ -33,10 +36,19 @@ export async function prepareDeployment(
     } = await sql<{
       version: number;
       status: string;
-    }>`select version,status from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
+      write_order_recorded: boolean;
+    }>`select version,status,write_order_recorded from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
       trx,
     );
     if (!job) return;
+    // Establish the recovery floor while the previous Version still owns its
+    // pending writes. A successor planned in this transaction inherits it.
+    await sql`update arm_deployment set settle_sweep_active=true,
+      settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
+        case when settle_sweep_active then clock_timestamp() end)
+      where environment_id=${env} and status='running'`.execute(trx);
+    if (!job.write_order_recorded && ["running", "failed"].includes(job.status))
+      await recordLegacySettle(trx, env, job.version);
     const requests = await sql<{
       version: number;
       write_ids: string[];
@@ -50,7 +62,8 @@ export async function prepareDeployment(
       await sql`with recursive resumed(id) as (
         select unnest(${retry.write_ids}::text[])
         union select w.id from arm_resource_write w join resumed r
-        on w.dependencies @> jsonb_build_array(jsonb_build_object('id',r.id))
+        on exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
+          where dep.id=r.id and coalesce(dep.version,w.version)=w.version)
         where w.environment_id=${env} and w.version=${job.version} and w.status='failed' and w.error='Dependency failed.'
       ) update arm_resource_write set status=case when status='uncertain' then 'inflight' else 'pending' end,
         recovering=status='uncertain', accepted=status='uncertain' and accepted,
@@ -84,7 +97,21 @@ export async function prepareDeployment(
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
-    if (job.status !== "queued") return;
+    if (job.status !== "queued") {
+      // 013c marked unsent local descendants failed. Repair them while holding
+      // the worker lease; schema migration itself never mutates leased rows.
+      if (
+        !job.write_order_recorded &&
+        ["running", "failed"].includes(job.status)
+      ) {
+        await sql`update arm_resource_write set status='pending',error=null
+          where environment_id=${env} and version=${job.version} and status='failed'
+          and error='Dependency failed.' and retry_started_at is null and jsonb_array_length(dependencies)>0`.execute(
+          trx,
+        );
+      }
+      return;
+    }
     // A later Version gets one read-only reconciliation of an expired intent.
     // Keep the original deadline so a nonterminal monitor cannot start another retry window.
     await sql`update arm_resource_write set status='inflight',due_at=clock_timestamp(),rechecked_for=${job.version}
@@ -191,12 +218,14 @@ export async function prepareDeployment(
     try {
       plan = planWrites(deployed, target, facts);
     } catch (error) {
-      const reason =
-        error instanceof WriteOrderError
-          ? "Write order cycle."
-          : "Incomplete write plan inputs.";
+      // This error also goes to the Environment Audit log. Peer Zones and
+      // packet witnesses belong only in a separately scope-filtered projection.
+      const cycle = error instanceof WriteOrderError ? error.cycle : null;
+      const reason = cycle ? "Not orderable." : "Incomplete write plan inputs.";
       const failed =
-        await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason} where version=${version} and environment_id=${env} and status='queued' returning environment_id,version,status,error`.execute(
+        await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason},
+          write_order_cycle=${cycle ? JSON.stringify(cycle) : null}::jsonb
+          where version=${version} and environment_id=${env} and status='queued' returning environment_id,version,status,error`.execute(
           trx,
         );
       await auditDeployment(trx, record, tenant, failed.rows);
@@ -228,12 +257,44 @@ export async function prepareDeployment(
     const seconds = new Map(timing.rows.map((s) => [s.id, s.seconds]));
     const settle = seconds.get("settleSeconds") ?? 10,
       privateSettle = seconds.get("privateEndpointSettleSeconds") ?? 30;
-    const recent =
-      await sql<RecentWrite>`select w.id,w.previous_value as previous,w.confirmed_at as "confirmedAt" from arm_resource_write w join environment e on e.id=w.environment_id
-      where e.tenant_id=${tenant} and w.version<=${version} and w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'`.execute(
-        trx,
-      );
-    const deadlines = remainingSettleTimes(
+    // The previous opener may still be waiting on recovery long after its
+    // closer aged out of the ordinary confirmation window. Replan with those
+    // predecessors too, including when intervening queued Versions never ran.
+    const {
+      rows: [prior],
+    } = await sql<{
+      version: number;
+      floor: string | null;
+      ids: string[];
+    }>`select d.version,d.settle_from::text as floor,array(select w.id from arm_resource_write w
+        where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('pending','inflight','superseded')) as ids
+      from arm_deployment d where d.environment_id=${env} and d.version<${version} and exists(select from arm_resource_write w
+        where (w.environment_id,w.version)=(d.environment_id,d.version)) order by d.version desc limit 1`.execute(
+      trx,
+    );
+    const active = prior
+      ? (
+          await armWriteWaits(trx, tenant, env, prior.version, prior.ids, true)
+        ).filter((w) => w.seconds > 0 && w.readyAt !== null)
+      : [];
+    // For an ambiguous preimage the engine fences all openings behind the
+    // latest success. Keep the longest still-active interval on each opener.
+    active.sort((a, b) => b.seconds - a.seconds);
+    const recoveryFloor = active.length ? (prior?.floor ?? null) : null;
+    const predecessors = active.flatMap((w) =>
+      w.dependencyId === null
+        ? []
+        : [{ id: w.dependencyId, version: w.dependencyVersion }],
+    );
+    const recent = await sql<
+      RecentWrite & { version: number }
+    >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
+      where e.tenant_id=${tenant} and w.version<=${version} and w.confirmed_at is not null and
+        (w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'
+        or (w.version,w.id) in (select version,id from jsonb_to_recordset(${JSON.stringify(predecessors)}::jsonb) p(version int,id text)))`.execute(
+      trx,
+    );
+    const inherited = remainingSettleDependencies(
       deployed,
       target,
       facts,
@@ -241,17 +302,66 @@ export async function prepareDeployment(
       settle,
       privateSettle,
     );
-    const dependencies = new Map<string, { id: string; seconds: number }[]>();
-    for (const edge of plan.edges) {
-      const wait =
-        edge.wait === "succeeded"
-          ? 0
-          : edge.wait === "settle"
-            ? settle
-            : privateSettle;
-      const deps = dependencies.get(edge.after) ?? [];
-      deps.push({ id: edge.before, seconds: wait });
-      dependencies.set(edge.after, deps);
+    type Dependency = Pick<WriteEdge, "wait" | "crossings"> & {
+      id: string;
+      seconds: number;
+      version?: number;
+    };
+    const dependencies = new Map<string, Dependency[]>();
+    function addDependency(after: string, dep: Dependency) {
+      const deps = dependencies.get(after) ?? [];
+      deps.push(dep);
+      dependencies.set(after, deps);
+    }
+    // Keep the absolute floor for pending rows consumed by pre-020 workers.
+    const due = new Map<string, number>();
+    for (const {
+      after,
+      predecessor,
+      wait,
+      crossings,
+      seconds: plannedSeconds,
+    } of inherited) {
+      const carried = active.find(
+        (w) =>
+          w.writeId === after &&
+          (!crossings.length ||
+            (w.dependencyId === predecessor.id &&
+              w.dependencyVersion === predecessor.version)),
+      );
+      const seconds = Math.max(plannedSeconds, carried?.seconds ?? 0);
+      const at =
+        Math.max(
+          (predecessor.succeededAt ?? predecessor.confirmedAt).getTime(),
+          recoveryFloor ? Date.parse(recoveryFloor) : 0,
+        ) +
+        seconds * 1000 +
+        1;
+      due.set(after, Math.max(at, due.get(after) ?? 0));
+      addDependency(after, {
+        id: predecessor.id,
+        version: predecessor.version,
+        wait: carried && carried.seconds > plannedSeconds ? carried.wait : wait,
+        crossings,
+        seconds,
+      });
+    }
+    // Legacy inherited waits carry only an absolute deadline. Preserve it on
+    // the same opener when the predecessor identity cannot be reconstructed.
+    const legacy = new Map<string, { seconds: number; confirmedAt: string }>();
+    for (const barrier of active) {
+      if (barrier.dependencyId !== null || !barrier.readyAt) continue;
+      const until = barrier.readyAt.getTime() + 1;
+      due.set(barrier.writeId, Math.max(until, due.get(barrier.writeId) ?? 0));
+      legacy.set(barrier.writeId, {
+        seconds: barrier.seconds,
+        confirmedAt: new Date(until - barrier.seconds * 1000).toISOString(),
+      });
+    }
+    for (const { before, after, wait, crossings } of plan.edges) {
+      const seconds =
+        wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
+      addDependency(after, { id: before, wait, crossings, seconds });
     }
     const writes = plan.writes.map((write, position) => {
       const id = write.resourceId.toLowerCase(),
@@ -277,9 +387,10 @@ export async function prepareDeployment(
       } else if (value) arm = { kind: "subnet", nsgId: value.nsgId };
       return {
         previous_value: owners.get(id)?.value ?? null,
-        due_at: deadlines.has(write.id)
-          ? new Date(deadlines.get(write.id) ?? 0).toISOString()
+        due_at: due.has(write.id)
+          ? new Date(due.get(write.id) ?? 0).toISOString()
           : null,
+        legacy_settle: legacy.get(write.id) ?? null,
         scopes: zone ? zoneScopes([zone]) : ["environment:" + owner],
         environment_id: owner,
         id: write.id,
@@ -370,15 +481,17 @@ export async function prepareDeployment(
       );
     const local = writes.filter((w) => w.environment_id === env);
     for (let offset = 0; offset < local.length; offset += 100) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb)`.execute(
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb)`.execute(
         trx,
       );
     }
     const started =
-      await sql<DeploymentChange>`update arm_deployment set status='running' where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
+      await sql<DeploymentChange>`update arm_deployment set status='running',write_order_recorded=true,
+        settle_sweep_active=true,settle_from=greatest(${workerStartedAt}::timestamptz,
+          ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
         trx,
       );
     await auditDeployment(trx, record, tenant, started.rows);

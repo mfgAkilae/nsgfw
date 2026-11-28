@@ -276,6 +276,8 @@ beforeAll(async () => {
     "017-tool-paths",
     "017a-deployment-reads",
     "017b-deployment-recovery",
+    "020-write-order",
+    "020b-write-order-cycle",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,

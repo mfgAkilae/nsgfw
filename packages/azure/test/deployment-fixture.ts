@@ -31,6 +31,7 @@ export function deploymentFixture(subnet: string) {
     loseResponse: false,
     concurrentRouteChange: false,
     completed: false,
+    synchronous: false,
   };
   const transport: HttpClient = {
     sendRequest(request) {
@@ -82,11 +83,14 @@ export function deploymentFixture(subnet: string) {
           control.loseResponse = false;
           throw new Error("Lost PUT response.");
         }
-        status = 202;
-        headers.set(
-          "azure-asyncoperation",
-          "https://management.azure.com/operations/fixture",
-        );
+        if (control.synchronous) body = target;
+        else {
+          status = 202;
+          headers.set(
+            "azure-asyncoperation",
+            "https://management.azure.com/operations/fixture",
+          );
+        }
       } else throw new Error("Unexpected ARM request.");
       return Promise.resolve({
         request,

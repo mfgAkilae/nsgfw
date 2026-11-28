@@ -125,6 +125,7 @@ function Retry({ job, writeId }: { job: DeploymentDetail; writeId?: string }) {
 function WritePlan({ job }: { job: DeploymentDetail }) {
   const { writes } = job;
   const t = useText();
+  const intl = useIntl();
   return (
     <section className="dep-panel">
       <h2>{t("depPlan")}</h2>
@@ -172,6 +173,36 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
               ) : (
                 <small>{t("depIndependent")}</small>
               )}
+              {write.waits?.map((wait, index) => (
+                <div key={index} role="status">
+                  <p>
+                    {wait.resourceId &&
+                      t("depWaitingFor", {
+                        resource: `V${String(wait.version)} · ${wait.resourceId}`,
+                      })}{" "}
+                    {wait.error ??
+                      (wait.readyAt
+                        ? t("depEarliest", {
+                            time: intl.formatTime(new Date(wait.readyAt), {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            }),
+                          })
+                        : t("depReadbackWait"))}
+                    {wait.kind === "privateEndpointSettle" && (
+                      <> · {t("depPrivateSettle")}</>
+                    )}
+                  </p>
+                  {wait.crossings.map((flow, i) => (
+                    <p key={i}>
+                      {flow.sourceZone} → {flow.destinationZone} · {flow.source}{" "}
+                      → {flow.destination} · {flow.protocol}/
+                      {flow.destinationPort}
+                    </p>
+                  ))}
+                </div>
+              ))}
               {write.error && <p className="dep-error">{write.error}</p>}
               {write.lastError && write.lastError !== write.error && (
                 <p>

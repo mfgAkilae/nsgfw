@@ -31,6 +31,22 @@ export interface DeploymentDependency {
   status: WriteStatus | null;
   seconds: number;
 }
+export interface DeploymentWait {
+  resourceId: string | null;
+  version: number | null;
+  kind: "succeeded" | "settle" | "privateEndpointSettle";
+  seconds: number;
+  readyAt: string | null;
+  error: string | null;
+  crossings: {
+    sourceZone: string;
+    destinationZone: string;
+    source: string;
+    destination: string;
+    protocol: string;
+    destinationPort: number;
+  }[];
+}
 export interface DeploymentWrite {
   id: string;
   position: number;
@@ -43,6 +59,7 @@ export interface DeploymentWrite {
   lastError: string | null;
   canRetry: boolean;
   dependencies: DeploymentDependency[];
+  waits: DeploymentWait[];
 }
 export interface DeploymentDetail extends DeploymentSummary {
   canRetry: boolean;

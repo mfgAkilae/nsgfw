@@ -1,3 +1,4 @@
+import { writeWaitQuery } from "./arm-write-waits.js";
 import { sql, type Kysely } from "kysely";
 import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type {
@@ -190,9 +191,20 @@ async function readDetail(
   key: Key,
 ) {
   const visible = visibility(tenant, grants);
+  const waits = writeWaitQuery(
+    tenant,
+    key.environmentId,
+    key.version,
+    sql`array(select id from visible_writes where environment_id=${key.environmentId} and version=${key.version})`,
+  );
   const { rows } = await sql<
     Omit<DeploymentDetail, "retryQueued" | "canRetry">
-  >`with ${visible}
+  >`with ${visible}, active_waits as materialized (${waits}), visible_zones as (
+      select z.id from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
+      where z.kind='zone' and z.first_version<=${key.version} and (z.end_version is null or z.end_version>=${key.version})
+        and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
+          'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
+    )
     select ${summaryColumns}, coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
@@ -204,7 +216,20 @@ async function readDetail(
             'status',prior.status,'seconds',dep.seconds) order by dep.id)
             from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer)
             left join visible_writes prior on (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
-          ),'[]'::jsonb) as dependencies
+          ),'[]'::jsonb) as dependencies,
+          coalesce((select jsonb_agg(jsonb_build_object(
+            'resourceId',peer.resource_id,'version',peer.version,'kind',a.wait,'seconds',a.seconds,
+            'readyAt',a."readyAt",'error',peer.error,'crossings',coalesce((
+              select jsonb_agg(jsonb_build_object('sourceZone',c->>'sourceZone','destinationZone',c->>'destinationZone',
+                'source',c#>>'{witness,source}','destination',c#>>'{witness,destination}',
+                'protocol',c#>>'{witness,protocol}','destinationPort',c#>'{witness,destinationPort}'))
+              from jsonb_array_elements(a.crossings) c
+              where peer.id is not null and exists(select from visible_zones z where z.id=c->>'sourceZone')
+                and exists(select from visible_zones z where z.id=c->>'destinationZone')
+            ),'[]'::jsonb)) order by a."dependencyVersion",a."dependencyId")
+            from active_waits a left join visible_writes peer on (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
+            where a."writeId"=w.id
+          ),'[]'::jsonb) as waits
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item
     ),'[]'::jsonb) as writes

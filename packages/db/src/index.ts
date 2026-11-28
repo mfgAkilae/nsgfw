@@ -15,6 +15,8 @@ import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
+import * as writeOrder from "./migrations/020-write-order.js";
+import * as writeOrderCycle from "./migrations/020b-write-order-cycle.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as deploymentReads from "./migrations/017a-deployment-reads.js";
 import * as recovery from "./migrations/017b-deployment-recovery.js";
@@ -125,6 +127,8 @@ const migrations = {
   "017-tool-paths": toolPaths,
   "017a-deployment-reads": deploymentReads,
   "017b-deployment-recovery": recovery,
+  "020-write-order": writeOrder,
+  "020b-write-order-cycle": writeOrderCycle,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -189,3 +193,4 @@ export async function hasRequiredSchema(
 }
 export * from "./arm-deployments.js";
 export * from "./deployment-recovery.js";
+export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
