@@ -1,5 +1,6 @@
 import { useIntl } from "react-intl";
 import { zoneMessages } from "./zone-messages.js";
+import { previewMessages } from "./preview-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...environmentMessages.en,
@@ -56,6 +57,7 @@ const en = {
   noMatches: "No matching Rules.",
 
   ...zoneMessages.en,
+  ...previewMessages.en,
   edited: "Edited",
   disabledRule: "disabled",
   noRules: "No Rules yet.",
@@ -177,6 +179,7 @@ const de: Record<keyof typeof en, string> = {
   noMatches: "Keine passenden Rules.",
 
   ...zoneMessages.de,
+  ...previewMessages.de,
   edited: "Geändert",
   disabledRule: "deaktiviert",
   noRules: "Noch keine Rules.",
@@ -252,6 +255,6 @@ export type MessageId = keyof typeof en;
 
 export function useText() {
   const intl = useIntl();
-  return (id: MessageId, values?: Record<string, string>) =>
+  return (id: MessageId, values?: Record<string, string | number>) =>
     intl.formatMessage({ id }, values);
 }

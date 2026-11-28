@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { vnetSpaces } from "./evaluate.js";
 import { required } from "./coverage.js";
 import type { TranslationSnapshot } from "./incremental.js";
@@ -282,8 +283,8 @@ export function planWrites(
     if (
       a &&
       b &&
-      JSON.stringify([a.inbound, a.outbound]) ===
-        JSON.stringify([b.inbound, b.outbound])
+      isDeepStrictEqual(a.inbound, b.inbound) &&
+      isDeepStrictEqual(a.outbound, b.outbound)
     )
       continue;
     const resourceId =

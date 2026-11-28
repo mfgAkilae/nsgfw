@@ -60,6 +60,12 @@ The script replaces earlier direct queue grants in one transaction. Check effect
 
 Recheck the grants and the image test with each pg-boss upgrade or partition change. All three current queues use `job_common`. pg-boss addresses it directly for fetch, retry and cleanup, and uses the partitioned parent `job` for scheduled inserts and dependency resolution. The script stops before replacing grants if it finds a dedicated job partition. Review the partition's runtime operations and add its explicit grants and assertions before rollout. Preserve the startup patch until the pinned scheduler supports a pre-provisioned queue. When upgrading from the previous grants, replace workers that still call `create_queue` at startup before withdrawing their access.
 
+#### Change set Preview
+
+Each Rule or Object edit updates its author's Preview request in the same PostgreSQL transaction. After 500 ms without another edit, a worker thread in `api` or `all` replays the revision against its base Version. The commit bar reads counts from `GET /api/change-sets/current/preview`. Review reads the cached edits, resource changes and ordered writes from `GET /api/change-sets/{id}/previews/{revision}`. Both routes use the signed-in author's Session. A newer edit cancels an active computation. The completed artifact stays available to its author after Discard.
+
+Migration 008 adds the Preview cache, Version translation snapshots and resource-level Deployed state. Before accepting edits after migration, grant the API database roles SELECT, INSERT, UPDATE and DELETE on `preview_request`, SELECT and INSERT on `change_set_preview`, and SELECT on `version_translation` and `deployed_state`, alongside their existing access to Change sets, Versions, Environments and network observations. A PostgreSQL trigger schedules edits from older API replicas during a rolling upgrade. The write plan uses the stored Deployed state. Missing subnet or attached NSG state blocks the Preview and identifies the missing resource in Review.
+
 ## Checks
 
 ```sh

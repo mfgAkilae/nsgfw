@@ -77,6 +77,15 @@ const scopes: InventoryVnet[] = [web, api].map((s) => ({
 }));
 
 describe("Deployment write order", () => {
+  it("plans zero writes when JSONB returns the same NSG rule fields in another order", () => {
+    const target = state([nsg("web", [sshIn])], [web]);
+    const { name, destinationPorts, ...otherFields } = sshIn;
+    const stored = state(
+      [nsg("web", [{ destinationPorts, ...otherFields, name }])],
+      [web],
+    );
+    expect(planWrites(stored, target).writes).toEqual([]);
+  });
   it("plans from compiled Versions and the active Deployed content after a partial deployment", () => {
     const src = zone("web", "10.1.1.0/24");
     const dst = zone("api", "10.2.1.0/24", "spoke2");

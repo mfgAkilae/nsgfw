@@ -6,6 +6,8 @@ import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
 import * as inventory from "./migrations/007-network-inventory.js";
+import * as preview from "./migrations/008-draft-preview.js";
+import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
 export * from "./read-budget.js";
@@ -19,6 +21,7 @@ import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
+export * from "./draft-previews.js";
 export {
   accessSession,
   endSession,
@@ -34,7 +37,8 @@ export interface Database
     RuleTables,
     EnvironmentTables,
     ObjectTables,
-    InventoryTables {
+    InventoryTables,
+    PreviewTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -47,8 +51,16 @@ const migrations = {
   "005-objects": objects,
   "006-rule-table": ruleTable,
   "007-network-inventory": inventory,
+  "008-draft-preview": preview,
 } satisfies Record<string, Migration>;
 
+const runtimeConnections = new WeakMap<Kysely<Database>, string>();
+/** Worker threads need their own pool and the same scoped PostgreSQL URL. */
+export function databaseUrlForWorker(db: Kysely<Database>) {
+  const url = runtimeConnections.get(db);
+  if (!url) throw new Error("Missing worker database configuration.");
+  return url;
+}
 export function openDatabase(
   connectionString: string,
   mode: "runtime" | "migrate" = "runtime",
@@ -62,7 +74,9 @@ export function openDatabase(
   pool.on("error", () => {
     console.error("PostgreSQL closed an idle connection.");
   });
-  return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  runtimeConnections.set(db, connectionString);
+  return db;
 }
 
 export async function migrate(db: Kysely<Database>): Promise<void> {

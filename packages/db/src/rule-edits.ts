@@ -29,7 +29,7 @@ type Value = { id: string } & (
   | { kind: "zone"; value: RuleBase["zones"][number] }
 );
 
-async function baseline(db: Kysely<Database>, version: number) {
+export async function baseline(db: Kysely<Database>, version: number) {
   const { rows } = await sql<Value>`select kind,id,value from rule_base_value
     where first_version <= ${version} and (end_version is null or end_version > ${version})
     order by kind,id`.execute(db);

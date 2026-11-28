@@ -1,0 +1,118 @@
+import type { RuleBase } from "@nsgfw/model";
+import {
+  createTranslationSnapshot,
+  translateIncremental,
+  type TranslationSnapshot,
+} from "./incremental.js";
+import { TranslationValidationError } from "./limits.js";
+import {
+  planWrites,
+  versionWriteState,
+  WriteOrderError,
+  type WriteState,
+} from "./write-plan.js";
+import type { InventoryVnet } from "./types.js";
+
+export interface PreviewEdit {
+  revision: number;
+  kind: "rule" | "addresses" | "services" | "serviceGroups";
+  verb: "create" | "edit" | "move" | "delete";
+  id: string;
+  name: string;
+}
+export interface DraftInput {
+  baseline: RuleBase;
+  candidate: RuleBase;
+  stored: Pick<
+    TranslationSnapshot,
+    "inventory" | "nsgs" | "usage" | "placements"
+  > | null;
+  deployed: WriteState;
+  observedVnets: readonly InventoryVnet[];
+  edits: PreviewEdit[];
+}
+
+export function computeDraftPreview(input: DraftInput) {
+  const { baseline, candidate, edits, deployed, observedVnets } = input;
+  try {
+    // Installations predating persisted translations contain the genesis Version.
+    const previous = input.stored
+      ? { base: baseline, ...input.stored }
+      : createTranslationSnapshot(baseline, {
+          applicationGatewayV2SubnetIds: [],
+          outsideZonePrefixes: [],
+        });
+    const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
+    const { snapshot, preview } = translateIncremental(
+      previous,
+      candidate,
+      previous.inventory,
+      moved,
+    );
+    const target = versionWriteState(snapshot);
+    const subnets = new Map(
+      deployed.subnets.map((s) => [s.subnetId.toLowerCase(), s]),
+    );
+    const policies = new Set(
+      deployed.nsgs.map((n) => n.managedNsgId.toLowerCase()),
+    );
+    const missing = new Set<string>();
+    for (const targetSubnet of target.subnets) {
+      const current = subnets.get(targetSubnet.subnetId.toLowerCase());
+      if (!current) missing.add(targetSubnet.subnetId);
+      else if (current.nsgId && !policies.has(current.nsgId.toLowerCase()))
+        missing.add(current.nsgId);
+    }
+    if (missing.size)
+      return {
+        status: "blocked",
+        reason: "missingDeployedState",
+        resources: [...missing].sort(),
+        edits,
+        preview,
+      } as const;
+    try {
+      const plan = planWrites(deployed, target, {
+        pinnedVnets: previous.inventory.vnets ?? [],
+        observedVnets,
+      });
+      return { status: "ready", edits, preview, plan } as const;
+    } catch (e) {
+      if (e instanceof WriteOrderError)
+        return {
+          status: "blocked",
+          reason: e.code,
+          cycle: e.cycle,
+          edits,
+          preview,
+        } as const;
+      throw e;
+    }
+  } catch (e) {
+    if (e instanceof TranslationValidationError)
+      return {
+        status: "blocked",
+        reason: "validation",
+        findings: e.findings,
+        edits,
+      } as const;
+    throw e;
+  }
+}
+export type DraftPreview =
+  | ReturnType<typeof computeDraftPreview>
+  | { status: "blocked"; reason: "invalidInputs"; edits: PreviewEdit[] };
+export function previewSummary(artifact: DraftPreview) {
+  return {
+    status: artifact.status,
+    edits: artifact.edits.length,
+    nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
+    steps: artifact.status === "ready" ? artifact.plan.steps.length : null,
+    reason: artifact.status === "blocked" ? artifact.reason : null,
+    limits:
+      artifact.status === "blocked" && artifact.reason === "validation"
+        ? artifact.findings.filter((f) => f.severity === "error")
+        : [],
+  };
+}
+export type PreviewSummary = ReturnType<typeof previewSummary>;

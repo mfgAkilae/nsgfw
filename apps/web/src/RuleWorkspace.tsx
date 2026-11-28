@@ -9,7 +9,6 @@ import { useText } from "./Console.js";
 import { RuleGrid } from "./RuleGrid.js";
 import { RuleEditor } from "./RuleEditor.js";
 import {
-  discardChangeSet,
   readWorkspace,
   writeRule,
   writeTableAction,
@@ -89,23 +88,6 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
       setBusy(false);
     }
   }
-  async function discard() {
-    if (!data || !window.confirm(t("confirmDiscard"))) return;
-    setBusy(true);
-    try {
-      const response = await discardChangeSet(data.token);
-      if (response.status === 409) setFailure("stale");
-      else if (!response.ok) setFailure("workspaceFailure");
-      else {
-        selected.current = undefined;
-        await load();
-      }
-    } catch {
-      setFailure("workspaceFailure");
-    } finally {
-      setBusy(false);
-    }
-  }
   if (failure)
     return (
       <div role="alert">
@@ -160,7 +142,7 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
             />
           </>
         )}
-        {data.changeSet ? (
+        {changes && data.changeSet ? (
           <div className="rules-toolbar current-set">
             <div>
               <strong>{t("currentSet")}</strong>
@@ -177,13 +159,6 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
                 </small>
               )}
             </div>
-            <button
-              className="basic-button"
-              disabled={busy}
-              onClick={() => void discard()}
-            >
-              {t("discard")}
-            </button>
           </div>
         ) : (
           changes && <p className="rules-toolbar">{t("noSet")}</p>

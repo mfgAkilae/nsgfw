@@ -1,0 +1,245 @@
+import { sql, type Kysely, type JSONColumnType } from "kysely";
+import { ruleBaseSchema } from "@nsgfw/model";
+import type {
+  DraftInput,
+  DraftPreview,
+  PreviewEdit,
+  WriteState,
+} from "@nsgfw/engine";
+import { previewSummary, type PreviewSummary } from "@nsgfw/engine";
+import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type { Database } from "./index.js";
+import { baseline } from "./rule-edits.js";
+import { replayRules } from "./rule-operations.js";
+import { applyObject } from "./object-edits.js";
+
+type Db = Kysely<Database>;
+export interface PreviewTables {
+  deployed_state: {
+    environment_id: string;
+    resource_id: string;
+    kind: "subnet" | "nsg";
+    value: JSONColumnType<
+      WriteState["nsgs"][number] | WriteState["subnets"][number]
+    >;
+  };
+  version_translation: {
+    version: number;
+    inventory: JSONColumnType<NonNullable<DraftInput["stored"]>["inventory"]>;
+    nsgs: JSONColumnType<NonNullable<DraftInput["stored"]>["nsgs"]>;
+    usage: JSONColumnType<NonNullable<DraftInput["stored"]>["usage"]>;
+    placements: JSONColumnType<
+      NonNullable<NonNullable<DraftInput["stored"]>["placements"]> | null,
+      string | null | undefined,
+      string | null
+    >;
+    internal_address_space: JSONColumnType<
+      readonly string[] | null,
+      string | null | undefined,
+      string | null
+    >;
+  };
+}
+export interface PreviewClaim {
+  set_id: string;
+  revision: number;
+  claim: string;
+}
+
+export async function claimPreview(db: Db) {
+  const { rows } = await sql<PreviewClaim>`with due as (
+    select set_id from preview_request where due_at <= clock_timestamp()
+      and (claim is null or claim_until <= clock_timestamp())
+    order by due_at,set_id limit 1 for update skip locked
+  ) update preview_request r set claim=gen_random_uuid(),claim_until=clock_timestamp()+interval '15 seconds'
+    from due where r.set_id=due.set_id returning r.set_id,r.revision,r.claim`.execute(
+    db,
+  );
+  return rows[0];
+}
+export async function renewPreview(db: Db, claim: PreviewClaim) {
+  const result =
+    await sql`update preview_request set claim_until=clock_timestamp()+interval '15 seconds'
+    where set_id=${claim.set_id} and revision=${claim.revision} and claim=${claim.claim} returning set_id`.execute(
+      db,
+    );
+  return result.rows.length === 1;
+}
+export function releasePreview(db: Db, claim: PreviewClaim) {
+  return sql`update preview_request set claim=null,claim_until=null,due_at=clock_timestamp()+interval '1 second'
+    where set_id=${claim.set_id} and claim=${claim.claim}`.execute(db);
+}
+export async function finishPreview(
+  db: Db,
+  claim: PreviewClaim,
+  artifact: DraftPreview,
+) {
+  // Revision changes and completion contend on the same request row. Stale
+  // computations cannot publish or remove a newer request on another API.
+  const result = await sql`with owned as (
+    delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
+    returning set_id,revision
+  ) insert into change_set_preview(set_id,revision,result,summary) select set_id,revision,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+    from owned on conflict do nothing returning set_id`.execute(db);
+  return result.rows.length === 1;
+}
+
+export async function currentPreview(db: Db, tenant: string, author: string) {
+  const { rows } = await sql<{
+    setId: string;
+    revision: number;
+    token: string;
+    base: number;
+    summary: PreviewSummary | null;
+  }>`
+    select s.id as "setId",s.revision,c.token,s.base_version as base,p.summary from current_change_set c
+    join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+    where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded`.execute(
+    db,
+  );
+  const row = rows[0];
+  return row
+    ? {
+        setId: row.setId,
+        revision: row.revision,
+        summary: row.summary,
+        token: JSON.stringify([row.token, row.base]),
+      }
+    : null;
+}
+export async function readDraftPreview(
+  db: Db,
+  tenant: string,
+  author: string,
+  setId: string,
+  revision: number,
+) {
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    result: DraftPreview | null;
+  }>`
+    select s.id,${revision}::integer revision,p.result from change_set s
+    left join change_set_preview p on p.set_id=s.id and p.revision=${revision}
+    where s.tenant_id=${tenant} and s.owner_id=${author} and s.id=${setId}
+      and (p.set_id is not null or (not s.discarded and s.revision=${revision}))`.execute(
+    db,
+  );
+  return rows[0];
+}
+
+export function loadPreview(db: Db, claim: PreviewClaim) {
+  return db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const set = await trx
+        .selectFrom("change_set")
+        .select(["base_version", "tenant_id"])
+        .where("id", "=", claim.set_id)
+        .where("revision", "=", claim.revision)
+        .where("discarded", "=", false)
+        .executeTakeFirst();
+      if (!set) return;
+      const base = await baseline(trx, set.base_version);
+      const rules = await trx
+        .selectFrom("rule_operation")
+        .select(["revision", "verb", "value", "previous_id", "next_id"])
+        .where("set_id", "=", claim.set_id)
+        .orderBy("revision")
+        .execute();
+      const objects = await trx
+        .selectFrom("object_operation")
+        .select(["revision", "kind", "object_id", "verb", "value"])
+        .where("set_id", "=", claim.set_id)
+        .orderBy("revision")
+        .execute();
+      const stored = await trx
+        .selectFrom("version_translation")
+        .selectAll()
+        .where("version", "=", set.base_version)
+        .executeTakeFirst();
+      const resources = await sql<
+        | { kind: "nsg"; value: WriteState["nsgs"][number] }
+        | { kind: "subnet"; value: WriteState["subnets"][number] }
+      >`
+      select d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
+      where e.tenant_id=${set.tenant_id} order by d.kind,d.resource_id`.execute(
+        trx,
+      );
+      const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
+      select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
+      where o.complete and e.tenant_id=${set.tenant_id} order by e.id`.execute(
+        trx,
+      );
+      return {
+        base,
+        rules,
+        objects,
+        stored: stored
+          ? {
+              inventory: stored.inventory,
+              nsgs: stored.nsgs,
+              usage: stored.usage,
+              ...(stored.placements && { placements: stored.placements }),
+            }
+          : null,
+        internalAddressSpace: stored?.internal_address_space,
+        resources: resources.rows,
+        observedVnets: peering.rows.flatMap((r) => r.vnets),
+      };
+    });
+}
+
+export type PreviewSource = NonNullable<
+  Awaited<ReturnType<typeof loadPreview>>
+>;
+/** Materialize the revision on the compute thread. The edit API and the
+ * Preview replay the same stable-ID operations in their stored order. */
+export function materializePreview(source: PreviewSource): DraftInput {
+  const { base, rules, objects, stored, resources, observedVnets } = source;
+  const baseline = ruleBaseSchema.parse({
+    ...base,
+    internalAddressSpace: source.internalAddressSpace ?? undefined,
+  });
+  const candidate = {
+    ...baseline,
+    addresses: [...baseline.addresses],
+    services: [...baseline.services],
+    serviceGroups: [...baseline.serviceGroups],
+    rules: replayRules(baseline.rules, rules),
+  };
+  const edits: PreviewEdit[] = rules.map((r) => ({
+    revision: r.revision,
+    kind: "rule",
+    verb: r.verb,
+    id: r.value.id,
+    name: r.value.name,
+  }));
+  for (const o of objects) {
+    const name =
+      o.value?.name ??
+      candidate[o.kind].find((v) => v.id === o.object_id)?.name ??
+      o.object_id;
+    edits.push({
+      revision: o.revision,
+      kind: o.kind,
+      verb: o.verb,
+      id: o.object_id,
+      name,
+    });
+    applyObject(candidate, o.kind, o.object_id, o.value);
+  }
+  const deployed = {
+    nsgs: resources.flatMap((r) => (r.kind === "nsg" ? [r.value] : [])),
+    subnets: resources.flatMap((r) => (r.kind === "subnet" ? [r.value] : [])),
+  };
+  return {
+    baseline,
+    candidate,
+    stored,
+    deployed,
+    observedVnets,
+    edits: edits.sort((a, b) => a.revision - b.revision),
+  };
+}

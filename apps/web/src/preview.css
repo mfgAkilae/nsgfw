@@ -1,0 +1,35 @@
+.draft-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+  color: var(--ink);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.draft-bar > div {
+  flex: 1 1 14rem;
+}
+.preview-review {
+  color: inherit;
+  background: var(--surface);
+  width: min(48rem, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.preview-review header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.preview-review details,
+.preview-review li {
+  margin-block: 0.5rem;
+}
