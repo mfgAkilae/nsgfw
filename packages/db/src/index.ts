@@ -21,6 +21,13 @@ import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
+export { zoneOperations } from "./zone-onboarding.js";
+import * as rebase from "./migrations/014-rebase.js";
+export {
+  ruleOperations,
+  objectOperations,
+  lockDraftPublication,
+} from "./effective-operations.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -39,6 +46,12 @@ export * from "./draft-previews.js";
 export * from "./versions.js";
 export { exportVersion } from "./version-export.js";
 export * from "./history-drafts.js";
+export {
+  readConflicts,
+  resolveConflict,
+  editingElsewhere,
+  type Resolution,
+} from "./conflict-resolution.js";
 export {
   accessSession,
   endSession,
@@ -64,6 +77,14 @@ export interface Database
     prefixes: string[];
     author_tenant: string;
     author_id: string;
+  };
+  superseded_operation: {
+    set_id: string;
+    kind: string;
+    revision: number;
+    base_version: number;
+    superseded_at_revision: number;
+    operation: Record<string, unknown>;
   };
   legacy_version_translation: PreviewTables["version_translation"];
   audit_verification: AuditVerificationTable;
@@ -92,6 +113,7 @@ const migrations = {
   "013-scope-assignments": access,
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
+  "014-rebase": rebase,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

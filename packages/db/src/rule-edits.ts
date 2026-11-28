@@ -14,12 +14,18 @@ import {
 import { sql, type Kysely } from "kysely";
 import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
+import {
+  ruleOperations,
+  objectOperations,
+  lockDraftPublication,
+} from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
   availableNsgId,
+  onboardingZoneId,
   pinnedInventory,
   planOnboarding,
   zoneOperations,
@@ -165,6 +171,7 @@ export function ruleWorkspace(
       .where("object_id", "=", author.id)
       .forUpdate()
       .executeTakeFirstOrThrow();
+    await lockDraftPublication(trx);
     const owner = { tenant_id: author.tenant, owner_id: author.id };
     const current = await trx
       .selectFrom("current_change_set")
@@ -192,6 +199,27 @@ export function ruleWorkspace(
     ]);
     if (edit && "token" in edit && edit.token !== token)
       return { status: 409 } as const;
+    if (
+      edit &&
+      set &&
+      edit.verb !== "discard" &&
+      edit.verb !== "proposeZone" &&
+      edit.verb !== "onboard"
+    ) {
+      const ids = "ids" in edit ? edit.ids : [edit.id];
+      const kind = edit.verb === "object" ? "object" : "rule";
+      const open =
+        await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
+        and ((kind=${kind} and entity_id=any(${ids}::text[])) or
+        (${kind}::text=\'rule\' and kind=\'position\' and (entity_id=any(${ids}::text[]) or peer=any(${ids}::text[])))) limit 1`.execute(
+          trx,
+        );
+      if (open.rows.length)
+        return {
+          status: 409,
+          body: { reason: "unresolvedConflicts" },
+        } as const;
+    }
     const committed = await baseline(trx, set?.base_version ?? head);
     const base =
       edit?.verb === "discard"
@@ -205,24 +233,10 @@ export function ruleWorkspace(
     const zoneOps = set ? await zoneOperations(trx, set.id) : [];
     const committedZones = base.zones;
     base.zones = replayZones(committedZones, zoneOps);
-    const operations = set
-      ? await trx
-          .selectFrom("rule_operation")
-          .select(["verb", "value", "previous_id", "next_id"])
-          .where("set_id", "=", set.id)
-          .orderBy("revision")
-          .execute()
-      : [];
+    const operations = set ? await ruleOperations(trx, set.id) : [];
     let rules = replayRules(base.rules, operations);
     const changed = new Set(operations.map((op) => op.value.id));
-    const objectOps = set
-      ? await trx
-          .selectFrom("object_operation")
-          .select(["kind", "object_id", "value"])
-          .where("set_id", "=", set.id)
-          .orderBy("revision")
-          .execute()
-      : [];
+    const objectOps = set ? await objectOperations(trx, set.id) : [];
     for (const op of objectOps)
       applyObject(base, op.kind, op.object_id, op.value);
     const changedObjects = new Set(objectOps.map((op) => op.object_id));
@@ -378,6 +392,7 @@ export function ruleWorkspace(
         { ...base, rules },
         edit,
         author.id,
+        await onboardingZoneId(trx, author.tenant, edit.subnetId),
       );
       if (plan.status !== 200) return plan;
       const active = await ensureChangeSet();

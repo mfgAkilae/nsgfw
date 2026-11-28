@@ -1,0 +1,51 @@
+.conflict-screen {
+  width: min(96vw, 90rem);
+}
+.conflict-layout {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 5fr) minmax(9rem, 1fr);
+  gap: 1rem;
+}
+.conflict-layout nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.conflict-values {
+  overflow: auto;
+}
+.conflict-values table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.conflict-values th,
+.conflict-values td {
+  padding: 0.45rem;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.conflict-values .changed {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-weight: 600;
+}
+.conflict-choices {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.conflict-screen [aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.conflict-screen textarea {
+  display: block;
+  width: 100%;
+  font-family: monospace;
+}
+@media (max-width: 800px) {
+  .conflict-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
