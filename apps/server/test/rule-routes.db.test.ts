@@ -6,6 +6,9 @@ import {
   refreshServiceTagCatalog,
 } from "@nsgfw/db";
 import { beforeAll, afterAll, it, expect } from "vitest";
+import type { SecurityLayerWarning } from "@nsgfw/engine";
+import type { AdminLayerRule, LayerRule } from "@nsgfw/model";
+import { saveSecurityLayers } from "../../../packages/db/src/security-layers.js";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 
@@ -691,6 +694,11 @@ it(
             id: z.id,
             value: JSON.stringify(z),
           })),
+          {
+            kind: "placement" as const,
+            id: shared.id,
+            value: JSON.stringify({ position: 0 }),
+          },
           ...[hidden, shared].map((r) => ({
             kind: "rule" as const,
             id: r.id,
@@ -771,6 +779,98 @@ it(
           .json<{ warnings: { code: string }[] }>()
           .warnings.filter((w) => w.code !== "manyManagedNsgs"),
       });
+      const [publicZone, hiddenZone] = zones;
+      if (!publicZone || !hiddenZone) throw new Error("Missing Zones");
+      const nic: LayerRule = {
+        id: "nic-deny-id",
+        name: "Scoped NIC deny",
+        direction: "inbound",
+        priority: 100,
+        action: "Deny",
+        protocol: "Tcp",
+        sources: [{ kind: "azure", value: "192.0.2.0/24" }],
+        destinations: [{ kind: "azure", value: "*" }],
+        sourcePorts: ["*"],
+        destinationPorts: ["443"],
+        defaultRule: false,
+      };
+      const adminRule: AdminLayerRule = {
+        ...nic,
+        id: "layer-deny-id",
+        name: "VNet AVNM deny",
+        managerId: "avn-manager",
+        groupIds: [],
+        sources: [{ kind: "prefix", value: "192.0.2.0/24" }],
+        destinations: [{ kind: "prefix", value: "*" }],
+      };
+      const env = await db
+        .selectFrom("environment")
+        .select("revision")
+        .where("id", "=", envId)
+        .executeTakeFirstOrThrow();
+      const targets = { avnm: [vnetId], nic: zones.map((z) => z.subnetId) };
+      const observe = (avnm: AdminLayerRule[] | null) =>
+        saveSecurityLayers(db, envId, env.revision, new Date(), targets, {
+          avnm: new Map([[vnetId, avnm]]),
+          nic: new Map([
+            [
+              publicZone.subnetId,
+              {
+                interfaceCount: 2,
+                groups: [
+                  { id: "nic-nsg", interfaceIds: ["nic-1"], rules: [nic] },
+                ],
+              },
+            ],
+            [hiddenZone.subnetId, null],
+          ]),
+        });
+      const layerWarnings = async (cookies: Cookies, token: string) => {
+        const result = await read(cookies, shared.id, token);
+        expect(result.statusCode).toBe(200);
+        return result
+          .json<{ warnings: SecurityLayerWarning[] }>()
+          .warnings.filter((w) => w.code === "blockedBySecurityLayer");
+      };
+      await observe([adminRule]);
+      const zoneRead = await app.inject({
+        url: "/api/zones/public/rules",
+        cookies: scoped,
+      });
+      expect(zoneRead.json()).toMatchObject({
+        securityLayers: {
+          avnm: { status: "complete" },
+          nic: { status: "complete" },
+        },
+      });
+      expect(await layerWarnings(scoped, view.token)).toMatchObject([
+        {
+          severity: "medium",
+          params: { layerRuleName: adminRule.name, zoneName: "public" },
+        },
+        {
+          severity: "medium",
+          params: { layerRuleName: nic.name, zoneName: "public" },
+        },
+      ]);
+      expect(
+        (await layerWarnings(admin, before.token))
+          .map((w) => w.params.zoneName)
+          .sort(),
+      ).toEqual(["hidden", "public", "public"]);
+      // A later failed read retains the stored observation for display metadata,
+      // but must no longer contribute facts to the warning evaluator.
+      await observe(null);
+      expect(await layerWarnings(scoped, view.token)).toMatchObject([
+        {
+          severity: "medium",
+          params: { layerRuleName: nic.name, zoneName: "public" },
+        },
+      ]);
+      await observe([{ ...adminRule, flag: "unconfirmed" }]);
+      expect(await layerWarnings(scoped, view.token)).toHaveLength(1);
+      await observe([adminRule, { ...adminRule, id: "tie", action: "Allow" }]);
+      expect(await layerWarnings(scoped, view.token)).toHaveLength(1);
       const draft = await put(scoped, view.token, {
         ...sample,
         id: "private-warning",

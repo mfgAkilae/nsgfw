@@ -1,13 +1,20 @@
-import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
+import {
+  ruleBaseSchema,
+  type Rule,
+  type RuleBase,
+  type ZoneSecurityLayers,
+} from "@nsgfw/model";
 import {
   resolveCoverage,
   ruleWarnings,
+  securityLayerWarnings,
   translateWithDiagnostics,
   type PlacementInventory,
 } from "@nsgfw/engine";
 import type { Kysely } from "kysely";
 import type { Database } from "./index.js";
 import { instanceSettings } from "./admin-settings.js";
+import { securityLayersForZones } from "./security-layers.js";
 import type { CoverageAccess } from "./coverage-access.js";
 
 export async function readEditorWarningInputs(
@@ -49,6 +56,13 @@ export async function readEditorWarningInputs(
     tenant,
     accessContact,
   );
+  const layers = rule.enabled
+    ? await securityLayersForZones(
+        db,
+        tenant,
+        base.zones.filter(access.canReadZone),
+      )
+    : new Map<string, ZoneSecurityLayers>();
   return {
     warningInputs: {
       base,
@@ -57,6 +71,7 @@ export async function readEditorWarningInputs(
       managementPorts,
       fanOutThreshold,
       costVisible,
+      layers,
     },
   };
 }
@@ -68,11 +83,12 @@ export function editorRuleWarnings({
   managementPorts,
   fanOutThreshold,
   costVisible,
+  layers,
 }: NonNullable<
   Awaited<ReturnType<typeof readEditorWarningInputs>>["warningInputs"]
 >) {
   try {
-    const { ruleCosts } = translateWithDiagnostics(base, inventory);
+    const { nsgs, ruleCosts } = translateWithDiagnostics(base, inventory);
     const cost = ruleCosts.find((c) => c.ruleId === ruleId);
     if (!cost) return { status: 422 } as const;
     const warnings = ruleWarnings(base, ruleCosts, {
@@ -85,6 +101,24 @@ export function editorRuleWarnings({
         (costVisible ||
           (w.code !== "manyManagedNsgs" && w.code !== "writesNothing")),
     );
+    const zones = new Map(base.zones.map((zone) => [zone.id, zone]));
+    const layerWarnings = nsgs.flatMap((nsg) => {
+      const zone = zones.get(nsg.zoneId);
+      const facts = layers.get(nsg.zoneId);
+      if (!zone || !facts) return [];
+      const subnet = zone.subnetId.toLowerCase();
+      const avnmEligible =
+        !/\/(azurebastionsubnet|azurefirewallsubnet|routeserversubnet|gatewaysubnet)$/i.test(
+          subnet,
+        ) &&
+        !inventory.applicationGatewayV2SubnetIds.some(
+          (id) => id.toLowerCase() === subnet,
+        ) &&
+        !inventory.privateEndpointSubnetIds?.some(
+          (id) => id.toLowerCase() === subnet,
+        );
+      return securityLayerWarnings(nsg, zone, facts, ruleId, avnmEligible);
+    });
     return {
       status: 200,
       body: {
@@ -94,7 +128,7 @@ export function editorRuleWarnings({
               nsgRuleCount: cost.nsgRuleCount,
             }
           : null,
-        warnings,
+        warnings: [...warnings, ...layerWarnings],
       },
     } as const;
   } catch {

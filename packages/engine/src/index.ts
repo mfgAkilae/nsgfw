@@ -56,3 +56,8 @@ export * from "./import/snapshot.js";
 export { evaluateToolPaths, expiryPathHold } from "./expiry-paths.js";
 
 export { extraPrefixWarnings } from "./extra-prefix-warnings.js";
+
+export {
+  securityLayerWarnings,
+  type SecurityLayerWarning,
+} from "./security-layer-warnings.js";

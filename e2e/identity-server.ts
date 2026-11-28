@@ -6,6 +6,7 @@ import {
   openDatabase,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
+import { saveSecurityLayers } from "../packages/db/src/security-layers.ts";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
   ruleBaseSchema,
@@ -17,27 +18,30 @@ import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
-const versionFixture = process.argv.includes("--versions");
+const layerWarnings = process.argv.includes("--layer-warnings");
+const versionFixture = layerWarnings || process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = settings
-  ? Number(process.env.SETTINGS_PORT ?? 18102)
-  : deploymentFixture
-    ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-    : adminSetup
-      ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-      : coverage
-        ? Number(process.env.COVERAGE_PORT ?? 18090)
-        : onboarding
-          ? Number(process.env.ONBOARDING_PORT ?? 18086)
-          : versionFixture
-            ? 18084
-            : Number(
-                process.env.NSGFW_ACCESS_TEST_PORT ??
-                  process.env.IDENTITY_FIXTURE_PORT ??
-                  18082,
-              );
+const appPort = layerWarnings
+  ? 18104
+  : settings
+    ? Number(process.env.SETTINGS_PORT ?? 18102)
+    : deploymentFixture
+      ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+      : adminSetup
+        ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+        : coverage
+          ? Number(process.env.COVERAGE_PORT ?? 18090)
+          : onboarding
+            ? Number(process.env.ONBOARDING_PORT ?? 18086)
+            : versionFixture
+              ? 18084
+              : Number(
+                  process.env.NSGFW_ACCESS_TEST_PORT ??
+                    process.env.IDENTITY_FIXTURE_PORT ??
+                    18082,
+                );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -251,6 +255,50 @@ if (!adminSetup) {
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
+  }
+
+  if (layerWarnings) {
+    await db
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "none" })
+      .execute();
+    const env = await db
+      .selectFrom("environment")
+      .select("revision")
+      .where("id", "=", zone.environmentId)
+      .executeTakeFirstOrThrow();
+    await saveSecurityLayers(
+      db,
+      zone.environmentId,
+      env.revision,
+      new Date(),
+      { avnm: [zone.vnetId], nic: [zone.subnetId] },
+      {
+        avnm: new Map([
+          [
+            zone.vnetId,
+            [
+              {
+                id: "fixture-manager/always-allow-egress",
+                name: "always-allow-egress",
+                managerId: "fixture-manager",
+                groupIds: [],
+                direction: "outbound",
+                priority: 100,
+                action: "AlwaysAllow",
+                protocol: "Tcp",
+                sources: [{ kind: "prefix", value: "*" }],
+                destinations: [{ kind: "prefix", value: "203.0.113.0/24" }],
+                sourcePorts: ["*"],
+                destinationPorts: ["443"],
+                defaultRule: false,
+              },
+            ],
+          ],
+        ]),
+        nic: new Map(),
+      },
+    );
   }
 
   if (coverage || settings) await seedCoverage(db, zone);

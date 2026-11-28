@@ -88,22 +88,51 @@ function view<T>(row: StoredRead | undefined): LayerRead<T> {
     : { status: "unavailable", attemptedAt, observedAt };
 }
 
-/** Use after checking current Viewer access for the current committed Zone. */
+/** Use after checking current Viewer access for the supplied Zones. */
+export async function securityLayersForZones(
+  db: Db,
+  tenant: string,
+  zones: readonly Zone[],
+): Promise<Map<string, ZoneSecurityLayers>> {
+  if (!zones.length) return new Map();
+  const targets = zones.map((zone) => ({
+    id: zone.id,
+    environment_id: zone.environmentId,
+    vnet: zone.vnetId.toLowerCase(),
+    subnet: zone.subnetId.toLowerCase(),
+  }));
+  const { rows } = await sql<StoredRead & { zone_id: string }>`
+    select z.id as zone_id,s.layer,s.complete,s.attempted_at,s.observed_at,s.facts
+    from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb)
+      as z(id text, environment_id text, vnet text, subnet text)
+    join environment e on e.id::text=z.environment_id and e.tenant_id=${tenant}
+    join security_layer_read s
+      on s.environment_id=e.id and s.environment_revision=e.revision
+      and ((s.layer='avnm' and s.resource_id=z.vnet)
+        or (s.layer='nic' and s.resource_id=z.subnet))
+  `.execute(db);
+  const layers = new Map<string, ZoneSecurityLayers>();
+  for (const zone of zones) layers.set(zone.id, emptySecurityLayers());
+  for (const row of rows) {
+    const zone = layers.get(row.zone_id);
+    if (!zone) continue;
+    if (row.layer === "avnm") zone.avnm = view<AdminLayerRule[]>(row);
+    else zone.nic = view<NicLayerFacts>(row);
+  }
+  return layers;
+}
+
+function emptySecurityLayers(): ZoneSecurityLayers {
+  return { avnm: view(undefined), nic: view(undefined) };
+}
+
 export async function securityLayersForZone(
   db: Db,
   tenant: string,
   zone: Zone,
 ): Promise<ZoneSecurityLayers> {
-  const { rows } = await sql<StoredRead>`
-    select s.layer,s.complete,s.attempted_at,s.observed_at,s.facts
-    from environment e join security_layer_read s
-      on s.environment_id=e.id and s.environment_revision=e.revision
-    where e.tenant_id=${tenant} and e.id=${zone.environmentId}
-      and ((s.layer='avnm' and s.resource_id=${zone.vnetId.toLowerCase()})
-        or (s.layer='nic' and s.resource_id=${zone.subnetId.toLowerCase()}))
-  `.execute(db);
-  return {
-    avnm: view<AdminLayerRule[]>(rows.find((row) => row.layer === "avnm")),
-    nic: view<NicLayerFacts>(rows.find((row) => row.layer === "nic")),
-  };
+  return (
+    (await securityLayersForZones(db, tenant, [zone])).get(zone.id) ??
+    emptySecurityLayers()
+  );
 }

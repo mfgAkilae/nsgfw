@@ -438,3 +438,60 @@ export function witness(box: Box): CrossingWitness | undefined {
     tags,
   };
 }
+
+/** Find a concrete overlap after excluding every possible earlier match. */
+export function hasPolicyOverlap(
+  rule: PolicyRow,
+  layer: PolicyRow,
+  earlier: readonly PolicyRow[],
+  direction: Direction,
+  prefixes: readonly string[],
+  wholeLocal: boolean,
+) {
+  const local = direction === "inbound" ? "destination" : "source";
+  const subnet = addressUnion(prefixes);
+  for (const family of ["ipv4", "ipv6"] as const) {
+    const scope = subnet.filter((range) => range.family === family);
+    if (!scope.length) continue;
+    for (const protocol of protocols) {
+      const universe = {
+        family,
+        protocol,
+        source: all[family],
+        destination: all[family],
+        [local]: scope,
+        sourcePort: allPorts,
+        destinationPort: allPorts,
+        terms: noTerms,
+      };
+      const boxes = (row: PolicyRow) =>
+        ruleBoxes(row, "", universe, { local: [] });
+      const [a] = boxes(rule);
+      const [b] = boxes(layer);
+      if (!a || !b) continue;
+      const pair = intersection(a, b);
+      const hit = pair && intersection(pair, universe);
+      if (!hit) continue;
+      let pending = [hit];
+      for (const row of earlier) {
+        const [match] = boxes(row);
+        if (!match) continue;
+        pending = pending.flatMap((box) => {
+          const overlap = intersection(box, match);
+          return overlap ? remainder(box, overlap) : [box];
+        });
+        if (!pending.length || pending.length > 256) break;
+      }
+      // The NIC observation gives associations, not endpoint IPs. Require
+      // the same remote address and service to match anywhere on the local side.
+      if (
+        pending.length <= 256 &&
+        pending.some(
+          (box) => !wholeLocal || minus(scope, box[local]).length === 0,
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
