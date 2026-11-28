@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup]}
 previous=${2:-}
+case "${3:-versions}" in
+  versions)
+    fixture=--versions
+    port=18084
+    spec=versions.spec.ts
+    title='publishes a described Change set'
+    ;;
+  setup)
+    fixture=--admin-setup
+    port=18088
+    spec=admin-setup.spec.ts
+    title='completes Setup steps'
+    ;;
+  *) echo "Expected versions or setup" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
 export MSYS_NO_PATHCONV=1
@@ -71,10 +86,10 @@ app=$(docker run -d "${network[@]}" --mount "$fixture_mount" \
   --entrypoint sh -w /tmp "$image" -ec '
     ln -s /app/apps apps
     ln -s /app/apps/server/node_modules/@nsgfw packages
-    exec node e2e/identity-server.ts --versions')
+    exec node e2e/identity-server.ts "$1"' sh "$fixture")
 await_fixture() {
   for _ in {1..60}; do
-    if docker exec "$app" node -e 'fetch("http://127.0.0.1:18084/api/session").then(r=>process.exitCode=Number(!r.ok))' 2>/dev/null; then return 0; fi
+    if docker exec "$app" node -e 'fetch(process.argv[1]).then(r=>process.exitCode=Number(!r.ok))' "http://127.0.0.1:$port/api/session" 2>/dev/null; then return 0; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$app") == true ]] || break
     sleep 1
   done
@@ -83,5 +98,5 @@ await_fixture() {
 }
 await_fixture
 docker run --rm "${network[@]}" --mount "$fixture_mount" "${mounts[@]}" -w /tmp "$runner" \
-  node node_modules/playwright/cli.js test --config=e2e versions.spec.ts \
-  --grep 'publishes a described Change set' --workers=1 --reporter=line --output=/tmp/results
+  node node_modules/playwright/cli.js test --config=e2e "$spec" \
+  --grep "$title" --workers=1 --reporter=line --output=/tmp/results
