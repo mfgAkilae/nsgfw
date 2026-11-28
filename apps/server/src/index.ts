@@ -6,6 +6,7 @@ import {
   migrate,
   migrateJobQueue,
   runRuleExpiry,
+  publishApprovedExpiries,
   startInstanceWorker,
   sharedReadBudget,
   openDatabase,
@@ -148,6 +149,27 @@ async function main(): Promise<void> {
         ...(identity &&
           credential &&
           azure && {
+            approvedExpiries: async () =>
+              publishApprovedExpiries(
+                db,
+                {
+                  tenantId: identity.tenantId,
+                  toolClientId: identity.clientId,
+                  toolSubnetIds: ownSubnets,
+                  ...(paths && { paths }),
+                  ...(process.env.PUBLIC_ORIGIN && {
+                    publicOrigin: process.env.PUBLIC_ORIGIN,
+                  }),
+                  ...(process.env.ACCESS_CONTACT && {
+                    accessContact: process.env.ACCESS_CONTACT,
+                  }),
+                },
+                (await import("./deployment-precheck.js")).commitPrecheck(
+                  db,
+                  identity.tenantId,
+                  deploymentArm(credential, budget),
+                ),
+              ),
             deployments: armDeploymentJobs(
               db,
               identity.tenantId,

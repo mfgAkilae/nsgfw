@@ -13,12 +13,14 @@ export interface ReviewEntry {
   revision: number;
   state: "submitted" | "approved";
   canApprove: boolean;
+  canClaim: boolean;
   canReject: boolean;
   canWithdraw: boolean;
   scopes: {
     scope: string;
     level: "none" | "approver" | "four-eyes";
     missing: boolean;
+    approvals: { approver: string; at: string }[];
   }[];
 }
 export function useReviews() {
@@ -56,16 +58,22 @@ export function useReviews() {
 export function ReviewDecision({
   id,
   revision,
-  owned,description:initialDescription,ticket,closing,
+  owned,
+  description: initialDescription,
+  ticket,
+  closing,
 }: {
   id: string;
   revision: number;
-  owned: boolean;description:string;ticket:string;closing:boolean;
+  owned: boolean;
+  description: string;
+  ticket: string;
+  closing: boolean;
 }) {
   const t = useText(),
     { entries, ready } = useReviews(),
     entry = entries.find((e) => e.id === id && e.revision === revision);
-  const [description,setDescription]=useState(initialDescription);
+  const [description, setDescription] = useState(initialDescription);
   const [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
     [failed, setFailed] = useState(false),
@@ -81,10 +89,14 @@ export function ReviewDecision({
     setBusy(true);
     setFailed(false);
     try {
-      if(decision==="submit" && !initialDescription.trim()){
-        const list=await request("/api/change-sets");
-        const {token}=await list.json() as {token:string};
-        await request("/api/change-sets/"+id+"/details",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({token,description,ticket})});
+      if (decision === "submit" && !initialDescription.trim()) {
+        const list = await request("/api/change-sets", {});
+        const { token } = (await list.json()) as { token: string };
+        await request("/api/change-sets/" + id + "/details", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, description, ticket }),
+        });
       }
       const response = await fetch("/api/change-sets/" + id + "/decision", {
         method: "POST",
@@ -109,16 +121,42 @@ export function ReviewDecision({
     <section>
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
-      {ready && !entry && owned && (<>
-        {!initialDescription.trim() && <label>{t("commitDescription")}<input value={description} maxLength={2000} onChange={e=>setDescription(e.target.value)}/></label>}
-        {closing && <label>{t("pathReason")}<input value={comment} maxLength={2000} onChange={e=>setComment(e.target.value)}/></label>}
-        <button
-          className="primary-button"
-          disabled={busy || !description.trim() || (closing && !comment.trim())}
-          onClick={() => void decide("submit")}
-        >
-          {t("submitReview")}
-        </button></>
+      {ready && !entry && owned && (
+        <>
+          {!initialDescription.trim() && (
+            <label>
+              {t("commitDescription")}
+              <input
+                value={description}
+                maxLength={2000}
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                }}
+              />
+            </label>
+          )}
+          {closing && (
+            <label>
+              {t("pathReason")}
+              <input
+                value={comment}
+                maxLength={2000}
+                onChange={(e) => {
+                  setComment(e.target.value);
+                }}
+              />
+            </label>
+          )}
+          <button
+            className="primary-button"
+            disabled={
+              busy || !description.trim() || (closing && !comment.trim())
+            }
+            onClick={() => void decide("submit")}
+          >
+            {t("submitReview")}
+          </button>
+        </>
       )}
       {entry && (
         <>
@@ -146,6 +184,15 @@ export function ReviewDecision({
                       ? "versionNone"
                       : "approvedReview",
                 )}
+                {r.approvals.map((a) => (
+                  <span key={a.approver}>
+                    {" "}
+                    · {a.approver} ·{" "}
+                    <time dateTime={a.at}>
+                      {new Date(a.at).toLocaleString()}
+                    </time>
+                  </span>
+                ))}
               </li>
             ))}
           </ul>
@@ -173,7 +220,9 @@ export function ReviewDecision({
               <input
                 value={comment}
                 maxLength={2000}
-                onChange={(e) => setComment(e.target.value)}
+                onChange={(e) => {
+                  setComment(e.target.value);
+                }}
               />
               <button
                 className="basic-button"

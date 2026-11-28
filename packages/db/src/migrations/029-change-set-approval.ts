@@ -13,6 +13,14 @@ export async function up(db: Kysely<unknown>) {
     submitted_by text not null,
     submitted_at timestamptz not null default clock_timestamp()
   )`.execute(db);
+  await sql`with pending as (update change_set s set description='Disable expired deny Rule '||a.rule_id
+    from rule_expiry_action a join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+    where a.set_id=s.id and a.tenant_id=s.tenant_id and s.owner_id='tool:rule-expiry' and not s.discarded
+      and r.value->>'action'='deny' and not exists(select from version_commit v where v.set_id=s.id)
+    returning s.id,s.revision,s.owner_id)
+    insert into change_set_submission(set_id,revision,submitted_by) select id,revision,owner_id from pending`.execute(
+    db,
+  );
   // Keep the reviewed content after withdrawal, rebase or commit.
   await sql`create table change_set_approval (
     id bigint generated always as identity primary key,

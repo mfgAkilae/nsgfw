@@ -1,5 +1,7 @@
+import { versionWriteState } from "@nsgfw/engine";
 import { randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { publishApprovedExpiries, runRuleExpiry } from "@nsgfw/db";
+import { expect, it, vi } from "vitest";
 import { sql } from "kysely";
 import {
   app,
@@ -7,6 +9,10 @@ import {
   db,
   edit,
   envId,
+  base,
+  tenantId,
+  restartServer,
+  options,
   origin,
   post,
   session,
@@ -17,7 +23,8 @@ import {
 const put = (cookies: Cookies, url: string, payload: object) =>
   app.inject({ method: "PUT", url, headers: { origin }, cookies, payload });
 it("inherits scoped levels, checks parent authority to loosen, and rechecks the approval after revocation", async () => {
-  const admin = await session(randomUUID()),
+  const ownerId = randomUUID(),
+    admin = await session(ownerId),
     id = randomUUID(),
     reviewer = await session(id, false);
   const env = "environment:" + envId,
@@ -40,7 +47,7 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect((await level(reviewer, target, "approver")).statusCode).toBe(204);
   expect((await level(admin, target, null)).statusCode).toBe(204);
   const tree = await app.inject({ url: "/api/access", cookies: reviewer });
-  expect(tree.json().nodes).toContainEqual(
+  expect(tree.json<{ nodes: unknown[] }>().nodes).toContainEqual(
     expect.objectContaining({
       key: target,
       approvalLevel: null,
@@ -78,7 +85,7 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect((await decision(reviewer, "approve")).statusCode).toBe(428);
   const fresh = await session(id, false);
   const review = await app.inject({
-    url: path + "/previews/" + draft.revision,
+    url: path + "/previews/" + String(draft.revision),
     cookies: fresh,
   });
   expect(review.statusCode, review.body).toBe(200);
@@ -88,11 +95,239 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
     cookies: admin,
   });
   const request = { ...draft, token: current.json<{ token: string }>().token };
-  expect((await grant("viewer")).statusCode).toBe(204);
-  expect((await post(replica, admin, request)).json()).toEqual({
-    reason: "approvalRequired",
+  // Revoke while the replica is outside its publication transaction performing
+  // the provider read. Its earlier successful approval check must not publish.
+  let notify!: () => void, release!: () => void;
+  const checking = new Promise<void>((resolve) => {
+    notify = resolve;
   });
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await restartServer("replica", {
+    commitPrecheck: async () => {
+      notify();
+      await resume;
+      return null;
+    },
+  });
+  const pending = post(replica, admin, request).then((response) => response);
+  try {
+    await Promise.race([
+      checking,
+      pending.then((response) => {
+        throw new Error("Unexpected early Commit: " + response.body);
+      }),
+    ]);
+    expect((await grant("viewer")).statusCode).toBe(204);
+  } finally {
+    release();
+  }
+  expect((await pending).json()).toEqual({ reason: "approvalRequired" });
   expect((await grant("approver")).statusCode).toBe(204);
-  const published = await post(replica, admin, request);
+  const group = randomUUID();
+  expect(
+    (
+      await put(admin, "/api/access/assignments", {
+        scope: env,
+        principalId: group,
+        kind: "group",
+        role: "approver",
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await grant("viewer")).statusCode).toBe(204);
+  await sql`update auth_session set group_ids=${[group]}::text[],group_checked_at=clock_timestamp() where object_id=${id}`.execute(
+    db,
+  );
+  const state = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: admin })
+    ).json<{ state: string }[]>()[0]?.state;
+  expect(await state()).toBe("approved");
+  await sql`update auth_session set group_checked_at=clock_timestamp()-interval '16 minutes' where object_id=${id}`.execute(
+    db,
+  );
+  expect(await state()).toBe("submitted");
+  expect((await grant("approver")).statusCode).toBe(204);
+  for (const cookies of [reviewer, fresh])
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/auth/logout",
+          cookies,
+          headers: { origin },
+        })
+      ).statusCode,
+    ).toBe(204);
+  expect(await state()).toBe("approved");
+  await restartServer("replica", {
+    verifyBearer: (token) => {
+      if (token !== "reviewer" && token !== "owner")
+        return Promise.reject(new Error("Unexpected fixture token"));
+      return Promise.resolve({
+        id: token === "owner" ? ownerId : id,
+        tenantId,
+        kind: "user",
+        name: token,
+        instanceAdmin: token === "owner",
+        expiresAt: Math.floor(Date.now() / 1000) + 120,
+      });
+    },
+  });
+  const denied = await replica.inject({
+    method: "POST",
+    url: path + "/decision",
+    headers: { authorization: "Bearer reviewer" },
+    payload: { decision: "approve", revision: draft.revision },
+  });
+  expect(denied.statusCode).toBe(403);
+  const published = await replica.inject({
+    method: "POST",
+    url: "/api/versions",
+    headers: { authorization: "Bearer owner" },
+    payload: request,
+  });
   expect(published.statusCode, published.body).toBe(201);
+}, 30000);
+
+it("publishes an approved prepared deny only through the checked expiry worker", async () => {
+  const owner = await session(randomUUID());
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  const draft = await edit(owner, "temporary-deny", "Deny", "create", {
+    expiryDate: "2099-03-15",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  const policy = await db
+    .selectFrom("version_translation")
+    .select(["nsgs", "inventory"])
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  for (const nsg of versionWriteState({ ...policy, base }).nsgs)
+    await db
+      .updateTable("deployed_state")
+      .set({ value: JSON.stringify(nsg) })
+      .where("environment_id", "=", envId)
+      .where("resource_id", "=", nsg.managedNsgId)
+      .execute();
+  const settings = {
+    tenantId,
+    paths: options.paths,
+    publicOrigin: origin,
+    accessContact: options.accessContact,
+  };
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
+      .statusCode,
+  ).toBe(204);
+  await runRuleExpiry(db, settings, new Date("2099-03-16T00:00:00Z"));
+  const rows = (
+    await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
+  ).json<{ id: string; revision: number }[]>();
+  const row = rows[0];
+  if (!row) throw new Error("Missing expiry submission");
+  const approve = () =>
+    app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + row.id + "/decision",
+      cookies: owner,
+      headers: { origin },
+      payload: { decision: "approve", revision: row.revision },
+    });
+  await expect.poll(async () => (await approve()).statusCode).toBe(204);
+  const versions = async () =>
+    (
+      await app.inject({ url: "/api/versions", cookies: owner })
+    ).json<unknown>();
+  const before = await versions();
+  const checked = vi.fn(() => Promise.resolve("fixture denies write"));
+  await publishApprovedExpiries(db, settings, checked);
+  expect(checked).toHaveBeenCalledOnce();
+  expect(await versions()).toEqual(before);
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  await publishApprovedExpiries(db, settings, checked);
+  expect(checked).toHaveBeenCalledOnce();
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
+      .statusCode,
+  ).toBe(204);
+  await publishApprovedExpiries(db, settings, () => Promise.resolve(null));
+  await publishApprovedExpiries(db, settings, () =>
+    Promise.reject(new Error("Unexpected duplicate")),
+  );
+  const commits = await sql<{
+    actor_id: string;
+  }>`select actor_id from version_commit where set_id=${row.id}`.execute(db);
+  expect(commits.rows).toEqual([{ actor_id: "tool:rule-expiry" }]);
+}, 30000);
+
+it("invalidates an approval on a clean rebase that changes reviewed traffic and reopens on an authored edit", async () => {
+  const owner = await session(randomUUID()),
+    other = await session(randomUUID());
+  const draft = await edit(owner, "pending", "Pending rule", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const list = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  expect(
+    (
+      await put(owner, path + "/details", {
+        token: list.token,
+        description: "Pending rule",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const decision = (cookies: Cookies, decision: string, revision: number) =>
+    app.inject({
+      method: "POST",
+      url: path + "/decision",
+      cookies,
+      headers: { origin },
+      payload: { decision, revision },
+    });
+  expect((await decision(owner, "submit", draft.revision)).statusCode).toBe(
+    204,
+  );
+  expect((await decision(other, "approve", draft.revision)).statusCode).toBe(
+    204,
+  );
+  const inbox = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: other })
+    ).json<{ id: string; revision: number; state: string }[]>();
+  expect(await inbox()).toMatchObject([{ state: "approved" }]);
+  expect(
+    (await put(other, "/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  const remote = await edit(
+    other,
+    "independent",
+    "Independent rule",
+    "create",
+    { action: "allow", destination: [zone.id] },
+  );
+  const published = await post(replica, other, remote);
+  expect(published.statusCode, published.body).toBe(201);
+  expect(
+    (await put(other, "/api/instance/approval", { level: "four-eyes" }))
+      .statusCode,
+  ).toBe(204);
+  const rebased = (await inbox())[0];
+  if (!rebased) throw new Error("Missing rebased Change set");
+  expect(rebased).toMatchObject({ id: draft.setId, state: "submitted" });
+  await expect
+    .poll(
+      async () =>
+        (await decision(other, "approve", rebased.revision)).statusCode,
+    )
+    .toBe(204);
+  expect(await inbox()).toMatchObject([{ state: "approved" }]);
+  await edit(owner, "pending", "Authored edit", "edit");
+  expect(await inbox()).toEqual([]);
 }, 30000);

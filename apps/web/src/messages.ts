@@ -10,6 +10,7 @@ import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
+  claimExpiryReview: "Take over expiry Change set",
   scopeApproval: "Scope approval level",
   inheritedApproval: "Inherited",
   submitReview: "Submit",
@@ -223,6 +224,7 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...adminMessages.de,
+  claimExpiryReview: "Änderungspaket zum Regelablauf übernehmen",
   scopeApproval: "Freigabestufe des Scopes",
   inheritedApproval: "Geerbt",
   submitReview: "Einreichen",

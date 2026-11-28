@@ -269,7 +269,7 @@ export function Access({ fresh }: { fresh: boolean }) {
           <section>
             <h2>{label(node)}</h2>
             <h3>{t("accessAssignments")}</h3>
-            {selected !== "instance" && node.manageable && (
+            {selected !== "instance" && (
               <label>
                 {t("scopeApproval")}
                 <select

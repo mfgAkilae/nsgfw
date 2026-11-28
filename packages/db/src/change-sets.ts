@@ -18,7 +18,7 @@ export function participant(person: Person, allowShared = true) {
 }
 const open = sql<boolean>`not s.discarded and not exists(select from version_commit v where v.set_id=s.id)`;
 
-function contributions(setId: RawBuilder<unknown>) {
+export function contributions(setId: RawBuilder<unknown>) {
   // Superseded operations still establish authorship. Only operations
   // in the current revision contribute to the displayed Edit count.
   return sql`select author_id,1 as edits from rule_operation where set_id=${setId}

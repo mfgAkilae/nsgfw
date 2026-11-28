@@ -1,3 +1,8 @@
+import {
+  scopeApprovalLevels,
+  effectiveApprovalLevel,
+} from "./scoped-approval.js";
+import { committedZonePath } from "./access.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
@@ -54,6 +59,9 @@ async function prepare(
       owner_id: toolActor,
       base_version: base,
       revision: 1,
+      ...(rule.action === "deny" && {
+        description: "Disable expired deny Rule " + rule.id,
+      }),
     })
     .returning("id")
     .executeTakeFirstOrThrow();
@@ -105,6 +113,28 @@ function denyImpact(
     stored: snapshot ?? null,
     edits: [],
   }).preview.affectedZoneIds;
+}
+
+async function claimScopes(
+  db: Db,
+  tenant: string,
+  zones: RuleBase["zones"],
+  ids: string[],
+) {
+  const nodes = await scopeNodes(db, tenant),
+    levels = await scopeApprovalLevels(db, tenant);
+  const none = ids.filter((id) => {
+    const zone = zones.find((z) => z.id === id);
+    return (
+      effectiveApprovalLevel(
+        levels,
+        zone ? committedZonePath(nodes, zone) : ["instance"],
+      ) === "none"
+    );
+  });
+  // A mixed proposal needs a human committer for its unprotected Zones. For
+  // a manual takeover of an entirely protected proposal, retain #81's gate.
+  return none.length ? none : ids;
 }
 
 async function affectedScopes(
@@ -171,6 +201,9 @@ async function processRule(
         head.number,
         rule,
         current.first_version,
+      );
+      await sql`insert into change_set_submission(set_id,revision,submitted_by) values(${setId},1,${toolActor})`.execute(
+        db,
       );
       const source = await expiryBaseline(db, head.number);
       const affected = denyImpact(source, { ...rule, enabled: false });
@@ -490,7 +523,7 @@ export async function claimExpiryProposal(
       trx,
       tenant,
       await sessionGrants(trx, tenant, actor),
-      affected,
+      await claimScopes(trx, tenant, source.base.zones, affected),
       source.base.zones,
     );
     if (missing.length) return 404;

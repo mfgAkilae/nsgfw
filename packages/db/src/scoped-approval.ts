@@ -1,3 +1,13 @@
+import { scopePath } from "@nsgfw/model/access";
+import type { Transaction } from "kysely";
+import {
+  freshAdmin,
+  lockAccess,
+  scopeNodes,
+  type SessionActor,
+} from "./access.js";
+import { auditTransaction, type AuditEvent } from "./audit-log.js";
+
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import type { ApprovalLevel } from "./commit-policy.js";
@@ -26,16 +36,6 @@ export function effectiveApprovalLevel(
     throw new Error("Missing instance Approval level");
   return fallback;
 }
-
-import { scopePath } from "@nsgfw/model/access";
-import type { Transaction } from "kysely";
-import {
-  freshAdmin,
-  lockAccess,
-  scopeNodes,
-  type SessionActor,
-} from "./access.js";
-import { auditTransaction, type AuditEvent } from "./audit-log.js";
 
 type Admin = SessionActor & { name: string };
 export interface ScopedLevelIntent {
@@ -66,13 +66,29 @@ export async function applyScopedLevel(
 ) {
   const path = scopePath(await scopeNodes(trx, tenant), scope);
   if (path.length < 2) return { status: 403 } as const;
+  await trx
+    .selectFrom("auth_session")
+    .select("session_hash")
+    .where("session_hash", "=", actor.sessionHash)
+    .where("tenant_id", "=", tenant)
+    .where("object_id", "=", actor.id)
+    .forShare()
+    .executeTakeFirst();
   const levels = await scopeApprovalLevels(trx, tenant);
   const before = effectiveApprovalLevel(levels, path);
   const after = level ?? effectiveApprovalLevel(levels, path.slice(1));
   const rank = { none: 0, approver: 1, "four-eyes": 2 };
   const authority = rank[after] < rank[before] ? path.slice(1) : path;
+  const { rows: versions } = await sql<{
+    scope: string;
+    version: string;
+  }>`select scope,xmin::text as version from scope_approval_level where tenant_id=${tenant} and scope=any(${path}::text[])
+    union all select 'instance',xmin::text from instance_commit_policy where singleton`.execute(
+    trx,
+  );
+  const generations = new Map(versions.map((row) => [row.scope, row.version]));
   const policySnapshot = JSON.stringify(
-    path.map((key) => [key, levels.get(key)]),
+    path.map((key) => [key, levels.get(key), generations.get(key)]),
   );
   if (expected && expected.policySnapshot !== policySnapshot)
     return { status: 409 } as const;

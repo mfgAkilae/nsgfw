@@ -1,20 +1,29 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import type { Kysely } from "kysely";
-import { sql } from "kysely";
+import { type Transaction, type Kysely, sql } from "kysely";
 import { hasRole } from "@nsgfw/model/access";
-import { translateDraft, type DraftInput } from "@nsgfw/engine";
+import {
+  computeDraftPreview,
+  translateDraft,
+  type DraftInput,
+} from "@nsgfw/engine";
 import type { Database } from "./index.js";
 import {
   committedZonePath,
+  type AccessActor,
+  lockAccess,
   scopeNodes,
   zonePath,
   sessionGrants,
 } from "./access.js";
-import { isChangeSetAuthor } from "./change-sets.js";
+import { contributions, isChangeSetAuthor } from "./change-sets.js";
 import {
   scopeApprovalLevels,
   effectiveApprovalLevel,
 } from "./scoped-approval.js";
+import { auditTransaction, type AuditEvent } from "./audit-log.js";
+import { loadPreviewSource, materializePreview } from "./draft-previews.js";
+import { scopedRead } from "./coverage-access.js";
 
 type Db = Kysely<Database>;
 export type Requirements = {
@@ -46,13 +55,24 @@ export async function approvalRequirements(
     ];
   return Array.from(ids, (id) => {
     const previous = draft.baseline.zones.find((z) => z.id === id);
-    const path = previous
+    const candidate = draft.candidate.zones.find((z) => z.id === id);
+    const resolved = previous
       ? committedZonePath(nodes, previous)
-      : zonePath(
-          nodes,
-          id,
-          draft.candidate.zones.find((z) => z.id === id),
-        );
+      : zonePath(nodes, id, candidate);
+    // An instance-wide grant still covers a pending or retired Zone when discovery
+    // cannot currently prove the complete VNet hierarchy.
+    const path = resolved.length ? resolved : ["instance"];
+    const zone = previous ?? candidate;
+    const levelPath =
+      resolved.length || !zone
+        ? path
+        : [
+            "zone:" + id,
+            "vnet:" + zone.vnetId.toLowerCase(),
+            "subscription:" + (zone.vnetId.toLowerCase().split("/")[2] ?? ""),
+            "environment:" + zone.environmentId,
+            "instance",
+          ];
     const nsg = translated.snapshot.nsgs.find((n) => n.zoneId === id);
     const content = (direction: "inbound" | "outbound") =>
       [...(nsg?.[direction] ?? [])]
@@ -77,10 +97,51 @@ export async function approvalRequirements(
     return {
       scope: "zone:" + id,
       path,
-      level: effectiveApprovalLevel(levels, path),
+      level: effectiveApprovalLevel(levels, levelPath),
       artifact: { inbound: content("inbound"), outbound: content("outbound") },
     };
   });
+}
+
+async function validApprovals(
+  db: Db,
+  tenant: string,
+  setId: string,
+  revision: number,
+  requirements: Requirements,
+) {
+  const required = requirements.filter((r) => r.level !== "none");
+  if (!required.length) return [];
+  const { rows } = await sql<{
+    scope: string;
+    approver: string;
+    at: string;
+  }>`with requirements as (
+    select * from jsonb_to_recordset(${JSON.stringify(required)}::jsonb) as r(scope text,path text[],level text,artifact jsonb)
+  ), reviewed as (
+    select r.*,a.approver_id,a.approved_at from requirements r join change_set_approval a
+      on a.scope=r.scope and a.artifact=r.artifact and a.invalidated_at is null
+    join change_set_submission u on u.set_id=a.set_id and u.revision=${revision}
+    where u.set_id=${setId}
+  ), authors as (${contributions(sql`${setId}::uuid`)}),
+  active as materialized (
+    select object_id,instance_admin,group_ids,group_checked_at from auth_session
+      where tenant_id=${tenant} and object_id in (select approver_id from reviewed)
+        and least(expires_at,idle_until)>clock_timestamp() order by session_hash for share
+  ), membership as (
+    select distinct on(object_id) object_id,group_ids,group_checked_at from active
+    where group_checked_at is not null order by object_id,group_checked_at desc
+  )
+  select r.scope,r.approver_id as approver,r.approved_at::text as at from reviewed r
+    where (r.level<>'four-eyes' or not exists(select from authors where lower(author_id)=lower(r.approver_id)))
+      and (exists(select from active where object_id=r.approver_id and instance_admin and 'instance'=any(r.path))
+      or exists(select from scope_assignment g where g.tenant_id=${tenant} and g.scope=any(r.path)
+        and g.role in ('admin','approver') and (
+          (g.kind='user' and g.principal_id::text=lower(r.approver_id)) or
+          (g.kind='group' and exists(select from membership where object_id=r.approver_id
+            and group_checked_at>clock_timestamp()-interval '15 minutes' and g.principal_id::text=any(group_ids))))))
+    order by r.scope,r.approved_at,r.approver_id`.execute(db);
+  return rows;
 }
 
 export async function missingApprovals(
@@ -90,60 +151,13 @@ export async function missingApprovals(
   revision: number,
   requirements: Requirements,
 ) {
-  const required = requirements.filter((r) => r.level !== "none");
-  const missing = [];
-  for (const item of required) {
-    const { rows } = await sql<{
-      id: string;
-    }>`select a.approver_id as id from change_set_approval a join change_set_submission s using(set_id)
-      where s.set_id=${setId} and s.revision=${revision} and a.scope=${item.scope} and a.invalidated_at is null and a.artifact=${JSON.stringify(item.artifact)}::jsonb`.execute(
-      db,
-    );
-    let covered = false;
-    for (const { id } of rows) {
-      if (
-        item.level === "four-eyes" &&
-        (await isChangeSetAuthor(db, setId, id))
-      )
-        continue;
-      const grants = await sql<
-        import("@nsgfw/model/access").AccessGrant
-      >`select scope,role from scope_assignment where tenant_id=${tenant} and kind='user' and principal_id::text=lower(${id})`.execute(
-        db,
-      );
-      if (hasRole(grants.rows, "approver", item.path)) {
-        covered = true;
-        break;
-      }
-      const sessions = await sql<{
-        hash: string;
-      }>`select session_hash as hash from auth_session where tenant_id=${tenant} and object_id=${id} and least(expires_at,idle_until)>clock_timestamp() order by session_hash`.execute(
-        db,
-      );
-      for (const { hash } of sessions.rows) {
-        if (
-          hasRole(
-            await sessionGrants(db, tenant, { id, sessionHash: hash }),
-            "approver",
-            item.path,
-          )
-        ) {
-          covered = true;
-          break;
-        }
-      }
-      if (covered) break;
-    }
-    if (!covered) missing.push(item.scope);
-  }
-  return missing;
+  const valid = await validApprovals(db, tenant, setId, revision, requirements);
+  const approved = new Set(valid.map((approval) => approval.scope));
+  return requirements
+    .filter((r) => r.level !== "none" && !approved.has(r.scope))
+    .map((r) => r.scope);
 }
 
-import { auditTransaction, type AuditEvent } from "./audit-log.js";
-import { lockAccess } from "./access.js";
-import { loadPreviewSource, materializePreview } from "./draft-previews.js";
-import { computeDraftPreview } from "@nsgfw/engine";
-import type { Transaction } from "kysely";
 export type Decision = "submit" | "approve" | "reject" | "withdraw";
 type Reviewer = AccessActor & { name: string };
 export interface ReviewIntent {
@@ -192,14 +206,16 @@ export async function applyReview(
     revision: number;
     description: string;
     submissionVersion: string | null;
-    pathHold:string|null; submitted: boolean;
+    pathHold: string | null;
+    submitted: boolean;
     ready: boolean;
+    seen: unknown;
   }>`select s.owner_id,s.revision,s.description,(select u.xmin::text from change_set_submission u where u.set_id=s.id) as "submissionVersion",
-    (select p.result #>> '{toolPaths,hold}' from change_set_preview p where p.set_id=s.id and p.revision=s.revision) as "pathHold",
+    p.result #>> '{toolPaths,hold}' as "pathHold", p.result->'preview' as seen,
     exists(select from change_set_submission where set_id=s.id and revision=s.revision) as submitted,
-    exists(select from change_set_preview p where p.set_id=s.id and p.revision=s.revision and p.summary->>'status'='ready') as ready
-    from change_set s where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded
-    and not exists(select from version_commit c where c.set_id=s.id) for update`.execute(
+    p.summary->>'status'='ready' as ready
+    from change_set s left join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded
+    and not exists(select from version_commit c where c.set_id=s.id) for update of s`.execute(
     trx,
   );
   const grants = await sessionGrants(trx, tenant, actor);
@@ -225,7 +241,14 @@ export async function applyReview(
   if (!source) return { status: 409 } as const;
   const draft = materializePreview(source),
     translation = translateDraft(draft);
-  if (computeDraftPreview(draft, translation).status !== "ready")
+  const current = computeDraftPreview(draft, translation);
+  if (
+    current.status !== "ready" ||
+    !isDeepStrictEqual(
+      set.seen,
+      JSON.parse(JSON.stringify(current.preview)) as unknown,
+    )
+  )
     return { status: 409 } as const;
   const requirements = await approvalRequirements(
     trx,
@@ -237,7 +260,11 @@ export async function applyReview(
     (r) => r.level !== "none" && hasRole(grants, "approver", r.path),
   );
   if (decision === "submit") {
-    if (!set.description.trim() || (set.pathHold && (set.pathHold!=="closingToolPath" || !comment.trim()))) return { status: 409 } as const;
+    if (
+      !set.description.trim() ||
+      (set.pathHold && (set.pathHold !== "closingToolPath" || !comment.trim()))
+    )
+      return { status: 409 } as const;
     await sql`insert into change_set_submission(set_id,revision,submitted_by) values(${setId},${revision},${actor.id}) on conflict(set_id) do update set revision=excluded.revision,submitted_by=excluded.submitted_by,submitted_at=clock_timestamp()`.execute(
       trx,
     );
@@ -301,14 +328,7 @@ export async function applyReview(
   return { status: 204 } as const;
 }
 
-import { scopedRead } from "./coverage-access.js";
-import type { AccessActor } from "./access.js";
-export function reviewInbox(
-  db: Db,
-  tenant: string,
-  actor: AccessActor,
-  onlySet?: string,
-) {
+export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
   return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
     const { rows } = await sql<{
       id: string;
@@ -318,7 +338,7 @@ export function reviewInbox(
     }>`select s.id,s.revision,s.owner_id,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
-      where s.tenant_id=${tenant} and (${onlySet ?? null}::uuid is null or s.id=${onlySet ?? null}::uuid) and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
+      where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
       trx,
     );
     const result = [];
@@ -338,18 +358,28 @@ export function reviewInbox(
       const eligible = requirements.filter(
         (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
       );
-      if (!row.participant && !eligible.length) continue;
-      const missing = await missingApprovals(
+      const manual = requirements.filter((r) => r.level === "none");
+      const canClaim =
+        row.owner_id === "tool:rule-expiry" &&
+        manual.length > 0 &&
+        manual.every((r) => hasRole(access.grants, "editor", r.path));
+      if (!row.participant && !eligible.length && !canClaim) continue;
+      const valid = await validApprovals(
         trx,
         tenant,
         row.id,
         row.revision,
         requirements,
       );
+      const approved = new Set(valid.map((a) => a.scope));
+      const missing = requirements
+        .filter((r) => r.level !== "none" && !approved.has(r.scope))
+        .map((r) => r.scope);
       const author = await isChangeSetAuthor(trx, row.id, actor.id);
       result.push({
         id: row.id,
         revision: row.revision,
+        canClaim,
         state: missing.length ? "submitted" : "approved",
         canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
         canReject: eligible.length > 0,
@@ -365,6 +395,9 @@ export function reviewInbox(
             scope: r.scope,
             level: r.level,
             missing: missing.includes(r.scope),
+            approvals: valid
+              .filter((a) => a.scope === r.scope)
+              .map((a) => ({ approver: a.approver, at: a.at })),
           })),
       });
     }
