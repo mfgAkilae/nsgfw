@@ -413,6 +413,7 @@ it("proposes defaults per Zone, including no NSG, opt-out and partial shadows", 
 
 it("binds new ambiguous prefixes, drops disjoint own prefixes and reports protocol approximation", () => {
   const base = estate();
+  base.rules = [];
   base.zones.push(zone("lab", 1, "lab"));
   const result = proposal(base, [
     legacy("bound", "inbound", 100, "allow", "10.1.1.16/28", "*"),
@@ -622,6 +623,7 @@ it("matches exact inventory resources before creating a literal, including a con
 
 it("reports legacy load balancer exceptions with their original identity", () => {
   const input = estate();
+  input.rules = [];
   const rows = [
     legacy("lb-deny", "inbound", 100, "deny", "AzureLoadBalancer", "*", 443),
     legacy("lb-allow", "inbound", 110, "allow", "AzureLoadBalancer", "*"),
@@ -654,4 +656,235 @@ it("suppresses a default when custom rules jointly cover both halves of the subn
     outboundToInternet: false,
   });
   expect(result.provenance.map((p) => p.ruleId)).toEqual(["100", "101"]);
+});
+
+it("keeps both NSG exceptions on disconnected VNets with identical subnet prefixes", () => {
+  const input = estate();
+  input.zones = [zone("a", 0, "A"), zone("b", 0, "B")];
+  input.rules = [];
+  const rows = [
+    legacy("allow-443", "inbound", 100, "allow", "203.0.113.7", "*", 443),
+    {
+      ...legacy("deny-range", "inbound", 200, "deny", "203.0.113.7", "*", 443),
+      destinationPorts: { from: 400, to: 500 },
+    },
+  ];
+  const result = importNsgs(
+    input,
+    inventory,
+    input.zones.map((z) => ({
+      zoneId: z.id,
+      nsg: { id: "legacy-" + z.id, rules: rows },
+    })),
+    opts,
+  );
+  expect(result.notes.filter((n) => n.code === "cycleClosure")).toEqual([]);
+  for (const n of translate(ruleBaseSchema.parse(result.ruleBase), inventory)) {
+    for (const port of [399, 400, 443, 500, 501]) {
+      const packet = { source: "203.0.113.7", destination: "10.1.0.7", port };
+      expect(firstMatch(n.inbound, packet)?.access).toBe(
+        firstMatch(legacyRows(rows, "inbound"), packet)?.access,
+      );
+    }
+  }
+});
+
+it("proves both opening and closing existing Rule notes against the actual NSGs in each direction", () => {
+  const input = estate();
+  for (const z of input.zones) z.settings.egressPosture = "strict";
+  input.addresses.push(
+    { kind: "ip", id: "external", name: "external", address: "203.0.113.7" },
+    { kind: "serviceTag", id: "vnet-tag", name: "vnet", tag: "VirtualNetwork" },
+  );
+  input.rules = [
+    rule("open-in", "allow", "external", "billing", "https"),
+    rule("close-in", "deny", "vnet-tag", "billing", "sql"),
+    rule("open-out", "allow", "billing", "external", "https"),
+    rule("close-out", "deny", "billing", "vnet-tag", "sql"),
+    rule("same-in", "allow", "web", "billing", "https"),
+    rule("same-out", "allow", "billing", "web", "https"),
+    rule("shadow-in", "deny", "external", "billing", "https"),
+    rule("shadow-out", "deny", "billing", "external", "https"),
+  ];
+  const result = proposal(input, []);
+  const notes = result.notes.filter(
+    (n) => n.code === "existingRuleOpens" || n.code === "existingRuleCloses",
+  );
+  expect(notes.map((n) => n.existingRuleId).sort()).toEqual([
+    "close-in",
+    "close-out",
+    "open-in",
+    "open-out",
+  ]);
+  const target = translate(
+    ruleBaseSchema.parse(result.ruleBase),
+    inventory,
+  ).find((n) => n.zoneId === "billing");
+  if (!target) throw new Error("Missing billing target");
+  for (const n of notes) {
+    const packet = {
+      source: n.witness.source,
+      destination: n.witness.destination,
+      port: n.witness.destinationPort,
+    };
+    const old = firstMatch(legacyRows([], n.direction), packet);
+    const next = firstMatch(target[n.direction], packet);
+    expect([old?.access, next?.access]).toEqual(
+      n.code === "existingRuleOpens" ? ["deny", "allow"] : ["allow", "deny"],
+    );
+    expect(n).toMatchObject({
+      zoneId: "billing",
+      nsgId: "old-billing",
+      managedNsgId: "nsg-billing",
+      severity: n.code === "existingRuleOpens" ? "warning" : "info",
+      previous: {
+        kind: "azureDefault",
+        name:
+          old?.name === "vnet"
+            ? n.direction === "inbound"
+              ? "AllowVnetInBound"
+              : "AllowVnetOutBound"
+            : n.direction === "inbound"
+              ? "DenyAllInBound"
+              : "DenyAllOutBound",
+      },
+      witness: { protocol: "Tcp" },
+    });
+    expect(next?.origin).toEqual({ kind: "rule", ruleId: n.existingRuleId });
+  }
+});
+
+it("reports only a real change across a reordered allow and deny", () => {
+  const input = estate();
+  input.rules = [
+    rule("existing-allow", "allow", "spoke1", anyAddress.id, "https"),
+    rule("existing-deny", "deny", anyAddress.id, anyAddress.id, "https"),
+  ];
+  const allow = legacy(
+    "exception",
+    "inbound",
+    110,
+    "allow",
+    "10.1.1.0/24",
+    "*",
+    443,
+  );
+  const deny = {
+    ...legacy("broad", "inbound", 120, "deny", "10.1.0.0/16", "*", 443),
+    destinationPorts: { from: 400, to: 500 },
+  };
+  for (const [higher, shouldClose] of [
+    ["10.1.1.0/24", false],
+    ["10.1.1.0/25", true],
+  ] as const) {
+    const rows = [
+      legacy("already-denied", "inbound", 100, "deny", higher, "*", 443),
+      allow,
+      deny,
+    ];
+    const result = proposal(input, rows);
+    const base = ruleBaseSchema.parse(result.ruleBase);
+    const closures = result.notes.filter((n) => n.code === "cycleClosure");
+    expect(closures).toHaveLength(shouldClose ? 1 : 0);
+    for (const n of closures) {
+      const w = n.witness;
+      expect(
+        compare(
+          base,
+          rows,
+          "inbound",
+          w.source,
+          w.destination,
+          w.destinationPort,
+        ),
+      ).toEqual(["allow", "deny"]);
+    }
+    expect(
+      compare(base, rows, "inbound", "10.1.1.10", "10.1.4.8", 443),
+    ).toEqual(["deny", "deny"]);
+  }
+});
+
+it("exhausts a default across both halves of the far address family and leaves a partial service gap reachable", () => {
+  const input = estate();
+  input.rules = [];
+  const halves = ["0.0.0.0/1", "128.0.0.0/1"];
+  const rows = halves.flatMap((far, i) => [
+    legacy("in" + String(i), "inbound", 100 + i, "deny", far, "*"),
+    legacy("out" + String(i), "outbound", 100 + i, "deny", "*", far),
+  ]);
+  expect(proposal(input, rows).proposedDefaults[0]?.flags).toEqual(off);
+  const gap = rows.map((r) =>
+    r.name === "out1" ? { ...r, protocol: "Tcp" as const } : r,
+  );
+  expect(proposal(input, gap).proposedDefaults[0]?.flags).toEqual({
+    ...off,
+    outboundToInternet: true,
+    outboundToVirtualNetwork: true,
+  });
+});
+
+it("keeps a reachable IPv6 default after all IPv4 matches are exhausted", () => {
+  const input = estate();
+  input.rules = [];
+  const subnets = input.zones.map((z) => ({
+    id: z.subnetId,
+    vnetId: z.vnetId,
+    prefixes:
+      z.id === "billing" ? [...z.prefixes, "2001:db8:4::/64"] : z.prefixes,
+  }));
+  const halves = ["0.0.0.0/1", "128.0.0.0/1"];
+  const rows = halves.flatMap((far, i) => [
+    legacy("in" + String(i), "inbound", 100 + i, "deny", far, "*"),
+    legacy("out" + String(i), "outbound", 100 + i, "deny", "*", far),
+  ]);
+  const result = importNsgs(
+    input,
+    { ...inventory, subnets },
+    [{ zoneId: "billing", nsg: { id: "old", rules: rows } }],
+    opts,
+  );
+  expect(result.proposedDefaults[0]?.flags).toEqual({
+    inboundFromVirtualNetwork: true,
+    outboundToVirtualNetwork: true,
+    outboundToInternet: true,
+  });
+  const target = translate(ruleBaseSchema.parse(result.ruleBase), {
+    ...inventory,
+    subnets,
+  }).find((n) => n.zoneId === "billing");
+  expect(
+    target?.outbound.some((r) => r.name === "nsgfw-inherit-out-internet"),
+  ).toBe(true);
+});
+
+it("names the displaced custom rule when the existing deny wins", () => {
+  const input = estate();
+  input.rules = [rule("existing-deny", "deny", "web", "billing", "https")];
+  const rows = [
+    legacy("exception", "inbound", 110, "allow", "10.1.1.0/24", "*", 443),
+  ];
+  const result = proposal(input, rows);
+  const changes = result.notes.filter((n) => n.code === "existingRuleCloses");
+  expect(changes).toHaveLength(1);
+  const change = changes[0];
+  if (!change) throw new Error("Missing existing deny note");
+  expect(change.previous).toEqual({
+    kind: "custom",
+    id: "legacy/exception",
+    name: "exception",
+    priority: 110,
+    access: "allow",
+  });
+  const w = change.witness;
+  expect(
+    compare(
+      ruleBaseSchema.parse(result.ruleBase),
+      rows,
+      "inbound",
+      w.source,
+      w.destination,
+      w.destinationPort,
+    ),
+  ).toEqual(["allow", "deny"]);
 });

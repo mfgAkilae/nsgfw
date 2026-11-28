@@ -28,7 +28,40 @@ export interface ImportProvenance {
   direction: Direction;
 }
 
+export interface TagMembership {
+  address: string;
+  tag: string;
+}
+export interface ImportFlowWitness {
+  source: string;
+  destination: string;
+  protocol: Exclude<ServiceMatch["protocol"], "*"> | "Other";
+  sourcePort: number;
+  destinationPort: number;
+  insideTags: TagMembership[];
+  outsideTags: TagMembership[];
+}
+
+export type LegacyWinner =
+  | (Pick<LegacyRule, "name" | "priority" | "access"> & {
+      kind: "custom" | "azureDefault";
+      id: string;
+    })
+  | { kind: "noNsg"; access: "allow" };
+
+interface ExistingRuleChange {
+  zoneId: string;
+  nsgId: string | null;
+  managedNsgId: string;
+  direction: Direction;
+  existingRuleId: string;
+  previous: LegacyWinner;
+  witness: ImportFlowWitness;
+}
+
 export type ImportNote =
+  | (ExistingRuleChange & { code: "existingRuleOpens"; severity: "warning" })
+  | (ExistingRuleChange & { code: "existingRuleCloses"; severity: "info" })
   | {
       severity: "blocking";
       code: "unsupportedMatch";
@@ -57,7 +90,13 @@ export type ImportNote =
       code: "cycleClosure";
       denyRuleId: string;
       allowRuleId: string;
+      zoneId: string;
+      nsgId: string;
+      direction: Direction;
+      /** Geometric overlap that led to the reversal. Earlier matches can
+       * exclude parts of this overlap. The witness proves the actual change. */
       intersection: MatchIntersection;
+      witness: ImportFlowWitness;
     }
   | {
       severity: "info";

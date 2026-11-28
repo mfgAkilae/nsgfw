@@ -1,10 +1,12 @@
 import { anyService, anyAddress, type Rule, type RuleBase } from "@nsgfw/model";
 import { required, resolveCoverage } from "../coverage.js";
 import { portRanges } from "../packing.js";
-import type { PlacementInventory } from "../types.js";
+import type { PlacementInventory, ServiceMatch } from "../types.js";
 import { addressMapper, UnsupportedMatch } from "./addresses.js";
-import { allPorts, inheritedDefaults } from "./defaults.js";
-import { mergeRules } from "./merge.js";
+import { legacyPolicy } from "./legacy.js";
+import { changedFlows } from "./changed-flows.js";
+import { placementOverlap } from "./intersection.js";
+import { mergeRules, type CycleBreak } from "./merge.js";
 import type {
   ImportProvenance,
   ImportOptions,
@@ -15,6 +17,17 @@ import type {
 } from "./types.js";
 
 export type * from "./types.js";
+
+function allPorts(ports: ServiceMatch["destinationPorts"]) {
+  let next = 0;
+  for (const { from, to } of [...portRanges(ports)].sort(
+    (a, b) => a.from - b.from,
+  )) {
+    if (from > next) return false;
+    next = Math.max(next, to + 1);
+  }
+  return next === 65536;
+}
 
 function mapServices(
   base: RuleBase,
@@ -136,6 +149,7 @@ export function importNsgs(
   const provenance: ImportResult["provenance"] = [];
   const proposedDefaults: ImportResult["proposedDefaults"] = [];
   const lists: Rule[][] = [];
+  const policies = new Map<string, ReturnType<typeof legacyPolicy>>();
   const seen = new Set<string>();
   for (const snapshot of snapshots.toSorted((a, b) =>
     a.zoneId < b.zoneId ? -1 : a.zoneId > b.zoneId ? 1 : 0,
@@ -146,11 +160,15 @@ export function importNsgs(
     if (!zone || seen.has(zoneId))
       throw new RangeError("Unknown or repeated Import Zone: " + zoneId);
     seen.add(zoneId);
-    const flags = inheritedDefaults(
-      nsg?.rules ?? [],
+    const policy = legacyPolicy(
+      snapshot,
+      zone,
       required(coverage.zonePrefixes, zoneId, "Zone prefixes"),
-      snapshot.preserveDefaults ?? true,
+      inventory,
+      coverage.zones,
     );
+    policies.set(zoneId, policy);
+    const flags = policy.defaults;
     proposedDefaults.push({ zoneId, flags });
     base.zones[zoneIndex] = {
       ...zone,
@@ -251,12 +269,28 @@ export function importNsgs(
   }
   if (notes.some((n) => n.severity === "blocking"))
     return { ruleBase: null, provenance, notes, proposedDefaults };
+  const cycles: CycleBreak[] = [];
   base.rules = mergeRules(
     input.rules,
     lists,
-    resolveCoverage(base, inventory),
+    placementOverlap(
+      { ...base, rules: [...input.rules, ...lists.flat()] },
+      inventory,
+      coverage.zonePrefixes,
+    ),
     notes,
+    cycles,
     options.folders,
+  );
+  changedFlows(
+    base,
+    inventory,
+    snapshots,
+    policies,
+    new Set(input.rules.map((r) => r.id)),
+    provenance,
+    cycles,
+    notes,
   );
   return { ruleBase: base, provenance, notes, proposedDefaults };
 }

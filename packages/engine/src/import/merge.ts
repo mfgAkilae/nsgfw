@@ -1,8 +1,11 @@
 import type { Rule } from "@nsgfw/model";
-import type { resolveCoverage } from "../coverage.js";
-import { intersection } from "./intersection.js";
+import type { placementOverlap } from "./intersection.js";
 import type { ImportNote } from "./types.js";
 
+export interface CycleBreak {
+  denyRuleId: string;
+  allowRuleId: string;
+}
 type Dependencies = Map<Rule, Rule[]>;
 
 /** Visit prerequisites on demand, so an existing Rule only waits for the
@@ -94,30 +97,20 @@ function outsideFolders(
 export function mergeRules(
   existing: Rule[],
   imported: Rule[][],
-  coverage: ReturnType<typeof resolveCoverage>,
+  overlap: ReturnType<typeof placementOverlap>,
   notes: ImportNote[],
+  cycles: CycleBreak[],
   folders?: ReadonlyMap<string, string>,
 ) {
   const lists = [existing, ...imported];
   const cross: Dependencies = new Map();
-  const matches = new Map(
-    lists
-      .flat()
-      .filter((r) => r.enabled)
-      .map((r) => [r, coverage.match(r)]),
-  );
-  function match(rule: Rule) {
-    const value = matches.get(rule);
-    if (!value) throw new Error("Missing Import match: " + rule.id);
-    return value;
-  }
   const earlier: Record<Rule["action"], Rule[]> = { allow: [], deny: [] };
   for (const list of lists) {
     const enabled = list.filter((rule) => rule.enabled);
     for (const rule of enabled) {
       const opposite = rule.action === "allow" ? earlier.deny : earlier.allow;
       for (const other of opposite) {
-        if (!intersection(match(rule), match(other))) continue;
+        if (!overlap(rule.id, other.id)) continue;
         const [allow, deny] =
           rule.action === "allow" ? [rule, other] : [other, rule];
         const deps = cross.get(allow) ?? [];
@@ -158,15 +151,7 @@ export function mergeRules(
       const deny = list[index];
       if (!allow || !deny) continue;
       list.splice(index - 1, 2, deny, allow);
-      const flow = intersection(match(allow), match(deny));
-      if (flow)
-        notes.push({
-          severity: "warning",
-          code: "cycleClosure",
-          denyRuleId: deny.id,
-          allowRuleId: allow.id,
-          intersection: flow,
-        });
+      cycles.push({ denyRuleId: deny.id, allowRuleId: allow.id });
       swapped = true;
       break;
     }
