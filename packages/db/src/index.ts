@@ -1,0 +1,66 @@
+import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
+import { Migrator, type Migration } from "kysely/migration";
+import pg from "pg";
+import * as instance from "./migrations/001-instance.js";
+
+interface Database {
+  nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
+  kysely_migration: { name: string; timestamp: string };
+}
+
+const migrations = { "001-instance": instance } satisfies Record<
+  string,
+  Migration
+>;
+
+export function openDatabase(
+  connectionString: string,
+  mode: "runtime" | "migrate" = "runtime",
+) {
+  const pool = new pg.Pool({
+    connectionString,
+    connectionTimeoutMillis: 3000,
+    ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
+  });
+  // pg removes idle connections after an error. A later probe can reconnect.
+  pool.on("error", () => {
+    console.error("PostgreSQL closed an idle connection.");
+  });
+  return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+}
+
+export async function migrate(db: Kysely<Database>): Promise<void> {
+  const { schema } = await db
+    .selectNoFrom(sql<string | null>`current_schema()`.as("schema"))
+    .executeTakeFirstOrThrow();
+  if (!schema) throw new Error("No writable migration schema configured.");
+
+  const migrator = new Migrator({
+    db,
+    migrationTableSchema: schema,
+    provider: { getMigrations: () => Promise.resolve(migrations) },
+  });
+  const { error } = await migrator.migrateToLatest();
+  if (error !== undefined)
+    throw new Error("Database migration failed.", { cause: error });
+}
+
+// Runtime credentials only need SELECT on the ledger. Additional migrations are
+// additive so the previous app revision remains ready during a rolling upgrade.
+export async function hasRequiredSchema(
+  db: Kysely<Database>,
+): Promise<boolean> {
+  const required = Object.keys(migrations);
+  try {
+    const applied = await db
+      .selectFrom("kysely_migration")
+      .select("name")
+      .where("name", "in", required)
+      .execute();
+    return applied.length === required.length;
+  } catch (error) {
+    if (error instanceof pg.DatabaseError && error.code === "42P01")
+      return false;
+    throw error;
+  }
+}

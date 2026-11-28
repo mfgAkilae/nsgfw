@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/model"
+    },
+    {
+      "path": "packages/engine"
+    },
+    {
+      "path": "packages/contract"
+    },
+    {
+      "path": "packages/db"
+    },
+    {
+      "path": "packages/azure"
+    },
+    {
+      "path": "packages/git"
+    },
+    {
+      "path": "apps/server"
+    },
+    {
+      "path": "apps/web"
+    }
+  ]
+}

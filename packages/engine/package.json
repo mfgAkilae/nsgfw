@@ -1,0 +1,13 @@
+{
+  "name": "@nsgfw/engine",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@nsgfw/model": "workspace:*"
+  }
+}

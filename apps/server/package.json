@@ -1,0 +1,19 @@
+{
+  "name": "@nsgfw/server",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@fastify/static": "11.0.0",
+    "@nsgfw/db": "workspace:*",
+    "fastify": "5.12.8"
+  }
+}

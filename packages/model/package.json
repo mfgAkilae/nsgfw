@@ -1,0 +1,10 @@
+{
+  "name": "@nsgfw/model",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./dist/index.js",
+  "files": [
+    "dist"
+  ]
+}

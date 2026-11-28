@@ -1,0 +1,21 @@
+import { defineConfig } from "@playwright/test";
+
+const appPort = "18080";
+const healthPort = "18081";
+
+export default defineConfig({
+  testDir: "./e2e",
+  forbidOnly: Boolean(process.env.CI),
+  use: {
+    baseURL: `http://127.0.0.1:${appPort}`,
+    browserName: "chromium",
+  },
+  webServer: {
+    command:
+      "node apps/server/dist/index.js --role migrate && node apps/server/dist/index.js --role api",
+    env: { APP_PORT: appPort, HEALTH_PORT: healthPort },
+    url: `http://127.0.0.1:${healthPort}/readyz`,
+    reuseExistingServer: false,
+    stderr: "pipe",
+  },
+});
