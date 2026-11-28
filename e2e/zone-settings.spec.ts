@@ -137,11 +137,20 @@ for (const language of ["en", "de"] as const) {
       ).toBeVisible();
       await page.getByRole("button", { name: "Review", exact: true }).click();
       const review = page.getByRole("dialog");
-      await expect(review.getByRole("list").first()).toContainText(name);
-      await expect(review.getByRole("list").first()).toContainText(
-        "Internal address space",
-      );
-      await review.getByRole("button").first().click();
+      await expect(
+        review.getByRole("listitem").filter({ hasText: name + " " + target }),
+      ).toBeVisible();
+      await expect(
+        review
+          .getByRole("listitem")
+          .filter({ hasText: "Internal address space" }),
+      ).toBeVisible();
+      await review
+        .getByRole("button", {
+          name: german ? "Schließen" : "Close",
+          exact: true,
+        })
+        .click();
       await page.getByRole("button", { name: "Commit", exact: true }).click();
       const commit = page.getByRole("dialog");
       await commit
