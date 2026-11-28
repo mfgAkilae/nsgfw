@@ -299,7 +299,8 @@ export function ConsoleShell({
             </>
           ) : section.id === "versions" ? (
             <Versions
-              key={reset}
+              key={String(reset) + ":" + String(canEdit)}
+              canEdit={canEdit}
               canExport={hasRole(session.grants, "viewer", ["instance"])}
             />
           ) : (

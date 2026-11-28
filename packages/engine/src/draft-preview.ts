@@ -6,7 +6,10 @@ import {
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
-import { TranslationValidationError } from "./limits.js";
+import { previewResources } from "./preview.js";
+import { targetInventory } from "./translation-result.js";
+import { frame } from "./frame.js";
+import { measureNsg, TranslationValidationError } from "./limits.js";
 import {
   planWrites,
   versionWriteState,
@@ -14,6 +17,7 @@ import {
   type WriteState,
 } from "./write-plan.js";
 import type {
+  FrameRule,
   InventoryVnet,
   InventorySubnet,
   PlacementInventory,
@@ -21,7 +25,13 @@ import type {
 
 export interface PreviewEdit {
   revision: number;
-  kind: "rule" | "addresses" | "services" | "serviceGroups" | "zone";
+  kind:
+    | "internalAddressSpace"
+    | "rule"
+    | "addresses"
+    | "services"
+    | "serviceGroups"
+    | "zone";
   verb: "create" | "edit" | "move" | "delete";
   id: string;
   name: string;
@@ -46,9 +56,14 @@ export interface DraftInput {
 }
 
 /** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.0.0";
+export const engineVersion = "1.1.1";
 
-export function translateDraft(input: DraftInput) {
+export function translateDraft(
+  input: Pick<
+    DraftInput,
+    "baseline" | "candidate" | "stored" | "candidateInventory" | "edits"
+  >,
+) {
   const { baseline, candidate, edits } = input;
   // Installations predating persisted translations contain the genesis Version.
   const previous = input.stored
@@ -64,7 +79,75 @@ export function translateDraft(input: DraftInput) {
     input.candidateInventory ?? previous.inventory,
     moved,
   );
-  return { ...translated, previous };
+  const active = new Set(
+    candidate.zones.map((z) => z.managedNsgId.toLowerCase()),
+  );
+  const retired = previous.nsgs.filter(
+    (n) => n.retiredSubnet && !active.has(n.managedNsgId.toLowerCase()),
+  );
+  const localFacts = targetInventory(translated.snapshot.inventory);
+  const subnets = new Map(
+    translated.snapshot.inventory.subnets?.map((s) => [s.id.toLowerCase(), s]),
+  );
+  for (const zone of baseline.zones) {
+    if (active.has(zone.managedNsgId.toLowerCase())) continue;
+    const pinned = subnets.get(zone.subnetId.toLowerCase());
+    const retiredSubnet = {
+      id: zone.subnetId,
+      vnetId: pinned?.vnetId ?? zone.vnetId,
+      prefixes: pinned?.prefixes ?? zone.prefixes,
+    };
+    const { inbound, outbound } = frame(
+      { ...zone, prefixes: [...retiredSubnet.prefixes] },
+      [],
+      localFacts(zone).gateway,
+      [],
+    );
+    const retained = (rule: FrameRule) =>
+      rule.origin.element === "platformException" ||
+      rule.origin.element === "denyAll";
+    retired.push({
+      zoneId: zone.id,
+      managedNsgId: zone.managedNsgId,
+      retiredSubnet,
+      inbound: inbound.filter(retained),
+      outbound: outbound.filter(retained),
+    });
+  }
+  if (!retired.length && !previous.nsgs.some((n) => n.retiredSubnet))
+    return { ...translated, previous };
+  const usage = [...translated.snapshot.usage];
+  for (const nsg of retired) {
+    if (!nsg.retiredSubnet) throw new Error("Missing Retired NSG subnet");
+    const facts = localFacts({
+      subnetId: nsg.retiredSubnet.id,
+      managedNsgId: nsg.managedNsgId,
+    });
+    const measured = measureNsg(
+      nsg.managedNsgId,
+      [...nsg.inbound, ...nsg.outbound],
+      facts.hasPrivateEndpoint,
+      facts.projected,
+    );
+    if (measured.findings.some((f) => f.severity === "error"))
+      throw new TranslationValidationError(measured.findings);
+    usage.push(measured.usage);
+  }
+  const snapshot = {
+    ...translated.snapshot,
+    nsgs: [...translated.snapshot.nsgs, ...retired],
+    usage,
+  };
+  return {
+    ...translated,
+    previous,
+    snapshot,
+    preview: {
+      ...translated.preview,
+      ...previewResources(previous, snapshot),
+      usage: snapshot.usage,
+    },
+  };
 }
 
 export function computeDraftPreview(
@@ -78,6 +161,25 @@ export function computeDraftPreview(
     const subnets = new Map(
       deployed.subnets.map((s) => [s.subnetId.toLowerCase(), s]),
     );
+    const activeBefore = new Set(input.baseline.zones.map((z) => z.id));
+    const handovers = input.candidate.zones
+      .filter((z) => {
+        if (activeBefore.has(z.id)) return false;
+        const associated = subnets.get(z.subnetId.toLowerCase())?.nsgId;
+        return (
+          associated &&
+          associated.toLowerCase() !== z.managedNsgId.toLowerCase()
+        );
+      })
+      .map((z) => z.subnetId);
+    if (handovers.length)
+      return {
+        status: "blocked",
+        reason: "handoverRequired",
+        resources: handovers.sort(),
+        edits,
+        preview,
+      } as const;
     const policies = new Set(
       deployed.nsgs.map((n) => n.managedNsgId.toLowerCase()),
     );

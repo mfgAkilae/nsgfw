@@ -26,7 +26,7 @@ export interface OnboardingTables {
     set_id: string;
     revision: number;
     zone_id: string;
-    verb: "onboard";
+    verb: "onboard" | "reinstate" | "edit" | "remove";
     author_tenant: string;
     author_id: string;
     value: JSONColumnType<Zone>;
@@ -43,9 +43,10 @@ export interface OnboardingTables {
 export async function zoneOperations(db: Kysely<Database>, setId: string) {
   const { rows } = await sql<{
     value: Zone;
+    verb: OnboardingTables["zone_operation"]["verb"];
     pins: Pins;
     revision: number;
-  }>`select o.value,coalesce(p.pins,o.pins) pins,o.revision
+  }>`select o.verb,o.value,coalesce(p.pins,o.pins) pins,o.revision
     from zone_operation o left join lateral(select pins from zone_pin_revision where set_id=o.set_id and zone_id=o.zone_id
       order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
     db,
@@ -99,8 +100,19 @@ export function pinnedInventory(
   };
 }
 
-export function replayZones(committed: Zone[], operations: { value: Zone }[]) {
-  return [...committed, ...operations.map((op) => op.value)];
+export function replayZones(
+  committed: Zone[],
+  operations: {
+    verb: OnboardingTables["zone_operation"]["verb"];
+    value: Zone;
+  }[],
+) {
+  const zones = new Map(committed.map((z) => [z.id, z]));
+  for (const op of operations) {
+    if (op.verb === "remove") zones.delete(op.value.id);
+    else zones.set(op.value.id, op.value);
+  }
+  return [...zones.values()];
 }
 
 type Base = Omit<RuleBase, "internalAddressSpace">;
@@ -257,6 +269,37 @@ export function proposalKey(candidate: Candidate, needsNsgName: boolean) {
     .digest("base64url");
 }
 
+/** A historical Zone can retain its NSG. Only the Tool subnet exclusion applies
+ * to reinstatement independently of the ordinary candidate association checks. */
+export async function excludedToolSubnets(
+  db: Kysely<Database>,
+  tenant: string,
+  zones: readonly Zone[],
+  deployment: readonly string[],
+) {
+  const excluded = new Set(deployment.map((id) => id.toLowerCase()));
+  if (!zones.length) return excluded;
+  const observations = await db
+    .selectFrom("network_observation")
+    .innerJoin(
+      "environment",
+      "environment.id",
+      "network_observation.environment_id",
+    )
+    .select("snapshot")
+    .where("environment.tenant_id", "=", tenant)
+    .where("environment.id", "in", [
+      ...new Set(zones.map((z) => z.environmentId)),
+    ])
+    .orderBy("environment.id")
+    .forShare("network_observation")
+    .execute();
+  for (const row of observations)
+    for (const subnet of row.snapshot?.subnets ?? [])
+      if (subnet.reasons.some((reason) => reason.code === "toolSubnet"))
+        excluded.add(subnet.id.toLowerCase());
+  return excluded;
+}
 /** The reviewed revision keeps its pins. A changed observation requires a new Preview before Commit. */
 export async function refreshOnboardingPins(
   db: Kysely<Database>,
@@ -277,7 +320,19 @@ export async function refreshOnboardingPins(
     revision: number;
     set_id: string;
   }[] = [];
+  const reinstated = source.zones
+    .filter((op) => op.verb === "reinstate")
+    .map((op) => op.value);
+  const excluded = await excludedToolSubnets(
+    db,
+    tenant,
+    reinstated,
+    ownSubnets,
+  );
+  if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase())))
+    return "candidateUnavailable";
   for (const op of source.zones) {
+    if (op.verb !== "onboard") continue;
     const candidate = await onboardingCandidate(
       db,
       tenant,

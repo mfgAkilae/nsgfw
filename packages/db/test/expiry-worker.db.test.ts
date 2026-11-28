@@ -70,7 +70,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
           .replaceAll(':"runtime_role"', role),
       )
       .execute(owner);
-    await sql`grant select on admin_tool_paths, kysely_migration, audit_entry, audit_stdout, auth_session, user_preferences, scope_assignment, access_scope, rule_expiry_action, rule_expiry_notice, change_set, rule_operation, zone_operation, rule_base_version, version_commit, rule_base_value, instance_commit_policy, version_fact, version_translation, legacy_version_translation, environment, environment_member, permission_check, deployed_state, network_observation, preview_request, change_set_preview to ${sql.id(role)}`.execute(
+    await sql`grant select on admin_tool_paths, kysely_migration, audit_entry, audit_stdout, auth_session, user_preferences, scope_assignment, access_scope, rule_expiry_action, rule_expiry_notice, change_set, rule_operation, zone_operation, internal_space_operation, rule_base_version, version_commit, rule_base_value, instance_commit_policy, version_fact, version_translation, legacy_version_translation, environment, environment_member, permission_check, deployed_state, network_observation, preview_request, change_set_preview to ${sql.id(role)}`.execute(
       owner,
     );
     await sql`grant insert on audit_entry,rule_expiry_action,rule_expiry_notice,user_preferences,change_set,rule_operation,rule_base_version,version_commit,version_fact,rule_base_value to ${sql.id(role)}`.execute(

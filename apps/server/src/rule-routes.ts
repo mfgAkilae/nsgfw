@@ -73,22 +73,12 @@ export function ruleRoutes(
       const [db, tenant, id] = author(req);
       const result = await currentPreview(db, tenant, id);
       if (!result || !result.affectedZoneIds) return result;
-      const grants = actor(req).grants;
-      const staged = hasRole(grants, "editor", ["instance"])
-        ? []
-        : await db
-            .selectFrom("zone_operation")
-            .select("value")
-            .where("set_id", "=", result.setId)
-            .where("revision", "<=", result.revision)
-            .where("verb", "=", "onboard")
-            .execute();
       const missing = await missingEditorScopes(
         db,
         tenant,
-        grants,
+        actor(req).grants,
         result.affectedZoneIds,
-        staged.map((row) => row.value),
+        result,
       );
       return reply
         .header("Cache-Control", "no-store")

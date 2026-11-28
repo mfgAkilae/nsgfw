@@ -4,7 +4,7 @@ import { ruleBaseSchema, type Rule } from "@nsgfw/model";
 import {
   evaluateToolPaths,
   resolveCoverage,
-  translateIncremental,
+  translateDraft,
 } from "@nsgfw/engine";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { baseline } from "./rule-edits.js";
@@ -197,7 +197,7 @@ async function processRule(
   };
   const translation =
     snapshot &&
-    translateIncremental(snapshot, candidate, snapshot.inventory, []);
+    translateDraft({ baseline: base, candidate, stored: snapshot, edits: [] });
   const next = translation?.snapshot;
   const policy = await readToolPaths(db, tenant);
   const impact =

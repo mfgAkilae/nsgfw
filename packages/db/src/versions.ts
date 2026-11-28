@@ -1,3 +1,4 @@
+import { pastExpiry } from "./rule-operations.js";
 import { sql, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { isDeepStrictEqual } from "node:util";
@@ -54,6 +55,8 @@ export interface CommitSettings {
 export interface VersionHeader {
   number: number;
   committedAt: Date | null;
+  historyAction: "restore" | "revert" | null;
+  historyVersion: number | null;
   description: string | null;
   ticket: string | null;
   actor: string | null;
@@ -100,7 +103,7 @@ export function setApprovalLevel(
 export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",
+    c.description,c.ticket,c.actor_name as actor,s.owner_id as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join change_set s on s.id=c.set_id
@@ -369,6 +372,23 @@ export async function commitVersion(
       });
       return { status: 409, body: { reason: "previewChanged" } } as const;
     }
+    const written = new Set(
+      source.rules
+        .filter((r) => r.verb === "create" || r.verb === "edit")
+        .map((r) => r.value.id),
+    );
+    const previous = new Map(draft.baseline.rules.map((r) => [r.id, r]));
+    const expired = draft.candidate.rules.find(
+      (r) =>
+        written.has(r.id) &&
+        pastExpiry(r) &&
+        !isDeepStrictEqual(r, previous.get(r.id)),
+    );
+    if (expired)
+      return {
+        status: 422,
+        body: { reason: "pastExpiry", id: expired.id },
+      } as const;
     const impact = actual.toolPaths;
     if (impact.hold && impact.hold !== "closingToolPath")
       return { status: 409, body: { reason: impact.hold } } as const;
@@ -398,7 +418,8 @@ export async function commitVersion(
       impact.reviewKey,
     );
     // Until Deployment runs, subsequent Change sets plan from the observed unassociated subnet.
-    for (const { value: zone } of source.zones) {
+    for (const { verb, value: zone } of source.zones) {
+      if (verb !== "onboard") continue;
       const value = draft.deployed.subnets.find(
         (s) => s.subnetId.toLowerCase() === zone.subnetId.toLowerCase(),
       );

@@ -39,9 +39,24 @@ export function versionWriteState(snapshot: TranslationSnapshot): WriteState {
   const endpointSubnets = new Set(
     snapshot.inventory.privateEndpointSubnetIds?.map(key),
   );
+  const retired = snapshot.nsgs.flatMap(
+    ({ zoneId, managedNsgId, retiredSubnet }) =>
+      retiredSubnet
+        ? [
+            {
+              id: zoneId,
+              managedNsgId,
+              subnetId: retiredSubnet.id,
+              vnetId: retiredSubnet.vnetId,
+              prefixes: retiredSubnet.prefixes,
+              settings: { extraPrefixes: [] },
+            },
+          ]
+        : [],
+  );
   return {
     nsgs: snapshot.nsgs,
-    subnets: snapshot.base.zones.map((zone) => {
+    subnets: [...snapshot.base.zones, ...retired].map((zone) => {
       const pinned = inventory.get(key(zone.subnetId));
       return {
         subnetId: zone.subnetId,

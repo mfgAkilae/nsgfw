@@ -64,6 +64,13 @@ export async function recordFailedRequest(
   const committing = path === "/api/versions";
   const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
+  const params = fields(request.params);
+  const history =
+    path === "/api/versions/:version/:action" &&
+    (params.action === "restore" || params.action === "revert") &&
+    typeof params.version === "number"
+      ? { action: params.action, version: params.version }
+      : undefined;
   const setId =
     committing && typeof body.setId === "string" && uuid.test(body.setId)
       ? body.setId
@@ -78,10 +85,12 @@ export async function recordFailedRequest(
       ? { environmentId: body.environmentId, subnetId: body.subnetId }
       : undefined;
   const workspace =
-    onboarding || /^\/api\/(?:rules|objects|change-sets)\//.test(path);
+    !!history ||
+    onboarding ||
+    /^\/api\/(?:rules|objects|change-sets)\//.test(path);
   // Domain handlers send reason codes. Ignore validation details and all request text.
   const response =
-    (committing || onboarding || pathSettings) &&
+    (committing || onboarding || pathSettings || history) &&
     typeof payload === "string" &&
     payload.startsWith("{")
       ? fields(JSON.parse(payload))
@@ -107,12 +116,20 @@ export async function recordFailedRequest(
       kind: status === 403 ? "denied" : "failed",
       action: pathSettings
         ? "setToolPaths"
-        : onboarding
-          ? "onboardZone"
-          : committing
-            ? "commit"
-            : "attemptMutation",
-      subject: request.method + " " + path,
+        : history
+          ? history.action === "restore"
+            ? "restoreVersion"
+            : "revertCommit"
+          : onboarding
+            ? "onboardZone"
+            : committing
+              ? "commit"
+              : "attemptMutation",
+      subject: history
+        ? "V" +
+          String(history.version) +
+          (Number.isSafeInteger(body.head) ? " on V" + String(body.head) : "")
+        : request.method + " " + path,
       reason,
       result: "HTTP " + String(status),
       ...context,

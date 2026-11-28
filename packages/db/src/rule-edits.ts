@@ -2,6 +2,7 @@ import {
   planRuleOperations,
   replayRules,
   type RuleEdit,
+  type Operation,
 } from "./rule-operations.js";
 import {
   anyAddress,
@@ -41,11 +42,22 @@ type Edit =
     ))
   | { verb: "proposeZone"; environmentId: string; subnetId: string };
 
-export async function baseline(db: Kysely<Database>, version: number) {
-  const rows = await versionEntities(db, version)
-    .orderBy("kind")
-    .orderBy("id")
-    .execute();
+export async function baseline(
+  db: Kysely<Database>,
+  version: number,
+  keys?: { ids: string[]; ruleOrder: boolean; kinds?: string[] },
+) {
+  let query = versionEntities(db, version);
+  if (keys) {
+    const kinds = [
+      ...(keys.kinds ?? []),
+      ...(keys.ruleOrder ? ["rule", "placement"] : []),
+    ];
+    query = query.where(
+      sql<boolean>`(id=any(${keys.ids}::text[]) or kind=any(${kinds}::text[]))`,
+    );
+  }
+  const rows = await query.orderBy("kind").orderBy("id").execute();
   const rules: Rule[] = [],
     zones: RuleBase["zones"] = [],
     addresses: RuleBase["addresses"] = [],
@@ -79,6 +91,51 @@ export async function baseline(db: Kysely<Database>, version: number) {
       (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
   );
   return { rules, zones, addresses, services, serviceGroups };
+}
+
+export async function appendRuleOperations(
+  trx: Kysely<Database>,
+  active: { id: string; revision: number },
+  author: Author,
+  pending: Operation[],
+) {
+  // Keep large selections below PostgreSQL's bind-parameter limit. The
+  // whole request shares the author's transaction and a single new token.
+  for (let i = 0; i < pending.length; i += 500) {
+    const entries = pending.slice(i, i + 500).map((op) => ({
+      ...op,
+      set_id: active.id,
+      revision: ++active.revision,
+      rule_id: op.value.id,
+      author_tenant: author.tenant,
+      author_id: author.id,
+      value: JSON.stringify(op.value),
+    }));
+    await trx.insertInto("rule_operation").values(entries).execute();
+  }
+}
+
+export async function setCurrentRevision(
+  trx: Kysely<Database>,
+  owner: { tenant_id: string; owner_id: string },
+  active: { id: string; revision: number },
+) {
+  await trx
+    .updateTable("change_set")
+    .set({ revision: active.revision })
+    .where("id", "=", active.id)
+    .execute();
+  return trx
+    .insertInto("current_change_set")
+    .values({ ...owner, set_id: active.id })
+    .onConflict((oc) =>
+      oc.columns(["tenant_id", "owner_id"]).doUpdateSet((eb) => ({
+        set_id: eb.ref("excluded.set_id"),
+        token: eb.ref("excluded.token"),
+      })),
+    )
+    .returning("token")
+    .executeTakeFirstOrThrow();
 }
 
 export function ruleWorkspace(
@@ -256,22 +313,7 @@ export function ruleWorkspace(
       return set;
     }
     async function updatePointer(active: NonNullable<typeof set>) {
-      await trx
-        .updateTable("change_set")
-        .set({ revision: active.revision })
-        .where("id", "=", active.id)
-        .execute();
-      const pointer = await trx
-        .insertInto("current_change_set")
-        .values({ ...owner, set_id: active.id })
-        .onConflict((oc) =>
-          oc.columns(["tenant_id", "owner_id"]).doUpdateSet((eb) => ({
-            set_id: eb.ref("excluded.set_id"),
-            token: eb.ref("excluded.token"),
-          })),
-        )
-        .returning("token")
-        .executeTakeFirstOrThrow();
+      const pointer = await setCurrentRevision(trx, owner, active);
       token = JSON.stringify([pointer.token, active.base_version]);
     }
     async function draftInventory() {
@@ -447,20 +489,7 @@ export function ruleWorkspace(
     const first = pending[0]?.value;
     if (!first) return workspace();
     const active = await ensureChangeSet();
-    // Keep large selections below PostgreSQL's bind-parameter limit. The
-    // whole request shares the author's transaction and a single new token.
-    for (let i = 0; i < pending.length; i += 500) {
-      const entries = pending.slice(i, i + 500).map((op) => ({
-        ...op,
-        set_id: active.id,
-        revision: ++active.revision,
-        rule_id: op.value.id,
-        author_tenant: author.tenant,
-        author_id: author.id,
-        value: JSON.stringify(op.value),
-      }));
-      await trx.insertInto("rule_operation").values(entries).execute();
-    }
+    await appendRuleOperations(trx, active, author, pending);
     await updatePointer(active);
     const touched = new Set(pending.map((op) => op.value.id));
     const scopeRules = [

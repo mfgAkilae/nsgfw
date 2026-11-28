@@ -13,13 +13,15 @@ import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { sql } from "kysely";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 import {
+  hasRequiredSchema,
+  auditTransaction,
   migrate,
   openDatabase,
   replaceSession,
   requireAuditRuntime,
   flushAuditStdout,
   type AuditEntry,
-} from "../src/index.js";
+} from "@nsgfw/db";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw Error("DATABASE_URL is required for audit tests.");
@@ -45,7 +47,7 @@ const identifiers = { schema: sql.id(schema), role: sql.id(role) };
 const legacySet = randomUUID(),
   legacyToken = randomUUID(),
   legacyOwner = "principal-410";
-async function seedLegacyDraft() {
+async function migrateThrough(name: string) {
   const legacy = new Migrator({
     db: owner,
     migrationTableSchema: schema,
@@ -58,8 +60,12 @@ async function seedLegacyDraft() {
       ),
     }),
   });
-  const { error } = await legacy.migrateTo("010-zone-onboarding");
-  if (error) throw new Error("Cannot seed schema 010", { cause: error });
+  const { error } = await legacy.migrateTo(name);
+  if (error)
+    throw new Error("Cannot migrate through " + name, { cause: error });
+}
+async function seedLegacyDraft() {
+  await migrateThrough("010-zone-onboarding");
   const zone = {
     id: "legacy-zone",
     name: "Legacy",
@@ -141,9 +147,12 @@ async function seedLegacyDraft() {
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
   await seedLegacyDraft();
-  await migrate(owner);
   await sql`create role ${identifiers.role}`.execute(root);
   await sql`grant ${identifiers.role} to current_user`.execute(root);
+  await sql`grant select,insert on object_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await migrateThrough("011-audit-log");
   await sql`grant usage on schema ${identifiers.schema} to ${identifiers.role}`.execute(
     owner,
   );
@@ -156,10 +165,6 @@ beforeAll(async () => {
   await sql`grant select,insert,update,delete on auth_session,user_preferences,login_attempt to ${identifiers.role}`.execute(
     owner,
   );
-  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
-  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
-    owner,
-  );
   await sql`grant select on rule_base_version,rule_base_value,version_translation,rule_operation,zone_operation,zone_pin_revision,object_operation to ${identifiers.role}`.execute(
     owner,
   );
@@ -169,6 +174,55 @@ beforeAll(async () => {
   await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
     owner,
   );
+  await requireAuditRuntime(writer);
+  // Emit an entry using only the Audit writer contract available on schema 011.
+  await auditTransaction(writer, (_trx, record) => {
+    record({
+      tenantId,
+      actorId: "principal-510",
+      actor: "Operator 510",
+      kind: "access",
+      action: "signIn",
+      subject: "Session",
+      reason: "Signed in to the console",
+      result: "success",
+      scopes: ["instance"],
+    });
+  });
+  const published = await writer
+    .selectFrom("audit_entry")
+    .selectAll()
+    .executeTakeFirstOrThrow();
+  await migrateThrough("012-history-zone-operations");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrate(owner);
+  expect(await hasRequiredSchema(owner)).toBe(true);
+  expect(
+    (
+      await owner
+        .selectFrom("kysely_migration")
+        .select("name")
+        .orderBy("name")
+        .execute()
+    )
+      .slice(-4)
+      .map((row) => row.name),
+  ).toEqual([
+    "011-audit-log",
+    "012-history-zone-operations",
+    "012b-history-retirement-guard",
+    "013-scope-assignments",
+  ]);
+  await sql`grant select on access_scope to ${identifiers.role}`.execute(owner);
+  await sql`grant select,insert,update,delete on scope_assignment to ${identifiers.role}`.execute(
+    owner,
+  );
+  expect(
+    await writer
+      .selectFrom("audit_entry")
+      .selectAll()
+      .executeTakeFirstOrThrow(),
+  ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
     db: writer,
@@ -228,7 +282,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await history({})).statusCode).toBe(401);
     expect((await history(await session(20, false))).statusCode).toBe(403);
     const all = (await history(admin)).json<{ entries: AuditEntry[] }>();
-    expect(all.entries).toHaveLength(17);
+    expect(all.entries).toHaveLength(18);
     expect(all.entries[0]).toMatchObject({
       kind: "denied",
       action: "signIn",
@@ -267,7 +321,9 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
       .split("\n")
       .filter((l) => l.startsWith('{"id"'))
       .map((l) => JSON.parse(l) as AuditEntry);
-    expect(lines).toEqual(entries);
+    // The first sign-in was emitted on schema 011, before the stdout spy.
+    expect(entries[0]?.actorId).toBe("principal-510");
+    expect(lines).toEqual(entries.slice(1));
     for (const actor of actors)
       expect(output).not.toContain(actor["__Host-nsgfw-session"]);
     const search = (
@@ -299,7 +355,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect((await prefs(admin)).statusCode).toBe(200);
     expect(
       (await history(admin)).json<{ entries: AuditEntry[] }>().entries,
-    ).toHaveLength(17);
+    ).toHaveLength(18);
   } finally {
     stdout.mockRestore();
   }
@@ -505,3 +561,138 @@ it("discards an unaudited schema-010 draft after upgrade with its original Rule 
     },
   ]);
 });
+
+it("makes Restore draft creation and publication atomic for the non-owner API, including retries", async () => {
+  expect(
+    (
+      await sql<{ can_read: boolean; can_write: boolean }>`select
+    has_table_privilege(current_user,'internal_space_operation','SELECT') as can_read,
+    has_table_privilege(current_user,'internal_space_operation','INSERT') as can_write`.execute(
+        writer,
+      )
+    ).rows,
+  ).toEqual([{ can_read: true, can_write: true }]);
+  await sql`grant select on all tables in schema ${identifiers.schema} to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant insert on change_set,current_change_set,rule_operation,object_operation,zone_operation,
+    change_set_preview,rule_base_version,rule_base_value,version_fact,version_commit to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant update(end_version) on rule_base_value,version_fact to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
+    owner,
+  );
+  await requireAuditRuntime(writer);
+  await owner
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  await owner
+    .insertInto("rule_base_version")
+    .values([{ number: 1 }, { number: 2 }])
+    .execute();
+  await owner
+    .updateTable("rule_base_value")
+    .set({ end_version: 1 })
+    .where("kind", "=", "zone")
+    .execute();
+  await owner
+    .insertInto("rule_base_value")
+    .values({
+      kind: "service",
+      id: "history-service",
+      first_version: 2,
+      end_version: null,
+      value: JSON.stringify({
+        kind: "service",
+        id: "history-service",
+        name: "ICMP",
+        protocol: "icmp",
+      }),
+    })
+    .execute();
+  const cookies = await session(511);
+  const save = (url: string, payload: object) =>
+    app.inject({ method: "POST", url, payload, cookies, headers: { origin } });
+  const create = () =>
+    save("/api/versions/1/restore", { head: 2, zoneIds: [] });
+  async function expectRollback(work: () => Promise<{ statusCode: number }>) {
+    await sql`revoke insert on audit_entry from ${identifiers.role}`.execute(
+      owner,
+    );
+    try {
+      expect((await work()).statusCode).toBe(500);
+    } finally {
+      await sql`grant insert on audit_entry to ${identifiers.role}`.execute(
+        owner,
+      );
+    }
+  }
+  await expectRollback(create);
+  expect(
+    await owner
+      .selectFrom("change_set")
+      .select("id")
+      .where("owner_id", "=", "principal-511")
+      .execute(),
+  ).toEqual([]);
+  const created = await create();
+  expect(created.statusCode).toBe(201);
+  const { setId } = created.json<{ setId: string }>();
+  const preview = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/current/preview", cookies })
+    ).json<{
+      summary: { status: string } | null;
+      revision: number;
+      token: string;
+    }>();
+  await expect
+    .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { revision, token } = await preview();
+  const publish = () =>
+    save("/api/versions", {
+      setId,
+      revision,
+      token,
+      description: "Restore service policy",
+      ticket: "NET-80",
+    });
+  await expectRollback(publish);
+  expect(
+    await owner
+      .selectFrom("rule_base_version")
+      .select("number")
+      .where("number", "=", 3)
+      .execute(),
+  ).toEqual([]);
+  expect((await publish()).statusCode).toBe(201);
+  expect((await publish()).statusCode).toBe(200);
+  const audited = (await history(cookies, "?q=principal-511"))
+    .json<{ entries: AuditEntry[] }>()
+    .entries.filter((e) => e.setId === setId);
+  expect(audited).toMatchObject([
+    {
+      action: "commit",
+      actor: "Operator 511",
+      actorId: "principal-511",
+      result: "success",
+      reason: "Restore service policy",
+      ticket: "NET-80",
+      scopes: ["instance"],
+    },
+    {
+      action: "restoreVersion",
+      actor: "Operator 511",
+      actorId: "principal-511",
+      result: "success",
+      subject: "V1 on V2",
+      reason: "Selected Zone IDs []",
+      scopes: ["instance"],
+    },
+  ]);
+}, 20000);
