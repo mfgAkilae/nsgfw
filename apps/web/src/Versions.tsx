@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useIntl } from "react-intl";
-import { useText } from "./messages.js";
+import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
 import "./versions.css";
 import { HistoryDialog, type HistoryTarget } from "./HistoryDialog.js";
@@ -85,6 +85,14 @@ export function ApprovalSetting() {
     </section>
   );
 }
+const commitErrors: Partial<Record<string, MessageId>> = {
+  approvalRequired: "commitApproval",
+  pastExpiry: "pastExpiry",
+  candidateUnavailable: "candidateUnavailable",
+  rebaseRequired: "commitRebase",
+  busy: "commitBusy",
+  unknown: "versionFailure",
+};
 export function CommitDialog({
   draft,
   close,
@@ -171,21 +179,7 @@ export function CommitDialog({
           />
         </label>
         {reason && (
-          <p role="alert">
-            {t(
-              reason === "approvalRequired"
-                ? "commitApproval"
-                : reason === "candidateUnavailable"
-                  ? "candidateUnavailable"
-                  : reason === "rebaseRequired"
-                    ? "commitRebase"
-                    : reason === "busy"
-                      ? "commitBusy"
-                      : reason === "unknown"
-                        ? "versionFailure"
-                        : "commitStale",
-            )}
-          </p>
+          <p role="alert">{t(commitErrors[reason] ?? "commitStale")}</p>
         )}
         <footer>
           <button

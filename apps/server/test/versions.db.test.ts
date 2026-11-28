@@ -13,6 +13,7 @@ import {
   zoneSchema,
   anyAddress,
   anyService,
+  type Rule,
 } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
@@ -177,11 +178,24 @@ async function session(id: string, admin = true) {
   return { "__Host-nsgfw-session": token };
 }
 type Cookies = Awaited<ReturnType<typeof session>>;
+async function readyPreview(cookies: Cookies) {
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({ url: "/api/change-sets/current/preview", cookies })
+        ).json<{ summary: { status: string } | null }>().summary?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+}
 async function edit(
   cookies: Cookies,
   id: string,
   name: string,
   verb: "create" | "edit",
+  fields: Partial<Rule> = {},
+  waitForPreview = true,
 ) {
   const workspace = (
     await app.inject({ url: "/api/rule-base", cookies })
@@ -205,21 +219,14 @@ async function edit(
         enabled: true,
         ticketReference: "",
         comment: "",
+        ...fields,
       },
     },
   });
   expect(response.statusCode).toBe(200);
   const result = response.json<RuleWorkspace>();
   if (!result.changeSet) throw new Error("Missing draft");
-  await expect
-    .poll(
-      async () =>
-        (
-          await app.inject({ url: "/api/change-sets/current/preview", cookies })
-        ).json<{ summary: { status: string } | null }>().summary?.status,
-      { timeout: 10000 },
-    )
-    .toBe("ready");
+  if (waitForPreview) await readyPreview(cookies);
   return {
     setId: result.changeSet.id,
     revision: result.changeSet.revision,
@@ -1144,19 +1151,50 @@ it("keeps the reviewed artifact and requests a fresh Preview if the Deployed sta
 
 const workspace = async (cookies: Cookies) =>
   (await app.inject({ url: "/api/rule-base", cookies })).json<RuleWorkspace>();
+async function allowCommit(cookies: Cookies) {
+  const result = await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    cookies,
+    headers: { origin },
+    payload: { level: "none" },
+  });
+  expect(result.statusCode).toBe(204);
+}
+async function tableAction(
+  cookies: Cookies,
+  verb: string,
+  id: string,
+  target?: string,
+) {
+  const result = await app.inject({
+    url: "/api/rules/actions",
+    method: "POST",
+    cookies,
+    headers: { origin },
+    payload: {
+      token: (await workspace(cookies)).token,
+      verb,
+      ids: [id],
+      ...(target && { target, side: "after" }),
+    },
+  });
+  expect(result.statusCode, result.body).toBe(200);
+}
+function previousPublisher(number: number, request: CommitRequest) {
+  return {
+    number,
+    set_id: request.setId,
+    revision: request.revision,
+    edit_token: request.token,
+    actor_name: "Previous replica",
+    engine_version: "1.0.0",
+    description: request.description,
+    ticket: "",
+  };
+}
 const publishHistory = async (owner: Cookies, description: string) => {
-  await expect
-    .poll(
-      async () =>
-        (
-          await app.inject({
-            url: "/api/change-sets/current/preview",
-            cookies: owner,
-          })
-        ).json<{ summary: { status: string } | null }>().summary?.status,
-      { timeout: 10000 },
-    )
-    .toBe("ready");
+  await readyPreview(owner);
   const { changeSet, token } = await workspace(owner);
   if (!changeSet) throw new Error("Missing draft");
   expect(
@@ -1274,6 +1312,181 @@ it("reverts only the chosen Commit and restores desired contents against the lat
   ).toEqual(["10.0.0.0/8"]);
 }, 30000);
 
+it.each(["delete", "disable"])(
+  "checks enabled Allow expiry on history preparation and again at publication after %s",
+  async (verb) => {
+    const owner = await session("expiry-history");
+    await allowCommit(owner);
+    const yesterday = new Date(Date.now() - 86400000);
+    const rule: Rule = {
+      id: "temporary",
+      name: "Temporary Allow",
+      action: "allow",
+      enabled: true,
+      expiryDate: yesterday.toISOString().slice(0, 10),
+      source: [zone.id],
+      destination: [anyAddress.id],
+      service: [anyService.id],
+      owner: { kind: "group", id: "net" },
+      comment: "",
+      ticketReference: "",
+    };
+    // Genesis was committed while the temporary Allow was still eligible.
+    await db
+      .insertInto("rule_base_value")
+      .values([
+        {
+          kind: "rule",
+          id: rule.id,
+          value: JSON.stringify(rule),
+          first_version: 0,
+          end_version: null,
+        },
+        {
+          kind: "placement",
+          id: rule.id,
+          value: '{"position":0}',
+          first_version: 0,
+          end_version: null,
+        },
+      ])
+      .execute();
+    const snapshot = createTranslationSnapshot(
+      { ...base, rules: [rule] },
+      inventory,
+    );
+    await db
+      .updateTable("legacy_version_translation")
+      .set({
+        nsgs: JSON.stringify(snapshot.nsgs),
+        usage: JSON.stringify(snapshot.usage),
+      })
+      .where("version", "=", 0)
+      .execute();
+    await tableAction(owner, verb, rule.id);
+    await publishHistory(owner, "Close temporary access");
+    const prepare = (path: string) =>
+      app.inject({
+        url: "/api/versions/" + path,
+        method: "POST",
+        headers: { origin },
+        cookies: owner,
+        payload: { head: 1, zoneIds: [] },
+      });
+    for (const path of ["0/restore", "1/revert"]) {
+      const result = await prepare(path);
+      expect(result.statusCode).toBe(422);
+      expect(result.json()).toEqual({ reason: "pastExpiry", id: rule.id });
+      expect((await workspace(owner)).changeSet).toBeNull();
+    }
+    // Prepare on the last eligible UTC day, then run the real Commit worker today.
+    try {
+      vi.setSystemTime(yesterday);
+      expect((await prepare("1/revert")).statusCode).toBe(201);
+    } finally {
+      vi.useRealTimers();
+    }
+    await readyPreview(owner);
+    const draft = await workspace(owner);
+    expect(draft.rules).toContainEqual(rule);
+    if (!draft.changeSet) throw new Error("Missing history draft");
+    const request = {
+      setId: draft.changeSet.id,
+      revision: draft.changeSet.revision,
+      token: draft.token,
+      description: "Re-enable access",
+    };
+    const legacy = previousPublisher(2, request);
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await trx
+          .insertInto("rule_base_version")
+          .values({ number: 2 })
+          .execute();
+        await trx
+          .$extendTables<{ version_commit: typeof legacy }>()
+          .insertInto("version_commit")
+          .values(legacy)
+          .execute();
+        await trx
+          .updateTable("rule_base_value")
+          .set({ end_version: 2 })
+          .where("kind", "=", "rule")
+          .where("id", "=", rule.id)
+          .where("end_version", "is", null)
+          .execute();
+        await trx
+          .insertInto("rule_base_value")
+          .values({
+            kind: "rule",
+            id: rule.id,
+            value: JSON.stringify(rule),
+            first_version: 2,
+            end_version: null,
+          })
+          .execute();
+      }),
+    ).rejects.toThrow("Version contains an expired enabled Rule");
+    const result = await post(replica, owner, request);
+    expect(result.statusCode).toBe(422);
+    expect(result.json()).toEqual({ reason: "pastExpiry", id: rule.id });
+    expect((await workspace(owner)).token).toBe(draft.token);
+    expect(
+      (await app.inject({ url: "/api/versions/2/export", cookies: owner }))
+        .statusCode,
+    ).toBe(404);
+    await tableAction(owner, "disable", rule.id);
+    await publishHistory(owner, "Keep the historical Rule disabled");
+  },
+  30000,
+);
+
+it("keeps independent later placements when the selected crossing has already been undone", async () => {
+  const owner = await session("crossings");
+  await allowCommit(owner);
+  for (const id of ["a", "b", "c"])
+    await edit(owner, id, id, "create", {}, false);
+  await publishHistory(owner, "ABC");
+  await tableAction(owner, "move", "b", "c");
+  await edit(owner, "a", "Selected rename", "edit", {}, false);
+  await publishHistory(owner, "ACB and rename A");
+  await tableAction(owner, "move", "c", "b");
+  await publishHistory(owner, "ABC again");
+  await tableAction(owner, "move", "a", "b");
+  await publishHistory(owner, "BAC");
+  expect((await workspace(owner)).rules.map((r) => r.id)).toEqual([
+    "b",
+    "a",
+    "c",
+  ]);
+  const result = await app.inject({
+    url: "/api/versions/2/revert",
+    method: "POST",
+    headers: { origin },
+    cookies: owner,
+    payload: { head: 4, zoneIds: [] },
+  });
+  expect(result.statusCode).toBe(201);
+  expect((await workspace(owner)).rules.map((r) => r.name)).toEqual([
+    "b",
+    "a",
+    "c",
+  ]);
+  await publishHistory(owner, "Revert selected rename, preserve BAC");
+  const changes = (
+    await app.inject({
+      url: "/api/versions/compare?from=4&to=5",
+      cookies: owner,
+    })
+  ).json<{ changes: unknown[] }>();
+  expect(changes.changes).not.toContainEqual(
+    expect.objectContaining({ kind: "placement" }),
+  );
+  expect(changes.changes).toContainEqual(
+    expect.objectContaining({ kind: "rule", id: "a", change: "changed" }),
+  );
+}, 30000);
+
 it("requires a separate Zone choice and keeps the Retired NSG associated through Preview and Commit", async () => {
   const owner = await session("zone-history");
   // This older removal predates retained operations. Restore can still read
@@ -1363,10 +1576,67 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
       await app.inject({ url: "/api/versions/2/revert", cookies: owner })
     ).json(),
   ).toMatchObject({ head: 2, zones: [{ id: zone.id, verb: "delete" }] });
-  expect((await history("2/revert", 2, [])).statusCode).toBe(201);
-  expect((await workspace(owner)).zones).toHaveLength(1);
+  // An inventory adoption after onboarding changed the actual subnet, while
+  // a later Zone rename left the stored desired prefixes at their IPv4 value.
+  const pinnedSubnet = {
+    id: zone.subnetId,
+    vnetId: zone.vnetId,
+    prefixes: ["10.0.3.0/24", "fd00:3::/64"],
+  };
+  const dualStack = { ...adopted, subnets: [pinnedSubnet] };
+  const laterZone = { ...zone, prefixes: ["10.0.2.0/24"], name: "New edge" };
+  const active = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", 2)
+    .executeTakeFirstOrThrow();
+  await db.transaction().execute(async (trx) => {
+    await trx.insertInto("rule_base_version").values({ number: 3 }).execute();
+    await trx
+      .updateTable("rule_base_value")
+      .set({ end_version: 3 })
+      .where("kind", "=", "zone")
+      .where("end_version", "is", null)
+      .execute();
+    await trx
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: zone.id,
+        value: JSON.stringify(laterZone),
+        first_version: 3,
+        end_version: null,
+      })
+      .execute();
+    await trx
+      .insertInto("legacy_version_translation")
+      .values({
+        version: 3,
+        inventory: JSON.stringify(dualStack),
+        nsgs: JSON.stringify(active.nsgs),
+        usage: JSON.stringify(active.usage),
+      })
+      .execute();
+  });
+  const proposal = await app.inject({
+    url: "/api/versions/2/revert",
+    cookies: owner,
+  });
+  expect(proposal.json()).toMatchObject({
+    head: 3,
+    edits: 1,
+    zones: [{ id: zone.id, verb: "delete", conflict: true }],
+  });
+  expect((await history("2/revert", 3, [zone.id])).json()).toEqual({
+    reason: "historyConflict",
+    id: zone.id,
+  });
+  expect((await workspace(owner)).changeSet).toBeNull();
+  expect((await history("2/revert", 3, [])).statusCode).toBe(201);
+  expect((await workspace(owner)).zones).toEqual([laterZone]);
   await publishHistory(owner, "Undo Rule only");
-  expect((await history("2/revert", 3, [zone.id])).statusCode).toBe(201);
+  expect((await workspace(owner)).rules).toEqual([]);
+  expect((await history("1/restore", 4, [zone.id])).statusCode).toBe(201);
   expect((await workspace(owner)).zones).toEqual([]);
   await expect
     .poll(
@@ -1390,7 +1660,7 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
     revision: number;
     history: { action: string; version: number };
   }>();
-  expect(summary.history).toEqual({ action: "revert", version: 2 });
+  expect(summary.history).toEqual({ action: "restore", version: 1 });
   const review = (
     await app.inject({
       url:
@@ -1417,27 +1687,152 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
   const retired = await db
     .selectFrom("version_translation")
     .selectAll()
-    .where("version", "=", 4)
+    .where("version", "=", 5)
     .executeTakeFirstOrThrow();
-  expect(retired.inventory).toEqual(adopted);
+  expect(retired.inventory).toEqual(dualStack);
   expect(retired.nsgs).toHaveLength(1);
   const nsg = retired.nsgs[0];
   expect(nsg).toMatchObject({
     managedNsgId: zone.managedNsgId,
-    retiredSubnet: { id: zone.subnetId },
+    retiredSubnet: pinnedSubnet,
   });
   if (!nsg) throw new Error("Missing Retired NSG");
   expect([...nsg.inbound, ...nsg.outbound].map((r) => r.origin)).toEqual([
     { kind: "system", element: "platformException" },
+    { kind: "system", element: "platformException" },
     { kind: "system", element: "denyAll" },
     { kind: "system", element: "denyAll" },
   ]);
-  expect((await history("4/revert", 4, [zone.id])).statusCode).toBe(201);
+  expect(nsg.inbound.map((r) => r.name)).toContain("nsgfw-platform-lb-v6");
+  const exported = await app.inject({
+    url: "/api/versions/5/export",
+    cookies: owner,
+  });
+  expect(exported.json()).toMatchObject({ zones: [], generatedNsgs: [nsg] });
+  const retirementDiff = await app.inject({
+    url: "/api/versions/compare?from=4&to=5",
+    cookies: owner,
+  });
+  expect(retirementDiff.json<{ changes: unknown[] }>().changes).toContainEqual(
+    expect.objectContaining({
+      kind: "nsg",
+      change: "changed",
+      id: zone.managedNsgId,
+      after: {
+        zoneId: zone.id,
+        managedNsgId: zone.managedNsgId,
+        retiredSubnet: pinnedSubnet,
+      },
+    }),
+  );
+
+  const unrelated = await edit(
+    owner,
+    "later-rule",
+    "Unrelated Rule",
+    "create",
+    { source: [anyAddress.id] },
+  );
+  const queue = db.$extendTables<{
+    preview_request: { set_id: string; due_at: Date };
+  }>();
+  // Schedule a new review of the same operations. Hold the request until
+  // the legacy attempt finishes so worker timing cannot decide the test.
+  unrelated.revision++;
+  await queue.transaction().execute(async (trx) => {
+    await trx
+      .updateTable("change_set")
+      .set({ revision: unrelated.revision })
+      .where("id", "=", unrelated.setId)
+      .execute();
+    await trx
+      .updateTable("preview_request")
+      .set({ due_at: new Date("2100-01-01") })
+      .where("set_id", "=", unrelated.setId)
+      .returning("set_id")
+      .executeTakeFirstOrThrow();
+  });
+  const legacyArtifact = {
+    set_id: unrelated.setId,
+    revision: unrelated.revision,
+    read_zone_operations: true,
+    result: "{}",
+    summary: "{}",
+  };
+  await expect(
+    db.transaction().execute(async (trx) => {
+      // Match the old worker's atomic dequeue + artifact insert.
+      await trx
+        .$extendTables<{ preview_request: { set_id: string } }>()
+        .deleteFrom("preview_request")
+        .where("set_id", "=", unrelated.setId)
+        .returning("set_id")
+        .executeTakeFirstOrThrow();
+      await trx
+        .$extendTables<{ change_set_preview: typeof legacyArtifact }>()
+        .insertInto("change_set_preview")
+        .values(legacyArtifact)
+        .execute();
+    }),
+  ).rejects.toThrow("Preview worker skipped Version history");
+  expect(
+    await queue
+      .selectFrom("preview_request")
+      .select("set_id")
+      .where("set_id", "=", unrelated.setId)
+      .executeTakeFirst(),
+  ).toEqual({ set_id: unrelated.setId });
+  await queue
+    .updateTable("preview_request")
+    .set({ due_at: new Date() })
+    .where("set_id", "=", unrelated.setId)
+    .execute();
+  await readyPreview(owner);
+  const legacyCommit = previousPublisher(6, unrelated);
+  for (const kind of ["nsg", "nsgRule"]) {
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await trx
+          .insertInto("rule_base_version")
+          .values({ number: 6 })
+          .execute();
+        await trx
+          .$extendTables<{ version_commit: typeof legacyCommit }>()
+          .insertInto("version_commit")
+          .values(legacyCommit)
+          .execute();
+        await trx
+          .$extendTables<{
+            version_fact: { kind: string; end_version: number | null };
+          }>()
+          .updateTable("version_fact")
+          .set({ end_version: 6 })
+          .where("kind", "=", kind)
+          .where("end_version", "is", null)
+          .execute();
+      }),
+    ).rejects.toThrow("Version changed an untouched Retired NSG");
+  }
+  expect((await post(replica, owner, unrelated)).statusCode).toBe(201);
+  const diff = (
+    await app.inject({
+      url: "/api/versions/compare?from=5&to=6",
+      cookies: owner,
+    })
+  ).json<{ changes: { kind: string }[] }>();
+  expect(diff.changes.map((c) => c.kind)).toContain("rule");
+  expect(diff.changes.map((c) => c.kind)).not.toContain("nsg");
+  expect(
+    (
+      await app.inject({ url: "/api/versions/6/export", cookies: owner })
+    ).json(),
+  ).toMatchObject({ generatedNsgs: [nsg] });
+  expect((await history("5/revert", 6, [zone.id])).statusCode).toBe(201);
   await publishHistory(owner, "Onboard the Retired NSG again");
   expect((await workspace(owner)).zones).toMatchObject([
-    { id: zone.id, prefixes: ["10.0.2.0/24"] },
+    { id: zone.id, prefixes: pinnedSubnet.prefixes },
   ]);
-}, 30000);
+}, 45000);
 
 it("reverts a retained move while preserving a later Rule and detects a subsequent edit to the same Rule", async () => {
   const owner = await session("move-history");

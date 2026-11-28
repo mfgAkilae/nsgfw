@@ -53,7 +53,7 @@ export interface DraftInput {
 }
 
 /** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.1.0";
+export const engineVersion = "1.1.1";
 
 export function translateDraft(input: DraftInput) {
   const { baseline, candidate, edits } = input;
@@ -78,20 +78,30 @@ export function translateDraft(input: DraftInput) {
     (n) => n.retiredSubnet && !active.has(n.managedNsgId.toLowerCase()),
   );
   const localFacts = targetInventory(translated.snapshot.inventory);
+  const subnets = new Map(
+    translated.snapshot.inventory.subnets?.map((s) => [s.id.toLowerCase(), s]),
+  );
   for (const zone of baseline.zones) {
     if (active.has(zone.managedNsgId.toLowerCase())) continue;
-    const { inbound, outbound } = frame(zone, [], localFacts(zone).gateway, []);
+    const pinned = subnets.get(zone.subnetId.toLowerCase());
+    const retiredSubnet = {
+      id: zone.subnetId,
+      vnetId: pinned?.vnetId ?? zone.vnetId,
+      prefixes: pinned?.prefixes ?? zone.prefixes,
+    };
+    const { inbound, outbound } = frame(
+      { ...zone, prefixes: [...retiredSubnet.prefixes] },
+      [],
+      localFacts(zone).gateway,
+      [],
+    );
     const retained = (rule: FrameRule) =>
       rule.origin.element === "platformException" ||
       rule.origin.element === "denyAll";
     retired.push({
       zoneId: zone.id,
       managedNsgId: zone.managedNsgId,
-      retiredSubnet: {
-        id: zone.subnetId,
-        vnetId: zone.vnetId,
-        prefixes: zone.prefixes,
-      },
+      retiredSubnet,
       inbound: inbound.filter(retained),
       outbound: outbound.filter(retained),
     });

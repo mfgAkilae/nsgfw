@@ -15,10 +15,12 @@ interface Proposal {
     name: string;
     subnet: string;
     gateway: boolean;
+    conflict?: boolean;
     verb: "create" | "delete";
   }[];
 }
 const errors: Partial<Record<string, MessageId>> = {
+  pastExpiry: "pastExpiry",
   missingSubnet: "historyMissingSubnet",
   activeDraft: "historyActive",
   historyConflict: "historyConflict",
@@ -116,7 +118,7 @@ export function HistoryDialog({
               <span>
                 <input
                   type="checkbox"
-                  disabled={busy}
+                  disabled={busy || z.conflict}
                   checked={zones.includes(z.id)}
                   onChange={(e) => {
                     setReason("");
@@ -139,6 +141,7 @@ export function HistoryDialog({
                     subnet: z.subnet,
                   },
                 )}
+                {z.conflict && " " + t("historyConflict")}
               </span>
             </label>
           ))}

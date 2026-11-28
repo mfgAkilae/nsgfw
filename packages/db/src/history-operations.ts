@@ -10,6 +10,11 @@ export function valueChanges<T extends { id: string }>(
   latest: T[],
   target: T[],
   committed?: { values: T[]; touched: Set<string> },
+  optionalConflict?: (
+    current: T | undefined,
+    wanted: T | undefined,
+    published: T | undefined,
+  ) => boolean,
 ) {
   const index = (rows: T[]) => new Map(rows.map((row) => [row.id, row]));
   const now = index(latest),
@@ -22,32 +27,73 @@ export function valueChanges<T extends { id: string }>(
       value = want.get(id);
     if (equal(before, value) || (after && equal(value, after.get(id))))
       continue;
-    if (after && !equal(before, after.get(id))) throw new HistoryConflict(id);
+    if (after && !equal(before, after.get(id))) {
+      if (optionalConflict?.(before, value, after.get(id))) continue;
+      throw new HistoryConflict(id);
+    }
     changes.push({ id, ...(before && { before }), ...(value && { value }) });
   }
   return changes;
 }
 
-// A move that was cancelled inside the same Commit has no inverse. Compare
-// relative order among surviving IDs so insertions never count as moves.
-function crossedRules(before: Rule[], after: Rule[]) {
-  const positions = new Map(before.map((rule, i) => [rule.id, i]));
-  const common = after.flatMap((rule) => {
-    const position = positions.get(rule.id);
-    return position === undefined ? [] : [{ id: rule.id, position }];
-  });
-  const crossed = new Set<string>();
-  let max = -1;
-  for (const { id, position } of common) {
-    if (position < max) crossed.add(id);
-    max = Math.max(max, position);
+// Start with today's relative order. Reverse a pair only if the selected
+// Commit crossed it and it is still crossed today. Each reversal transfers
+// one predecessor from one Rule to the other. Duplicate final ranks mean the
+// required pair orders form a cycle, so no order can preserve both edits.
+function revertOrder(
+  latest: Rule[],
+  parent: Rule[],
+  published: Rule[],
+  placements: Set<string>,
+) {
+  if (!placements.size) return latest;
+  const index = (rules: Rule[]) => new Map(rules.map((r, i) => [r.id, i]));
+  const before = index(parent);
+  const after = index(published);
+  const current = index(latest);
+  // With no intervening reorder or insertion the inverse is the parent order.
+  const surviving = published.filter((r) => current.has(r.id));
+  if (latest.every((r, i) => surviving[i]?.id === r.id))
+    return parent.filter((r) => current.has(r.id));
+
+  const rows = latest.map((rule, index) => ({
+    rule,
+    index,
+    rank: index,
+    before: before.get(rule.id),
+    after: after.get(rule.id),
+    moved: placements.has(rule.id),
+  }));
+  for (const row of rows) {
+    if (!row.moved || row.before === undefined || row.after === undefined)
+      continue;
+    for (const other of rows) {
+      if (
+        row === other ||
+        (other.moved && other.index < row.index) ||
+        other.before === undefined ||
+        other.after === undefined
+      )
+        continue;
+      const originallyFirst = row.before < other.before;
+      const publishedFirst = row.after < other.after;
+      const currentlyFirst = row.index < other.index;
+      if (
+        originallyFirst === publishedFirst ||
+        originallyFirst === currentlyFirst
+      )
+        continue;
+      const delta = originallyFirst ? -1 : 1;
+      row.rank += delta;
+      other.rank -= delta;
+    }
   }
-  let min = Infinity;
-  for (const { id, position } of common.reverse()) {
-    if (position > min) crossed.add(id);
-    min = Math.min(min, position);
+  const ordered: Rule[] = [];
+  for (const { rank, rule } of rows) {
+    if (ordered[rank]) throw new HistoryConflict(rule.id);
+    ordered[rank] = rule;
   }
-  return crossed;
+  return ordered;
 }
 
 export function historyRules(
@@ -81,20 +127,38 @@ export function historyRules(
     anchor = id;
   }
   const created = new Set(changes.filter((c) => !c.before).map((c) => c.id));
-  const moved = committed && crossedRules(target, committed.values);
-  const outstanding = committed && crossedRules(target, latest);
+  let order = target;
+  if (committed) {
+    order = revertOrder(
+      latest.filter((r) => current.has(r.id)),
+      target,
+      committed.values,
+      committed.placements,
+    );
+    // Reinsert deleted Rules after their nearest surviving parent neighbour.
+    const insertions = new Map<string | null, Rule[]>();
+    let preceding: string | null = null;
+    for (const rule of target) {
+      if (current.has(rule.id)) preceding = rule.id;
+      else if (created.has(rule.id)) {
+        const group = insertions.get(preceding) ?? [];
+        group.push(rule);
+        insertions.set(preceding, group);
+      }
+    }
+    if (insertions.size)
+      order = [
+        ...(insertions.get(null) ?? []),
+        ...order.flatMap((r) => [r, ...(insertions.get(r.id) ?? [])]),
+      ];
+  }
   anchor = null;
-  for (const rule of target) {
+  for (const rule of order) {
     const id = rule.id;
     const existing = current.get(id);
-    if (!existing && !created.has(id)) continue;
     if (
       !existing ||
-      ((!committed ||
-        (committed.placements.has(id) &&
-          moved?.has(id) &&
-          outstanding?.has(id))) &&
-        prev.get(id) !== anchor)
+      ((!committed || committed.placements.has(id)) && prev.get(id) !== anchor)
     ) {
       if (existing) {
         const previous = prev.get(id) ?? null,

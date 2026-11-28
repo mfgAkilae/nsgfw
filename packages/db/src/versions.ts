@@ -1,3 +1,4 @@
+import { pastExpiry } from "./rule-operations.js";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import { versionSettingsSchema } from "@nsgfw/model";
@@ -265,6 +266,23 @@ export async function commitVersion(
         .execute();
       return { status: 409, body: { reason: "previewChanged" } } as const;
     }
+    const written = new Set(
+      source.rules
+        .filter((r) => r.verb === "create" || r.verb === "edit")
+        .map((r) => r.value.id),
+    );
+    const previous = new Map(draft.baseline.rules.map((r) => [r.id, r]));
+    const expired = draft.candidate.rules.find(
+      (r) =>
+        written.has(r.id) &&
+        pastExpiry(r) &&
+        !isDeepStrictEqual(r, previous.get(r.id)),
+    );
+    if (expired)
+      return {
+        status: 422,
+        body: { reason: "pastExpiry", id: expired.id },
+      } as const;
     const number = head.number + 1;
     await trx.insertInto("rule_base_version").values({ number }).execute();
     await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)

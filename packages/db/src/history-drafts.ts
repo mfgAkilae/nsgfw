@@ -1,4 +1,5 @@
 import { sql, type Kysely } from "kysely";
+import { pastExpiry } from "./rule-operations.js";
 import type { Database } from "./index.js";
 import {
   appendRuleOperations,
@@ -71,9 +72,9 @@ async function historyPlan(
       : undefined,
   );
   // A later Commit may have moved a Rule without changing its value.
-  // Undoing an older move or creation must not silently undo that placement.
+  // Removing a later-moved Rule would also erase its independent placement.
   const repositioned = rules
-    .filter((r) => r.verb === "move" || r.verb === "delete")
+    .filter((r) => r.verb === "delete")
     .map((r) => r.value.id);
   if (inverse && version < head && repositioned.length) {
     const later = (
@@ -116,36 +117,44 @@ async function historyPlan(
       latestZones.get(z.id)?.prefixes;
     return prefixes ? { ...z, prefixes: [...prefixes] } : z;
   };
-  const zoneChanges = valueChanges(
-    latest.zones.map(withCurrentFacts),
-    target.zones.map(withCurrentFacts),
-    after && retained
-      ? {
-          values: after.zones.map(withCurrentFacts),
-          touched: retained.touched("zone"),
-        }
-      : undefined,
-  );
+  const currentZones = latest.zones.map(withCurrentFacts);
+  const wantedZones = target.zones.map(withCurrentFacts);
+  const publishedZones = after?.zones.map(withCurrentFacts);
   const gateways = new Set(
     stored?.inventory.applicationGatewayV2SubnetIds.map((id) =>
       id.toLowerCase(),
     ),
   );
-  const zones = zoneChanges.flatMap(({ id, value, before }) => {
-    if (value && before) return [];
-    const z = value ?? before;
-    return z
-      ? [
-          {
-            id,
-            name: z.name,
-            subnet: z.subnetId,
-            gateway: gateways.has(z.subnetId.toLowerCase()),
-            verb: value ? "create" : "delete",
-          },
-        ]
-      : [];
-  });
+  function choice(zone: Zone, verb: "create" | "delete", conflict = false) {
+    return {
+      id: zone.id,
+      name: zone.name,
+      subnet: zone.subnetId,
+      gateway: gateways.has(zone.subnetId.toLowerCase()),
+      verb,
+      ...(conflict && { conflict }),
+    };
+  }
+  const zones: ReturnType<typeof choice>[] = [];
+  const zoneChanges = valueChanges(
+    currentZones,
+    wantedZones,
+    publishedZones && retained
+      ? { values: publishedZones, touched: retained.touched("zone") }
+      : undefined,
+    (current, wanted, published) => {
+      // A lifecycle step stays optional even if a later Zone edit conflicts.
+      if (wanted && !published) zones.push(choice(wanted, "create", true));
+      else if (published && !wanted)
+        zones.push(choice(current ?? published, "delete", true));
+      else return false;
+      return true;
+    },
+  );
+  for (const { value, before } of zoneChanges) {
+    if (value && !before) zones.push(choice(value, "create"));
+    if (before && !value) zones.push(choice(before, "delete"));
+  }
   let internalSpace: string[] | undefined;
   if (!retained || retained.touched("setting").has("internalAddressSpace")) {
     const wanted = inverse?.base_version ?? version;
@@ -239,6 +248,15 @@ export async function historyDraft(
         return { status: 409, body: { reason: "noChanges" } } as const;
       const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
         await historyPlan(trx, version, head, inverse);
+      const expired = rules.find(
+        (op) =>
+          (op.verb === "create" || op.verb === "edit") && pastExpiry(op.value),
+      );
+      if (expired)
+        return {
+          status: 422,
+          body: { reason: "pastExpiry", id: expired.value.id },
+        } as const;
       if (!selection)
         return {
           status: 200,
@@ -248,13 +266,16 @@ export async function historyDraft(
             edits:
               rules.length +
               objects.length +
-              zoneChanges.length -
-              zones.length +
+              zoneChanges.filter((c) => c.before && c.value).length +
               Number(!!internalSpace),
           },
         } as const;
       if (selection.zoneIds.some((id) => !zones.some((z) => z.id === id)))
         return { status: 409, body: { reason: "headChanged" } } as const;
+      const conflict = zones.find(
+        (z) => z.conflict && selection.zoneIds.includes(z.id),
+      );
+      if (conflict) throw new HistoryConflict(conflict.id);
       const zoneOps = zoneChanges.filter(
         (c) => (c.before && c.value) || selection.zoneIds.includes(c.id),
       );
