@@ -47,6 +47,7 @@ import {
 import type { PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
+  certificatePath?: string;
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
   toolClientId?: string;

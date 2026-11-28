@@ -97,6 +97,9 @@ async function main(): Promise<void> {
         origin: entra.origin,
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
+        ...("certificatePath" in entra.credential && {
+          certificatePath: entra.credential.certificatePath,
+        }),
         toolClientId: entra.clientId,
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),

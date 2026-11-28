@@ -124,6 +124,10 @@ if partition_error=$(apply_queue_grants 2>&1); then exit 1; fi
 [[ "$partition_error" == *"Review worker grants for dedicated pg-boss job partitions"* ]]
 sql "select pgboss.delete_queue('partition-fixture')"
 docker exec -i "$db" psql -X -d postgres -U nsgfw_runtime < "$script_dir/test-pgboss-runtime.sql"
+docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v api_role=nsgfw_api < "$script_dir/grant-pgboss-health.sql"
+[[ $(sql "select not has_column_privilege('nsgfw_api','pgboss.job','data','select')
+  and not has_column_privilege('nsgfw_api','pgboss.job','output','select')
+  and not has_table_privilege('nsgfw_api','pgboss.job','insert,update,delete')") == t ]]
 
 for role in all api worker; do
   echo "Checking image role $role"
@@ -134,7 +138,7 @@ for role in all api worker; do
     options+=(--env PUBLIC_ORIGIN=https://console.example.test --env ACCESS_CONTACT=fixture
       --env ENTRA_TENANT_ID=00000000-0000-4000-8000-000000000098
       --env ENTRA_CLIENT_ID=00000000-0000-4000-8000-000000000001
-      --env ENTRA_MANAGED_IDENTITY_CLIENT_ID=00000000-0000-4000-8000-000000000002
+      --env ENTRA_CERTIFICATE_PATH=/tmp/health-certificate.pem
       --env 'NSGFW_TOOL_PATHS=[{"source":{"address":"192.0.2.1"},"destination":{"address":"198.51.100.53"},"protocol":"udp","port":53}]')
   fi
   started=$(sql "select clock_timestamp()")
@@ -150,6 +154,7 @@ for role in all api worker; do
       assert.equal(await response.text(), "");
     }
     assert.equal((await fetch("http://127.0.0.1:8081/")).status, 404);
+    assert.equal((await fetch("http://127.0.0.1:8081/api/health/readiness")).status, 404);
     if (process.argv[1] === "worker") {
       await assert.rejects(fetch("http://127.0.0.1:8080/"), error => error.cause?.code === "ECONNREFUSED");
     } else {
@@ -169,6 +174,8 @@ for role in all api worker; do
       and attempted_at >= '$started' and next_read_at between attempted_at + interval '4 minutes 59 seconds'
       and attempted_at + interval '5 minutes 1 second'" 1 100
   else
+    openssl req -x509 -newkey rsa:2048 -noenc -days 10 -subj /CN=HealthFixture -keyout /dev/null 2>/dev/null |
+      docker exec -i "$app" sh -c 'cat > /tmp/health-certificate.pem'
     echo "Checking deployed and admin Tool paths through the restricted API"
     docker exec -i --workdir /app/apps/server "$app" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
@@ -185,6 +192,51 @@ try {
     display_name: "Image fixture", instance_admin: true,
   }, []);
   const headers = { cookie: "__Host-nsgfw-session=" + cookie, origin: process.env.PUBLIC_ORIGIN, "content-type": "application/json" };
+  const health = new URL("/api/health/readiness", url);
+  const anonymous = await fetch(health);
+  assert.equal(anonymous.status, 401);
+  assert.equal(await anonymous.text(), "");
+  await admin.updateTable("environment").set({ tenant_id: process.env.ENTRA_TENANT_ID }).execute();
+  const environment = await admin.selectFrom("environment").select(["id", "scope"]).executeTakeFirstOrThrow();
+  const scope = "/subscriptions/" + environment.scope.subscriptionIds[0];
+  const action = "Microsoft.Network/networkSecurityGroups/write";
+  await admin.insertInto("permission_check").values({
+    environment_id: environment.id, scope, role: "Writer", missing: [action], unverified: [],
+  }).onConflict(oc => oc.columns(["environment_id","scope","role"]).doUpdateSet({ missing: [action], unverified: [] })).execute();
+  await admin.executeQuery({
+    sql: "insert into pgboss.job (name,state,completed_on,data,output) values ('environment-permissions','failed',now(),'{\"hidden\":true}','{\"hidden\":true}')",
+    parameters: [],
+  });
+  const report = await fetch(health, { headers });
+  assert.equal(report.status, 200);
+  assert.equal(report.headers.get("cache-control"), "no-store");
+  const details = await report.json();
+  assert.ok(details.problems.some(problem => problem.missing?.includes(action)));
+  assert.ok(details.jobs.some(job => job.name === "environment-permissions" && job.failed > 0));
+  assert.equal(details.certificate.status, "expiring");
+  assert.match(details.certificate.expiresAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.doesNotMatch(JSON.stringify(details), /hidden|HealthFixture|health-certificate\.pem/);
+  const chain = await fetch(new URL("/api/health/audit-chain", url), { headers });
+  assert.equal(chain.status, 200);
+  assert.equal((await chain.json()).status, "intact");
+  const viewer = randomBytes(32).toString("base64url");
+  const viewerId = randomUUID();
+  await replaceSession(admin, undefined, {
+    session_hash: createHash("sha256").update(viewer).digest("base64url"),
+    tenant_id: process.env.ENTRA_TENANT_ID, object_id: viewerId,
+    display_name: "Scoped fixture", instance_admin: false,
+  }, []);
+  await admin.insertInto("scope_assignment").values({
+    tenant_id: process.env.ENTRA_TENANT_ID, scope: "environment:" + environment.id,
+    kind: "user", principal_id: viewerId, role: "viewer", assigned_by: "fixture",
+  }).execute();
+  const viewerHeaders = { cookie: "__Host-nsgfw-session=" + viewer };
+  const scoped = await fetch(health, { headers: viewerHeaders });
+  assert.equal(scoped.status, 200);
+  assert.deepEqual(await scoped.json(), { problems: details.problems });
+  const denied = await fetch(new URL("/api/health/audit-chain", url), { headers: viewerHeaders });
+  assert.equal(denied.status, 403);
+  assert.equal(await denied.text(), "");
   assert.equal((await fetch(url)).status, 401);
   const deployment = JSON.parse(process.env.NSGFW_TOOL_PATHS);
   const start = await fetch(url, { headers });

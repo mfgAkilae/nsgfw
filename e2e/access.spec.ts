@@ -70,8 +70,11 @@ test("an admin assigns a scoped viewer group and the viewer reads the console in
     ).toBeVisible();
     await adminNav.getByRole("link", { name: "Health" }).click();
     await expect(
-      console.getByRole("heading", { name: "Azure permission problems" }),
+      console.locator(".health-strip").getByText("Azure permissions"),
     ).toBeVisible();
+    await expect(
+      console.locator(".health-strip").getByText("Background jobs"),
+    ).toHaveCount(0);
     await expect(
       console.getByRole("region", { name: "Audit chain" }),
     ).toHaveCount(0);

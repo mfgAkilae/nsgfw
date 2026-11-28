@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
   migrate,
@@ -21,23 +25,26 @@ const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = settings
-  ? Number(process.env.SETTINGS_PORT ?? 18102)
-  : deploymentFixture
-    ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-    : adminSetup
-      ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-      : coverage
-        ? Number(process.env.COVERAGE_PORT ?? 18090)
-        : onboarding
-          ? Number(process.env.ONBOARDING_PORT ?? 18086)
-          : versionFixture
-            ? 18084
-            : Number(
-                process.env.NSGFW_ACCESS_TEST_PORT ??
-                  process.env.IDENTITY_FIXTURE_PORT ??
-                  18082,
-              );
+const health = process.argv.includes("--health");
+const appPort = health
+  ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+  : settings
+    ? Number(process.env.SETTINGS_PORT ?? 18102)
+    : deploymentFixture
+      ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+      : adminSetup
+        ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+        : coverage
+          ? Number(process.env.COVERAGE_PORT ?? 18090)
+          : onboarding
+            ? Number(process.env.ONBOARDING_PORT ?? 18086)
+            : versionFixture
+              ? 18084
+              : Number(
+                  process.env.NSGFW_ACCESS_TEST_PORT ??
+                    process.env.IDENTITY_FIXTURE_PORT ??
+                    18082,
+                );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -114,7 +121,8 @@ const isolated =
     adminSetup ||
     coverage ||
     deploymentFixture ||
-    settings)
+    settings ||
+    health)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -125,6 +133,32 @@ if (isolated) {
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
+const certificateDir = health
+  ? await mkdtemp(join(tmpdir(), "nsgfw-health-"))
+  : undefined;
+const certificatePath =
+  certificateDir && join(certificateDir, "certificate.pem");
+if (certificatePath) {
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-noenc",
+      "-days",
+      "10",
+      "-subj",
+      "/CN=HealthFixture",
+      "-keyout",
+      "-",
+      "-out",
+      certificatePath,
+    ],
+    { stdio: "ignore" },
+  );
+}
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 const subscription = "aaa00000-0000-4000-8000-000000000002";
 const network =
@@ -214,6 +248,31 @@ if (!adminSetup) {
       oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
     )
     .execute();
+  if (health) {
+    await db
+      .insertInto("permission_check")
+      .values(
+        (["Reader", "Writer"] as const).map((role) => ({
+          environment_id: zone.environmentId,
+          scope: "/subscriptions/" + subscription,
+          role,
+          missing: ["Microsoft.Network/networkSecurityGroups/write"],
+          unverified: [],
+        })),
+      )
+      .execute();
+    await db
+      .insertInto("scope_assignment")
+      .values({
+        tenant_id: tenantId,
+        scope: "instance",
+        kind: "group",
+        principal_id: viewerGroup,
+        role: "viewer",
+        assigned_by: "fixture",
+      })
+      .execute();
+  }
   await db
     .insertInto("rule_base_value")
     .values({
@@ -384,6 +443,7 @@ const app = await buildAppServer(undefined, {
     },
   ],
   db: runtime,
+  ...(certificatePath && { certificatePath }),
   origin,
   tenantId,
   azure: offlineAccess,
@@ -468,6 +528,7 @@ async function stop() {
   await app.close();
   if (runtime !== db) await runtime.destroy();
   await db.destroy();
+  if (certificateDir) await rm(certificateDir, { recursive: true });
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();
     await isolated.destroy();

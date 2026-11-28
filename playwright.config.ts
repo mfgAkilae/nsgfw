@@ -12,6 +12,15 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/identity-server.ts --health",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.HEALTH_FIXTURE_PORT ?? "18116") +
+        "/api/session",
+      reuseExistingServer: false,
+      timeout: 60000,
+    },
+    {
       command: "node e2e/identity-server.ts --admin-setup",
       url:
         "http://127.0.0.1:" +
