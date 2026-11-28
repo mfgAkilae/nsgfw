@@ -506,7 +506,10 @@ export function ruleWorkspace(
         edit.environmentId,
         edit.subnetId,
         await draftInventory(),
-        retired,
+        [
+          ...retired,
+          ...zoneOps.filter((op) => op.verb === "remove").map((op) => op.value),
+        ],
       );
       if (!candidate)
         return {

@@ -3834,6 +3834,25 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
   });
   expect(retirement.statusCode).toBe(201);
   const { setId: retirementId } = retirement.json<{ setId: string }>();
+  // A staged retirement still reserves its NSG if the naming inventory lags.
+  await db
+    .updateTable("environment")
+    .set({ nsg_pattern: "nsg-blue" })
+    .where("id", "=", envId)
+    .execute();
+  const neighbor = await app.inject({
+    url:
+      "/api/zones/onboarding?" +
+      new URLSearchParams({
+        environmentId: envId,
+        subnetId: onboardingVnetId + "/subnets/green",
+      }).toString(),
+    cookies: owner,
+  });
+  expect(neighbor.json<ZoneProposal>()).toMatchObject({
+    nsgName: "nsg-blue",
+    needsNsgName: true,
+  });
   await publishHistory(owner, "Retire the deployed Zone");
   const beforeRetirement = fake.writes.length;
   const stdout = vi.spyOn(process.stdout, "write");
