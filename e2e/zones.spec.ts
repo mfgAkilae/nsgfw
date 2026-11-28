@@ -79,7 +79,7 @@ test("a network editor sees the observed subnets, their admission reasons and th
       .getByRole("button", { name: "GatewaySubnet", exact: true })
       .click();
     await expect(page.getByRole("dialog")).toContainText(
-      "Azure does not support a subnet NSG here.",
+      "Azure reserves this subnet for its infrastructure.",
     );
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await saveNetworkRead(db, env.id, env.revision, null);
@@ -87,7 +87,7 @@ test("a network editor sees the observed subnets, their admission reasons and th
     await page.reload();
     await page.getByRole("button", { name: "Kandidaten", exact: true }).click();
     await expect(environment).toContainText(
-      "Das letzte Netzwerk-Inventar ist unvollständig.",
+      "Der letzte Inventory-Read ist unvollständig.",
     );
     await expect(
       environment.getByRole("row", { name: /GatewaySubnet/ }),
