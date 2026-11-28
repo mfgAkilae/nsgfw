@@ -1,3 +1,5 @@
+import { hasRole } from "@nsgfw/model/access";
+import { committedZonePath, scopeNodes } from "./access.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   defaultInternalAddressSpace,
@@ -41,7 +43,11 @@ export async function policySettings(
 ) {
   const write = "token" in request;
   const internal = request.verb === "internalSpace";
-  if (internal && !access.instance) return { status: 403 } as const;
+  if (
+    internal &&
+    !hasRole(access.grants, write ? "editor" : "viewer", ["instance"])
+  )
+    return { status: 403 } as const;
   async function hasConflict(kind: "zone" | "setting", id: string) {
     if (!setId) return false;
     const conflict =
@@ -117,7 +123,12 @@ export async function policySettings(
   const readable = replayZones(committedZones, operations).filter(visible);
   const zone = readable.find((z) => z.id === request.id);
   if (!zone || !committed) return { status: 404 } as const;
-  if (write && (await hasConflict("zone", zone.id))) return conflict;
+  if (write) {
+    const nodes = await scopeNodes(db, tenant);
+    if (!hasRole(access.grants, "editor", committedZonePath(nodes, committed)))
+      return { status: 403 } as const;
+    if (await hasConflict("zone", zone.id)) return conflict;
+  }
   const facts = await db
     .selectFrom("version_translation")
     .select("inventory")

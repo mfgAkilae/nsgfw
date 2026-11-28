@@ -193,14 +193,14 @@ it("keeps scoped settings and overlap warnings inside current Role grants and ex
     id = randomUUID(),
     scoped = await session(id, false);
   await addSecondZone("hidden", "destination-enforced");
-  const grant = async (role: string) =>
+  const grant = async (role: string, scope = "zone:" + zone.id) =>
     app.inject({
       url: "/api/access/assignments",
       cookies: owner,
       method: "PUT",
       headers: { origin },
       payload: {
-        scope: "zone:" + zone.id,
+        scope,
         principalId: id,
         kind: "user",
         role,
@@ -234,6 +234,28 @@ it("keeps scoped settings and overlap warnings inside current Role grants and ex
         scoped,
         (await getSetting(settingsPath, scoped)).token,
         zone.settings,
+      )
+    ).statusCode,
+  ).toBe(403);
+  expect((await grant("viewer", "instance")).statusCode).toBe(204);
+  expect((await grant("editor", "zone:hidden")).statusCode).toBe(204);
+  expect(
+    (
+      await putSetting(
+        settingsPath,
+        scoped,
+        (await getSetting(settingsPath, scoped)).token,
+        zone.settings,
+      )
+    ).statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await putSetting(
+        spacePath,
+        scoped,
+        (await getSetting(spacePath, scoped)).token,
+        ["10.0.0.0/8"],
       )
     ).statusCode,
   ).toBe(403);
