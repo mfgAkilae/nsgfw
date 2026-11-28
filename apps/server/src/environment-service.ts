@@ -180,33 +180,47 @@ async function refreshTenant(
 ) {
   const before = await environmentCatalog(db, tenantId);
   const observations = [];
-  for (const { environment } of before)
+  for (const { environment, members } of before) {
+    const observation = await inspect(
+      azure,
+      environment.scope,
+      environment.subscriptionIds,
+    );
     observations.push({
       environment,
-      observation: await inspect(
-        azure,
-        environment.scope,
-        environment.subscriptionIds,
-      ),
+      reserved: new Set(members),
+      observation,
+      // Unreadable groups may contain cached memberships. Only confirmed memberships prove overlap.
+      confirmedMembers:
+        environment.scope.kind === "subscriptions" ||
+        observation.check.inventory === "verified"
+          ? observation.members
+          : [],
     });
-  const overlapping = duplicates(
-    observations.map((o) => o.observation.members),
-  );
+  }
+  const overlapping = duplicates(observations.map((o) => o.confirmedMembers));
   const unknown = observations.some(
     (o) => o.observation.check.inventory !== "verified",
   );
   // Apply the partition as a unit. Never release a reservation based on incomplete or conflicting observations.
   const replaceMembers = !unknown && !overlapping.size;
-  const updates = observations.map(({ environment, observation }) => {
-    const check = observation.check;
-    if (observation.members.some((m) => overlapping.has(m)))
-      check.inventory = "overlap";
-    else if (!replaceMembers) check.inventory = "unreadable";
-    return {
-      environment: { ...environment, check },
-      members: replaceMembers ? observation.members : null,
-    };
-  });
+  const updates = observations.map(
+    ({ environment, observation, confirmedMembers, reserved }) => {
+      const check = observation.check;
+      if (confirmedMembers.some((m) => overlapping.has(m)))
+        check.inventory = "overlap";
+      else if (
+        !replaceMembers &&
+        (observation.members.length !== reserved.size ||
+          observation.members.some((m) => !reserved.has(m)))
+      )
+        check.inventory = "unreadable";
+      return {
+        environment: { ...environment, check },
+        members: replaceMembers ? observation.members : null,
+      };
+    },
+  );
   if (!(await saveObservations(db, tenantId, before, updates)))
     throw new Error("Environment catalog changed during the daily check.");
 }
