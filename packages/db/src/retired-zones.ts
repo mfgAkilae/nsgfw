@@ -1,5 +1,8 @@
 import { sql, type Kysely } from "kysely";
-import type { ObservedSubnet } from "@nsgfw/model/inventory";
+import type {
+  NetworkObservation,
+  ObservedSubnet,
+} from "@nsgfw/model/inventory";
 import type { Zone } from "@nsgfw/model";
 import type { Database } from "./index.js";
 
@@ -24,14 +27,22 @@ export async function retiredZones(
 export function canReuseRetiredNsg(
   zone: Zone,
   subnet: ObservedSubnet,
-  observed: readonly ObservedSubnet[],
+  observed: NetworkObservation,
 ) {
   const id = zone.managedNsgId.toLowerCase();
   return (
     zone.subnetId.toLowerCase() === subnet.id.toLowerCase() &&
     zone.vnetId.toLowerCase() === subnet.vnetId.toLowerCase() &&
     (!subnet.nsgId || subnet.nsgId.toLowerCase() === id) &&
-    !observed.some(
+    !observed.nsgs?.some(
+      (nsg) =>
+        nsg.id.toLowerCase() === id &&
+        (nsg.nicIds.length > 0 ||
+          nsg.subnetIds.some(
+            (other) => other.toLowerCase() !== subnet.id.toLowerCase(),
+          )),
+    ) &&
+    !observed.subnets.some(
       (other) =>
         other.id.toLowerCase() !== subnet.id.toLowerCase() &&
         other.nsgId?.toLowerCase() === id,

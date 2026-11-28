@@ -85,6 +85,14 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
       ],
     },
   ]);
+  expect(snapshot.nsgs).toMatchObject([
+    {
+      name: "occupied",
+      subnetIds: [sample.workload.toLowerCase()],
+      nicIds: [sample.nic.toLowerCase()],
+      rules: [],
+    },
+  ]);
   expect(snapshot.networkInterfaces).toHaveLength(2);
   expect(snapshot.naming?.subscriptions[sample.scope]).toBe("Development");
   expect(snapshot.naming?.nsgIds[0]).toMatch(
@@ -97,6 +105,7 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
   expect(
     snapshot.subnets.find((s) => s.id === sample.workload.toLowerCase()),
   ).toMatchObject({
+    nsgId: snapshot.nsgs?.[0]?.id.toLowerCase(),
     privateEndpointIps: ["10.42.1.4", "10.42.1.5"],
     privateEndpointNetworkPolicies: "Disabled",
   });
@@ -117,6 +126,29 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
     AzureBastionSubnet: [],
     apps: [],
   });
+});
+
+it("rejects conflicting NSG and subnet attachment observations", async () => {
+  const sub = randomUUID(),
+    sample = estate(sub);
+  const workload = sample.subnets.find((s) => s.id === sample.workload);
+  if (!workload) throw new Error("Missing fixture subnet");
+  Object.assign(workload.properties, {
+    networkSecurityGroup: {
+      id: sample.vnet.replace(
+        "virtualNetworks/fixture",
+        "networkSecurityGroups/other",
+      ),
+    },
+  });
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    inventoryTransport(randomUUID(), () => sample.rows),
+  );
+  await expect(readNetworkInventory(read, [sub], [])).rejects.toThrow(
+    "Incomplete network inventory",
+  );
 });
 
 it.each([

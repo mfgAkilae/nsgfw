@@ -42,3 +42,61 @@ export function onboardingFixture(): NetworkObservation {
     privateEndpointSubnetIds: [],
   };
 }
+
+/** One exclusively attached NSG and one shared with a NIC. */
+export function importFixture() {
+  const observation = onboardingFixture();
+  const template = observation.subnets[0];
+  if (!template || !observation.naming)
+    throw new Error("Missing onboarding fixture");
+  const legacyGroup = group.replace("/Networks", "/Legacy");
+  observation.naming.resourceGroups.push(legacyGroup);
+  const nsgs: NonNullable<NetworkObservation["nsgs"]> = [];
+  for (const [i, name] of ["adopt", "swap"].entries()) {
+    const subnetId = vnetId + "/subnets/" + name;
+    const nsgName = "Legacy-" + name;
+    const id =
+      (i ? group : legacyGroup) +
+      "/providers/Microsoft.Network/networkSecurityGroups/" +
+      nsgName;
+    const rule = (name: string, priority: number, sourcePortRange: string) => ({
+      id: id + "/securityRules/" + name,
+      name,
+      properties: {
+        priority,
+        sourcePortRange,
+        protocol: "Tcp",
+        direction: "Inbound",
+        access: "Allow",
+        sourceAddressPrefix: "198.51.100.0/24",
+        destinationAddressPrefix: "*",
+        destinationPortRange: priority === 200 ? "443" : "8443",
+      },
+    });
+    const deny = rule("Other-Web-Ports", 300, "*");
+    deny.properties.access = "Deny";
+    deny.properties.destinationPortRange = "*";
+    nsgs.push({
+      id,
+      name: nsgName,
+      subnetIds: [subnetId],
+      nicIds: i
+        ? [group + "/providers/Microsoft.Network/networkInterfaces/peer"]
+        : [],
+      rules: [
+        rule("Allow-Web", 200, "*"),
+        ...(i ? [rule("Legacy-Source-Port", 210, "1024")] : [deny]),
+      ],
+    });
+    observation.subnets.push({
+      ...template,
+      id: subnetId,
+      name,
+      prefixes: ["10.26." + String(10 + i) + ".0/24"],
+      nsgId: id,
+    });
+  }
+  observation.nsgs = nsgs;
+  observation.naming.nsgIds = nsgs.map((n) => n.id);
+  return observation;
+}

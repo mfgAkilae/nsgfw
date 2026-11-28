@@ -16,7 +16,11 @@ export interface LegacyRule extends ServiceMatch {
 export interface ZoneImport {
   zoneId: string;
   nsg: { id: string; rules: readonly LegacyRule[] } | null;
+  /** Effective custom matches when the snapshot pins ASG membership. */
+  effectiveRules?: readonly LegacyRule[];
   preserveDefaults?: boolean;
+  /** Deliberately omitted custom rows still participate in the legacy first-match baseline. */
+  omitRuleIds?: readonly string[];
 }
 
 export interface ImportProvenance {
@@ -115,8 +119,8 @@ export interface MatchIntersection {
 export interface ImportOptions {
   owner: Rule["owner"];
   /** IDs reserved by the caller for this proposal, in allocation order. */
-  ruleIds: readonly string[];
-  objectIds: readonly string[];
+  ruleIds: readonly string[] | (() => string);
+  objectIds: readonly string[] | (() => string);
   /** Existing, contiguous Folder membership keyed by Rule ID. */
   folders?: ReadonlyMap<string, string>;
 }

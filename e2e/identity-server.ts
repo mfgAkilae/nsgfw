@@ -13,7 +13,7 @@ import {
   type Zone,
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
-import { onboardingFixture, vnetId, group } from "./onboarding-fixture.ts";
+import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
@@ -309,7 +309,7 @@ if (!adminSetup) {
         resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
       })
       .execute();
-    const snapshot = onboardingFixture();
+    const snapshot = importFixture();
     for (const subnet of snapshot.subnets) {
       if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
       if (subnet.name === "green") {
@@ -318,15 +318,33 @@ if (!adminSetup) {
         snapshot.privateEndpointSubnetIds.push(subnet.id);
       }
     }
-    // A stale observation still reports the protected subnet as unassociated.
+    // The retired managed NSG is observed with its retained deny rule.
     const template = snapshot.subnets[0];
     if (!template) throw new Error("Missing subnet fixture");
     snapshot.subnets.push({
       ...template,
       id: zone.subnetId,
+      nsgId: zone.managedNsgId,
       name: "subnet-a",
       prefixes: zone.prefixes,
       applicationGatewayV2: false,
+    });
+    const deny = snapshot.nsgs?.[0]?.rules.find(
+      (rule) => rule.properties.access === "Deny",
+    );
+    if (!snapshot.nsgs || !deny) throw new Error("Missing observed deny rule");
+    snapshot.nsgs.push({
+      id: zone.managedNsgId,
+      name: "nsg-a",
+      subnetIds: [zone.subnetId],
+      nicIds: [],
+      rules: [
+        {
+          ...deny,
+          name: "Deny-Retired",
+          id: zone.managedNsgId + "/securityRules/Deny-Retired",
+        },
+      ],
     });
     await saveNetworkRead(db, zone.environmentId, 1, snapshot);
     await db
@@ -434,6 +452,21 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+if (onboarding)
+  app.post("/fixture/change-import-source", async () => {
+    const { snapshot } = await db
+      .selectFrom("network_observation")
+      .select("snapshot")
+      .where("environment_id", "=", zone.environmentId)
+      .executeTakeFirstOrThrow();
+    const rule = snapshot?.nsgs?.find((n) => n.name === "Legacy-adopt")
+      ?.rules[0];
+    if (!snapshot || !rule) throw new Error("Missing adoption source");
+    rule.properties.destinationPortRange = "8443";
+    await saveNetworkRead(db, zone.environmentId, 1, snapshot);
+    return {};
+  });
 
 // Simulate a later complete inventory read on this isolated browser fixture.
 if (onboarding)

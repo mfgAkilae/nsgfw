@@ -37,6 +37,20 @@ function normalizeRules(value: unknown) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+function associationsMatch(
+  actual: unknown,
+  expected: readonly string[] | undefined,
+) {
+  if (!expected) return true; // Pre-Import checkpoints have no association snapshot.
+  const refs = actual ?? [];
+  return (
+    Array.isArray(refs) &&
+    isDeepStrictEqual(
+      refs.map((r: unknown) => key(record(r).id)).sort(),
+      expected.map((id) => id.toLowerCase()).sort(),
+    )
+  );
+}
 export function armMatches(
   resource: Document | null,
   target: ArmBaseline | null,
@@ -62,7 +76,12 @@ export function armMatches(
     normalizeRules(target.rules),
   );
   if (target.kind === "adoptedNsg")
-    return rulesMatch && markers.every((name) => !Object.hasOwn(tags, name));
+    return (
+      rulesMatch &&
+      markers.every((name) => !Object.hasOwn(tags, name)) &&
+      associationsMatch(props.subnets, target.subnetIds) &&
+      associationsMatch(props.networkInterfaces, target.nicIds)
+    );
   return (
     rulesMatch &&
     markers.every((name) => tags[name] === target.tags[name]) &&
@@ -285,7 +304,25 @@ export function deploymentArm(
       const operation =
         response.headers.get("azure-asyncoperation") ??
         response.headers.get("location");
+      let succeeded = false;
+      if (
+        target &&
+        (response.status === 200 || response.status === 201) &&
+        response.bodyAsText
+      ) {
+        // An accepted write can have an empty or incomplete response. Only an
+        // explicit terminal state starts Settle before the confirming GET.
+        try {
+          const resource = record(JSON.parse(response.bodyAsText));
+          succeeded =
+            (resource.id === undefined || key(resource.id) === key(id)) &&
+            key(record(resource.properties).provisioningState) === "succeeded";
+        } catch {
+          // Reconcile the accepted write through its monitor or resource.
+        }
+      }
       return {
+        succeeded,
         operation: operation ?? null,
         delay: response.headers.get("retry-after") ? delay : 0,
       };

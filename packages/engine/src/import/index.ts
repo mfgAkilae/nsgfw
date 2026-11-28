@@ -94,14 +94,14 @@ function mapServices(
 }
 
 function reservedIds(
-  reserved: readonly string[],
+  reserved: readonly string[] | (() => string),
   existing: Iterable<string>,
   kind: string,
 ) {
   const used = new Set(existing);
   let index = 0;
   return () => {
-    const id = reserved[index++];
+    const id = typeof reserved === "function" ? reserved() : reserved[index++];
     if (!id || id.trim() !== id || used.has(id))
       throw new RangeError(
         "Missing or invalid reserved Import " + kind + " ID",
@@ -155,6 +155,7 @@ export function importNsgs(
     a.zoneId < b.zoneId ? -1 : a.zoneId > b.zoneId ? 1 : 0,
   )) {
     const { zoneId, nsg } = snapshot;
+    const omitted = new Set(snapshot.omitRuleIds);
     const zoneIndex = base.zones.findIndex((z) => z.id === zoneId);
     const zone = base.zones[zoneIndex];
     if (!zone || seen.has(zoneId))
@@ -196,6 +197,7 @@ export function importNsgs(
             "Duplicate NSG priority: " + String(row.priority),
           );
         previous = row.priority;
+        if (omitted.has(row.id)) continue;
         const origin = {
           zoneId,
           nsgId: nsg.id,

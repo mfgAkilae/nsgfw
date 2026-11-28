@@ -71,6 +71,8 @@ export function estate(sub: string) {
     {
       id: provider + "/networkSecurityGroups/occupied",
       type: "microsoft.network/networksecuritygroups",
+      name: "occupied",
+      properties: { securityRules: [], subnets: [{ id: workload }] },
     },
     {
       id: aksGroup,
@@ -116,6 +118,9 @@ export function estate(sub: string) {
       name: "storage-link",
       properties: {
         enableIPForwarding: false,
+        networkSecurityGroup: {
+          id: provider + "/networkSecurityGroups/occupied",
+        },
         privateEndpoint: { id: pe },
         ipConfigurations: [
           ipConfig(workload, "10.42.1.4"),
