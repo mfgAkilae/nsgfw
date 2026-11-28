@@ -33,6 +33,7 @@ import {
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { publicationLock } from "./deployment-plan.js";
 import { rebaseOpenSets } from "./rebase.js";
 
 type Db = Kysely<Database>;
@@ -359,6 +360,7 @@ export async function commitVersion(
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
     // Operations and the base are fixed by the locked revision. Deployment
     // and peering observations can change while the worker waits to publish.
+    await publicationLock.execute(trx);
     const observed = await observedPreviewState(trx, tenantId);
     const changed =
       !isDeepStrictEqual(observed.resources, source.resources) ||

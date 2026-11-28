@@ -1,12 +1,9 @@
-import type { ManagedNsg, NsgRule, PortRange } from "./types.js";
+import type { PortRange, ServiceMatch } from "./types.js";
+import type { PlanPolicy, PolicyRow } from "./flow-space.js";
 
-function armSide(rule: NsgRule, side: "source" | "destination") {
+function armSide(rule: PolicyRow, side: "source" | "destination") {
   const partition =
-    "sourcePartition" in rule
-      ? side === "source"
-        ? rule.sourcePartition
-        : rule.destinationPartition
-      : undefined;
+    side === "source" ? rule.sourcePartition : rule.destinationPartition;
   const values = [...new Set(rule[side])].sort();
   if (!values.length)
     throw new Error("Empty " + side + " selector in " + rule.name);
@@ -24,8 +21,25 @@ function rangeText(range: PortRange) {
     : String(range.from) + "-" + String(range.to);
 }
 
+function armPorts(
+  side: "source" | "destination",
+  match: ServiceMatch["destinationPorts"],
+) {
+  const ports =
+    match === "*"
+      ? ["*"]
+      : ("from" in match
+          ? [match]
+          : [...match].sort((a, b) => a.from - b.from || a.to - b.to)
+        ).map(rangeText);
+  if (!ports.length) throw new Error("Empty " + side + " port set.");
+  return ports.length === 1
+    ? { [side + "PortRange"]: ports[0] }
+    : { [side + "PortRanges"]: ports };
+}
+
 /** The whole-NSG ARM and Terraform writers share one augmented-rule representation. */
-export function armSecurityRules(nsg: ManagedNsg) {
+export function armSecurityRules(nsg: PlanPolicy) {
   const names = new Set<string>();
   return (["inbound", "outbound"] as const).flatMap((direction) => {
     const rows = [...nsg[direction]].sort((a, b) => a.priority - b.priority);
@@ -36,16 +50,6 @@ export function armSecurityRules(nsg: ManagedNsg) {
           "Ambiguous NSG rule identity or priority in " + nsg.managedNsgId,
         );
       names.add(name);
-      const match = rule.destinationPorts;
-      const ports =
-        match === "*"
-          ? ["*"]
-          : ("from" in match
-              ? [match]
-              : [...match].sort((a, b) => a.from - b.from || a.to - b.to)
-            ).map(rangeText);
-      if (!ports.length)
-        throw new Error("Empty destination port set in " + rule.name);
       return {
         name: rule.name,
         properties: {
@@ -53,13 +57,14 @@ export function armSecurityRules(nsg: ManagedNsg) {
           direction: direction === "inbound" ? "Inbound" : "Outbound",
           access: rule.access === "allow" ? "Allow" : "Deny",
           protocol: rule.protocol,
-          sourcePortRange: rule.sourcePorts,
+          ...armPorts("source", rule.sourcePorts ?? "*"),
           ...armSide(rule, "source"),
           ...armSide(rule, "destination"),
-          ...(ports.length === 1
-            ? { destinationPortRange: ports[0] }
-            : { destinationPortRanges: ports }),
-          ...("description" in rule && { description: rule.description }),
+          ...armPorts("destination", rule.destinationPorts),
+          ...("description" in rule &&
+            typeof rule.description === "string" && {
+              description: rule.description,
+            }),
         },
       };
     });

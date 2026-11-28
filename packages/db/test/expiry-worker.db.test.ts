@@ -77,6 +77,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       owner,
     );
     for (const grant of [
+      "select,insert(environment_id,version) on arm_deployment",
       "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",
       "update(theme) on user_preferences",
       "update(discarded,base_version,revision,rebase_positions) on change_set",

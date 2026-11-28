@@ -201,7 +201,12 @@ export async function sessionRoutes(
     app,
     options?.azure && { ...options, azure: options.azure },
     async (request) => {
-      if (request.method === "POST" && !sameOrigin(request)) return 403;
+      if (
+        request.method !== "GET" &&
+        request.method !== "HEAD" &&
+        !sameOrigin(request)
+      )
+        return 403;
       const active = await session(request);
       if (!active) return 401;
       if (

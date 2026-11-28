@@ -272,7 +272,7 @@ export async function failedMutationContext(
   actor: string,
   changeSet: boolean,
   requestedSet: string | undefined,
-  target: { environmentId: string; subnetId: string } | undefined,
+  target: { environmentId: string; subnetId?: string } | undefined,
 ) {
   let setId: string | null = null;
   if (changeSet) {
@@ -299,7 +299,7 @@ export async function failedMutationContext(
   if (target) {
     const { rows } = await sql<{ id: string; vnet: string | null }>`select e.id,
       (select s->>'vnetId' from jsonb_array_elements(n.snapshot->'subnets') s
-       where lower(s->>'id')=lower(${target.subnetId}) limit 1) as vnet
+       where lower(s->>'id')=lower(${target.subnetId ?? null}::text) limit 1) as vnet
       from environment e left join network_observation n on n.environment_id=e.id
       where e.tenant_id=${tenant} and e.id=${target.environmentId}::uuid`.execute(
       db,
