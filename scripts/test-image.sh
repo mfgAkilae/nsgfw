@@ -110,7 +110,7 @@ grant select on access_scope to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
 grant select, insert, update(generation) on scope_assignment_generation to nsgfw_runtime, nsgfw_api;
 grant select, insert, update on rebase_conflict to nsgfw_runtime, nsgfw_api;
-grant insert on superseded_operation to nsgfw_runtime, nsgfw_api;
+grant select, insert on superseded_operation to nsgfw_runtime, nsgfw_api;
 grant insert, delete on rule_operation, object_operation to nsgfw_runtime, nsgfw_api;
 grant delete on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant update(base_version,revision,rebase_positions) on change_set to nsgfw_runtime, nsgfw_api;
@@ -153,7 +153,10 @@ check_bearer() {
   docker run --rm -i --network "container:$db" --env DATABASE_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
     --entrypoint node --workdir /app/apps/server "$image" --input-type=module - "$1" < "$script_dir/test-bearer-runtime.mjs"
 }
+# A script collector can project the workspace without any console preferences privileges.
+sql 'revoke all on user_preferences from nsgfw_api'
 check_bearer reader
+sql 'grant select, insert, update(language, theme) on user_preferences to nsgfw_api'
 [[ $(sql 'select count(*) from user_preferences') == 0 ]]
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 -- SELECT FOR UPDATE needs UPDATE on one column to lock the author during draft writes.

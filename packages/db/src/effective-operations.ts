@@ -66,3 +66,48 @@ export async function archiveOperations(
     db,
   );
 }
+
+export function ownRuleEdits(
+  ops: {
+    verb: string;
+    rule_id: string;
+    author_id: string;
+    author_tenant: string;
+  }[],
+  owner: { id: string; tenant: string },
+) {
+  const edits = new Set<string>();
+  for (const op of ops) {
+    if (op.verb === "delete") edits.delete(op.rule_id);
+    else if (
+      (op.verb === "create" || op.verb === "edit") &&
+      op.author_tenant === owner.tenant &&
+      op.author_id === owner.id
+    )
+      edits.add(op.rule_id);
+  }
+  return edits;
+}
+
+/** Reconstruct authorship as it stood at a stored Preview revision, including
+ * operations since archived by Rebase. Later edits cannot widen this response. */
+export async function ownRuleEditsAt(
+  db: Db,
+  setId: string,
+  revision: number,
+  owner: { id: string; tenant: string },
+) {
+  const { rows } = await sql<{
+    rule_id: string;
+    verb: string;
+    author_id: string;
+    author_tenant: string;
+  }>`
+    select rule_id,verb,author_id,author_tenant,revision from rule_operation
+      where set_id=${setId} and revision<=${revision}
+    union all select operation->>'rule_id',operation->>'verb',operation->>'author_id',
+      operation->>'author_tenant',revision from superseded_operation
+      where set_id=${setId} and kind='rule' and revision<=${revision} and superseded_at_revision>${revision}
+    order by revision`.execute(db);
+  return ownRuleEdits(rows, owner);
+}

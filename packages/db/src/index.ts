@@ -25,6 +25,7 @@ import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
 import * as stepUp from "./migrations/015a-session-auth-time.js";
 export * from "./access.js";
+export { scopedRead } from "./coverage-access.js";
 export { zoneOperations } from "./zone-onboarding.js";
 import * as rebase from "./migrations/014-rebase.js";
 export {
@@ -50,8 +51,9 @@ import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
-export { exportVersion } from "./version-export.js";
+export { exportVersion, exportVisibleVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
   readConflicts,

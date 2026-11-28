@@ -11,11 +11,16 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   auditHash,
   flushBearerDenials,
+  lockAccess,
+  scopedRead,
   migrate,
   openDatabase,
   replaceSession,
 } from "../src/index.js";
 import { buildAppServer } from "../../../apps/server/src/http.js";
+import { seedCoverage, homeVnet } from "../../../e2e/coverage-fixture.js";
+import { zoneSchema } from "@nsgfw/model";
+import type { RuleWorkspace } from "../../../apps/web/src/rule-api.js";
 import { entraBearerVerifier } from "../../../apps/server/src/bearer.js";
 
 vi.mock("@nsgfw/azure", () => ({}));
@@ -683,4 +688,142 @@ it("recovers an expired refresh lease and fences a late result after directory f
   );
   expect((await call(token)).status).toBe(200);
   expect(groups.mock.calls.filter(([who]) => who === id)).toHaveLength(4);
+});
+
+it("projects cross-Zone draft overlap only for its script author and rechecks a queued read after revocation", async () => {
+  const env = randomUUID(),
+    service = randomUUID(),
+    reader = randomUUID();
+  await db
+    .insertInto("environment")
+    .values({
+      id: env,
+      name: "Coverage fixture",
+      tenant_id: tenantId,
+      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+      deployment_mode: "ARM",
+      nsg_pattern: "safe",
+      resource_group_pattern: "fixture",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  const home = zoneSchema.parse({
+    id: "script-home",
+    name: "Home",
+    environmentId: env,
+    vnetId: homeVnet,
+    subnetId: "subnet-home",
+    managedNsgId: "nsg-script-home",
+    prefixes: ["10.0.0.0/24"],
+    settings: {
+      egressPosture: "strict",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  });
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: home.id,
+      kind: "zone",
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(home),
+    })
+    .execute();
+  const remote = await seedCoverage(db, home);
+  await grant(service, "servicePrincipal", "editor", "zone:" + home.id);
+  await grant(reader, "user", "viewer", "zone:" + home.id);
+  const script = signed(service, { idtyp: "app" }),
+    viewer = signed(reader, { scp: "access_as_user" });
+  const read = async (token: string, replica = 0) => {
+    const res = await call(token, "/api/rule-base", replica);
+    expect(res.status).toBe(200);
+    return (await res.json()) as RuleWorkspace;
+  };
+  const initial = await read(script);
+  expect(initial.ruleNumbers).toEqual({ "local-a": 1, "local-b": 4 });
+  expect(initial.changeSet).toBeNull();
+  expect(
+    await db
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("object_id", "=", service)
+      .execute(),
+  ).toHaveLength(0);
+  const edit = await call(script, "/api/rules/script-private", 1, "PUT", {
+    token: initial.token,
+    verb: "create",
+    rule: {
+      id: "script-private",
+      name: "Private overlap",
+      source: [home.id],
+      destination: [remote.id],
+      service: ["https"],
+      action: "allow",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "group", id: "assigned" },
+    },
+  });
+  expect(edit.status, await edit.text()).toBe(200);
+  expect((await read(script)).throughChangeSet).toEqual(["prod-https"]);
+  expect((await read(viewer, 1)).ruleNumbers).toEqual(initial.ruleNumbers);
+  expect(
+    (await call(script, "/api/zones/" + remote.id + "/rules")).status,
+  ).toBe(404);
+  expect((await call(script, "/api/versions/0/export")).status).toBe(403);
+  const published = await call(viewer, "/api/zones/" + home.id + "/rules");
+  expect(await published.json()).toMatchObject({
+    rules: [
+      { id: "local-a", number: 1 },
+      { id: "local-b", number: 4 },
+    ],
+  });
+  const { pending } = await db.transaction().execute(async (trx) => {
+    await lockAccess(trx, true);
+    const pending = Promise.all([
+      call(script, "/api/rule-base", 1),
+      scopedRead(
+        secondary,
+        tenantId,
+        {
+          id: service,
+          tenantId,
+          kind: "servicePrincipal",
+          instanceAdmin: false,
+          expiresAt: now + 600,
+        },
+        "viewer",
+        () => Promise.resolve("read"),
+      ),
+    ]);
+    await vi.waitFor(
+      async () => {
+        const {
+          rows: [lock],
+        } = await sql<{
+          waiting: boolean;
+        }>`select count(*) >= 2 as waiting from pg_locks where database=(select oid from pg_database where datname=current_database()) and locktype='advisory' and not granted and classid=1314080582 and objid=66`.execute(
+          trx,
+        );
+        expect(lock?.waiting).toBe(true);
+      },
+      { timeout: 2500, interval: 20 },
+    );
+    await sql`delete from scope_assignment where tenant_id=${tenantId} and principal_id=${service}::uuid`.execute(
+      trx,
+    );
+    return { pending };
+  });
+  const [response, projected] = await pending;
+  expect(response.status).toBe(403);
+  expect(projected.status).toBe(403);
 });

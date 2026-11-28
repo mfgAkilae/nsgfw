@@ -23,6 +23,11 @@ const workspaceFields = {
       "Opaque edit token for the current workspace. Send the latest value with each change.",
   },
   authorId: { type: "string" },
+  ruleNumbers: { type: "object", additionalProperties: { type: "integer" } },
+  totalRules: { type: "integer" },
+  scoped: { type: "boolean" },
+  throughChangeSet: strings,
+  zoneNames: choices,
   rules: model.rules.toJSONSchema(),
   // The Zone transform checks Extra prefixes and returns the same wire object.
   zones: model.zones.toJSONSchema({ io: "input" }),

@@ -1,7 +1,10 @@
-import { auditTransaction, changeSetScopes } from "./audit-log.js";
+import { changeSetScopes } from "./audit-log.js";
 import { rebaseScopes } from "./edit-audit-scopes.js";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import type { AccessActor } from "./access.js";
 import { hasRole } from "@nsgfw/model/access";
+import { withCoverage, type CoverageAccess } from "./coverage-access.js";
+import { currentSet, draftVisibility } from "./draft-visibility.js";
+import { versionVisibility } from "./version-visibility.js";
 import { sql } from "kysely";
 import {
   defaultInternalAddressSpace,
@@ -12,7 +15,6 @@ import { baseline } from "./rule-edits.js";
 import { applyObject, prepareObject, type Collection } from "./object-edits.js";
 import {
   archiveOperations,
-  lockDraftPublication,
   objectOperations,
   ruleOperations,
 } from "./effective-operations.js";
@@ -38,63 +40,108 @@ export interface Resolution {
 }
 type Owner = { tenant: string; id: string };
 
-async function currentSet(db: Db, owner: Owner) {
-  return db
-    .selectFrom("current_change_set as c")
-    .innerJoin("change_set as s", "s.id", "c.set_id")
-    .selectAll("s")
-    .select("c.token")
-    .where("c.owner_id", "=", owner.id)
-    .where("c.tenant_id", "=", owner.tenant)
-    .where("s.discarded", "=", false)
-    .executeTakeFirst();
-}
-export function readConflicts(db: Db, owner: Owner) {
-  return db
-    .transaction()
-    .setIsolationLevel("repeatable read")
-    .execute(async (trx) => {
-      const set = await currentSet(trx, owner);
-      if (!set) return null;
-      const conflicts = await conflictsFor(trx, set.id);
-      const base = await baseline(trx, set.base_version);
-      const rules = replayRules(base.rules, await ruleOperations(trx, set.id));
-      const byId = new Map(rules.map((r) => [r.id, r]));
-      function alternatives(c: Conflict) {
-        if (c.kind !== "position") return null;
-        const rule = byId.get(c.entity_id),
-          peer = byId.get(c.peer);
-        function neighbourhood(above: boolean) {
-          if (!rule || !peer) return [];
-          const order = positionChoice(rules, rule, peer, above);
-          const a = order.indexOf(rule),
-            b = order.indexOf(peer);
-          return order.flatMap((r, i) =>
-            Math.min(Math.abs(i - a), Math.abs(i - b)) <= 1
-              ? [{ number: i + 1, name: r.name, id: r.id }]
-              : [],
-          );
+export async function readConflicts(
+  trx: Db,
+  owner: Owner,
+  access: CoverageAccess,
+) {
+  const set = await currentSet(trx, owner);
+  if (!set) return null;
+  const conflicts = await conflictsFor(trx, set.id);
+  const view = await draftVisibility(trx, access, owner, set);
+  const { rules, visible } = view;
+  const byId = new Map(rules.map((r) => [r.id, r]));
+  function alternatives(c: Conflict) {
+    if (c.kind !== "position") return null;
+    const rule = byId.get(c.entity_id),
+      peer = byId.get(c.peer);
+    function neighbourhood(above: boolean) {
+      if (!rule || !peer) return [];
+      const order = positionChoice(rules, rule, peer, above);
+      const a = order.indexOf(rule),
+        b = order.indexOf(peer);
+      return order.flatMap((r, i) =>
+        visible.has(r.id) && Math.min(Math.abs(i - a), Math.abs(i - b)) <= 1
+          ? [{ number: i + 1, name: r.name, id: r.id }]
+          : [],
+      );
+    }
+    const label = (r: Rule | undefined) =>
+      r ? { id: r.id, name: r.name, action: r.action } : null;
+    return {
+      rule: label(rule),
+      peer: label(peer),
+      above: neighbourhood(true),
+      below: neighbourhood(false),
+    };
+  }
+  const reports = [];
+  const histories = new Map<
+    number,
+    Awaited<ReturnType<typeof versionVisibility>>
+  >();
+  async function visibleAt(version: number, id: string) {
+    let history = histories.get(version);
+    if (!history) {
+      history = await versionVisibility(
+        trx,
+        access,
+        owner.tenant,
+        owner.id,
+        version,
+      );
+      histories.set(version, history);
+    }
+    return history.rules.has(id);
+  }
+  for (const f of conflicts) {
+    if (!canReadConflict(f, view, access)) continue;
+    const restricted: ("base" | "theirs" | "ours")[] = [];
+    const item = { ...f, position: alternatives(f) };
+    if (!access.instance && f.kind === "zone") {
+      for (const key of ["base", "theirs", "ours"] as const) {
+        const value = item[key];
+        if (
+          value &&
+          typeof value === "object" &&
+          "environmentId" in value &&
+          !access.canReadZone(value)
+        ) {
+          restricted.push(key);
+          item[key] = null;
         }
-        const label = (r: Rule | undefined) =>
-          r ? { id: r.id, name: r.name, action: r.action } : null;
-        return {
-          rule: label(rule),
-          peer: label(peer),
-          above: neighbourhood(true),
-          below: neighbourhood(false),
-        };
       }
-      return {
-        setId: set.id,
-        revision: set.revision,
-        token: JSON.stringify([set.token, set.base_version]),
-        baseVersion: set.base_version,
-        conflicts: conflicts.map((f) => ({
-          ...f,
-          position: alternatives(f),
-        })),
-      };
-    });
+    }
+    if (!access.instance && f.kind === "rule") {
+      if (f.base && !(await visibleAt(f.base_version, f.entity_id))) {
+        restricted.push("base");
+        item.base = null;
+      }
+      if (f.theirs && !(await visibleAt(f.theirs_version, f.entity_id))) {
+        restricted.push("theirs");
+        item.theirs = null;
+      }
+    }
+    reports.push({ ...item, ...(restricted.length && { restricted }) });
+  }
+  return {
+    setId: set.id,
+    revision: set.revision,
+    token: JSON.stringify([set.token, set.base_version]),
+    baseVersion: set.base_version,
+    conflicts: reports,
+  };
+}
+
+function canReadConflict(
+  f: Conflict,
+  view: Awaited<ReturnType<typeof draftVisibility>>,
+  access: CoverageAccess,
+) {
+  if (access.instance || f.kind === "object" || f.kind === "zone") return true;
+  if (f.kind === "position")
+    return view.visible.has(f.entity_id) && view.visible.has(f.peer);
+  return view.visible.has(f.entity_id) || f.ours === null;
 }
 
 function positionChoice(rules: Rule[], rule: Rule, peer: Rule, above: boolean) {
@@ -211,19 +258,9 @@ export function resolveConflict(
   conflictId: string,
   request: Resolution,
 ) {
-  return auditTransaction(db, async (trx, record) => {
-    await lockAccess(trx);
-    if (!hasRole(await sessionGrants(trx, owner.tenant, owner), "editor"))
-      return 403;
-    const author = await trx
-      .selectFrom("user_preferences")
-      .select("object_id")
-      .where("tenant_id", "=", owner.tenant)
-      .where("object_id", "=", owner.id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!author) return 404;
-    await lockDraftPublication(trx);
+  const scope = { db, tenant: owner.tenant, actor: owner };
+  return withCoverage(scope, "existing", async (trx, access, record) => {
+    if (!hasRole(access.grants, "editor")) return 403;
     const set = await currentSet(trx, owner);
     if (!set) return 404;
     if (
@@ -235,6 +272,15 @@ export function resolveConflict(
       (c) => c.id === conflictId,
     );
     if (!conflict) return 404;
+    if (
+      !access.instance &&
+      !canReadConflict(
+        conflict,
+        await draftVisibility(trx, access, owner, set),
+        access,
+      )
+    )
+      return 404;
     const id = conflict.entity_id;
     if (conflict.kind === "rule" || conflict.kind === "position") {
       const status = await resolveRule(trx, set, owner, conflict, request);
@@ -387,7 +433,39 @@ export async function editingElsewhere(
   owner: Owner,
   kind: "rule" | "object" | "zone",
   id: string,
+  access: CoverageAccess,
 ) {
+  if (!access.instance) {
+    const view = await draftVisibility(
+      db,
+      access,
+      owner,
+      await currentSet(db, owner),
+    );
+    if (kind === "rule" && !view.visible.has(id)) return { touched: false };
+    if (kind === "object" && !view.objects.some((o) => o.id === id))
+      return { touched: false };
+    if (
+      kind === "zone" &&
+      !view.zones.some(
+        (z) => z.id === id || z.subnetId.toLowerCase() === id.toLowerCase(),
+      )
+    ) {
+      // An onboarding candidate is referenceable by an editor in any Scope.
+      const candidate =
+        !view.allZones.some(
+          (z) => z.subnetId.toLowerCase() === id.toLowerCase(),
+        ) &&
+        (
+          await sql`select 1 from network_observation o join environment e on e.id=o.environment_id
+          cross join lateral jsonb_array_elements(o.snapshot->'subnets') s
+          where e.tenant_id=${owner.tenant} and lower(s->>'id')=lower(${id}) limit 1`.execute(
+            db,
+          )
+        ).rows.length;
+      if (!candidate) return { touched: false };
+    }
+  }
   const key = sql.ref("o." + kind + "_id"),
     table = sql.table(kind + "_operation");
   const matches =
