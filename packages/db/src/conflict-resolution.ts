@@ -215,13 +215,14 @@ export function resolveConflict(
     await lockAccess(trx);
     if (!hasRole(await sessionGrants(trx, owner.tenant, owner), "editor"))
       return 403;
-    await trx
+    const author = await trx
       .selectFrom("user_preferences")
       .select("object_id")
       .where("tenant_id", "=", owner.tenant)
       .where("object_id", "=", owner.id)
       .forUpdate()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!author) return 404;
     await lockDraftPublication(trx);
     const set = await currentSet(trx, owner);
     if (!set) return 404;

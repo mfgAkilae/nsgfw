@@ -1,10 +1,6 @@
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Transaction, type Kysely } from "kysely";
-import {
-  auditTransaction,
-  changeSetScopes,
-  zoneScopes,
-} from "./audit-log.js";
+import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { versionSettingsSchema } from "@nsgfw/model";
@@ -86,6 +82,7 @@ export async function approvalLevel(
 export interface ApprovalIntent {
   level: ApprovalLevel;
   previousLevel: ApprovalLevel;
+  policyVersion: string;
 }
 
 export function setApprovalLevel(
@@ -117,8 +114,11 @@ export async function applyApprovalLevel(
     .where("object_id", "=", actor.id)
     .forShare()
     .executeTakeFirst();
-  const before = await approvalLevel(trx, true);
-  const matches = !expected || before === expected.previousLevel;
+  // The row version also detects another administrator changing and restoring the level during sign-in.
+  const policy = await trx.selectFrom("instance_commit_policy").select(["approval_level",sql<string>`xmin::text`.as("version")])
+    .where("singleton","=",true).forUpdate().executeTakeFirstOrThrow();
+  const before = policy.approval_level;
+  const matches = !expected || (before === expected.previousLevel && policy.version === expected.policyVersion);
   const {
     rows: [result],
   } = await sql<{
@@ -134,7 +134,7 @@ export async function applyApprovalLevel(
   if (!result?.authorized) return { status: 403 } as const;
   if (!matches) return { status: 409 } as const;
   if (!result.fresh)
-    return { status: 428, intent: { previousLevel: before, level } } as const;
+    return { status: 428, intent: { previousLevel: before, policyVersion:policy.version, level } } as const;
   if (result.changed) {
     await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
       values(${tenant},${actor.id},${before},${level})`.execute(trx);

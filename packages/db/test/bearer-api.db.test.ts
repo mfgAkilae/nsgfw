@@ -5,6 +5,7 @@ import {
   randomUUID,
   sign,
 } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -123,6 +124,13 @@ function call(
     },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
+}
+function signal() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 async function grant(
   id: string,
@@ -347,13 +355,36 @@ it("resolves current direct and transitive grants for users and workload identit
 it("folds no-Role retries across replicas, applies new grants immediately and preserves the chain", async () => {
   const id = randomUUID(),
     token = signed(id, { idtyp: "app" });
-  const responses = await Promise.all(
-    Array.from({ length: 8 }, (_, i) =>
+  // The directory can succeed after the database statement timeout. Waiters must
+  // release their connections so an unrelated request can still finish.
+  const started = signal();
+  const release = signal();
+  groups.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return [];
+  });
+  const first = call(token, "/api/audit-log/export");
+  await started.promise;
+  const waiting = Promise.all(
+    Array.from({ length: 23 }, (_, i) =>
       call(token, "/api/audit-log/export", i % 2),
     ),
   );
+  try {
+    const other = randomUUID();
+    await grant(other, "servicePrincipal", "viewer");
+    expect(
+      (await call(signed(other, { idtyp: "app" }), "/api/audit-log/export"))
+        .status,
+    ).toBe(200);
+    await delay(3500);
+  } finally {
+    release.resolve();
+  }
+  const responses = [await first, ...(await waiting)];
   expect(responses.filter((r) => r.status === 403)).toHaveLength(5);
-  expect(responses.filter((r) => r.status === 429)).toHaveLength(3);
+  expect(responses.filter((r) => r.status === 429)).toHaveLength(19);
   expect(
     Number(responses.find((r) => r.status === 429)?.headers.get("Retry-After")),
   ).toBeGreaterThan(0);
@@ -391,11 +422,11 @@ it("folds no-Role retries across replicas, applies new grants immediately and pr
     actorId: id,
     previousHash: previous.at(-1)?.hash ?? null,
   });
-  expect(last.reason).toMatch(/^9 denied requests/);
+  expect(last.reason).toMatch(/^25 denied requests/);
   expect(last.hash).toBe(
     auditHash({ ...last, timestamp: last.timestamp.toISOString() }),
   );
-});
+}, 15000);
 it("keeps browser-only actions closed to a signed InstanceAdmin, even with the console Origin", async () => {
   const token = signed(randomUUID(), {
     idtyp: "app",
@@ -449,4 +480,46 @@ it("keeps browser-only actions closed to a signed InstanceAdmin, even with the c
     });
     expect(response.status).toBe(403);
   }
+});
+
+it("recovers an expired refresh lease and fences a late result after directory failure", async () => {
+  const id = randomUUID(),
+    groupId = randomUUID(),
+    token = signed(id, { scp: "access_as_user" });
+  await grant(groupId, "group", "viewer");
+  members.set(id, [groupId]);
+  expect((await call(token)).status).toBe(200);
+  await sql`update bearer_membership set checked_at=now()-interval '16 minutes' where object_id=${id}::uuid`.execute(
+    db,
+  );
+  const started = signal(),
+    release = signal();
+  groups.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return [groupId];
+  });
+  const late = call(token);
+  await started.promise;
+  try {
+    await sql`update bearer_membership set refresh_until=now()-interval '1 second' where object_id=${id}::uuid`.execute(
+      db,
+    );
+    groups.mockRejectedValueOnce(new Error("directory unavailable"));
+    expect((await call(token, "/api/rule-base", 1)).status).toBe(403);
+  } finally {
+    release.resolve();
+  }
+  expect((await late).status).toBe(403);
+  await grant(id, "user", "viewer");
+  expect((await call(token)).status).toBe(200);
+  expect(groups.mock.calls.filter(([who]) => who === id)).toHaveLength(3);
+  await sql`update bearer_membership set checked_at=now()-interval '31 seconds' where object_id=${id}::uuid`.execute(
+    db,
+  );
+  await sql`delete from scope_assignment where principal_id=${id}::uuid`.execute(
+    db,
+  );
+  expect((await call(token)).status).toBe(200);
+  expect(groups.mock.calls.filter(([who]) => who === id)).toHaveLength(4);
 });

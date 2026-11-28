@@ -1,4 +1,5 @@
 import { effectiveKeys, lockDraftPublication } from "./effective-operations.js";
+import { lockDraftAuthor } from "./draft-author.js";
 import { sql, type Kysely } from "kysely";
 import { pastExpiry } from "./rule-operations.js";
 import type { Database } from "./index.js";
@@ -290,13 +291,7 @@ export async function historyDraft(
         return { status: 403, body: { reason: "editorRequired" } } as const;
       const owner = { tenant_id: tenant, owner_id: author };
       if (selection) {
-        await trx
-          .selectFrom("user_preferences")
-          .select("object_id")
-          .where("tenant_id", "=", tenant)
-          .where("object_id", "=", author)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
+        await lockDraftAuthor(trx, tenant, actor);
         await lockDraftPublication(trx);
       }
       const active = await trx

@@ -709,6 +709,7 @@ it("binds an Approval level change to the initiating admin and rechecks both the
   for (const scenario of [
     "revoked",
     "changed",
+    "changedBack",
     "wrongBrowser",
     "noClaim",
     "success",
@@ -724,6 +725,10 @@ it("binds an Approval level change to the initiating admin and rechecks both the
       redeem.mockResolvedValueOnce({ ...admin, roles: [] });
     if (scenario === "changed")
       expect((await update(other, "approver")).statusCode).toBe(204);
+    if (scenario === "changedBack") {
+      expect((await update(other, "approver")).statusCode).toBe(204);
+      expect((await update(other, "four-eyes")).statusCode).toBe(204);
+    }
     if (scenario === "noClaim")
       redeem.mockResolvedValueOnce({ ...admin, authTime: 0 });
     if (scenario === "wrongBrowser")

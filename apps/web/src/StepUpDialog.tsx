@@ -71,7 +71,9 @@ export function StepUpDialog({
     const interval = window.setInterval(() => {
       if (popup.current?.closed) void cancelSignIn();
     }, 500);
-    return () => { window.clearInterval(interval); };
+    return () => {
+      window.clearInterval(interval);
+    };
   }, [waiting, cancelSignIn]);
   return (
     <dialog
