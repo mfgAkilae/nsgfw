@@ -3,6 +3,7 @@ import { required, resolveCoverage } from "./coverage.js";
 import { dependencies, versionContext } from "./dependencies.js";
 import { translateTargets, translateWithDiagnostics } from "./pipeline.js";
 import { previewResources } from "./preview.js";
+import { rangeReader } from "./prefixes.js";
 import type { ManagedNsg, PlacementInventory, PreviousNsg } from "./types.js";
 
 export interface TranslationSnapshot {
@@ -53,8 +54,9 @@ export function translateIncremental(
   inventory: PlacementInventory,
   movedRuleIds: readonly string[] = [],
 ) {
-  const before = versionContext(previous.base, previous.inventory);
-  const after = versionContext(base, inventory);
+  const read = rangeReader();
+  const before = versionContext(previous.base, previous.inventory, read);
+  const after = versionContext(base, inventory, read);
   const { affected, targets, candidateRuleIds } = dependencies(
     before,
     after,

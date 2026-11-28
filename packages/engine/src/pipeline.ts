@@ -76,6 +76,7 @@ export function translateTargets(
       },
     })),
     inventory,
+    () => coverage.space,
   );
   const targets = [...zones.values()].map((rules) => {
     const { gateway } = localFacts(rules.zone);
