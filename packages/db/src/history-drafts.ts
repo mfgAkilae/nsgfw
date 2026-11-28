@@ -430,12 +430,7 @@ export async function historyDraft(
           )
           .execute();
       }
-      await appendRuleOperations(
-        trx,
-        set,
-        { tenant, id: author, sessionHash: actor.sessionHash },
-        rules,
-      );
+      await appendRuleOperations(trx, set, { tenant, ...actor }, rules);
       for (const c of zoneOps) {
         await trx
           .insertInto("zone_operation")

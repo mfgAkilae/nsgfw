@@ -213,7 +213,7 @@ beforeAll(async () => {
         .orderBy("name")
         .execute()
     )
-      .slice(-5)
+      .slice(-6)
       .map((row) => row.name),
   ).toEqual([
     "011-audit-log",
@@ -221,6 +221,7 @@ beforeAll(async () => {
     "012b-history-retirement-guard",
     "013-scope-assignments",
     "013b-audit-verification",
+    "014-bearer-access",
   ]);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,

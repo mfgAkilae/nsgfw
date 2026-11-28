@@ -194,6 +194,7 @@ export function accessSession(
       return {
         displayName,
         objectId: session.object_id,
+        sessionHash,
         preferences: null,
         grants,
       };

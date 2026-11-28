@@ -2,6 +2,7 @@ import { access } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
+import { registerOpenApi } from "./openapi.js";
 import Fastify from "fastify";
 import { StartupError } from "./config.js";
 import { sessionRoutes, type SessionOptions } from "./session-routes.js";
@@ -37,6 +38,7 @@ export async function buildAppServer(
     throw new StartupError("The web build is missing its index.html.");
   }
   const app = Fastify();
+  await registerOpenApi(app);
   await app.register((scope) => sessionRoutes(scope, sessions));
   await app.register(fastifyStatic, {
     root: webRoot,

@@ -1,0 +1,346 @@
+import {
+  createHash,
+  randomBytes,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+} from "node:crypto";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import {
+  auditHash,
+  flushBearerDenials,
+  migrate,
+  openDatabase,
+  replaceSession,
+} from "../src/index.js";
+import { buildAppServer } from "../../../apps/server/src/http.js";
+import { entraBearerVerifier } from "../../../apps/server/src/bearer.js";
+
+vi.mock("@nsgfw/azure", () => ({}));
+vi.mock("@nsgfw/git", () => ({}));
+const tenantId = randomUUID(),
+  clientId = randomUUID(),
+  appId = randomUUID(),
+  group = randomUUID();
+const issuer = "https://issuer.example.test/v2.0";
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+const now = Math.floor(Date.now() / 1000);
+function signed(
+  id: string,
+  claims: Record<string, unknown> = {},
+  key = privateKey,
+) {
+  const encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const body = [
+    encode({ alg: "RS256" }),
+    encode({
+      iss: issuer,
+      aud: clientId,
+      tid: tenantId,
+      azp: appId,
+      oid: id,
+      ver: "2.0",
+      iat: now,
+      nbf: now - 1,
+      exp: now + 600,
+      ...claims,
+    }),
+  ].join(".");
+  return (
+    body + "." + sign("sha256", Buffer.from(body), key).toString("base64url")
+  );
+}
+
+const schema = "bearer_" + randomUUID().replaceAll("-", "");
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl)
+  throw new Error("Local DATABASE_URL required for bearer tests");
+const url = new URL(databaseUrl);
+const root = openDatabase(url.href, "migrate");
+url.searchParams.set("options", "-c search_path=" + schema);
+const db = openDatabase(url.href),
+  secondary = openDatabase(url.href);
+const apps: Awaited<ReturnType<typeof buildAppServer>>[] = [];
+const origins: string[] = [];
+const members = new Map<string, string[]>();
+const groups = vi.fn((id: string) => Promise.resolve(members.get(id) ?? []));
+beforeAll(async () => {
+  await root.schema.createSchema(schema).execute();
+  await migrate(db);
+  for (const pool of [db, secondary]) {
+    const server = await buildAppServer(undefined, {
+      db: pool,
+      origin: "https://console.example.test",
+      tenantId,
+      accessContact: "",
+      verifyBearer: entraBearerVerifier(tenantId, clientId, issuer, () =>
+        Promise.resolve(publicKey),
+      ),
+      identityProvider: {
+        authorizationUrl: () => {
+          throw Error("unexpected login");
+        },
+        redeem: () => {
+          throw Error("unexpected login");
+        },
+        directory: { groups, search: () => Promise.resolve([]) },
+      },
+    });
+    apps.push(server);
+    origins.push(await server.listen({ port: 0, host: "127.0.0.1" }));
+  }
+});
+afterAll(async () => {
+  for (const server of apps) await server.close();
+  await Promise.all([db.destroy(), secondary.destroy()]);
+  await root.schema.dropSchema(schema).ifExists().cascade().execute();
+  await root.destroy();
+});
+function call(
+  token: string,
+  path = "/api/rule-base",
+  replica = 0,
+  method = "GET",
+  body?: unknown,
+) {
+  return fetch(new URL(path, origins[replica]), {
+    method,
+    headers: {
+      authorization: "Bearer " + token,
+      ...(body !== undefined && { "content-type": "application/json" }),
+    },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  });
+}
+async function grant(
+  id: string,
+  kind: string,
+  role: string,
+  scope = "instance",
+) {
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${scope},${kind},${id}::uuid,${role},'fixture')`.execute(
+    db,
+  );
+}
+it("publishes the registered script operations and cookie-only operations", async () => {
+  const response = await fetch(new URL("/api/openapi.json", origins[0]));
+  expect(response.status).toBe(200);
+  const doc: unknown = await response.json();
+  expect(doc).toMatchObject({
+    openapi: "3.1.0",
+    security: [{ bearer: [] }, { session: [] }],
+    paths: {
+      "/api/access/assignments": { put: { security: [{ session: [] }] } },
+      "/api/rules/{id}": { put: { requestBody: { required: true } } },
+      "/api/audit-log/export": {
+        get: {
+          responses: { "200": { content: { "application/x-ndjson": {} } } },
+        },
+      },
+      "/api/rule-base": {
+        get: { responses: { "429": { headers: { "Retry-After": {} } } } },
+      },
+    },
+  });
+});
+it("rejects invalid claims and signatures before resolving a principal", async () => {
+  const id = randomUUID();
+  const other = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  const claims = { scp: "access_as_user" };
+  const invalid = [
+    ...[
+      { aud: randomUUID() },
+      { iss: issuer + "/other" },
+      { tid: randomUUID() },
+      { exp: now - 1 },
+      { nbf: now + 120 },
+      { iat: now + 120 },
+      { scp: "wrong_scope" },
+      { scp: undefined, roles: ["InstanceAdmin"] },
+      { idtyp: "app" },
+      { oid: undefined },
+      { azp: undefined },
+      { ver: "1.0" },
+    ].map((change) => signed(id, { ...claims, ...change })),
+    signed(id, claims, other),
+  ];
+  for (const token of invalid) {
+    const response = await call(token);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
+  }
+  expect(groups).not.toHaveBeenCalledWith(id, expect.anything());
+});
+it("resolves current direct and transitive grants for users and workload identities", async () => {
+  const id = randomUUID(),
+    workload = randomUUID(),
+    env = randomUUID();
+  members.set(id, [group]);
+  await db
+    .insertInto("environment")
+    .values({
+      id: env,
+      name: "Fixture",
+      tenant_id: tenantId,
+      scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+      deployment_mode: "ARM",
+      nsg_pattern: "safe",
+      resource_group_pattern: "test",
+      inventory: "verified",
+      checked_at: new Date(),
+      next_check_at: new Date(),
+    })
+    .execute();
+  await grant(group, "group", "editor", "environment:" + env);
+  const delegated = signed(id, { scp: "access_as_user" }),
+    app = signed(workload, { idtyp: "app" });
+  const view = await call(delegated);
+  expect(view.status).toBe(200);
+  const { token } = (await view.json()) as { token: string };
+  expect(
+    (
+      await call(delegated, "/api/rules/r1", 0, "PUT", {
+        token,
+        verb: "create",
+        rule: {
+          id: "r1",
+          name: "Fixture",
+          enabled: true,
+          source: ["builtin:any-address"],
+          destination: ["builtin:any-address"],
+          service: ["builtin:any-service"],
+          action: "allow",
+          comment: "",
+          ticketReference: "",
+          owner: { kind: "group", id: "test" },
+        },
+      })
+    ).status,
+  ).toBe(200);
+  expect((await call(delegated, "/api/audit-log/export")).status).toBe(403);
+  members.set(workload, [group]);
+  expect((await call(app, "/api/zones")).status).toBe(200);
+  expect((await call(app, "/api/audit-log/export")).status).toBe(403);
+  await grant(workload, "servicePrincipal", "viewer");
+  const page = await call(app, "/api/audit-log/export");
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-type")).toContain("application/x-ndjson");
+  await sql`delete from scope_assignment where principal_id=${group}::uuid`.execute(
+    db,
+  );
+  expect((await call(delegated)).status).toBe(403);
+  expect(
+    await db.selectFrom("auth_session").selectAll().execute(),
+  ).toHaveLength(0);
+});
+it("folds no-Role retries across replicas, applies new grants immediately and preserves the chain", async () => {
+  const id = randomUUID(),
+    token = signed(id, { idtyp: "app" });
+  const responses = await Promise.all(
+    Array.from({ length: 8 }, (_, i) =>
+      call(token, "/api/audit-log/export", i % 2),
+    ),
+  );
+  expect(responses.filter((r) => r.status === 403)).toHaveLength(5);
+  expect(responses.filter((r) => r.status === 429)).toHaveLength(3);
+  expect(
+    Number(responses.find((r) => r.status === 429)?.headers.get("Retry-After")),
+  ).toBeGreaterThan(0);
+  expect(groups.mock.calls.filter(([who]) => who === id)).toHaveLength(1);
+  await grant(id, "servicePrincipal", "viewer");
+  expect((await call(token, "/api/audit-log/export")).status).toBe(200);
+  await sql`delete from scope_assignment where principal_id=${id}::uuid`.execute(
+    db,
+  );
+  expect((await call(token, "/api/zones", 1)).status).toBe(429);
+  const log = () =>
+    db.selectFrom("audit_entry").selectAll().orderBy("id").execute();
+  const previous = await log();
+  await flushBearerDenials(db);
+  expect(await log()).toEqual(previous);
+  await sql`update bearer_denial set hour=hour-interval '1 hour' where object_id=${id}::uuid`.execute(
+    db,
+  );
+  // A failed audit append must also roll back removal of the closed counter.
+  await sql`alter table audit_entry add constraint fixture_pause_fold check(action <> 'bearerNoRole')`.execute(
+    db,
+  );
+  await expect(flushBearerDenials(db)).rejects.toThrow();
+  await sql`alter table audit_entry drop constraint fixture_pause_fold`.execute(
+    db,
+  );
+  await Promise.all([flushBearerDenials(db), flushBearerDenials(secondary)]);
+  await flushBearerDenials(db);
+  const entries = await log();
+  expect(entries.slice(0, -1)).toEqual(previous);
+  const last = entries.at(-1);
+  if (!last) throw Error("Missing folded entry");
+  expect(last).toMatchObject({
+    action: "bearerNoRole",
+    actorId: id,
+    previousHash: previous.at(-1)?.hash ?? null,
+  });
+  expect(last.reason).toMatch(/^9 denied requests/);
+  expect(last.hash).toBe(
+    auditHash({ ...last, timestamp: last.timestamp.toISOString() }),
+  );
+});
+it("keeps browser-only actions closed to a signed InstanceAdmin, even with the console Origin", async () => {
+  const token = signed(randomUUID(), {
+    idtyp: "app",
+    roles: ["InstanceAdmin"],
+  });
+  expect((await call(token, "/api/audit-log/verify", 0, "POST")).status).toBe(
+    202,
+  );
+  const cookie = randomBytes(32).toString("base64url");
+  await replaceSession(db, undefined, {
+    session_hash: createHash("sha256").update(cookie).digest("base64url"),
+    tenant_id: tenantId,
+    object_id: randomUUID(),
+    instance_admin: true,
+    display_name: "Session administrator",
+  });
+  const collector = new URL("/api/audit-log/export", origins[0]);
+  const cookieHeader = "__Host-nsgfw-session=" + cookie;
+  expect(
+    (await fetch(collector, { headers: { cookie: cookieHeader } })).status,
+  ).toBe(200);
+  expect(
+    (
+      await fetch(collector, {
+        headers: { cookie: cookieHeader, authorization: "Bearer invalid" },
+      })
+    ).status,
+  ).toBe(401);
+  expect(
+    (
+      await fetch(collector, {
+        headers: {
+          cookie: cookieHeader,
+          authorization: "Bearer " + signed(randomUUID(), { idtyp: "app" }),
+        },
+      })
+    ).status,
+  ).toBe(403);
+  for (const [path, method] of [
+    ["/api/instance/approval", "PUT"],
+    ["/api/access/assignments", "DELETE"],
+    ["/api/preferences", "PATCH"],
+  ] as const) {
+    const response = await fetch(new URL(path, origins[0]), {
+      method,
+      headers: {
+        authorization: "Bearer " + token,
+        origin: "https://console.example.test",
+        cookie: cookieHeader,
+      },
+    });
+    expect(response.status).toBe(403);
+  }
+});

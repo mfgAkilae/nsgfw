@@ -12,10 +12,14 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 
 type Db = Kysely<Database>;
-export interface AccessActor {
+export interface BearerActor {
   id: string;
-  sessionHash: string;
+  tenantId: string;
+  kind: "user" | "servicePrincipal";
+  instanceAdmin: boolean;
+  expiresAt: number;
 }
+export type AccessActor = { id: string; sessionHash: string } | BearerActor;
 
 // Every access mutation and publication takes the same transaction-scoped lock.
 // This orders a revocation against both a delegated assignment and a Commit.
@@ -41,16 +45,24 @@ export async function sessionGrants(
   tenant: string,
   actor: AccessActor,
 ) {
-  const { rows } = await sql<AccessGrant>`
-    with active as (
-      select object_id,instance_admin,
+  const identity =
+    "sessionHash" in actor
+      ? sql`
+      select object_id,instance_admin,'user' as kind,
         case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
       from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
-        and least(expires_at,idle_until)>clock_timestamp() for share
-    )
+        and least(expires_at,idle_until)>clock_timestamp() for share`
+      : sql`
+      select ${actor.id}::text as object_id,${actor.instanceAdmin}::boolean as instance_admin,
+        ${actor.kind}::text as kind,
+        case when checked_at > clock_timestamp()-interval '15 minutes' then groups end as groups
+      from bearer_membership where tenant_id=${tenant} and object_id=${actor.id}::uuid
+        and tenant_id=${actor.tenantId} and to_timestamp(${actor.expiresAt})>clock_timestamp()`;
+  const { rows } = await sql<AccessGrant>`
+    with active as (${identity})
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on
-      (a.kind='user' and a.principal_id::text=lower(s.object_id)) or
+      (a.kind=s.kind and a.principal_id::text=lower(s.object_id)) or
       (a.kind='group' and a.principal_id::text=any(s.groups))
     where a.tenant_id=${tenant} and (a.scope='instance' or exists
       (select 1 from access_scope n where n.tenant_id=a.tenant_id and n.key=a.scope))`.execute(
