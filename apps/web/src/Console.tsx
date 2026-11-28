@@ -18,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { AuditLog } from "./AuditLog.js";
+import { AuditChain } from "./AuditChain.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
@@ -84,16 +85,16 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
-  if (window.location.hash === "#/admin/audit-log")
+  if (
+    ["#/admin/access", "#/admin/audit-log", "#/admin/health"].includes(
+      window.location.hash,
+    )
+  )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
-    (window.location.hash === "#/admin/access"
-      ? sections.find((s) => s.id === "adminArea")
-      : undefined) ??
     sections.find(
       (section) => sectionLink(section.id) === window.location.hash,
-    ) ??
-    sections[0]
+    ) ?? sections[0]
   );
 }
 
@@ -118,17 +119,16 @@ export function ConsoleShell({
   const requested = useSyncExternalStore(observeSection, currentSection);
   const canEdit = hasRole(session.grants, "editor"),
     canAdmin = hasRole(session.grants, "admin"),
+    instanceViewer = hasRole(session.grants, "viewer", ["instance"]),
     instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
   const section =
-    requested.id === "adminArea" && !canAdmin ? sections[0] : requested;
-  const accessTab = useSyncExternalStore(
-    observeSection,
-    () => window.location.hash === "#/admin/access",
-  );
-  const audit = useSyncExternalStore(
-    observeSection,
-    () => window.location.hash === "#/admin/audit-log",
-  );
+    requested.id === "adminArea" && !canAdmin && !instanceViewer
+      ? sections[0]
+      : requested;
+  const page = useSyncExternalStore(observeSection, () => window.location.hash);
+  const audit = page === "#/admin/audit-log" && instanceAdmin;
+  const health = instanceViewer && (page === "#/admin/health" || !canAdmin);
+  const accessTab = page === "#/admin/access" || !instanceAdmin;
   const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
@@ -152,12 +152,16 @@ export function ConsoleShell({
         </a>
         <nav aria-label={t("primary")} className="rail-sections">
           {sections
-            .filter((s) => s.id !== "adminArea" || canAdmin)
+            .filter((s) => s.id !== "adminArea" || canAdmin || instanceViewer)
             .map(({ id, Icon }) => (
               <a
                 key={id}
                 className="rail-item"
-                href={sectionLink(id)}
+                href={
+                  id === "adminArea" && !canAdmin
+                    ? "#/admin/health"
+                    : sectionLink(id)
+                }
                 aria-current={section.id === id ? "page" : undefined}
               >
                 <Icon aria-hidden="true" />
@@ -257,11 +261,24 @@ export function ConsoleShell({
                     {t("auditLog")}
                   </a>
                 )}
-                <a href="#/admin/access">{t("accessView")}</a>
+                {canAdmin && <a href="#/admin/access">{t("accessView")}</a>}
+                {instanceViewer && (
+                  <a
+                    href="#/admin/health"
+                    aria-current={health ? "page" : undefined}
+                  >
+                    {t("auditHealth")}
+                  </a>
+                )}
               </nav>
-              {audit && instanceAdmin ? (
+              {audit ? (
                 <AuditLog />
-              ) : accessTab || !instanceAdmin ? (
+              ) : health ? (
+                <section className="sheet">
+                  <h2>{t("auditHealth")}</h2>
+                  <AuditChain />
+                </section>
+              ) : accessTab ? (
                 <Access />
               ) : (
                 <>
