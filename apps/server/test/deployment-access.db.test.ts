@@ -6,6 +6,7 @@ import { buildAppServer } from "../src/http.js";
 import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
 import {
   address,
+  app,
   db,
   envId,
   options,
@@ -90,5 +91,50 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await serving.destroy();
     await sql`drop owned by ${principal}`.execute(db);
     await sql`drop role ${principal}`.execute(db);
+  }
+});
+
+it("applies a committed Viewer revocation before returning Deployment data or Version badges", async () => {
+  await seedDeploymentView(db, tenantId, envId, zone.id, zone.vnetId);
+  const id = randomUUID();
+  const cookies = await session(id, false);
+  const scope = "environment:" + envId;
+  for (const url of [
+    "/api/deployments/overview",
+    "/api/deployments",
+    "/api/deployments/" + envId + "/1",
+    "/api/versions",
+  ]) {
+    await sql`insert into scope_assignment(tenant_id, scope, kind, principal_id, role, assigned_by)
+      values (${tenantId}, ${scope}, 'user', ${id}, 'viewer', 'fixture')`.execute(
+      db,
+    );
+    expect((await app.inject({ method: "GET", url, cookies })).statusCode).toBe(
+      200,
+    );
+
+    const { response } = await db.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(1314080582, 66)`.execute(trx);
+      await sql`delete from scope_assignment where tenant_id=${tenantId} and principal_id=${id} and scope=${scope}`.execute(
+        trx,
+      );
+      const response = app
+        .inject({ method: "GET", url, cookies })
+        .then((reply) => reply.statusCode);
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await sql<{ waiting: boolean }>`select exists(
+          select from pg_locks where locktype='advisory' and not granted
+            and database=(select oid from pg_database where datname=current_database())
+            and classid=1314080582 and objid=66) as waiting`.execute(trx);
+            return rows[0]?.waiting;
+          },
+          { interval: 10, timeout: 2000 },
+        )
+        .toBe(true);
+      return { response };
+    });
+    expect(await response).toBe(403);
   }
 });
