@@ -3,12 +3,15 @@ import {
   policyPrecheck,
 } from "../apps/server/dist/policy-precheck.js";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
   migrate,
   openDatabase,
   saveNetworkRead,
+  runRuleExpiry,
+  submitPreparedExpiries,
 } from "../packages/db/dist/index.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
@@ -21,30 +24,33 @@ import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
-const versionFixture = process.argv.includes("--versions");
+const inboxFixture = process.argv.includes("--inbox");
+const versionFixture = inboxFixture || process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = policyFixture
-  ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
-  : settings
-    ? Number(process.env.SETTINGS_PORT ?? 18102)
-    : deploymentFixture
-      ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-      : adminSetup
-        ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-        : coverage
-          ? Number(process.env.COVERAGE_PORT ?? 18090)
-          : onboarding
-            ? Number(process.env.ONBOARDING_PORT ?? 18086)
-            : versionFixture
-              ? Number(process.env.VERSIONS_PORT ?? 18084)
-              : Number(
-                  process.env.NSGFW_ACCESS_TEST_PORT ??
-                    process.env.IDENTITY_FIXTURE_PORT ??
-                    18082,
-                );
+const appPort = inboxFixture
+  ? Number(process.env.INBOX_FIXTURE_PORT ?? 18108)
+  : policyFixture
+    ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
+    : settings
+      ? Number(process.env.SETTINGS_PORT ?? 18102)
+      : deploymentFixture
+        ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+        : adminSetup
+          ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+          : coverage
+            ? Number(process.env.COVERAGE_PORT ?? 18090)
+            : onboarding
+              ? Number(process.env.ONBOARDING_PORT ?? 18086)
+              : versionFixture
+                ? Number(process.env.VERSIONS_PORT ?? 18084)
+                : Number(
+                    process.env.NSGFW_ACCESS_TEST_PORT ??
+                      process.env.IDENTITY_FIXTURE_PORT ??
+                      18082,
+                  );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -254,12 +260,25 @@ if (!adminSetup) {
     !coverage &&
     !settings
   ) {
+    const expiredDeny = {
+      id: "expired-test-deny",
+      name: "Expired deny",
+      source: [zone.id],
+      destination: [zone.id],
+      service: [anyService.id],
+      action: "deny",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "user", id: identities.get("/admin") },
+      expiryDate: "2025-01-01",
+    };
     const base = ruleBaseSchema.parse({
       zones: [zone],
       addresses: [],
       services: [],
       serviceGroups: [],
-      rules: [],
+      rules: inboxFixture ? [expiredDeny] : [],
     });
     const snapshot = createTranslationSnapshot(base, {
       applicationGatewayV2SubnetIds: [],
@@ -275,6 +294,31 @@ if (!adminSetup) {
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
+    if (inboxFixture) {
+      await db
+        .insertInto("rule_base_value")
+        .values({
+          kind: "rule",
+          id: expiredDeny.id,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify(expiredDeny),
+        })
+        .execute();
+      await db
+        .insertInto("deployed_state")
+        .values({
+          kind: "nsg",
+          environment_id: zone.environmentId,
+          resource_id: zone.managedNsgId,
+          value: JSON.stringify(snapshot.nsgs[0]),
+        })
+        .execute();
+      await db
+        .updateTable("instance_commit_policy")
+        .set({ approval_level: "none" })
+        .execute();
+    }
   }
 
   if (coverage || settings) await seedCoverage(db, zone);
@@ -564,6 +608,25 @@ if (onboarding)
       return {};
     },
   );
+
+if (inboxFixture) {
+  await app.ready();
+  await runRuleExpiry(db, {
+    tenantId,
+    publicOrigin: origin,
+    accessContact: "access@example.test",
+  });
+  const preparation = { checked: false };
+  for (let attempt = 0; !preparation.checked; attempt++) {
+    if (attempt === 50)
+      throw new Error("Expiry fixture submission did not become ready");
+    if (attempt > 0) await delay(100);
+    await submitPreparedExpiries(db, tenantId, () => {
+      preparation.checked = true;
+      return Promise.resolve({ blocked: false, findings: [] });
+    });
+  }
+}
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });

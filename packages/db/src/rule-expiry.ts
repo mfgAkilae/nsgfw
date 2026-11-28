@@ -137,6 +137,14 @@ async function claimScopes(
   return none.length ? none : ids;
 }
 
+async function expiryEscalated(db: Db, tenant: string, setId: string) {
+  const result =
+    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
+      db,
+    );
+  return result.rows.length > 0;
+}
+
 async function canClaimExpiry(
   db: Db,
   tenant: string,
@@ -144,12 +152,10 @@ async function canClaimExpiry(
   grants: Awaited<ReturnType<typeof sessionGrants>>,
   zones: RuleBase["zones"],
   affected: string[],
+  escalated?: boolean,
 ) {
-  const escalated =
-    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
-      db,
-    );
-  if (escalated.rows.length) {
+  if (!hasRole(grants, "editor")) return false;
+  if (escalated ?? (await expiryEscalated(db, tenant, setId))) {
     const nodes = await scopeNodes(db, tenant);
     return (
       hasRole(grants, "admin", ["instance"]) ||
@@ -446,7 +452,8 @@ async function liveProposals(db: Db, tenant: string) {
     }>`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
     from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
-    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded and op.value->>'action'='deny' order by a.rule_id`.execute(
+    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded
+    and not exists(select from version_commit v where v.set_id=s.id) and op.value->>'action'='deny' order by a.rule_id`.execute(
       db,
     )
   ).rows;
@@ -485,6 +492,50 @@ export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
     }
     return eligible;
   });
+}
+
+export async function waitingExpiryProposals(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  ready: ReadonlySet<string>,
+) {
+  const proposals = await liveProposals(db, tenant);
+  if (!proposals.length) return [];
+  const source = await expiryBaseline(db, (await latestVersion(db)).number);
+  const grants = await sessionGrants(db, tenant, actor);
+  const current = await db
+    .selectFrom("current_change_set")
+    .select("set_id")
+    .where("tenant_id", "=", tenant)
+    .where("owner_id", "=", actor.id)
+    .executeTakeFirst();
+  const waiting = [];
+  for (const proposal of proposals) {
+    const id = proposal.setId;
+    const escalated = await expiryEscalated(db, tenant, id);
+    if (!escalated && !ready.has(id)) continue;
+    const affected = denyImpact(source, proposal.proposedRule);
+    if (
+      await canClaimExpiry(
+        db,
+        tenant,
+        id,
+        grants,
+        source.base.zones,
+        affected,
+        escalated,
+      )
+    )
+      waiting.push({
+        id,
+        kind: escalated
+          ? ("expiryEscalated" as const)
+          : ("expiryCommit" as const),
+        canTakeOver: !current?.set_id,
+      });
+  }
+  return waiting;
 }
 
 export async function expiryNoticesFor(

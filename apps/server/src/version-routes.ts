@@ -11,6 +11,7 @@ import {
   setApprovalLevel,
   setScopedLevel,
   reviewInbox,
+  personalInbox,
   decideReview,
   type Decision,
   versionList,
@@ -280,6 +281,13 @@ export function versionRoutes(
       );
     },
   );
+  app.get("/api/me/inbox", async (req, reply) => {
+    const result = await personalInbox(db, tenantId, actor(req));
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
   app.get("/api/change-sets/reviews", async (req, reply) => {
     const result = await reviewInbox(db, tenantId, actor(req));
     return reply

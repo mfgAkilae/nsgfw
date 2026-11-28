@@ -205,7 +205,20 @@ const en = {
   inbox: "Inbox",
   zonePending: "Zone onboarding is not available yet.",
   objectPending: "The Object library is not available yet.",
-  inboxPending: "Notifications are not available yet.",
+  inboxCount: "Inbox ({count} waiting)",
+  inboxWaiting: "Waiting for you",
+  inboxEmpty: "No Change sets are waiting for you.",
+  inboxUnavailable: "The inbox could not be loaded.",
+  inboxApproval: "Approval requested",
+  inboxCommit: "Ready to commit",
+  inboxExpiryCommit: "Expired deny Rule · prepared by the tool",
+  inboxExpiryEscalated: "Expired deny Rule · needs an administrator",
+  inboxTakeoverDetails:
+    "You become the owner and an Author. Under four-eyes you cannot approve it. The tool stops regenerating it, and the normal Commit checks still apply.",
+  inboxDraftInUse:
+    "Finish or discard your current Change set before taking over this one.",
+  inboxClaimFailed:
+    "The Change set could not be taken over. Check whether it is still available.",
   source: "Source",
   destination: "Destination",
   service: "Service",
@@ -429,7 +442,20 @@ const de: Record<keyof typeof en, string> = {
   inbox: "Inbox",
   zonePending: "Zone-Onboarding ist noch nicht verfügbar.",
   objectPending: "Die Object Library ist noch nicht verfügbar.",
-  inboxPending: "Notifications sind noch nicht verfügbar.",
+  inboxCount: "Inbox ({count} offen)",
+  inboxWaiting: "Wartet auf dich",
+  inboxEmpty: "Derzeit warten keine Änderungspakete auf dich.",
+  inboxUnavailable: "Die Inbox konnte nicht geladen werden.",
+  inboxApproval: "Freigabe angefragt",
+  inboxCommit: "Bereit zum Commit",
+  inboxExpiryCommit: "Abgelaufene Deny-Regel · vom Tool vorbereitet",
+  inboxExpiryEscalated: "Abgelaufene Deny-Regel · Admin erforderlich",
+  inboxTakeoverDetails:
+    "Du wirst Eigentümer und Autor. Bei Vier-Augen-Freigabe kannst du das Paket nicht freigeben. Das Tool erstellt es nicht erneut. Die üblichen Prüfungen beim Commit gelten weiterhin.",
+  inboxDraftInUse:
+    "Schließe oder verwirf dein aktuelles Änderungspaket, bevor du dieses übernimmst.",
+  inboxClaimFailed:
+    "Das Änderungspaket konnte nicht übernommen werden. Prüfe, ob es noch verfügbar ist.",
   source: "Source",
   destination: "Destination",
   service: "Service",
