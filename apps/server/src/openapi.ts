@@ -41,7 +41,28 @@ function successResponses(url: string, method: string) {
     };
   if (
     url === "/api/access/assignments" ||
-    (method === "PUT" && url === "/api/instance/approval") ||
+    (method === "PUT" && url === "/api/instance/approval")
+  )
+    return {
+      204: empty("Success"),
+      428: {
+        description:
+          "A fresh interactive browser Session is required. Prefer: interactive returns a sign-in location and bound state.",
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["location", "state"],
+              properties: {
+                location: { type: "string", format: "uri" },
+                state: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+    };
+  if (
     (method === "PUT" && url === "/api/environments/:id/flush-connection") ||
     (method === "DELETE" && url === "/api/change-sets/current")
   )

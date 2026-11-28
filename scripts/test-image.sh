@@ -101,6 +101,7 @@ do $$ begin
 end $$;
 grant select on access_scope to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
+grant select, insert, update(generation) on scope_assignment_generation to nsgfw_runtime, nsgfw_api;
 grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
   instance_commit_policy to nsgfw_runtime, nsgfw_api;
 grant insert on version_commit, rule_base_version, version_fact, rule_base_value,

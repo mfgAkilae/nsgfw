@@ -22,6 +22,7 @@ import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
 import * as access from "./migrations/013-scope-assignments.js";
+import * as stepUp from "./migrations/014a-session-auth-time.js";
 export * from "./access.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
@@ -47,6 +48,7 @@ export {
   replaceSession,
   startLogin,
   takeLogin,
+  type StepUpIntent,
   type Preferences,
 } from "./sessions.js";
 
@@ -94,6 +96,7 @@ const migrations = {
   "013-scope-assignments": access,
   "013b-audit-verification": auditVerification,
   "013c-arm-deployment": deployment,
+  "014a-session-auth-time": stepUp,
   "014b-bearer-access": bearerAccess,
 } satisfies Record<string, Migration>;
 

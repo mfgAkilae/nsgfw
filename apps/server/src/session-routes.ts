@@ -8,10 +8,16 @@ import {
   replaceSession,
   startLogin,
   takeLogin,
+  type StepUpIntent,
   type openDatabase,
   type Preferences,
 } from "@nsgfw/db";
-import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
+import type {
+  FastifyError,
+  FastifyInstance,
+  FastifyReply,
+  FastifyRequest,
+} from "fastify";
 import type { IdentityProvider } from "./identity.js";
 import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
@@ -29,6 +35,8 @@ import {
   bearerPrincipals,
   type ResolvePrincipal,
 } from "./api-principal.js";
+
+import type { PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
@@ -58,6 +66,13 @@ const digest = (value: string) =>
 function cookieHash(request: FastifyRequest, name: string) {
   const value = request.cookies[name];
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? digest(value) : undefined;
+}
+
+const stepUpCookie = (state: string) => loginCookie + "-" + state;
+function stepUpBrowser(request: FastifyRequest, state: string) {
+  const session = cookieHash(request, sessionCookie);
+  const browser = cookieHash(request, stepUpCookie(state));
+  return session && browser && digest(session + browser);
 }
 
 function validPreferences(body: unknown): body is Preferences {
@@ -204,8 +219,45 @@ export async function sessionRoutes(
       grants: active.grants,
     };
   };
-  accessRoutes(app, options, principal);
-  ruleRoutes(app, options, principal);
+  async function prepareLogin(
+    reply: FastifyReply,
+    stepUp?: {
+      sessionHash: string;
+      intent: StepUpIntent;
+    },
+  ) {
+    if (!options || !redirectUri) throw new Error("Sign-in unavailable");
+    const browser = random();
+    const state = (stepUp ? "s." : "") + random();
+    const nonce = random();
+    const verifier = random();
+    const location = await options.identityProvider.authorizationUrl({
+      redirectUri,
+      state,
+      nonce,
+      codeChallenge: digest(verifier),
+      ...(stepUp && { stepUp: true }),
+    });
+    await startLogin(options.db, {
+      browser_hash: stepUp
+        ? digest(stepUp.sessionHash + digest(browser))
+        : digest(browser),
+      state_hash: digest(state),
+      nonce,
+      code_verifier: verifier,
+      ...(stepUp && { step_up_intent: JSON.stringify(stepUp.intent) }),
+    });
+    reply.setCookie(stepUp ? stepUpCookie(state) : loginCookie, browser, {
+      ...cookieOptions,
+      maxAge: 600,
+    });
+    return { location, state };
+  }
+
+  const stepUp: PrepareStepUp = (reply, sessionHash, intent) =>
+    prepareLogin(reply, { sessionHash, intent });
+  accessRoutes(app, options, principal, stepUp);
+  ruleRoutes(app, options, principal, stepUp);
   auditCollectionRoutes(app, options, principal);
   inventoryRoutes(app, options, principal);
 
@@ -243,6 +295,7 @@ export async function sessionRoutes(
       role: active.instanceAdmin
         ? "InstanceAdmin"
         : accessRoles.findLast((role) => hasRole(active.grants, role)),
+      freshUntil: active.freshUntil,
       ...(!active.instanceAdmin && { grants: active.grants }),
       preferences,
     };
@@ -253,30 +306,13 @@ export async function sessionRoutes(
     { exposeHeadRoute: false },
     async (_request, reply) => {
       if (!options || !redirectUri) return reply.code(503).send();
-      const browser = random();
-      const state = random();
-      const nonce = random();
-      const verifier = random();
       let location: string;
       try {
-        location = await options.identityProvider.authorizationUrl({
-          redirectUri,
-          state,
-          nonce,
-          codeChallenge: digest(verifier),
-        });
+        ({ location } = await prepareLogin(reply));
       } catch {
         return reply.code(503).send();
       }
-      await startLogin(options.db, {
-        browser_hash: digest(browser),
-        state_hash: digest(state),
-        nonce,
-        code_verifier: verifier,
-      });
-      return reply
-        .setCookie(loginCookie, browser, { ...cookieOptions, maxAge: 600 })
-        .redirect(location);
+      return reply.redirect(location);
     },
   );
 
@@ -284,19 +320,28 @@ export async function sessionRoutes(
     Querystring: { code?: unknown; state?: unknown; error?: unknown };
   }>("/auth/callback", { exposeHeadRoute: false }, async (request, reply) => {
     if (!options || !redirectUri) return reply.code(503).send();
-    const browser = cookieHash(request, loginCookie);
     const { state, code, error } = request.query;
-    if (
-      !browser ||
-      typeof state !== "string" ||
-      !/^[A-Za-z0-9_-]{43}$/.test(state)
-    )
+    if (typeof state !== "string" || !/^(?:s\.)?[A-Za-z0-9_-]{43}$/.test(state))
       return reply.code(400).send();
+    const stepUp = state.startsWith("s.");
+    const previousHash = cookieHash(request, sessionCookie);
+    const browser = stepUp
+      ? stepUpBrowser(request, state)
+      : cookieHash(request, loginCookie);
+    const finish = (result: "done" | "failed" | "claim") =>
+      reply.redirect("/#/step-up/" + state + "/" + result);
+    const fail = (status: number) =>
+      stepUp ? finish("failed") : reply.code(status).send();
+    if (!browser) return fail(400);
     const attempt = await takeLogin(options.db, browser, digest(state));
-    if (!attempt) return reply.code(400).send();
-    reply.clearCookie(loginCookie, cookieOptions);
+    if (!attempt || stepUp !== Boolean(attempt.step_up_intent))
+      return fail(400);
+    reply.clearCookie(
+      stepUp ? stepUpCookie(state) : loginCookie,
+      cookieOptions,
+    );
     if (error !== undefined || typeof code !== "string" || !code)
-      return reply.code(400).send();
+      return fail(400);
 
     let principal: Awaited<ReturnType<IdentityProvider["redeem"]>>;
     try {
@@ -308,31 +353,61 @@ export async function sessionRoutes(
         nonce: attempt.nonce,
       });
     } catch {
-      return reply.code(401).send();
+      return fail(401);
     }
-    if (principal.tenantId !== options.tenantId) return reply.code(401).send();
+    if (principal.tenantId !== options.tenantId) return fail(401);
     const token = random();
-    await replaceSession(
+    const result = await replaceSession(
       options.db,
-      cookieHash(request, sessionCookie),
+      previousHash,
       {
         session_hash: digest(token),
         tenant_id: principal.tenantId,
         object_id: principal.objectId,
         display_name: principal.displayName,
         instance_admin: principal.roles.includes("InstanceAdmin"),
+        auth_time:
+          principal.authTime === undefined
+            ? null
+            : new Date(principal.authTime * 1000),
       },
       await options.identityProvider.directory
         ?.groups(principal.objectId)
         .catch(() => null),
+      attempt.step_up_intent ?? undefined,
     );
-    return reply
-      .setCookie(sessionCookie, token, {
-        ...cookieOptions,
-        maxAge: 8 * 60 * 60,
-      })
-      .redirect("/");
+    if (!result.rotated) return fail(403);
+    reply.setCookie(sessionCookie, token, {
+      ...cookieOptions,
+      maxAge: 8 * 60 * 60,
+    });
+    if (stepUp)
+      return finish(
+        result.status === 204
+          ? "done"
+          : result.status === 428
+            ? "claim"
+            : "failed",
+      );
+    return reply.redirect("/");
   });
+
+  app.post<{ Body: { state?: unknown } | null }>(
+    "/auth/step-up/cancel",
+    async (request, reply) => {
+      if (!options || !sameOrigin(request)) return reply.code(403).send();
+      const state = request.body?.state;
+      if (typeof state !== "string" || !/^s\.[A-Za-z0-9_-]{43}$/.test(state))
+        return reply.code(400).send();
+      const browser = stepUpBrowser(request, state);
+      if (!browser) return reply.code(409).send();
+      const attempt = await takeLogin(options.db, browser, digest(state));
+      return reply
+        .clearCookie(stepUpCookie(state), cookieOptions)
+        .code(attempt ? 204 : 409)
+        .send();
+    },
+  );
 
   app.post("/auth/logout", async (request, reply) => {
     if (!options || !sameOrigin(request)) return reply.code(403).send();

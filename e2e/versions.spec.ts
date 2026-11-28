@@ -104,3 +104,41 @@ test("publishes a described Change set, reopens its Version and compares the sto
     ).toBeVisible();
   }
 });
+
+test("resumes the selected Approval level after interactive sign-in and saves directly with the fresh Session", async ({
+  page,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Access administrator" }).click();
+  await page.goto("/#/admin/environments");
+  const setting = page.getByLabel("Instance Approval level");
+  await expect(setting).toBeEnabled();
+  const original = await setting.inputValue();
+  const next = original === "none" ? "approver" : "none";
+  await setting.selectOption(next);
+  const save = page.getByRole("button", { name: "Save Approval level" });
+  await save.click();
+  const dialog = page.getByRole("dialog", { name: "Confirm sign-in" });
+  await expect(dialog).toContainText("Instance Approval level");
+  const abandoned = page.waitForEvent("popup");
+  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  await (await abandoned).close();
+  await expect(dialog).toHaveCount(0);
+  await save.click();
+  const opened = page.waitForEvent("popup");
+  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  const popup = await opened;
+  await popup.getByRole("link", { name: "Access administrator" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByText("Approval level saved.", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(setting).toHaveValue(next);
+  await setting.selectOption(original);
+  await save.click();
+  await expect(
+    page.getByText("Approval level saved.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

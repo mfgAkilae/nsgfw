@@ -1,3 +1,4 @@
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
@@ -33,6 +34,7 @@ export function versionRoutes(
   actor: (
     req: FastifyRequest,
   ) => CommitJob["actor"] & { grants: AccessGrant[] },
+  prepareStepUp: PrepareStepUp,
 ) {
   if (!options) return;
   const { db, tenantId } = options;
@@ -157,13 +159,16 @@ export function versionRoutes(
       },
     },
     async (req, reply) => {
-      const status = await setApprovalLevel(
-        db,
-        req.body.level,
-        tenantId,
-        actor(req),
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await setApprovalLevel(db, req.body.level, tenantId, who);
+      return replyToCriticalChange(
+        req,
+        reply,
+        who.sessionHash,
+        prepareStepUp,
+        result,
       );
-      return reply.code(status).send();
     },
   );
   app.post<{ Body: CommitRequest }>(

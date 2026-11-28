@@ -1,3 +1,4 @@
+import type { PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
@@ -14,6 +15,7 @@ export function ruleRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
   session: ResolvePrincipal,
+  prepareStepUp: PrepareStepUp,
 ) {
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
@@ -57,7 +59,7 @@ export function ruleRoutes(
       auditRoutes(scope, options.db, options.tenantId, (req) =>
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
-    versionRoutes(scope, options, actor);
+    versionRoutes(scope, options, actor, prepareStepUp);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");

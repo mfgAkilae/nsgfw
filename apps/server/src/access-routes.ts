@@ -1,3 +1,4 @@
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { changeAssignment, readAccess } from "@nsgfw/db";
@@ -13,6 +14,7 @@ export function accessRoutes(
   app: FastifyInstance,
   options: SessionOptions | undefined,
   session: ResolvePrincipal,
+  prepareStepUp: PrepareStepUp,
 ) {
   if (!options) {
     app.all("/api/access", { schema: { hide: true } }, (_req, reply) =>
@@ -102,10 +104,12 @@ export function accessRoutes(
           },
         },
         handler: async (req, reply) => {
-          const code = await changeAssignment(
+          const active = actor(req);
+          if (!("sessionHash" in active)) return reply.code(403).send();
+          const result = await changeAssignment(
             options.db,
             options.tenantId,
-            actor(req),
+            active,
             {
               scope: req.body.scope,
               principalId: req.body.principalId,
@@ -113,7 +117,13 @@ export function accessRoutes(
               ...(method === "PUT" && req.body.role && { role: req.body.role }),
             },
           );
-          return reply.code(code).send();
+          return replyToCriticalChange(
+            req,
+            reply,
+            active.sessionHash,
+            prepareStepUp,
+            result,
+          );
         },
       });
     }

@@ -1,5 +1,19 @@
 export const accessMessages = {
   en: {
+    stepUpTitle: "Confirm sign-in",
+    stepUpReason:
+      "This change requires a sign-in within the last 15 minutes. Sign in with the same account to continue.",
+    stepUpWaiting: "Complete sign-in in the Microsoft window.",
+    stepUpFailed:
+      "Could not confirm this change. Check the current setting before trying again.",
+    stepUpClaimFailed:
+      "Microsoft did not confirm a fresh sign-in. Check sign-in status in Health.",
+    stepUpHealth: "Health",
+    stepUpExpired:
+      "Your last sign-in was over 15 minutes ago. Confirm sign-in before changing Role assignments or the Approval level.",
+    stepUpHealthy: "Microsoft supplied a valid sign-in time for this Session.",
+    stepUpUnavailable:
+      "This Session has no verified sign-in time. Role assignments and Approval changes require a fresh sign-in with the auth_time ID token claim.",
     accessView: "Access",
     accessScopes: "Scopes",
     accessAssignments: "Role assignments",
@@ -29,6 +43,21 @@ export const accessMessages = {
     accessDirectoryAdmin: "InstanceAdmin is maintained in Entra",
   },
   de: {
+    stepUpTitle: "Anmeldung bestätigen",
+    stepUpReason:
+      "Diese Änderung erfordert eine Anmeldung innerhalb der letzten 15 Minuten. Melden Sie sich mit demselben Konto an, um fortzufahren.",
+    stepUpWaiting: "Schließen Sie die Anmeldung im Microsoft-Fenster ab.",
+    stepUpFailed:
+      "Die Änderung konnte nicht bestätigt werden. Prüfen Sie den aktuellen Wert vor einem neuen Versuch.",
+    stepUpClaimFailed:
+      "Microsoft hat keine aktuelle Anmeldung bestätigt. Prüfen Sie den Anmeldestatus unter Zustand.",
+    stepUpHealth: "Zustand",
+    stepUpExpired:
+      "Ihre letzte Anmeldung liegt mehr als 15 Minuten zurück. Bestätigen Sie die Anmeldung, um Role Assignments oder das Approval Level zu ändern.",
+    stepUpHealthy:
+      "Microsoft hat einen gültigen Anmeldezeitpunkt für diese Session übermittelt.",
+    stepUpUnavailable:
+      "Für diese Session fehlt ein bestätigter Anmeldezeitpunkt. Role Assignments und Approval-Änderungen erfordern eine aktuelle Anmeldung mit dem ID Token Claim auth_time.",
     accessView: "Zugriff",
     accessScopes: "Scopes",
     accessAssignments: "Rollenzuweisungen",

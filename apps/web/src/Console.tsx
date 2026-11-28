@@ -13,6 +13,7 @@ import {
 import {
   lazy,
   Suspense,
+  useEffect,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -116,18 +117,30 @@ export function ConsoleShell({
   feedback: ReactNode;
 }) {
   const t = useText();
-  const requested = useSyncExternalStore(observeSection, currentSection);
+  const { freshUntil } = session;
+  const [fresh, setFresh] = useState(
+    () => freshUntil !== null && Date.now() <= freshUntil,
+  );
+  useEffect(() => {
+    const remaining = (freshUntil ?? 0) - Date.now();
+    setFresh(remaining >= 0);
+    if (remaining >= 0) {
+      const timer = window.setTimeout(() => {
+        setFresh(false);
+      }, remaining + 1);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+  }, [freshUntil]);
+  const section = useSyncExternalStore(observeSection, currentSection);
   const canEdit = hasRole(session.grants, "editor"),
     canAdmin = hasRole(session.grants, "admin"),
     instanceViewer = hasRole(session.grants, "viewer", ["instance"]),
     instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
-  const section =
-    requested.id === "adminArea" && !canAdmin && !instanceViewer
-      ? sections[0]
-      : requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
   const audit = page === "#/admin/audit-log" && instanceAdmin;
-  const health = instanceViewer && (page === "#/admin/health" || !canAdmin);
+  const health = page === "#/admin/health" || !canAdmin;
   const accessTab = page === "#/admin/access" || !instanceAdmin;
   const [reset, setReset] = useState(0);
   const { preferences } = session;
@@ -151,23 +164,21 @@ export function ConsoleShell({
           <BrandMark />
         </a>
         <nav aria-label={t("primary")} className="rail-sections">
-          {sections
-            .filter((s) => s.id !== "adminArea" || canAdmin || instanceViewer)
-            .map(({ id, Icon }) => (
-              <a
-                key={id}
-                className="rail-item"
-                href={
-                  id === "adminArea" && !canAdmin
-                    ? "#/admin/health"
-                    : sectionLink(id)
-                }
-                aria-current={section.id === id ? "page" : undefined}
-              >
-                <Icon aria-hidden="true" />
-                <span>{t(id)}</span>
-              </a>
-            ))}
+          {sections.map(({ id, Icon }) => (
+            <a
+              key={id}
+              className="rail-item"
+              href={
+                id === "adminArea" && !canAdmin
+                  ? "#/admin/health"
+                  : sectionLink(id)
+              }
+              aria-current={section.id === id ? "page" : undefined}
+            >
+              <Icon aria-hidden="true" />
+              <span>{t(id)}</span>
+            </a>
+          ))}
         </nav>
         <div className="rail-settings">
           <button
@@ -262,28 +273,35 @@ export function ConsoleShell({
                   </a>
                 )}
                 {canAdmin && <a href="#/admin/access">{t("accessView")}</a>}
-                {instanceViewer && (
-                  <a
-                    href="#/admin/health"
-                    aria-current={health ? "page" : undefined}
-                  >
-                    {t("auditHealth")}
-                  </a>
-                )}
+                <a
+                  href="#/admin/health"
+                  aria-current={health ? "page" : undefined}
+                >
+                  {t("stepUpHealth")}
+                </a>
               </nav>
-              {audit ? (
-                <AuditLog />
-              ) : health ? (
+              {health || !canAdmin ? (
                 <section className="sheet">
-                  <h2>{t("auditHealth")}</h2>
-                  <AuditChain />
+                  <h2>{t("stepUpHealth")}</h2>
+                  {instanceViewer && <AuditChain />}
+                  <p role="status">
+                    {t(
+                      freshUntil === null
+                        ? "stepUpUnavailable"
+                        : fresh
+                          ? "stepUpHealthy"
+                          : "stepUpExpired",
+                    )}
+                  </p>
                 </section>
+              ) : audit && instanceAdmin ? (
+                <AuditLog />
               ) : accessTab ? (
-                <Access />
+                <Access fresh={fresh} />
               ) : (
                 <>
                   <Environments />
-                  <ApprovalSetting />
+                  <ApprovalSetting fresh={fresh} />
                 </>
               )}
             </>
