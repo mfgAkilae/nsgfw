@@ -125,7 +125,11 @@ interface Log {
   interval: number;
   filtered: boolean;
 }
-export async function flowConfiguration(read: AzureRead, subnetId: string) {
+export async function flowConfiguration(
+  read: AzureRead,
+  subnetId: string,
+  includeNicGroups = true,
+) {
   const { subscription } = subnetParts(subnetId);
   const subnet = subnetId.toLowerCase();
   const vnet = subnet.slice(0, subnet.lastIndexOf("/subnets/"));
@@ -237,9 +241,10 @@ export async function flowConfiguration(read: AzureRead, subnetId: string) {
   // FlowLogResourceId and the subscription-qualified subnet constrain every row;
   // NIC overrides may send to another workspace or disable Traffic Analytics.
   const logs = [...active].filter((l) => l.workspace !== null);
-  const nicGroups = logs.length
-    ? await nicSecurityGroups(read, subscription, nics)
-    : new Map<string, string[]>();
+  const nicGroups =
+    logs.length && includeNicGroups
+      ? await nicSecurityGroups(read, subscription, nics)
+      : new Map<string, string[]>();
   return {
     logs,
     partial: [...active].some((l) => !l.workspace) || !base.length,

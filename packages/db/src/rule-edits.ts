@@ -16,6 +16,7 @@ import {
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { versionEntities } from "./version-values.js";
+import { visibleRuleHits } from "./rule-hits.js";
 import type { Database } from "./index.js";
 import {
   ruleOperations,
@@ -188,6 +189,7 @@ export async function ruleWorkspace(
   author: Author,
   edit?: Edit,
   ownSubnets: readonly string[] = [],
+  flowIdentity?: string,
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const readsSettings =
@@ -462,6 +464,14 @@ export async function ruleWorkspace(
           body: {
             rules: rules.filter((r) => visible.has(r.id)),
             totalRules: rules.length,
+            ruleHits: await visibleRuleHits(
+              trx,
+              author.tenant,
+              flowIdentity,
+              access,
+              visible,
+              new Set(committed.rules.map(({ id }) => id)),
+            ),
             ruleNumbers: Object.fromEntries(
               rules.flatMap((r, i) =>
                 visible.has(r.id) ? [[r.id, i + 1]] : [],

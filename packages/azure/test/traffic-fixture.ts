@@ -1,5 +1,5 @@
 import type { FlowTarget } from "@nsgfw/model";
-import { trafficAnalytics } from "../src/traffic-analytics.js";
+import { trafficAnalytics, trafficRuleHits } from "../src/traffic-analytics.js";
 import { AzureReadError } from "../src/read.js";
 
 const customerId = "22222222-2222-4222-8222-222222222222";
@@ -8,6 +8,8 @@ export function localTraffic(target: FlowTarget) {
   const base = "/subscriptions/" + sub + "/resourceGroups/test/providers/";
   const watcher = base + "Microsoft.Network/networkWatchers/local";
   const workspace = base + "Microsoft.OperationalInsights/workspaces/telemetry";
+  const secondary = workspace + "-secondary";
+  const secondaryId = "33333333-3333-4333-8333-333333333333";
   const nic = base + "Microsoft.Network/networkInterfaces/tap";
   const stamp = "2026-11-01T10:11:12.000Z";
   const columns = [
@@ -55,6 +57,8 @@ export function localTraffic(target: FlowTarget) {
     enabled: true,
     override: false,
     nicOverride: false,
+    secondWorkspace: false,
+    hitRows: [] as unknown[][],
     multiNic: false,
     graphQuery: "",
     missingWatcher: false,
@@ -121,77 +125,110 @@ export function localTraffic(target: FlowTarget) {
       return {
         value: state.noLog
           ? []
-          : state.override || state.nicOverride
+          : state.secondWorkspace
             ? [
                 log,
                 {
                   ...log,
-                  id: watcher + "/flowLogs/sub",
+                  id: watcher + "/flowLogs/tap",
                   properties: {
                     ...log.properties,
-                    targetResourceId: state.nicOverride ? nic : target.subnetId,
+                    targetResourceId: nic,
                     flowAnalyticsConfiguration: {
                       networkWatcherFlowAnalyticsConfiguration: {
-                        enabled: false,
+                        enabled: true,
+                        workspaceResourceId: secondary,
                       },
                     },
                   },
                 },
               ]
-            : [log],
+            : state.override || state.nicOverride
+              ? [
+                  log,
+                  {
+                    ...log,
+                    id: watcher + "/flowLogs/sub",
+                    properties: {
+                      ...log.properties,
+                      targetResourceId: state.nicOverride
+                        ? nic
+                        : target.subnetId,
+                      flowAnalyticsConfiguration: {
+                        networkWatcherFlowAnalyticsConfiguration: {
+                          enabled: false,
+                        },
+                      },
+                    },
+                  },
+                ]
+              : [log],
       };
     }
+    if (path === secondary.toLowerCase())
+      return { properties: { customerId: secondaryId } };
     if (path === workspace.toLowerCase()) {
       if (state.deniedLookup) throw new AzureReadError(403);
       return { properties: { customerId } };
     }
     throw new Error("Unexpected local ARM request " + url.pathname);
   }
-  const reader = trafficAnalytics(
-    {
-      getToken: (scope) => {
-        state.scopes.push(scope);
-        return Promise.resolve({
-          token: "fixture-only",
-          expiresOnTimestamp: 1,
-        });
+  const credential: Parameters<typeof trafficAnalytics>[0] = {
+    getToken: (scope) => {
+      state.scopes.push(scope);
+      return Promise.resolve({ token: "fixture-only", expiresOnTimestamp: 1 });
+    },
+  };
+  const read: Parameters<typeof trafficAnalytics>[1] = (url, query) =>
+    Promise.resolve(lookup(url, query));
+  const send: typeof fetch = (url, init) => {
+    if (typeof url !== "string" || typeof init?.body !== "string")
+      throw new Error("Unexpected Logs request");
+    state.calls.push({
+      url,
+      body: JSON.parse(init.body) as {
+        query: string;
+        timespan: string;
       },
-    },
-    (url, query) => Promise.resolve(lookup(url, query)),
-    (url, init) => {
-      if (typeof url !== "string" || typeof init?.body !== "string")
-        throw new Error("Unexpected Logs request");
-      state.calls.push({
-        url,
-        body: JSON.parse(init.body) as {
-          query: string;
-          timespan: string;
+      auth: new Headers(init.headers).get("authorization"),
+      prefer: new Headers(init.headers).get("prefer"),
+    });
+    const hits = state.calls
+      .at(-1)
+      ?.body.query.includes("summarize count=sum(hits)");
+    return Promise.resolve(
+      Response.json(
+        {
+          tables: [
+            {
+              name: "PrimaryResult",
+              columns: (hits
+                ? ["group", "aclRule", "count", "oldest", "newest", "workspace"]
+                : columns
+              ).map((name) => ({ name })),
+              rows: hits ? state.hitRows : state.rows,
+            },
+          ],
+          permissions: state.permissions,
+          ...(state.partial && {
+            error: {
+              code: "PartialError",
+              details: [{ code: state.partial }],
+            },
+          }),
         },
-        auth: new Headers(init.headers).get("authorization"),
-        prefer: new Headers(init.headers).get("prefer"),
-      });
-      return Promise.resolve(
-        Response.json(
-          {
-            tables: [
-              {
-                name: "PrimaryResult",
-                columns: columns.map((name) => ({ name })),
-                rows: state.rows,
-              },
-            ],
-            permissions: state.permissions,
-            ...(state.partial && {
-              error: {
-                code: "PartialError",
-                details: [{ code: state.partial }],
-              },
-            }),
-          },
-          { status: state.status },
-        ),
-      );
-    },
-  );
-  return { reader, state, primary, customerId, workspace };
+        { status: state.status },
+      ),
+    );
+  };
+  return {
+    reader: trafficAnalytics(credential, read, send),
+    hits: trafficRuleHits(credential, read, send),
+    state,
+    primary,
+    customerId,
+    workspace,
+    secondary,
+    secondaryId,
+  };
 }

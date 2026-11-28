@@ -65,6 +65,7 @@ async function main(): Promise<void> {
       armCredential,
       azureRead,
       trafficAnalytics,
+      trafficRuleHits,
       deploymentArm,
       azureEnvironmentAccess,
       readNetworkInventory,
@@ -124,7 +125,14 @@ async function main(): Promise<void> {
       const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
       const { armDeploymentJobs } = await import("./arm-deployment.js");
+      const { refreshRuleHits } = await import("@nsgfw/db");
+      const hits = credential && read && trafficRuleHits(credential, read);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        ...(identity &&
+          hits && {
+            ruleHits: () =>
+              refreshRuleHits(db, identity.tenantId, identity.clientId, hits),
+          }),
         auditVerification: () => verifyAuditIfDue(db),
         expiry: () =>
           runRuleExpiry(db, {

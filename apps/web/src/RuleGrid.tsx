@@ -15,6 +15,7 @@ import {
   RowStyleModule,
   SelectEditorModule,
   TextEditorModule,
+  TooltipModule,
   themeQuartz,
   type GridApi,
   type RowDragEvent,
@@ -44,6 +45,7 @@ ModuleRegistry.registerModules([
   RowStyleModule,
   SelectEditorModule,
   TextEditorModule,
+  TooltipModule,
 ]);
 const theme = themeQuartz.withParams({
   fontFamily: "inherit",
@@ -112,6 +114,7 @@ export function RuleGrid(
       theme,
       rowHeight: 52,
       animateRows: false,
+      enableBrowserTooltips: true,
       readOnlyEdit: true,
       onCellFocused: (event) => {
         setFocusedRule(

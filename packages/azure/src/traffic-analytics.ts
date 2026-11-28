@@ -3,6 +3,7 @@ import type {
   FlowDays,
   FlowDirection,
   FlowReader,
+  RuleHitReader,
   TrafficFlow,
 } from "@nsgfw/model";
 import { AzureReadError, record, type AzureRead } from "./read.js";
@@ -88,7 +89,7 @@ function confirmsTableAccess(
       ))
   );
 }
-function parse(body: unknown, nics: Map<string, string[]>) {
+function resultRows(body: unknown, columns: readonly string[]) {
   const result = record(body);
   if (result.error) {
     const error = JSON.stringify(result.error);
@@ -112,12 +113,15 @@ function parse(body: unknown, nics: Map<string, string[]>) {
     new Set(names).size !== names.length
   )
     throw new Error("Invalid traffic columns.");
-  return table.rows.map((values: unknown): TrafficFlow => {
+  return table.rows.map((values: unknown): Record<string, unknown> => {
     if (!Array.isArray(values) || values.length !== names.length)
       throw new Error("Incomplete traffic record.");
-    const row: Record<string, unknown> = Object.fromEntries(
-      names.map((n, i) => [n, values[i]]),
-    );
+    return Object.fromEntries(names.map((n, i) => [n, values[i]]));
+  });
+}
+
+function parse(body: unknown, nics: Map<string, string[]>) {
+  return resultRows(body, columns).map((row): TrafficFlow => {
     const { sourceHere, destinationHere, allowed, port, count } = row;
     if (
       typeof sourceHere !== "boolean" ||
@@ -243,5 +247,132 @@ export function trafficAnalytics(
         return { status: "unavailable" };
       }
     },
+  };
+}
+
+export function trafficRuleHits(
+  credential: TokenCredential,
+  read: AzureRead,
+  send: typeof fetch = fetch,
+): RuleHitReader {
+  return async (targets, days, end) => {
+    const workspaces = new Map<
+      string,
+      { filters: string[]; groups: Map<string, string> }
+    >();
+    const completeGroups: string[] = [];
+    for (const target of targets) {
+      const { logs, partial } = await flowConfiguration(
+        read,
+        target.subnetId,
+        false,
+      );
+      const group = target.managedNsgId.toLowerCase();
+      const parts = group.split("/");
+      const short = [parts[2], parts[4], parts[8]].join("/");
+      const { subscription, subnet } = subnetParts(target.subnetId);
+      const side = (name: string) =>
+        `(${name}Subscription =~ ${JSON.stringify(subscription)} and ${name}Subnet =~ ${JSON.stringify(subnet)})`;
+      const grouped = new Map<string, string[]>();
+      for (const log of logs) {
+        const workspace = requiredString(log.workspace).toLowerCase();
+        grouped.set(workspace, [...(grouped.get(workspace) ?? []), log.id]);
+      }
+      if (logs.length && !partial && !logs.some((log) => log.filtered))
+        completeGroups.push(group);
+      for (const [workspace, ids] of grouped) {
+        const filter = `(AclGroup in~ (${JSON.stringify(short)},${JSON.stringify(group)}) and
+          FlowLogResourceId in~ (${ids.map((id) => JSON.stringify(id)).join(",")}) and
+          ((${side("Src")} and FlowDirection in~ ("O","Outbound")) or
+           (${side("Dest")} and FlowDirection in~ ("I","Inbound"))))`;
+        const branch = workspaces.get(workspace) ?? {
+          filters: [],
+          groups: new Map<string, string>(),
+        };
+        branch.filters.push(filter);
+        branch.groups.set(short, group);
+        branch.groups.set(group, group);
+        workspaces.set(workspace, branch);
+      }
+    }
+    if (!workspaces.size) return { rows: [], completeGroups: [] };
+    if (workspaces.size > 100) throw new Error("Too many flow workspaces.");
+    const start = new Date(end.getTime() - days * 86400000).toISOString();
+    const stop = end.toISOString();
+    const branches: string[] = [];
+    let primary: string | undefined;
+    for (const [workspace, { filters }] of workspaces) {
+      const guid = await workspaceCustomerId(read, workspace);
+      primary ??= guid;
+      branches.push(`(workspace("${guid}").${flowTable}
+        | where SubType =~ "FlowLog" and FlowEndTime between (datetime(${start}) .. datetime(${stop}))
+        | where FlowStatus in~ ("A","D","Allowed","Denied") and (${filters.join(" or ")})
+        | project group=tolower(AclGroup), aclRule=tolower(AclRule), seen=FlowEndTime,
+          hits=iff(FlowStatus in~ ("A","Allowed"),coalesce(AllowedInFlows,0)+coalesce(AllowedOutFlows,0),coalesce(DeniedInFlows,0)+coalesce(DeniedOutFlows,0)),
+          workspace=${JSON.stringify(workspace)})`);
+    }
+    if (!primary) throw new Error("Missing primary workspace.");
+    const token = await credential.getToken(
+      "https://api.loganalytics.io/.default",
+      {
+        abortSignal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!token) throw new AzureReadError(403);
+    const response = await send(
+      "https://api.loganalytics.azure.com/v1/workspaces/" + primary + "/query",
+      {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(30000),
+        headers: {
+          authorization: "Bearer " + token.token,
+          "content-type": "application/json",
+          prefer: "wait=20, include-permissions=true",
+        },
+        body: JSON.stringify({
+          timespan: start + "/" + stop,
+          query: `union ${branches.join(",\n")}
+          | summarize count=sum(hits), oldest=min(seen), newest=max(seen) by group, aclRule, workspace`,
+        }),
+      },
+    );
+    if (!response.ok) throw new AzureReadError(response.status);
+    const result = record(await response.json());
+    const origins = new Set<string>();
+    const rows = resultRows(result, [
+      "group",
+      "aclRule",
+      "count",
+      "oldest",
+      "newest",
+      "workspace",
+    ]).map((row) => {
+      const workspace = requiredString(row.workspace);
+      const aclGroup = workspaces
+        .get(workspace)
+        ?.groups.get(requiredString(row.group));
+      const { count } = row;
+      if (
+        !aclGroup ||
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count < 0
+      )
+        throw new Error("Invalid Rule hits result.");
+      const oldest = new Date(requiredString(row.oldest)).toISOString();
+      const newest = new Date(requiredString(row.newest)).toISOString();
+      if (oldest < start || newest > stop || newest < oldest)
+        throw new Error("Rule hits outside query window.");
+      origins.add(workspace);
+      return { aclGroup, aclRule: string(row.aclRule), count, oldest, newest };
+    });
+    for (const workspace of workspaces.keys())
+      if (
+        (!origins.has(workspace) || result.permissions !== undefined) &&
+        !confirmsTableAccess(result, workspace)
+      )
+        throw new AzureReadError(403);
+    return { rows, completeGroups };
   };
 }

@@ -70,7 +70,11 @@ async function committedPosture(
   return postureExceptions(pinned?.inventory, zone.subnetId);
 }
 
-async function committedNsg(db: Kysely<Database>, zone: Zone, version: number) {
+export async function committedNsg(
+  db: Kysely<Database>,
+  zone: Zone,
+  version: number,
+) {
   const {
     rows: [header],
   } = await sql<{ zoneId: string }>`

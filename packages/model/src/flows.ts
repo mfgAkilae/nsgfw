@@ -52,3 +52,24 @@ export type ZoneFlows =
   | (Omit<Extract<FlowData, { status: "ready" }>, "rows"> & {
       rows: (TrafficFlow & { decider: Decider })[];
     });
+
+export interface RuleHitRow {
+  aclGroup: string;
+  aclRule: string;
+  count: number;
+  oldest: string;
+  newest: string;
+}
+
+export interface RuleHit {
+  count: number;
+  oldest: string;
+  newest: string;
+  checkedAt: string;
+}
+
+export type RuleHitReader = (
+  targets: readonly FlowTarget[],
+  days: number,
+  end: Date,
+) => Promise<{ rows: RuleHitRow[]; completeGroups: string[] }>;

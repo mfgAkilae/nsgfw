@@ -135,9 +135,24 @@ export function columns(
     {
       colId: "hits",
       headerName: t("hits"),
-      valueGetter: () => "—",
-      minWidth: 66,
-      maxWidth: 76,
+      valueGetter: ({ data }) => data?.hits?.count ?? null,
+      valueFormatter: ({ data }) => data?.hits?.count.toLocaleString() ?? "—",
+      tooltip: ({ data }) =>
+        data?.hits
+          ? [
+              t("hitsOldest") +
+                " " +
+                new Date(data.hits.oldest).toLocaleString(),
+              t("hitsNewest") +
+                " " +
+                new Date(data.hits.newest).toLocaleString(),
+              t("hitsChecked") +
+                " " +
+                new Date(data.hits.checkedAt).toLocaleString(),
+            ].join("\n")
+          : undefined,
+      sortable: true,
+      minWidth: 94,
     },
     {
       colId: "comment",
