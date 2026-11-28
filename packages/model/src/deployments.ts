@@ -40,8 +40,12 @@ export interface DeploymentWrite {
   error: string | null;
   attempts: number;
   confirmedAt: string | null;
+  lastError: string | null;
+  canRetry: boolean;
   dependencies: DeploymentDependency[];
 }
 export interface DeploymentDetail extends DeploymentSummary {
+  canRetry: boolean;
+  retryQueued: boolean;
   writes: DeploymentWrite[];
 }

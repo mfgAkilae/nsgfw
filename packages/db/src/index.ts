@@ -17,6 +17,7 @@ import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as deploymentReads from "./migrations/017a-deployment-reads.js";
+import * as recovery from "./migrations/017b-deployment-recovery.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -123,6 +124,7 @@ const migrations = {
   "015-rule-expiry": expiry,
   "017-tool-paths": toolPaths,
   "017a-deployment-reads": deploymentReads,
+  "017b-deployment-recovery": recovery,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -186,3 +188,4 @@ export async function hasRequiredSchema(
   }
 }
 export * from "./arm-deployments.js";
+export * from "./deployment-recovery.js";

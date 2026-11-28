@@ -39,6 +39,16 @@ export function useDeploymentRead<Path extends keyof Reads>(path: Path) {
     data: Reads[Path] | null;
     failed: boolean;
   }>();
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    const changed = () => {
+      refresh((value) => value + 1);
+    };
+    window.addEventListener("deploymentRetry", changed);
+    return () => {
+      window.removeEventListener("deploymentRetry", changed);
+    };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -60,10 +70,30 @@ export function useDeploymentRead<Path extends keyof Reads>(path: Path) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path]);
+  }, [path, revision]);
   return result?.path === path ? result : undefined;
 }
 
 export function useDeploymentOverview() {
   return useDeploymentRead("/api/deployments/overview");
+}
+
+export async function retryDeployment(
+  environmentId: string,
+  version: number,
+  writeId?: string,
+) {
+  const suffix =
+    writeId === undefined
+      ? ""
+      : "?" + new URLSearchParams({ writeId }).toString();
+  try {
+    await request(
+      `/api/deployments/${encodeURIComponent(environmentId)}/${String(version)}/retry` +
+        suffix,
+      { method: "POST" },
+    );
+  } finally {
+    window.dispatchEvent(new Event("deploymentRetry"));
+  }
 }

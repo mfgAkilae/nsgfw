@@ -1,5 +1,5 @@
 import { sql, type Kysely } from "kysely";
-import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type {
   DeploymentBadge,
   DeploymentDetail,
@@ -30,26 +30,41 @@ function visibility(tenant: string, grants: AccessGrant[]) {
   `;
   return sql`envs as (${envs}), visible_writes as not materialized (
     select w.environment_id,w.version,w.id,w.position,w.resource_id,w.kind,w.status,
-      w.error,w.attempts,w.confirmed_at,w.dependencies
+      w.error,w.last_error,w.attempts,w.confirmed_at,w.dependencies
     from arm_resource_write w join envs e on e.id=w.environment_id
     where e.whole or w.scopes ?| e.scopes or exists (
       select from jsonb_array_elements_text(w.scopes) s(key) where s.key like 'vnet:%'
         and (lower(s.key)=any(e.scopes) or ('subscription:'||lower(split_part(s.key,'/',3)))=any(e.scopes))
     ) or ('subscription:'||lower(split_part(w.resource_id,'/',3)))=any(e.scopes)
   ), jobs as not materialized (
-    select d.environment_id,d.version,d.status,case when e.whole then d.error end as error,
+    select d.environment_id,d.version,d.status,case
+      when not e.whole then null
+      -- A legacy cycle message can contain tenant-wide flows without peer Scope keys.
+      when d.error like 'Not orderable.%' and not ${hasRole(grants, "viewer", ["instance"])} then 'Not orderable.'
+      else d.error end as error,
       e.name,c.actor_name,c.description,c.committed_at
     from arm_deployment d join envs e on e.id=d.environment_id
     join version_commit c on c.number=d.version join change_set s on s.id=c.set_id and s.tenant_id=${tenant}
     where e.whole or exists(select from visible_writes w where (w.environment_id,w.version)=(d.environment_id,d.version))
       or (not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version))
         and exists(
-          select from change_set_preview p
-          cross join lateral jsonb_array_elements_text(p.result #> '{preview,affectedZoneIds}') affected(id)
-          join rule_base_value z on z.kind='zone' and z.id=affected.id
-          where (p.set_id,p.revision)=(c.set_id,c.revision)
-            and z.first_version<=d.version and (z.end_version is null or z.end_version>=d.version)
+          select from rule_base_value z
+          where z.kind='zone' and z.first_version<=d.version and (z.end_version is null or z.end_version>=d.version)
             and z.value->>'environmentId'=d.environment_id::text
+            and (exists (
+              select from change_set_preview p where (p.set_id,p.revision)=(c.set_id,c.revision) and (
+                (p.result #> '{preview,affectedZoneIds}') ? z.id or exists (
+                  select from jsonb_array_elements(p.result #> '{plan,writes}') w
+                  where lower(w->>'resourceId') in (lower(z.value->>'managedNsgId'), lower(z.value->>'subnetId'))
+                ) or exists (
+                  select from jsonb_array_elements(p.result #> '{preview,nsgs}') n where lower(n->>'managedNsgId')=lower(z.value->>'managedNsgId')
+                ))
+            ) or (not exists(select from change_set_preview p where (p.set_id,p.revision)=(c.set_id,c.revision)) and (
+              z.first_version=d.version or z.end_version=d.version or exists (
+                select from version_fact f where f.kind='nsgRule' and (f.first_version=d.version or f.end_version=d.version)
+                  and lower(f.value->>'nsg')=lower(z.value->>'managedNsgId')
+              )
+            )))
             and e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
               'subscription:'||lower(split_part(z.value->>'vnetId','/',3))]
         ))
@@ -115,22 +130,79 @@ export async function deploymentBadges(
   return badges;
 }
 
-export async function deploymentDetail(
+export async function deploymentRetryState(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const editable = visibility(
+    tenant,
+    grants.filter((g) => atLeast(g.role, "editor")),
+  );
+  const { rows } = await sql<{
+    setId: string;
+    ticket: string | null;
+    queued: boolean;
+    whole: boolean;
+    eligible: boolean;
+    failures: { id: string; scopes: string[]; editable: boolean }[];
+  }>`with ${editable}, failures as (
+    select w.id,w.scopes,exists(select from visible_writes v where (v.environment_id,v.version,v.id)=(w.environment_id,w.version,w.id)) editable
+    from arm_resource_write w where w.environment_id=${key.environmentId} and w.version=${key.version}
+      and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'))
+  )
+  select c.set_id as "setId",c.ticket,r.version is not null as queued,exists(select from envs where id=d.environment_id and whole) as whole,
+    (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures))) and r.version is null and
+       not exists(select from arm_deployment later where later.environment_id=d.environment_id and later.version>d.version) eligible,
+    coalesce((select jsonb_agg(to_jsonb(f)) from failures f),'[]'::jsonb) failures
+  from arm_deployment d join environment e on e.id=d.environment_id join version_commit c on c.number=d.version
+  join change_set s on s.id=c.set_id and s.tenant_id=e.tenant_id
+  left join arm_deployment_retry r on (r.environment_id,r.version)=(d.environment_id,d.version)
+  where e.tenant_id=${tenant} and d.environment_id=${key.environmentId} and d.version=${key.version}`.execute(
+    db,
+  );
+  return rows[0];
+}
+
+export function retrySelection(
+  state: NonNullable<Awaited<ReturnType<typeof deploymentRetryState>>>,
+  writeId?: string,
+) {
+  const selected =
+    writeId === undefined
+      ? state.failures
+      : state.failures.filter((w) => w.id === writeId);
+  const authorized = selected.length
+    ? selected.every((w) => w.editable)
+    : state.whole;
+  return {
+    selected,
+    authorized,
+    eligible: state.eligible && (writeId === undefined || selected.length > 0),
+  };
+}
+
+async function readDetail(
   db: Db,
   tenant: string,
   grants: AccessGrant[],
   key: Key,
 ) {
   const visible = visibility(tenant, grants);
-  const { rows } = await sql<DeploymentDetail>`with ${visible}
+  const { rows } = await sql<
+    Omit<DeploymentDetail, "retryQueued" | "canRetry">
+  >`with ${visible}
     select ${summaryColumns}, coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
-        select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.attempts,w.confirmed_at as "confirmedAt",
+        select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
+            where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'
+            and a.subject=concat('V',w.version,' · ',w.kind,' ',w.resource_id)) as attempts,w.confirmed_at as "confirmedAt",
           coalesce((select jsonb_agg(jsonb_build_object(
             'id',prior.id,'environmentId',prior.environment_id,'resourceId',prior.resource_id,
             'status',prior.status,'seconds',dep.seconds) order by dep.id)
-            from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer)
-            left join visible_writes prior on (prior.version,prior.id)=(w.version,dep.id)
+            from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer)
+            left join visible_writes prior on (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
           ),'[]'::jsonb) as dependencies
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item
@@ -139,4 +211,47 @@ export async function deploymentDetail(
     db,
   );
   return rows[0];
+}
+
+export function deploymentDetail(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  return db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const view = await readDetail(trx, tenant, grants, key);
+      if (!view) return;
+      const state = await deploymentRetryState(trx, tenant, grants, key);
+      if (!state) return;
+      const selection = retrySelection(state);
+      const allowed = new Set(
+        state.failures.filter((w) => w.editable).map((w) => w.id),
+      );
+      return {
+        ...view,
+        canRetry: selection.eligible && selection.authorized,
+        retryQueued: state.queued,
+        writes: view.writes.map((w) => ({
+          ...w,
+          canRetry: state.eligible && allowed.has(w.id),
+        })),
+      } satisfies DeploymentDetail;
+    });
+}
+
+export async function canReadDeployment(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  key: Key,
+) {
+  const { rows } =
+    await sql`with ${visibility(tenant, grants)} select from jobs where environment_id=${key.environmentId} and version=${key.version}`.execute(
+      db,
+    );
+  return rows.length > 0;
 }

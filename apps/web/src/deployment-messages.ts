@@ -1,5 +1,11 @@
 export const deploymentMessages = {
   en: {
+    depPreviousError: "Previous failure",
+    depRetry: "Retry failed writes",
+    depRetryWrite: "Retry this write",
+    depRetryFailure:
+      "Retry could not be queued. Check the latest write status.",
+    depRetryQueued: "Retry queued",
     deployments: "Deployments",
     depHistory: "Deployment history",
     depEnvironments: "Status by Environment",
@@ -39,6 +45,12 @@ export const deploymentMessages = {
     depStatusActive: "A Deployment is in progress",
   },
   de: {
+    depPreviousError: "Vorheriger Fehler",
+    depRetry: "Fehlgeschlagene Writes wiederholen",
+    depRetryWrite: "Diesen Write wiederholen",
+    depRetryFailure:
+      "Retry konnte nicht gestartet werden. Aktuellen Write-Status prüfen.",
+    depRetryQueued: "Retry vorgemerkt",
     deployments: "Deployments",
     depHistory: "Deployment-Verlauf",
     depEnvironments: "Status pro Environment",

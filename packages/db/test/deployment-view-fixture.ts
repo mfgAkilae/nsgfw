@@ -1,3 +1,4 @@
+import { auditTransaction } from "@nsgfw/db";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "../src/index.js";
@@ -10,12 +11,13 @@ export async function seedDeploymentView(
   env: string,
   zone: string,
   vnet: string,
+  resources = { nsg: "app-nsg", subnet: "app-subnet" },
 ) {
   const second = randomUUID(),
     idle = randomUUID(),
     owner = randomUUID(),
     setId = randomUUID();
-  await db.transaction().execute(async (trx) => {
+  await auditTransaction(db, async (trx, record) => {
     await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
       select id,${tenant},name,'{}','ARM','test','test','verified',now(),now() from (values
         (${second}::uuid,'West'),(${idle}::uuid,'Standby')) v(id,name)`.execute(
@@ -45,10 +47,35 @@ export async function seedDeploymentView(
     const sibling = JSON.stringify(["environment:" + env, "zone:sibling"]);
     await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,status,dependencies,scopes,error,attempts,confirmed_at)
       values (${second},1,'nsg:west',0,'west-nsg','updateNsg','confirmed','[]',${JSON.stringify(["environment:" + second])}::jsonb,null,1,now()),
-      (${env},1,'nsg:app',1,'app-nsg','createNsg','confirmed','[{"id":"nsg:west","seconds":10}]',${visible}::jsonb,null,1,now()),
-      (${env},1,'subnet:app',2,'app-subnet','associateSubnet','failed','[{"id":"nsg:app","seconds":0}]',${sibling}::jsonb,'ARM HTTP 403',2,null)`.execute(
+      (${env},1,'nsg:app',1,${resources.nsg},'createNsg','confirmed','[{"id":"nsg:west","seconds":10}]',${visible}::jsonb,null,1,now()),
+      (${env},1,'subnet:app',2,${resources.subnet},'associateSubnet','failed','[{"id":"nsg:app","seconds":0}]',${sibling}::jsonb,'ARM HTTP 403',2,null)`.execute(
       trx,
     );
+    for (const [resource, kind, scopes] of [
+      [resources.nsg, "createNsg", ["environment:" + env, "zone:" + zone]],
+      [
+        resources.subnet,
+        "associateSubnet",
+        ["environment:" + env, "zone:sibling"],
+      ],
+      [
+        resources.subnet,
+        "associateSubnet",
+        ["environment:" + env, "zone:sibling"],
+      ],
+    ] as const)
+      record({
+        tenantId: tenant,
+        actorId: "nsgfw",
+        actor: "nsgfw",
+        kind: "automatic",
+        action: "armResourceWrite",
+        subject: "V1 · " + kind + " " + resource,
+        setId,
+        reason: "Associate application subnet",
+        result: "sending",
+        scopes: [...scopes],
+      });
   });
   return { second, idle };
 }

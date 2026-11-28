@@ -69,7 +69,9 @@ for (const language of ["en", "de"]) {
         de ? "Wartezeit: 10 s" : "Settle time: 10 s",
       );
       await expect(writes.nth(1)).toContainText(
-        de ? "Nach app-nsg" : "After app-nsg",
+        de
+          ? /Nach .*networkSecurityGroups\/app-nsg/
+          : /After .*networkSecurityGroups\/app-nsg/,
       );
       await expect(writes.nth(1)).toContainText("ARM HTTP 403");
       await page.reload();
@@ -101,3 +103,43 @@ for (const language of ["en", "de"]) {
     },
   );
 }
+
+test("retries a failed subnet in Chromium and retains the previous error after its confirmed readback", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.locator('a[href="#/deployments"]').click();
+  await page.getByRole("link", { name: /V1.*App networks/ }).click();
+  const write = page.locator("ol > li").filter({ hasText: "app-subnet" });
+  await expect(write).toContainText("ARM HTTP 403");
+  const accepted = page.waitForResponse(
+    (res) => res.request().method() === "POST" && res.url().includes("/retry?"),
+  );
+  await write
+    .getByRole("button", { name: /Retry this write|Diesen Write wiederholen/ })
+    .click();
+  expect((await accepted).status()).toBe(202);
+  const endpoint = page
+    .url()
+    .split("#")[1]
+    ?.replace("/deployments", "/api/deployments");
+  if (!endpoint) throw Error("Missing Deployment URL");
+  await expect
+    .poll(
+      async () =>
+        (
+          (await (await page.request.get(endpoint)).json()) as {
+            status: string;
+          }
+        ).status,
+      { timeout: 12000 },
+    )
+    .toBe("deployed");
+  await page.reload();
+  await expect(write).toContainText(/Confirmed|Bestätigt/);
+  await expect(write).toContainText(/Previous failure|Vorheriger Fehler/);
+  await expect(write).toContainText("ARM HTTP 403");
+  await expect(write.getByRole("button")).toHaveCount(0);
+});

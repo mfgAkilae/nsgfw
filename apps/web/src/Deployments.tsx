@@ -4,11 +4,12 @@ import type {
   DeploymentBadge,
   DeploymentEnvironment,
   DeploymentSummary,
-  DeploymentWrite,
+  DeploymentDetail,
 } from "@nsgfw/model/deployments";
 import { useText } from "./messages.js";
 import {
   deploymentLink,
+  retryDeployment,
   useDeploymentRead,
   type useDeploymentOverview,
 } from "./deployment-api.js";
@@ -55,8 +56,8 @@ export function VersionDeploymentBadges({
         >
           <span className="dep-badge" data-state={b.status}>
             {b.environmentName} ·{" "}
-            {b.status === "deployed"
-              ? t("depDeployed")
+            {b.status === "deployed" || b.status === "superseded"
+              ? t(states[b.status])
               : t("depPending") + " · " + t(states[b.status])}
           </span>
         </a>
@@ -94,7 +95,35 @@ export function DeploymentIndicator({
   );
 }
 
-function WritePlan({ writes }: { writes: DeploymentWrite[] }) {
+function Retry({ job, writeId }: { job: DeploymentDetail; writeId?: string }) {
+  const t = useText();
+  const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
+  return (
+    <>
+      <button
+        className="basic-button"
+        type="button"
+        disabled={state === "pending"}
+        onClick={() => {
+          setState("pending");
+          void retryDeployment(job.environmentId, job.version, writeId).then(
+            () => {
+              setState("idle");
+            },
+            () => {
+              setState("failed");
+            },
+          );
+        }}
+      >
+        {t(writeId ? "depRetryWrite" : "depRetry")}
+      </button>
+      {state === "failed" && <p role="alert">{t("depRetryFailure")}</p>}
+    </>
+  );
+}
+function WritePlan({ job }: { job: DeploymentDetail }) {
+  const { writes } = job;
   const t = useText();
   return (
     <section className="dep-panel">
@@ -144,6 +173,12 @@ function WritePlan({ writes }: { writes: DeploymentWrite[] }) {
                 <small>{t("depIndependent")}</small>
               )}
               {write.error && <p className="dep-error">{write.error}</p>}
+              {write.lastError && write.lastError !== write.error && (
+                <p>
+                  {t("depPreviousError")}: {write.lastError}
+                </p>
+              )}
+              {write.canRetry && <Retry job={job} writeId={write.id} />}
             </li>
           ))}
         </ol>
@@ -206,8 +241,10 @@ function Detail({
               total: job.totalWrites,
             })}
             {job.error && <p className="dep-error">{job.error}</p>}
+            {job.canRetry && <Retry job={job} />}
+            {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>
-          <WritePlan writes={job.writes} />
+          <WritePlan job={job} />
         </>
       )}
     </>
@@ -225,7 +262,7 @@ function HistoryWrites({ job }: { job: DeploymentSummary }) {
         {t(result?.failed ? "depFailure" : "depLoading")}
       </p>
     );
-  return <WritePlan writes={result.data.writes} />;
+  return <WritePlan job={result.data} />;
 }
 
 function HistoryRow({ j }: { j: DeploymentSummary }) {

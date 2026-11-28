@@ -117,13 +117,22 @@ await db
   })
   .onConflict((oc) => oc.column("region").doNothing())
   .execute();
+const subscription = "aaa00000-0000-4000-8000-000000000002";
+const network =
+  "/subscriptions/" +
+  subscription +
+  "/resourceGroups/net/providers/Microsoft.Network/";
 const zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: "vnet-a",
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
+  vnetId: deploymentFixture ? network + "virtualNetworks/fixture" : "vnet-a",
+  subnetId: deploymentFixture
+    ? network + "virtualNetworks/fixture/subnets/app-subnet"
+    : "subnet-a",
+  managedNsgId: deploymentFixture
+    ? network + "networkSecurityGroups/app-nsg"
+    : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -206,14 +215,42 @@ if (isolated) {
     })
     .execute();
 }
-if (deploymentFixture)
+const offlineAccess = {
+  verifySubscription: () => Promise.resolve(),
+  groupInventory: () => Promise.reject(new Error("No group fixture")),
+  permissions: () =>
+    Promise.resolve([
+      {
+        actions: ["*"],
+        notActions: [],
+        dataActions: [],
+        notDataActions: [],
+        conditional: false,
+        flowTableCondition: false,
+      },
+    ]),
+};
+let stopRecovery: (() => Promise<void>) | undefined;
+if (deploymentFixture) {
+  const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
   await seedDeploymentView(
     db,
     tenantId,
     zone.environmentId,
     zone.id,
     zone.vnetId,
+    resources,
   );
+  const { startBrowserRecovery } =
+    await import("./deployment-retry-fixture.ts");
+  stopRecovery = await startBrowserRecovery(
+    db,
+    tenantId,
+    zone,
+    subscription,
+    offlineAccess,
+  );
+}
 if (onboarding) {
   await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
   await db
@@ -233,21 +270,7 @@ const app = await buildAppServer(undefined, {
   db,
   origin,
   tenantId,
-  azure: {
-    verifySubscription: () => Promise.resolve(),
-    groupInventory: () => Promise.reject(new Error("No group fixture")),
-    permissions: () =>
-      Promise.resolve([
-        {
-          actions: ["*"],
-          notActions: [],
-          dataActions: [],
-          notDataActions: [],
-          conditional: false,
-          flowTableCondition: false,
-        },
-      ]),
-  },
+  azure: offlineAccess,
   accessContact: "access@example.test",
   identityProvider: {
     directory: {
@@ -298,6 +321,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await stopRecovery?.();
   await app.close();
   await db.destroy();
   if (isolated) {
