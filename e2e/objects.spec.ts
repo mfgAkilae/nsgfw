@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 test.use({ baseURL: "http://127.0.0.1:18082" });
 for (const de of [false, true])
   test(
@@ -7,7 +8,11 @@ for (const de of [false, true])
       await page.goto("/");
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
       await page.getByRole("link", { name: "Test Rule editor" }).click();
-      if (de) await page.getByRole("button", { name: "Deutsch" }).click();
+      if (de)
+        await page
+          .getByRole("complementary")
+          .getByRole("button", { name: "Deutsch" })
+          .click();
       await page.getByRole("link", { name: "Objects", exact: true }).click();
       const create = de ? "Neues Object" : "New Object",
         save = de ? "Object speichern" : "Save Object",
@@ -66,3 +71,40 @@ for (const de of [false, true])
       await expect(dialog.getByRole("alert")).toContainText("DNS");
     },
   );
+
+test("changing between IP and CIDR preserves the visible VNet binding in the saved draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page
+    .getByRole("complementary")
+    .getByRole("button", { name: "Deutsch" })
+    .click();
+  await page.getByRole("link", { name: "Objects", exact: true }).click();
+  await page.getByRole("button", { name: "Neues Object" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Bound address");
+  const binding = dialog.getByRole("textbox", { name: /VNet/ });
+  await binding.fill("spoke-1\nspoke-2");
+  const kind = dialog.getByRole("combobox", { name: "Object-Typ" });
+  for (const type of ["cidr", "ip", "cidr"]) {
+    await kind.selectOption(type);
+    await expect(binding).toHaveValue("spoke-1\nspoke-2");
+  }
+  await dialog.getByLabel("CIDR-Präfix", { exact: true }).fill("10.0.0.0/24");
+  await dialog.getByRole("button", { name: "Object speichern" }).click();
+  await expect(dialog).toHaveCount(0);
+  const response = await page.request.get("/api/rule-base");
+  expect(response.ok()).toBe(true);
+  const saved = (await response.json()) as RuleWorkspace;
+  expect(
+    saved.objects.find((object) => object.name === "Bound address"),
+  ).toMatchObject({
+    kind: "cidr",
+    prefix: "10.0.0.0/24",
+    vnetBinding: ["spoke-1", "spoke-2"],
+  });
+});

@@ -152,7 +152,17 @@ export function ObjectEditor({
               disabled={!draft.creating}
               value={value.kind}
               onChange={(e) => {
-                set(blankObject(e.target.value as Kind, value.id, value.name));
+                const next = blankObject(
+                  e.target.value as Kind,
+                  value.id,
+                  value.name,
+                );
+                if (
+                  (next.kind === "ip" || next.kind === "cidr") &&
+                  (value.kind === "ip" || value.kind === "cidr")
+                )
+                  next.vnetBinding = value.vnetBinding;
+                set(next);
               }}
             >
               {kinds

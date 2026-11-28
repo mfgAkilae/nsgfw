@@ -103,6 +103,7 @@ afterAll(async () => {
   await owner.destroy();
 });
 beforeEach(async () => {
+  await db.deleteFrom("service_tag_catalog").execute();
   await db.deleteFrom("permission_check").execute();
   await db.deleteFrom("environment_member").execute();
   await db.deleteFrom("environment").execute();
@@ -472,3 +473,57 @@ it("loads the regional tag catalog from onboarded subscriptions on worker startu
   expect(tags).toHaveBeenCalledTimes(1);
   expect(tags).toHaveBeenCalledWith(subscription, "eastus");
 }, 35000);
+
+it("retires absent regional tags only after membership and subscription-wide VNet visibility are verified", async () => {
+  const subscription = randomUUID();
+  expect((await create(input(subscription))).statusCode).toBe(201);
+  const regions = vi.fn().mockResolvedValue(["westus", "eastus"]);
+  const tags = (sub: string, region: string) =>
+    Promise.resolve([
+      { name: "Storage." + region, prefixes: ["192.0.2.0/24"] },
+    ]);
+  const { refreshEnvironmentServiceTags } =
+    await import("../src/environment-service.js");
+  const refresh = () =>
+    refreshEnvironmentServiceTags(db, tenantId, { regions, tags });
+  const names = async () =>
+    (
+      await db
+        .selectFrom("service_tag_catalog")
+        .select("region")
+        .orderBy("region")
+        .execute()
+    ).map((r) => r.region);
+  const recheck = async () => {
+    await db
+      .updateTable("environment")
+      .set({ next_check_at: new Date(0) })
+      .execute();
+    await refreshDuePermissions(ctx);
+  };
+  await refresh();
+  expect(await names()).toEqual(["eastus", "westus"]);
+  regions.mockResolvedValue(["eastus", "northcentralus"]);
+  azure.verifySubscription.mockRejectedValue(new Error("incomplete"));
+  await recheck();
+  await refresh();
+  expect(await names()).toEqual(["eastus", "northcentralus", "westus"]);
+  azure.verifySubscription.mockResolvedValue(undefined);
+  azure.permissions.mockResolvedValue([
+    grant(["*"], ["Microsoft.Network/virtualNetworks/read"]),
+  ]);
+  await recheck();
+  await refresh();
+  expect(await names()).toContain("westus");
+  azure.permissions.mockResolvedValue([grant(["*"])]);
+  await recheck();
+  await db
+    .updateTable("environment")
+    .set({ checked_at: new Date(0) })
+    .execute();
+  await refresh();
+  expect(await names()).toContain("westus");
+  await recheck();
+  await refresh();
+  expect(await names()).toEqual(["eastus", "northcentralus"]);
+});
