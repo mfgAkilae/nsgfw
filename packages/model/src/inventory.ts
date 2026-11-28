@@ -103,6 +103,7 @@ export interface InventoryState {
 export interface ZoneOverview extends InventoryState {
   subnets: (ObservedSubnet & {
     classification: "zone" | "notZone" | "notOnboardable";
+    zoneId: string | null;
     zoneName: string | null;
   })[];
 }

@@ -40,13 +40,14 @@ export async function sessionGrants(
   db: Db,
   tenant: string,
   actor: AccessActor,
+  mode: "lock" | "snapshot" = "lock",
 ) {
   const { rows } = await sql<AccessGrant>`
     with active as (
       select object_id,instance_admin,
         case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
       from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
-        and least(expires_at,idle_until)>clock_timestamp() for share
+        and least(expires_at,idle_until)>clock_timestamp() ${mode === "lock" ? sql`for share` : sql``}
     )
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on

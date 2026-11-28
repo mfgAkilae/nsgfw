@@ -178,6 +178,13 @@ await db
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
 if (onboarding) {
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: zone.environmentId,
+      resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
+    })
+    .execute();
   await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
   await db
     .updateTable("instance_commit_policy")
