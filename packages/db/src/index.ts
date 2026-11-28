@@ -10,6 +10,7 @@ export * from "./environments.js";
 export * from "./job-queue.js";
 import * as objects from "./migrations/005-objects.js";
 import type { ObjectTables } from "./object-edits.js";
+import * as ruleTable from "./migrations/006-rule-table.js";
 import type { SessionTables } from "./sessions.js";
 import type { RuleTables } from "./rule-tables.js";
 export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
@@ -35,6 +36,7 @@ const migrations = {
   "003-rule-edits": ruleEdits,
   "004-environments": environments,
   "005-objects": objects,
+  "006-rule-table": ruleTable,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

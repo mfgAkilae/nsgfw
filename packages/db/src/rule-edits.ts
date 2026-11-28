@@ -1,11 +1,14 @@
-import { isDeepStrictEqual } from "node:util";
+import {
+  planRuleOperations,
+  replayRules,
+  type RuleEdit,
+} from "./rule-operations.js";
 import {
   anyAddress,
   anyService,
-  validateRuleBase,
   type Rule,
   type RuleBase,
-  type ModelError,
+  type TableAction,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
@@ -14,9 +17,7 @@ import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 
 type Author = { tenant: string; id: string };
 type Edit = { token: string } & (
-  | ObjectEdit
-  | { verb: "discard" }
-  | { verb: "create" | "edit"; id: string; value: unknown; after?: string }
+  { verb: "discard" } | ObjectEdit | RuleEdit | TableAction
 );
 
 type Value = { id: string } & (
@@ -65,30 +66,6 @@ async function baseline(db: Kysely<Database>, version: number) {
       (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
   );
   return { rules, zones, addresses, services, serviceGroups };
-}
-
-function replayRules(
-  committed: Rule[],
-  operations: { value: Rule; next_id: string | null }[],
-) {
-  const rules = [...committed];
-  const indexById = new Map(rules.map((rule, i) => [rule.id, i]));
-  function apply(rule: Rule, next: string | null) {
-    const existing = indexById.get(rule.id);
-    if (existing !== undefined) {
-      rules[existing] = rule;
-      return;
-    }
-    const index =
-      next === null ? rules.length : (indexById.get(next) ?? rules.length);
-    rules.splice(index, 0, rule);
-    rules
-      .slice(index)
-      .forEach((row, offset) => indexById.set(row.id, index + offset));
-  }
-  for (const op of operations) apply(op.value, op.next_id);
-  const changed = new Set(operations.map((op) => op.value.id));
-  return { rules, indexById, apply, changed };
 }
 
 export function ruleWorkspace(
@@ -150,15 +127,13 @@ export function ruleWorkspace(
     const operations = set
       ? await trx
           .selectFrom("rule_operation")
-          .select(["value", "next_id"])
+          .select(["verb", "value", "previous_id", "next_id"])
           .where("set_id", "=", set.id)
           .orderBy("revision")
           .execute()
       : [];
-    const { rules, indexById, apply, changed } = replayRules(
-      base.rules,
-      operations,
-    );
+    let rules = replayRules(base.rules, operations);
+    const changed = new Set(operations.map((op) => op.value.id));
     const objectOps = set
       ? await trx
           .selectFrom("object_operation")
@@ -208,13 +183,12 @@ export function ruleWorkspace(
       } as const;
     }
     if (!edit) return workspace();
-    async function advanceRevision() {
+    async function ensureChangeSet() {
       set ??= await trx
         .insertInto("change_set")
         .values({ ...owner, base_version: head })
         .returningAll()
         .executeTakeFirstOrThrow();
-      set.revision++;
       return set;
     }
     async function updatePointer(active: NonNullable<typeof set>) {
@@ -240,12 +214,12 @@ export function ruleWorkspace(
       const result = prepareObject({ ...base, rules }, edit, serviceTags);
       if (result.status !== 200) return result;
       if (result.unchanged) return workspace();
-      const active = await advanceRevision();
+      const active = await ensureChangeSet();
       await trx
         .insertInto("object_operation")
         .values({
           set_id: active.id,
-          revision: active.revision,
+          revision: ++active.revision,
           object_id: edit.id,
           author_tenant: author.tenant,
           author_id: author.id,
@@ -259,70 +233,28 @@ export function ruleWorkspace(
       await updatePointer(active);
       return workspace();
     }
-    const index = indexById.get(edit.id);
-    if (edit.verb === "create" && index !== undefined)
-      return { status: 409 } as const;
-    if (edit.verb === "edit" && index === undefined)
-      return { status: 404 } as const;
-    const after =
-      edit.after === undefined ? rules.length - 1 : indexById.get(edit.after);
-    if (after === undefined) return { status: 409 } as const;
-    const next = rules[after + 1]?.id ?? null;
-    // Existing rows are trusted persisted model values. Validate the new
-    // Rule and all of its references against the selected Version's catalog.
-    const result = validateRuleBase({ ...base, rules: [edit.value] });
-    if (!result.ok)
-      return {
-        status: 422,
-        body: {
-          errors: result.errors.map((e) => ({
-            ...e,
-            params: { ...e.params, path: e.params.path.slice(2) },
-          })),
-        },
-      } as const;
-    const [rule] = result.data.rules;
-    if (!rule) throw new Error("Validated candidate is missing its Rule");
-    if (rule.id !== edit.id)
-      return {
-        status: 422,
-        body: {
-          errors: [
-            { code: "invalidField", params: { path: ["id"] } },
-          ] satisfies ModelError[],
-        },
-      } as const;
-    if (index !== undefined && isDeepStrictEqual(rule, rules[index]))
-      return workspace();
-    if (
-      rule.enabled &&
-      rule.expiryDate &&
-      rule.expiryDate < new Date().toISOString().slice(0, 10)
-    )
-      return {
-        status: 422,
-        body: {
-          errors: [{ code: "pastExpiry", params: { path: ["expiryDate"] } }],
-        },
-      } as const;
-    const active = await advanceRevision();
-    await trx
-      .insertInto("rule_operation")
-      .values({
+    const plan = planRuleOperations(rules, base, changed, edit);
+    if ("status" in plan) return plan;
+    const pending = plan.operations;
+    if (!pending.length) return workspace();
+    const active = await ensureChangeSet();
+    // Keep large selections below PostgreSQL's bind-parameter limit. The
+    // whole request shares the author's transaction and a single new token.
+    for (let i = 0; i < pending.length; i += 500) {
+      const entries = pending.slice(i, i + 500).map((op) => ({
+        ...op,
         set_id: active.id,
-        revision: active.revision,
-        rule_id: rule.id,
+        revision: ++active.revision,
+        rule_id: op.value.id,
         author_tenant: author.tenant,
         author_id: author.id,
-        verb: edit.verb,
-        value: JSON.stringify(rule),
-        previous_id: edit.verb === "create" ? (rules[after]?.id ?? null) : null,
-        next_id: edit.verb === "create" ? next : null,
-      })
-      .execute();
+        value: JSON.stringify(op.value),
+      }));
+      await trx.insertInto("rule_operation").values(entries).execute();
+    }
     await updatePointer(active);
-    changed.add(rule.id);
-    apply(rule, next);
+    for (const op of pending) changed.add(op.value.id);
+    rules = replayRules(rules, pending);
     return workspace();
   });
 }

@@ -60,6 +60,45 @@ for (const de of [false, true])
         .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
         .click();
       await expect(page.getByRole("gridcell", { name: /^DNS/ })).toBeVisible();
+      await page
+        .getByRole("button", { name: de ? "Neue Rule" : "New Rule" })
+        .click();
+      await dialog.getByLabel("Name", { exact: true }).fill("Archive");
+      await dialog
+        .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
+        .click();
+      await page
+        .getByRole("columnheader", { name: "Name", exact: true })
+        .click();
+      await page
+        .getByRole("searchbox", {
+          name: de ? "Rules durchsuchen" : "Search Rules",
+        })
+        .fill("DNS");
+      const row = page
+        .locator(".ag-row")
+        .filter({ has: page.getByRole("gridcell", { name: /^DNS/ }) });
+      await row.locator('[col-id="destination"]').dblclick();
+      const inline = page.locator(".grid-picker");
+      await inline.getByRole("searchbox").fill("10.0.0.8");
+      const choices = inline.getByRole("listbox", { name: "Destination" });
+      await choices.selectOption({ label: "Core resolver" });
+      await inline
+        .getByRole("button", { name: de ? "Fertig" : "Done" })
+        .click();
+      await expect(row.locator('[col-id="destination"]')).toHaveText(
+        "Core resolver",
+      );
+      await page.reload();
+      await expect(row.locator('[col-id="destination"]')).toHaveText(
+        "Core resolver",
+      );
+      await expect(
+        page
+          .locator(".ag-row")
+          .filter({ has: page.getByRole("gridcell", { name: /^Archive/ }) })
+          .locator('[col-id="destination"]'),
+      ).toHaveText("any");
       await page.getByRole("link", { name: "Objects", exact: true }).click();
       await page.getByRole("button", { name: "Core resolver" }).click();
       await dialog.getByRole("button", { name: remove }).click();

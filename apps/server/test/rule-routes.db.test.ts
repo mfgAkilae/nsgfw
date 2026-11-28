@@ -496,3 +496,108 @@ it("keeps the last good snapshot and refreshes every due VNet region once across
     200,
   );
 });
+
+it("replays atomic table actions in the author's candidate with global placement neighbours", async () => {
+  const alice = await session("table-editor"),
+    other = await session("table-reader");
+  let state = (await get(alice)).json<RuleWorkspace>();
+  const initial = state.rules;
+  for (const id of ["A", "B", "C", "D", "E"]) {
+    const res = await put(alice, state.token, {
+      ...sample,
+      id,
+      name: id,
+      enabled: id !== "D",
+      ...(id === "D" && { expiryDate: "2000-01-01" }),
+    });
+    expect(res.statusCode).toBe(200);
+    state = res.json<RuleWorkspace>();
+  }
+  const action = (
+    verb: string,
+    ids: string[],
+    extra: Record<string, unknown> = {},
+    cookies = alice,
+    requestOrigin = origin,
+  ) =>
+    app.inject({
+      method: "POST",
+      url: "/api/rules/actions",
+      headers: { origin: requestOrigin },
+      cookies,
+      payload: { verb, ids, token: state.token, ...extra },
+    });
+  const apply = async (
+    verb: string,
+    ids: string[],
+    extra: Record<string, unknown> = {},
+  ) => {
+    const res = await action(verb, ids, extra);
+    expect(res.statusCode, res.body).toBe(200);
+    state = res.json<RuleWorkspace>();
+    expect((await get(alice)).json<RuleWorkspace>()).toEqual(state);
+  };
+  const ids = () => state.rules.slice(initial.length).map((r) => r.id);
+  const start = state;
+  expect(
+    (await action("move", ["C", "E"], { target: "A", side: "before" }, {}))
+      .statusCode,
+  ).toBe(401);
+  expect(
+    (await action("disable", ["A"], {}, await session("table-guest", false)))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (await action("delete", ["A"], {}, alice, "https://other.example.test"))
+      .statusCode,
+  ).toBe(403);
+  expect((await action("delete", ["A"], {}, other)).statusCode).toBe(409);
+  expect(
+    (await action("move", ["C", "E"], { target: "C", side: "before" }))
+      .statusCode,
+  ).toBe(409);
+  expect((await action("disable", ["A", "missing"])).statusCode).toBe(404);
+  expect((await action("disable", ["A", "A"])).statusCode).toBe(400);
+  expect((await action("move", ["A"])).statusCode).toBe(400);
+  expect((await get(alice)).json<RuleWorkspace>()).toEqual(start);
+  await apply("move", ["E", "C"], { target: "B", side: "before" });
+  expect(ids()).toEqual(["A", "C", "E", "B", "D"]);
+  if (!state.changeSet) throw new Error("Missing Change set");
+  expect(
+    await db
+      .selectFrom("rule_operation")
+      .select(["rule_id", "previous_id", "next_id", "author_id"])
+      .where("set_id", "=", state.changeSet.id)
+      .where("verb", "=", "move")
+      .orderBy("revision")
+      .execute(),
+  ).toEqual([
+    { rule_id: "C", previous_id: "A", next_id: "E", author_id: "table-editor" },
+    { rule_id: "E", previous_id: "C", next_id: "B", author_id: "table-editor" },
+  ]);
+  const moved = state;
+  await apply("move", ["E", "C"], { target: "B", side: "before" });
+  expect(state).toEqual(moved);
+  await apply("disable", ["A", "C"]);
+  expect((await action("enable", ["A", "D"])).json<unknown>()).toMatchObject({
+    errors: [{ code: "pastExpiry", params: { path: ["expiryDate"] } }],
+  });
+  expect((await get(alice)).json<RuleWorkspace>()).toEqual(state);
+  await apply("enable", ["A", "C"]);
+  await apply("clone", ["C"]);
+  const cloned = state.rules.find((r) => r.id !== "C" && r.name === "C");
+  if (!cloned) throw new Error("Missing clone");
+  expect(cloned).toEqual({
+    ...state.rules.find((r) => r.id === "C"),
+    id: cloned.id,
+  });
+  expect(ids()).toEqual(["A", "C", cloned.id, "E", "B", "D"]);
+  await apply("delete", ["C", cloned.id]);
+  expect(ids()).toEqual(["A", "E", "B", "D"]);
+  expect(
+    (await action("delete", ["A"], { token: start.token })).statusCode,
+  ).toBe(409);
+  expect((await get(other)).json<RuleWorkspace>().rules).toEqual(initial);
+  expect((await discard(alice, state.token)).statusCode).toBe(204);
+  expect((await get(alice)).json<RuleWorkspace>().rules).toEqual(initial);
+});

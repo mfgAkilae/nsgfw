@@ -1,4 +1,9 @@
-import { anyAddress, anyService, type Rule } from "@nsgfw/model";
+import {
+  anyAddress,
+  anyService,
+  type Rule,
+  type TableAction,
+} from "@nsgfw/model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useText } from "./Console.js";
 import { RuleGrid } from "./RuleGrid.js";
@@ -6,8 +11,12 @@ import { RuleEditor } from "./RuleEditor.js";
 import {
   discardChangeSet,
   readWorkspace,
+  writeRule,
+  writeTableAction,
+  type FieldError,
   type RuleWorkspace as Workspace,
 } from "./rule-api.js";
+import type { MessageId } from "./messages.js";
 import "./rules.css";
 
 export function RuleWorkspace({ changes }: { changes: boolean }) {
@@ -18,6 +27,8 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
   const [draft, setDraft] = useState<{ rule: Rule; creating: boolean } | null>(
     null,
   );
+  const [editError, setEditError] = useState<MessageId | null>(null);
+  const writing = useRef(false);
   const selected = useRef<string | undefined>(undefined);
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -41,6 +52,43 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
     selected.current = rule.id;
     setDraft({ rule, creating: false });
   }, []);
+  async function update(change: Rule | TableAction) {
+    if (!data || writing.current || busy || draft) return;
+    if (
+      "verb" in change &&
+      change.verb === "delete" &&
+      !window.confirm(t("confirmDelete", { count: String(change.ids.length) }))
+    )
+      return;
+    writing.current = true;
+    setBusy(true);
+    setEditError(null);
+    try {
+      const response =
+        "verb" in change
+          ? await writeTableAction(change, data.token)
+          : await writeRule(change, data.token, "edit", undefined);
+      if (response.status === 409 || response.status === 404)
+        setFailure("stale");
+      else if (response.status === 422) {
+        const body = (await response.json()) as { errors: FieldError[] };
+        const code = body.errors[0]?.code;
+        setEditError(
+          code === "pastExpiry" || code === "emptySelection"
+            ? code
+            : code === "wrongReferenceKind" || code === "unknownReference"
+              ? "badReference"
+              : "badField",
+        );
+      } else if (!response.ok) setEditError("editFailure");
+      else setData((await response.json()) as Workspace);
+    } catch {
+      setEditError("editFailure");
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }
   async function discard() {
     if (!data || !window.confirm(t("confirmDiscard"))) return;
     setBusy(true);
@@ -68,8 +116,13 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
       </div>
     );
   if (!data) return <p role="status">{t("loadingRules")}</p>;
-  function create() {
+  function create(after?: string) {
     if (!data) return;
+    selected.current =
+      after ??
+      (data.rules.some((r) => r.id === selected.current)
+        ? selected.current
+        : undefined);
     setDraft({
       creating: true,
       rule: {
@@ -91,12 +144,19 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
       <div className="sheet" inert={busy}>
         {!changes && (
           <>
-            <div className="rules-toolbar">
-              <button className="primary-button" onClick={create}>
-                {t("newRule")}
-              </button>
-            </div>
-            <RuleGrid data={data} open={open} />
+            {editError && (
+              <p role="alert" className="feedback">
+                {t(editError)}
+              </p>
+            )}
+            <RuleGrid
+              data={data}
+              update={setData}
+              create={create}
+              open={open}
+              edit={(r) => void update(r)}
+              action={(a) => void update(a)}
+            />
           </>
         )}
         {data.changeSet ? (
@@ -138,8 +198,10 @@ export function RuleWorkspace({ changes }: { changes: boolean }) {
           onUpdate={setData}
           onClose={() => {
             setDraft(null);
-            setData(undefined);
-            void load();
+            setBusy(true);
+            void load().finally(() => {
+              setBusy(false);
+            });
           }}
         />
       )}
