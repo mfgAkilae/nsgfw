@@ -3,6 +3,7 @@ import {
   observedNetwork,
   zoneOverview,
   type accessSession,
+  type AccessActor,
   type openDatabase,
 } from "@nsgfw/db";
 import { hasRole } from "@nsgfw/model/access";
@@ -14,27 +15,31 @@ export function inventoryRoutes(
   session: (req: FastifyRequest) => ReturnType<typeof accessSession>,
 ) {
   app.register((router, _opts, done) => {
-    const editors = new WeakSet<FastifyRequest>();
+    const actors = new WeakMap<
+      FastifyRequest,
+      AccessActor & { canEdit: boolean }
+    >();
     router.addHook("onRequest", async (req, res) => {
       const active = await session(req);
       if (!active || !options) return res.code(401).send();
       if (!active.preferences) return res.code(403).send();
-      if (hasRole(active.grants, "editor")) editors.add(req);
+      actors.set(req, {
+        id: active.objectId,
+        sessionHash: active.sessionHash,
+        canEdit: hasRole(active.grants, "editor"),
+      });
     });
     router.get("/api/zones", async (req, res) => {
-      if (!options) return res.code(401).send();
-      const environments = await zoneOverview(options.db, options.tenantId);
-      if (editors.has(req)) return environments;
-      return environments.map((env) => ({
-        ...env,
-        subnets: env.subnets.filter((s) => s.classification === "zone"),
-      }));
+      const actor = actors.get(req);
+      if (!options || !actor) return res.code(401).send();
+      res.header("Cache-Control", "no-store");
+      return zoneOverview(options.db, options.tenantId, actor);
     });
     router.get<{ Params: { id: string } }>(
       "/api/environments/:id/inventory",
       async (req, res) => {
         if (!options) return res.code(401).send();
-        if (!editors.has(req)) return res.code(403).send();
+        if (!actors.get(req)?.canEdit) return res.code(403).send();
         if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(req.params.id))
           return res.code(404).send();
         const view = await observedNetwork(
