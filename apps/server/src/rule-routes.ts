@@ -2,6 +2,7 @@ import { ruleWorkspace, currentPreview, readDraftPreview } from "@nsgfw/db";
 import { startPreviewPool } from "./preview-pool.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
@@ -37,6 +38,7 @@ export function ruleRoutes(
       authors.set(req, { id: active.objectId, name: active.displayName });
     });
     const authors = new WeakMap<FastifyRequest, { id: string; name: string }>();
+    if (options) auditRoutes(scope, options.db, options.tenantId);
     versionRoutes(scope, options, (req) => {
       const who = authors.get(req);
       if (!who) throw new Error("Missing authenticated committer");
@@ -84,10 +86,14 @@ export function ruleRoutes(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
     ) {
-      const id = authors.get(req)?.id;
-      if (!options || !id)
+      const actor = authors.get(req);
+      if (!options || !actor)
         throw new Error("Missing authenticated Rule workspace");
-      return ruleWorkspace(options.db, { tenant: options.tenantId, id }, edit);
+      return ruleWorkspace(
+        options.db,
+        { tenant: options.tenantId, id: actor.id, name: actor.name },
+        edit,
+      );
     }
     const target = {
       environmentId: { type: "string", format: "uuid" },

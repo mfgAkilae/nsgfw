@@ -96,6 +96,9 @@ revoke execute on all functions in schema pgboss from public;
 insert into environment(id, tenant_id, name, scope, deployment_mode, nsg_pattern, resource_group_pattern, checked_at, next_check_at, inventory)
 values(gen_random_uuid(), gen_random_uuid()::text, 'Fixture', jsonb_build_object('kind','subscriptions','subscriptionIds',jsonb_build_array(gen_random_uuid())), 'ARM','nsg-{subnet}','{vnetResourceGroup}',now(),now(),'verified');
 SQL
+for audit_role in nsgfw_api nsgfw_runtime; do
+  docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role="$audit_role" < "$script_dir/grant-audit-runtime.sql"
+done
 apply_queue_grants() {
   docker exec -i "$db" psql -X -d postgres -U nsgfw_migrate -v runtime_role=nsgfw_runtime < "$script_dir/grant-pgboss-runtime.sql"
 }

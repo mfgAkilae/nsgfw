@@ -95,4 +95,6 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
 }
 export type { TableAction } from "./rule-action.js";
+
+export type { AuditEvent, AuditEntry } from "./audit.js";
 export { versionSettingsSchema } from "./version-settings.js";

@@ -17,6 +17,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { AuditLog } from "./AuditLog.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
@@ -80,6 +81,8 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
+  if (window.location.hash === "#/admin/audit-log")
+    return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
     sections.find(
       (section) => sectionLink(section.id) === window.location.hash,
@@ -106,6 +109,10 @@ export function ConsoleShell({
 }) {
   const t = useText();
   const section = useSyncExternalStore(observeSection, currentSection);
+  const audit = useSyncExternalStore(
+    observeSection,
+    () => window.location.hash === "#/admin/audit-log",
+  );
   const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
@@ -212,8 +219,28 @@ export function ConsoleShell({
             <Zones />
           ) : section.id === "adminArea" ? (
             <>
-              <Environments />
-              <ApprovalSetting />
+              <nav className="admin-links" aria-label={t("adminArea")}>
+                <a
+                  href="#/admin/environments"
+                  aria-current={!audit ? "page" : undefined}
+                >
+                  {t("environments")}
+                </a>
+                <a
+                  href="#/admin/audit-log"
+                  aria-current={audit ? "page" : undefined}
+                >
+                  {t("auditLog")}
+                </a>
+              </nav>
+              {audit ? (
+                <AuditLog />
+              ) : (
+                <>
+                  <Environments />
+                  <ApprovalSetting />
+                </>
+              )}
             </>
           ) : section.id === "versions" ? (
             <Versions key={reset} />

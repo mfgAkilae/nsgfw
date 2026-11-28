@@ -303,9 +303,9 @@ export async function refreshOnboardingPins(
         pins: JSON.stringify(candidate.pins),
       });
   }
-  if (!updates.length) return "current";
+  if (!updates.length) return [];
   await db.insertInto("zone_pin_revision").values(updates).execute();
-  return "changed";
+  return updates.map((update) => update.zone_id);
 }
 export function planOnboarding(
   candidate: Candidate,

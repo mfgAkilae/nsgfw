@@ -1,0 +1,455 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  FileMigrationProvider,
+  Migrator,
+  type Migration,
+} from "kysely/migration";
+import { anyAddress, anyService } from "@nsgfw/model";
+import { Writable } from "node:stream";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { beforeAll, afterAll, it, expect, vi } from "vitest";
+import { sql } from "kysely";
+import { buildAppServer } from "../../../apps/server/src/http.js";
+import {
+  migrate,
+  openDatabase,
+  replaceSession,
+  requireAuditRuntime,
+  flushAuditStdout,
+  type AuditEntry,
+} from "../src/index.js";
+
+const url = process.env.DATABASE_URL;
+if (!url) throw Error("DATABASE_URL is required for audit tests.");
+const suffix = randomUUID().replaceAll("-", ""),
+  schema = "audit_" + suffix,
+  role = "writer_" + suffix;
+const origin = "https://audit.example.test",
+  tenantId = "fixture";
+const root = openDatabase(url, "migrate");
+const scoped = new URL(url);
+scoped.searchParams.set("options", "-c search_path=" + schema);
+const owner = openDatabase(scoped.href, "migrate");
+scoped.searchParams.set(
+  "options",
+  "-c default_transaction_isolation=serializable -c search_path=" +
+    schema +
+    " -c role=" +
+    role,
+);
+const writer = openDatabase(scoped.href);
+let app: Awaited<ReturnType<typeof buildAppServer>>;
+const identifiers = { schema: sql.id(schema), role: sql.id(role) };
+const legacySet = randomUUID(),
+  legacyToken = randomUUID(),
+  legacyOwner = "principal-410";
+async function seedLegacyDraft() {
+  const legacy = new Migrator({
+    db: owner,
+    migrationTableSchema: schema,
+    provider: new FileMigrationProvider({
+      fs,
+      path,
+      import: (file) => import(pathToFileURL(file).href) as Promise<Migration>,
+      migrationFolder: fileURLToPath(
+        new URL("../dist/migrations/", import.meta.url),
+      ),
+    }),
+  });
+  const { error } = await legacy.migrateTo("010-zone-onboarding");
+  if (error) throw new Error("Cannot seed schema 010", { cause: error });
+  const zone = {
+    id: "legacy-zone",
+    name: "Legacy",
+    environmentId: "old-env",
+    vnetId: "old-vnet",
+    subnetId: "old-subnet",
+    managedNsgId: "old-nsg",
+    prefixes: ["10.10.0.0/24"],
+    settings: {
+      egressPosture: "strict",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  };
+  await owner
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(zone),
+    })
+    .execute();
+  await owner
+    .insertInto("user_preferences")
+    .values({ tenant_id: tenantId, object_id: legacyOwner })
+    .execute();
+  await owner
+    .insertInto("change_set")
+    .values({
+      id: legacySet,
+      tenant_id: tenantId,
+      owner_id: legacyOwner,
+      base_version: 0,
+      revision: 1,
+    })
+    .execute();
+  await owner
+    .insertInto("current_change_set")
+    .values({
+      set_id: legacySet,
+      tenant_id: tenantId,
+      owner_id: legacyOwner,
+      token: legacyToken,
+    })
+    .execute();
+  const rule = {
+    id: "legacy-rule",
+    name: "Legacy Rule",
+    action: "deny",
+    source: [zone.id],
+    destination: [anyAddress.id],
+    service: [anyService.id],
+    owner: { kind: "group", id: "net" },
+    enabled: true,
+    ticketReference: "",
+    comment: "",
+  };
+  await owner
+    .insertInto("rule_operation")
+    .values({
+      set_id: legacySet,
+      revision: 1,
+      verb: "create",
+      rule_id: rule.id,
+      author_tenant: tenantId,
+      author_id: legacyOwner,
+      previous_id: null,
+      next_id: null,
+      value: JSON.stringify(rule),
+    })
+    .execute();
+}
+beforeAll(async () => {
+  await root.schema.createSchema(schema).execute();
+  await seedLegacyDraft();
+  await migrate(owner);
+  await sql`create role ${identifiers.role}`.execute(root);
+  await sql`grant ${identifiers.role} to current_user`.execute(root);
+  await sql`grant usage on schema ${identifiers.schema} to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select, insert on audit_entry to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,update(delivered) on audit_stdout to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,insert,update,delete on auth_session,user_preferences,login_attempt to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rule_base_version,rule_base_value,version_translation,rule_operation,zone_operation,zone_pin_revision,object_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,update on change_set,current_change_set to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
+    owner,
+  );
+  await requireAuditRuntime(writer);
+  app = await buildAppServer(undefined, {
+    db: writer,
+    origin,
+    tenantId,
+    accessContact: "",
+    identityProvider: {
+      authorizationUrl() {
+        throw Error("Unused");
+      },
+      redeem() {
+        throw Error("Unused");
+      },
+    },
+  });
+  return () => app.close();
+});
+afterAll(async () => {
+  await writer.destroy();
+  await owner.destroy();
+  await root.schema.dropSchema(schema).ifExists().cascade().execute();
+  await sql`drop role if exists ${identifiers.role}`.execute(root);
+  await root.destroy();
+});
+async function session(n: number, admin = true) {
+  const token = randomBytes(32).toString("base64url");
+  await replaceSession(writer, undefined, {
+    session_hash: createHash("sha256").update(token).digest("base64url"),
+    object_id: "principal-" + String(n),
+    display_name: "Operator " + String(n),
+    tenant_id: tenantId,
+    instance_admin: admin,
+  });
+  return { "__Host-nsgfw-session": token };
+}
+const prefs = (cookies: Record<string, string>, theme = "dark") =>
+  app.inject({
+    method: "PATCH",
+    url: "/api/preferences",
+    cookies,
+    headers: { origin },
+    payload: { language: "en", theme },
+  });
+const history = (cookies: Record<string, string>, query = "") =>
+  app.inject({ url: "/api/audit-log" + query, cookies });
+
+it("publishes concurrent REST mutations in chain order, with matching JSON lines and filters", async () => {
+  const stdout = vi.spyOn(process.stdout, "write");
+  try {
+    const actors = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => session(i)),
+    );
+    const changes = await Promise.all(actors.map((c) => prefs(c)));
+    expect(changes.map((r) => r.statusCode)).toEqual(Array(8).fill(200));
+    const admin = actors[0];
+    if (!admin) throw Error("Missing fixture actor");
+    expect((await history({})).statusCode).toBe(401);
+    expect((await history(await session(20, false))).statusCode).toBe(403);
+    const all = (await history(admin)).json<{ entries: AuditEntry[] }>();
+    expect(all.entries).toHaveLength(17);
+    expect(all.entries[0]).toMatchObject({
+      kind: "denied",
+      action: "signIn",
+      actorId: "principal-20",
+      result: "noAccess",
+    });
+    const entries = all.entries.toReversed();
+    let previous: string | null = null;
+    for (const [i, e] of entries.entries()) {
+      expect(e.id).toBe(String(i + 1));
+      expect(e.previousHash).toBe(previous);
+      expect(e.scopes).toEqual(["instance"]);
+      expect(e.timestamp).toBe(new Date(e.timestamp).toISOString());
+      const bytes = JSON.stringify([
+        "nsgfw-audit-v1",
+        e.id,
+        e.timestamp,
+        e.tenantId,
+        e.actorId,
+        e.actor,
+        e.kind,
+        e.action,
+        e.subject,
+        e.reason,
+        e.ticket,
+        e.result,
+        e.scopes,
+        e.setId,
+        e.previousHash,
+      ]);
+      previous = createHash("sha256").update(bytes).digest("hex");
+      expect(e.hash).toBe(previous);
+    }
+    const output = stdout.mock.calls.map((c) => String(c[0])).join("");
+    const lines = output
+      .split("\n")
+      .filter((l) => l.startsWith('{"id"'))
+      .map((l) => JSON.parse(l) as AuditEntry);
+    expect(lines).toEqual(entries);
+    for (const actor of actors)
+      expect(output).not.toContain(actor["__Host-nsgfw-session"]);
+    const search = (
+      await history(admin, "?kind=settings&scope=instance&q=Operator%201")
+    ).json<{ entries: AuditEntry[] }>();
+    expect(search.entries).toMatchObject([
+      {
+        actorId: "principal-1",
+        action: "setPreferences",
+        reason: "en / dark",
+        result: "success",
+      },
+    ]);
+    expect(
+      (
+        await history(
+          admin,
+          "?from=2000-01-01T00:00:00Z&to=2001-01-01T00:00:00Z",
+        )
+      ).json<{ entries: AuditEntry[] }>().entries,
+    ).toEqual([]);
+    expect(
+      (await history(admin, "?before=" + "2")).json<{ entries: AuditEntry[] }>()
+        .entries,
+    ).toEqual([entries[0]]);
+    expect(
+      (await history(admin, "?before=9999999999999999999")).statusCode,
+    ).toBe(400);
+    expect((await prefs(admin)).statusCode).toBe(200);
+    expect(
+      (await history(admin)).json<{ entries: AuditEntry[] }>().entries,
+    ).toHaveLength(17);
+  } finally {
+    stdout.mockRestore();
+  }
+});
+it("rejects runtime edits, owner credentials and unauditable domain writes", async () => {
+  for (const command of [
+    sql`update audit_entry set reason='changed'`,
+    sql`delete from audit_entry`,
+    sql`truncate audit_entry`,
+  ]) {
+    await expect(command.execute(writer)).rejects.toMatchObject({
+      code: "42501",
+    });
+  }
+  await expect(requireAuditRuntime(owner)).rejects.toThrow("non-owner");
+  // SET ROLE can expose privileges that are not inherited at login.
+  const indirect = sql.id("indirect_" + suffix);
+  await sql`create role ${indirect}`.execute(root);
+  try {
+    await sql`grant ${indirect} to ${identifiers.role} with inherit false, set true`.execute(
+      root,
+    );
+    await sql`grant update(reason) on audit_entry to ${indirect}`.execute(
+      owner,
+    );
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+    await sql`revoke update(reason) on audit_entry from ${indirect}`.execute(
+      owner,
+    );
+    await sql`grant delete on audit_stdout to ${indirect}`.execute(owner);
+    await expect(requireAuditRuntime(writer)).rejects.toThrow("non-owner");
+  } finally {
+    await sql`revoke all on audit_entry, audit_stdout from ${indirect}`.execute(
+      owner,
+    );
+    await sql`drop role ${indirect}`.execute(root);
+  }
+  await requireAuditRuntime(writer);
+  const admin = await session(200);
+  await sql`revoke insert on audit_entry from ${identifiers.role}`.execute(
+    owner,
+  );
+  try {
+    expect((await prefs(admin)).statusCode).toBe(500);
+    expect(
+      (await app.inject({ url: "/api/session", cookies: admin })).json(),
+    ).toMatchObject({ preferences: { theme: "light" } });
+  } finally {
+    await sql`grant insert on audit_entry to ${identifiers.role}`.execute(
+      owner,
+    );
+  }
+});
+
+it("recovers committed stdout entries when the delivery checkpoint was unavailable", async () => {
+  const admin = await session(201);
+  const prior = await writer
+    .selectFrom("audit_stdout")
+    .select("delivered")
+    .executeTakeFirstOrThrow();
+  await sql`revoke update(delivered) on audit_stdout from ${identifiers.role}`.execute(
+    owner,
+  );
+  try {
+    expect((await prefs(admin)).statusCode).toBe(200);
+    expect(
+      await writer
+        .selectFrom("audit_stdout")
+        .select("delivered")
+        .executeTakeFirstOrThrow(),
+    ).toEqual(prior);
+  } finally {
+    await sql`grant update(delivered) on audit_stdout to ${identifiers.role}`.execute(
+      owner,
+    );
+  }
+  const closed = new Writable({
+    write(_chunk, _encoding, done) {
+      done(new Error("Fixture output closed"));
+    },
+  });
+  await expect(flushAuditStdout(writer, closed)).rejects.toThrow(
+    "Fixture output closed",
+  );
+  expect(
+    await writer
+      .selectFrom("audit_stdout")
+      .select("delivered")
+      .executeTakeFirstOrThrow(),
+  ).toEqual(prior);
+  const spy = vi.spyOn(process.stdout, "write");
+  try {
+    await flushAuditStdout(writer);
+    const entries = (
+      await history(admin, "?q=principal-201&kind=settings")
+    ).json<{ entries: AuditEntry[] }>();
+    const line = spy.mock.calls
+      .map((c) => String(c[0]))
+      .join("")
+      .trim();
+    expect(JSON.parse(line)).toEqual(entries.entries[0]);
+    expect(
+      await writer
+        .selectFrom("audit_stdout")
+        .select("delivered")
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ delivered: entries.entries[0]?.id });
+    spy.mockClear();
+    await flushAuditStdout(writer);
+    expect(spy).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("records authenticated denials without granting access or exposing credentials", async () => {
+  const guest = await session(350, false),
+    admin = await session(351);
+  expect((await prefs(guest)).statusCode).toBe(403);
+  const entries = (await history(admin, "?q=principal-350&kind=denied")).json<{
+    entries: AuditEntry[];
+  }>().entries;
+  expect(entries).toMatchObject([
+    {
+      action: "attemptMutation",
+      subject: "PATCH /api/preferences",
+      result: "HTTP 403",
+      actorId: "principal-350",
+    },
+    { action: "signIn", result: "noAccess", actorId: "principal-350" },
+  ]);
+  expect(JSON.stringify(entries)).not.toContain(guest["__Host-nsgfw-session"]);
+});
+
+it("discards an unaudited schema-010 draft after upgrade with its original Rule Scopes", async () => {
+  const cookies = await session(410);
+  const response = await app.inject({
+    method: "DELETE",
+    url: "/api/change-sets/current",
+    headers: { origin },
+    cookies,
+    payload: { token: JSON.stringify([legacyToken, 0]) },
+  });
+  expect(response.statusCode).toBe(204);
+  const records = (await history(cookies, "?scope=zone:legacy-zone")).json<{
+    entries: AuditEntry[];
+  }>().entries;
+  expect(records).toMatchObject([
+    {
+      action: "discardChangeSet",
+      actorId: legacyOwner,
+      setId: legacySet,
+      result: "success",
+      scopes: ["environment:old-env", "vnet:old-vnet", "zone:legacy-zone"],
+    },
+  ]);
+});
