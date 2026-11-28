@@ -14,6 +14,13 @@ export const deploymentMessages = {
     driftUnavailable:
       "Azure observations for {environment} are incomplete. Findings may be out of date.",
     driftFailure: "Drift data could not be loaded.",
+    driftOverwrite: "Overwrite",
+    driftOverwriteConfirm:
+      "Restore the Deployed state of {resource}? Review the Azure values and the values that will replace them.",
+    driftQueued: "Overwrite queued",
+    driftAdopt: "Prepare Adopt Change set",
+    driftAdoptFailure:
+      "Could not prepare this change. Check the current Drift, your open Change set and the Rule placement.",
     driftEmpty: "No confirmed Drift in this view.",
     driftDetected: "Detected",
     driftConfirmed: "Confirmed by GET",
@@ -76,6 +83,13 @@ export const deploymentMessages = {
     driftUnavailable:
       "Die Azure-Beobachtungen für {environment} sind unvollständig. Befunde können veraltet sein.",
     driftFailure: "Drift-Daten konnten nicht geladen werden.",
+    driftOverwrite: "Overwrite",
+    driftOverwriteConfirm:
+      "Deployed State von {resource} wiederherstellen? Prüfe die Azure-Werte und die Werte, die sie ersetzen.",
+    driftQueued: "Overwrite in der Queue",
+    driftAdopt: "Adopt Change set vorbereiten",
+    driftAdoptFailure:
+      "Change set konnte nicht vorbereitet werden. Prüfe den aktuellen Drift, dein offenes Change set und das Rule Placement.",
     driftEmpty: "Kein bestätigter Drift in dieser Ansicht.",
     driftDetected: "Erkannt",
     driftConfirmed: "Per GET bestätigt",

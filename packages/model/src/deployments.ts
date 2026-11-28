@@ -110,6 +110,7 @@ export const driftReportSchema = z.object({
       environmentName: z.string(),
       resourceId: z.string(),
       kind: z.enum(["nsg", "subnet"]),
+      canResolve: z.boolean().optional(),
       zones: z.array(z.string()),
       detectedAt: z.string(),
       checkedAt: z.string(),

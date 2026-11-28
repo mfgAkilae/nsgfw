@@ -172,7 +172,13 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
             <li key={write.id}>
               <div className="dep-write">
                 <div>
-                  <strong>{t(operations[write.kind])}</strong>
+                  <strong>
+                    {t(
+                      write.id.startsWith("overwrite/")
+                        ? "driftOverwrite"
+                        : operations[write.kind],
+                    )}
+                  </strong>
                   <code>{write.resourceId}</code>
                 </div>
                 <div className="dep-write-result">

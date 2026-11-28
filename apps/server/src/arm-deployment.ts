@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   reservedZoneSubnet,
   excludesZoneDelegation,
 } from "@nsgfw/model/inventory";
 import {
   armMatches,
+  armDifferences,
   usableEtag,
   ArmFailure,
   checkScope,
@@ -194,7 +196,16 @@ async function deliver(
       return retry("Waiting for terminal resource provisioning state.");
     const confirmed = confirmedReadback(step, live);
     if (confirmed) return confirmed;
-    if (!armMatches(live, step.previous))
+    if (step.overwrite && step.target && armMatches(live, step.target)) {
+      if (!live || state === "succeeded")
+        return { status: "confirmed", observed: step.target };
+    }
+    const matchesReview =
+      step.overwrite && step.target
+        ? isDeepStrictEqual(step.previous, step.target) &&
+          isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
+        : armMatches(live, step.previous);
+    if (!matchesReview)
       return {
         status: "failed",
         reason: "Drift",

@@ -1,3 +1,6 @@
+import type { AccessActor } from "./access.js";
+import { dispatchOverwrites } from "./drift-overwrite.js";
+import type { DriftDifference } from "@nsgfw/model/deployments";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import {
   armSecurityRules,
@@ -37,6 +40,8 @@ export interface ArmWrite {
   operation: string | null;
   attempts: number;
   previous: ArmBaseline | null;
+  recoveryActor?: AccessActor | null;
+  overwrite?: DriftDifference[] | null;
   superseded: boolean;
   expired: boolean;
   observationStamp?: string;
@@ -87,8 +92,9 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running'))
+    or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
     or exists(select from arm_deployment_retry r where r.environment_id=e.id)
-    or exists(select from arm_resource_write w where w.environment_id=e.id and w.status='inflight')) order by e.id`.execute(
+    or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`.execute(
     db,
   );
   return rows;
@@ -116,6 +122,7 @@ async function runWrites(
       .executeTakeFirstOrThrow();
     worker.startedAt ??= clock.at;
   }
+  await dispatchOverwrites(db, env, guard);
   await prepareDeployment(db, tenant, env, guard, worker.startedAt);
   const { rows } = await sql<
     ArmWrite & {
@@ -127,13 +134,14 @@ async function runWrites(
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select w.*,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+  >`select w.*,q.differences as overwrite,case when q.recovery_confirmed then q.actor end as "recoveryActor",coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
+    left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
-    where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running'))
+    where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and (d.status='running' or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
@@ -371,6 +379,10 @@ async function runWrites(
           ? ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
           : outcome.reason;
       if (outcome.status === "confirmed") {
+        if (step.overwrite)
+          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
+            trx,
+          );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
         if (step.target)
           await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)

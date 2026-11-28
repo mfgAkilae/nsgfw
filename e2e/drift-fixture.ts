@@ -1,3 +1,13 @@
+import {
+  ruleBaseSchema,
+  anyAddress,
+  anyService,
+} from "../packages/model/dist/index.js";
+import {
+  armSecurityRules,
+  createTranslationSnapshot,
+} from "../packages/engine/dist/index.js";
+import { translationValues } from "../packages/db/dist/version-values.js";
 import { randomUUID } from "node:crypto";
 import {
   azureEnvironmentAccess,
@@ -23,6 +33,7 @@ export async function observeBrowserDrift(
   const zone = {
     ...template,
     id: "drift-lab",
+    prefixes: ["10.67.0.0/24"],
     environmentId: randomUUID(),
     name: "Drift lab subnet",
     vnetId: resourceId(template.vnetId),
@@ -67,13 +78,59 @@ export async function observeBrowserDrift(
   const id = zone.managedNsgId;
   const subnet = zone.subnetId;
   const fake = driftFixture(subnet);
+  const base = ruleBaseSchema.parse({
+    zones: [zone],
+    addresses: [],
+    services: [],
+    serviceGroups: [],
+    rules: [
+      {
+        id: "app-allow",
+        name: "Allow application traffic",
+        source: [anyAddress.id],
+        destination: [zone.id],
+        service: [anyService.id],
+        enabled: true,
+        action: "allow",
+        owner: { kind: "group", id: "net" },
+        comment: "",
+        ticketReference: "",
+      },
+    ],
+  });
+  const snapshot = createTranslationSnapshot(base, {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+    subnets: [{ id: subnet, vnetId: zone.vnetId, prefixes: zone.prefixes }],
+  });
+  const policy = snapshot.nsgs[0]!;
+  const name = policy.inbound.find((r) => r.origin.kind === "rule")!.name;
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      kind: "rule",
+      id: "app-allow",
+      value: JSON.stringify(base.rules[0]),
+      first_version: 1,
+      end_version: null,
+    })
+    .execute();
+  await db
+    .insertInto("version_fact")
+    .values(
+      translationValues(snapshot).map((v) => ({
+        ...v,
+        value: JSON.stringify(v.value),
+        first_version: 1,
+        end_version: null,
+      })),
+    )
+    .execute();
   const target = {
     kind: "nsg",
     location: "eastus",
     tags: { "nsgfw-zone": zone.id },
-    rules: [
-      { name: "allow-app", properties: { priority: 100, access: "Allow" } },
-    ],
+    rules: armSecurityRules(policy),
     flushConnection: false,
   };
   await db
@@ -82,7 +139,7 @@ export async function observeBrowserDrift(
       environment_id: zone.environmentId,
       kind: "nsg",
       resource_id: zone.managedNsgId,
-      value: "{}",
+      value: JSON.stringify(policy),
       arm_state: JSON.stringify(target),
     })
     .execute();
@@ -92,9 +149,11 @@ export async function observeBrowserDrift(
     tags: { ...target.tags, owner: "another team" },
     properties: {
       provisioningState: "Succeeded",
-      securityRules: [
-        { name: "allow-app", properties: { priority: 100, access: "Deny" } },
-      ],
+      securityRules: target.rules.map((row) =>
+        row.name === name
+          ? { ...row, properties: { ...row.properties, access: "Deny" } }
+          : row,
+      ),
     },
   });
   const resource = fake.resources.get(subnet);

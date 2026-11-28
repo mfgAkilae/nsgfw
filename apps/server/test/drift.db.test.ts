@@ -1,3 +1,4 @@
+import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
@@ -13,6 +14,7 @@ import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fi
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import {
+  origin,
   address,
   app,
   db,
@@ -396,3 +398,92 @@ it("dispatches a due poll and reconcile on pg-boss worker startup", async () => 
     await root.schema.dropSchema(queue).cascade().execute();
   }
 }, 25_000);
+
+it("admits the scoped editor once and restores the reviewed NSG with its latest external tags", async () => {
+  const { fake, jobs, live } = await setup();
+  await seedDeploymentView(db, tenantId, envId, zone.id, zone.vnetId, {
+    nsg,
+    subnet,
+  });
+  await sql`update arm_deployment set status='deployed',error=null,write_order_recorded=true where environment_id=${envId}`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='confirmed',target=${JSON.stringify(target)}::jsonb where environment_id=${envId}`.execute(
+    db,
+  );
+  live(nsg).properties.securityRules = [];
+  live(nsg).etag = '"original"';
+  await jobs().observe(tenantId, envId);
+  const editor = randomUUID(),
+    cookies = await session(editor, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${"zone:" + zone.id},'user',${editor},'viewer','test')`.execute(
+    db,
+  );
+  const finding = (
+    await app.inject({ url: endpoint, cookies })
+  ).json<DriftReport>().resources[0]!;
+  const send = (checkedAt: string) =>
+    app.inject({
+      method: "POST",
+      url: endpoint + "/overwrite",
+      headers: { origin },
+      cookies,
+      payload: { environmentId: envId, resourceId: nsg, checkedAt },
+    });
+  expect((await send(finding.checkedAt)).statusCode).toBe(403);
+  await sql`update scope_assignment set role='editor' where principal_id=${editor}`.execute(
+    db,
+  );
+  expect((await send(new Date(0).toISOString())).statusCode).toBe(409);
+  expect((await send(finding.checkedAt)).statusCode).toBe(202);
+  expect((await send(finding.checkedAt)).statusCode).toBe(409);
+  const credential = {
+    getToken: () =>
+      Promise.resolve({
+        token: "offline",
+        expiresOnTimestamp: Date.now() + 60000,
+      }),
+  };
+  const budget = sharedReadBudget(db);
+  const azure = azureEnvironmentAccess(
+    tenantId,
+    azureRead(credential, budget, fake.transport),
+  );
+  const worker = armDeploymentJobs(
+    db,
+    tenantId,
+    azure,
+    deploymentArm(credential, budget, fake.writer),
+  );
+  live(nsg).tags = { ...markers, team: "latest" };
+  fake.control.synchronous = true;
+  await worker.deploy(tenantId, envId);
+  expect(fake.writes).toEqual([nsg]);
+  expect(live(nsg).tags).toEqual({ ...markers, team: "latest" });
+  expect(live(nsg).properties.securityRules).toEqual(rules);
+  await sql`update arm_resource_write set due_at=now() where environment_id=${envId} and id like 'overwrite/%'`.execute(
+    db,
+  );
+  await worker.deploy(tenantId, envId);
+  expect(
+    (await app.inject({ url: endpoint, cookies })).json<DriftReport>()
+      .resources,
+  ).toHaveLength(0);
+  const detail = await app.inject({
+    url: "/api/deployments/" + envId + "/1",
+    cookies,
+  });
+  expect(detail.json().writes).toContainEqual(
+    expect.objectContaining({
+      id: expect.stringMatching(/^overwrite\//),
+      status: "confirmed",
+    }),
+  );
+  expect(
+    (
+      await sql`select id from audit_entry where action='overwriteDrift' and "actorId"=${editor}`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(1);
+});

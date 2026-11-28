@@ -2,6 +2,7 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as driftResolution from "./migrations/030-drift-resolution.js";
 import * as driftDetection from "./migrations/026-drift-detection.js";
 export * from "./drift.js";
 import * as adminSettings from "./migrations/018-admin-settings.js";
@@ -157,6 +158,7 @@ const migrations = {
   "021-zone-import": zoneImport,
   "021b-import-review": importReview,
   "026-drift-detection": driftDetection,
+  "030-drift-resolution": driftResolution,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -222,3 +224,5 @@ export async function hasRequiredSchema(
 export * from "./arm-deployments.js";
 export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
+export * from "./adopt-drift.js";
+export * from "./drift-overwrite.js";

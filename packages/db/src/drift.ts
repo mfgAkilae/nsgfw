@@ -1,3 +1,4 @@
+import { requestOverwrite } from "./drift-overwrite.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -241,6 +242,7 @@ async function checkEnvironment(
     }
   }
 
+  const associations: { resourceId: string; checkedAt: string }[] = [];
   await auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     await publicationLock.execute(trx);
@@ -283,6 +285,15 @@ async function checkEnvironment(
             checked_at=excluded.checked_at,source=excluded.source`.execute(trx);
       else if (previous)
         await sql`delete from resource_drift where ${key}`.execute(trx);
+      if (
+        entry.environment.automaticOverwrite &&
+        kind === "subnet" &&
+        differences.some((d) => d.field === "networkSecurityGroup")
+      )
+        associations.push({
+          resourceId: id,
+          checkedAt: checkedAt.toISOString(),
+        });
       if ((differences.length && changed) || (!differences.length && previous))
         record({
           tenantId: tenant,
@@ -324,6 +335,11 @@ async function checkEnvironment(
         reconciled_through=coalesce(excluded.reconciled_through,drift_check.reconciled_through),
         unavailable=excluded.unavailable`.execute(trx);
   });
+  for (const selected of associations)
+    await requestOverwrite(db, tenant, null, {
+      environmentId: env,
+      ...selected,
+    });
 }
 
 export async function driftReport(
@@ -374,8 +390,16 @@ export async function driftReport(
       (zone) =>
         zone.environmentId === row.environmentId && visibleZones.has(zone.id),
     );
+    const owners = (byResource.get(row.resourceId) ?? []).filter(
+      (z) => z.environmentId === row.environmentId,
+    );
+    const canResolve =
+      owners.length > 0 &&
+      owners.every((z) =>
+        hasRole(grants, "editor", committedZonePath(nodes, z)),
+      );
     return scoped.length || canReadEnvironment(row.environmentId)
-      ? [{ ...row, zones: scoped.map((zone) => zone.name) }]
+      ? [{ ...row, canResolve, zones: scoped.map((zone) => zone.name) }]
       : [];
   });
   return { unavailable, resources };

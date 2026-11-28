@@ -4,6 +4,10 @@ import {
   deploymentHistory,
   deploymentOverview,
   driftReport,
+  adoptDrift,
+  requestOverwrite,
+  type OverwriteSelection,
+  type DriftSelection,
   scopedDeploymentRead,
   retryArmDeployment,
   type AccessActor,
@@ -56,6 +60,48 @@ export function deploymentRoutes(
     { schema: { response: { 200: driftReportSchema.toJSONSchema() } } },
     (req, reply) =>
       read(req, reply, (trx, grants) => driftReport(trx, tenantId, grants)),
+  );
+  app.post<{ Body: OverwriteSelection }>(
+    "/api/deployments/drift/overwrite",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["environmentId", "resourceId", "checkedAt"],
+          properties: {
+            recoveryConfirmed: { type: "boolean" },
+            environmentId: { type: "string", format: "uuid" },
+            resourceId: { type: "string", maxLength: 4096 },
+            checkedAt: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (req, reply) =>
+      reply
+        .code(await requestOverwrite(db, tenantId, actor(req), req.body))
+        .send(),
+  );
+  app.post<{ Body: DriftSelection }>(
+    "/api/deployments/drift/adopt",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["environmentId", "resourceId", "field", "checkedAt"],
+          properties: {
+            environmentId: { type: "string", format: "uuid" },
+            resourceId: { type: "string", maxLength: 4096 },
+            field: { type: "string", maxLength: 1024 },
+            checkedAt: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (req, reply) =>
+      reply.code(await adoptDrift(db, tenantId, actor(req), req.body)).send(),
   );
   type Params = { environmentId: string; version: number };
   const url = "/api/deployments/:environmentId/:version";

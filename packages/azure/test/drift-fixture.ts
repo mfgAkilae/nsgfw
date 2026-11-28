@@ -56,6 +56,7 @@ export function driftFixture(subnet: string) {
   };
   return {
     ...arm,
+    writer: arm.transport,
     flags,
     batches,
     transport,
