@@ -6,19 +6,15 @@ import {
   Layer24Regular,
   List24Regular,
   Mail24Regular,
+  Settings24Regular,
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { useIntl } from "react-intl";
-import type { MessageId } from "./messages.js";
+import { useText } from "./messages.js";
+export { useText } from "./messages.js";
+import { Environments } from "./Environments.js";
 import type { Preferences, Session } from "./session.js";
-
-export function useText() {
-  const intl = useIntl();
-  return (id: MessageId, values?: Record<string, string>) =>
-    intl.formatMessage({ id }, values);
-}
 
 export function BrandMark() {
   return (
@@ -51,6 +47,12 @@ const sections = [
     Icon: Branch24Regular,
   },
   { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
+  {
+    id: "adminArea",
+    title: "adminArea",
+    notice: "environments",
+    Icon: Settings24Regular,
+  },
 ] as const;
 
 function observeSection(notify: () => void) {
@@ -62,9 +64,14 @@ function observeSection(notify: () => void) {
 
 function currentSection() {
   return (
-    sections.find((section) => `#/${section.id}` === window.location.hash) ??
-    sections[0]
+    sections.find(
+      (section) => sectionLink(section.id) === window.location.hash,
+    ) ?? sections[0]
   );
+}
+
+function sectionLink(id: string) {
+  return id === "adminArea" ? "#/admin/environments" : "#/" + id;
 }
 
 export function ConsoleShell({
@@ -107,7 +114,7 @@ export function ConsoleShell({
             <a
               key={id}
               className="rail-item"
-              href={`#/${id}`}
+              href={sectionLink(id)}
               aria-current={section.id === id ? "page" : undefined}
             >
               <Icon aria-hidden="true" />
@@ -172,22 +179,26 @@ export function ConsoleShell({
         <main className="page" id="content" tabIndex={-1}>
           <h1>{t(section.title)}</h1>
           {feedback}
-          <section className="sheet" aria-label={t(section.title)}>
-            {section.id === "rules" && (
-              <div className="rule-columns" aria-hidden="true">
-                <span>#</span>
-                <span>Rule</span>
-                <span>{t("source")}</span>
-                <span>{t("destination")}</span>
-                <span>{t("service")}</span>
-                <span>{t("action")}</span>
+          {section.id === "adminArea" ? (
+            <Environments />
+          ) : (
+            <section className="sheet" aria-label={t(section.title)}>
+              {section.id === "rules" && (
+                <div className="rule-columns" aria-hidden="true">
+                  <span>#</span>
+                  <span>Rule</span>
+                  <span>{t("source")}</span>
+                  <span>{t("destination")}</span>
+                  <span>{t("service")}</span>
+                  <span>{t("action")}</span>
+                </div>
+              )}
+              <div className="empty-state">
+                <section.Icon aria-hidden="true" />
+                <p>{t(section.notice)}</p>
               </div>
-            )}
-            <div className="empty-state">
-              <section.Icon aria-hidden="true" />
-              <p>{t(section.notice)}</p>
-            </div>
-          </section>
+            </section>
+          )}
         </main>
       </div>
     </div>

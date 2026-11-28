@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 const allowed = new Set([
   "MIT",
+  "(MIT OR CC0-1.0)", // type-fest ships both licenses. Use its MIT grant.
   "ISC",
   "Apache-2.0",
   "BSD-2-Clause",

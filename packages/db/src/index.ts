@@ -3,6 +3,10 @@ import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
 import * as sessions from "./migrations/002-sessions.js";
+import * as environments from "./migrations/004-environments.js";
+import type { EnvironmentTables } from "./environments.js";
+export * from "./environments.js";
+export * from "./job-queue.js";
 import type { SessionTables } from "./sessions.js";
 export {
   accessSession,
@@ -13,7 +17,7 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables {
+export interface Database extends SessionTables, EnvironmentTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }
@@ -21,6 +25,7 @@ export interface Database extends SessionTables {
 const migrations = {
   "001-instance": instance,
   "002-sessions": sessions,
+  "004-environments": environments,
 } satisfies Record<string, Migration>;
 
 export function openDatabase(

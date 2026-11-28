@@ -8,6 +8,7 @@ const issuer = "http://127.0.0.1:18083";
 const tenantId = randomUUID();
 const admin = randomUUID();
 const guest = randomUUID();
+const environmentAdmin = randomUUID();
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl)
   throw new Error("DATABASE_URL is required for browser tests.");
@@ -20,7 +21,10 @@ interface Authorization {
 }
 
 const requests = new Map<string, Authorization>();
-const grants = new Map<string, Authorization & { isAdmin: boolean }>();
+const grants = new Map<
+  string,
+  Authorization & { isAdmin: boolean; objectId: string }
+>();
 
 // Only this test process injects a local identity provider into the real app.
 const provider = createServer((req, res) => {
@@ -35,16 +39,26 @@ const provider = createServer((req, res) => {
     const query = new URLSearchParams({ state }).toString();
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<a href="/admin?${query}">Test administrator</a>
-             <a href="/guest?${query}">Test guest</a>`);
+             <a href="/guest?${query}">Test guest</a>
+             <a href="/setup?${query}">Environment administrator</a>`);
     return;
   }
-  if (url.pathname !== "/admin" && url.pathname !== "/guest") {
+  if (!["/admin", "/guest", "/setup"].includes(url.pathname)) {
     res.writeHead(404).end();
     return;
   }
   requests.delete(state);
   const code = randomUUID();
-  grants.set(code, { ...request, isAdmin: url.pathname === "/admin" });
+  grants.set(code, {
+    ...request,
+    isAdmin: url.pathname !== "/guest",
+    objectId:
+      url.pathname === "/setup"
+        ? environmentAdmin
+        : url.pathname === "/admin"
+          ? admin
+          : guest,
+  });
   const callback = new URL(request.redirectUri);
   callback.search = new URLSearchParams({ code, state }).toString();
   res.writeHead(302, { Location: callback.href }).end();
@@ -56,6 +70,12 @@ const app = await buildAppServer(undefined, {
   db,
   origin,
   tenantId,
+  azure: {
+    verifySubscription: () => Promise.resolve(),
+    groupInventory: () => Promise.reject(new Error("No group fixture")),
+    permissions: () =>
+      Promise.resolve([{ actions: ["*"], notActions: [], conditional: false }]),
+  },
   accessContact: "access@example.test",
   identityProvider: {
     authorizationUrl(request) {
@@ -81,7 +101,7 @@ const app = await buildAppServer(undefined, {
       }
       return Promise.resolve({
         tenantId,
-        objectId: grant.isAdmin ? admin : guest,
+        objectId: grant.objectId,
         displayName: grant.isAdmin ? "Test administrator" : "Test guest",
         roles: grant.isAdmin ? ["InstanceAdmin"] : [],
       });

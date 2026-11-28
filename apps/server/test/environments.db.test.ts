@@ -1,0 +1,428 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  environmentView,
+  patternDefaults,
+  permissionCheck,
+  type EnvironmentInput,
+} from "@nsgfw/model/environments";
+import {
+  managementScope,
+  subscriptionScope,
+  requiredActions,
+  type EnvironmentAccess,
+} from "@nsgfw/azure";
+import {
+  migrate,
+  openDatabase,
+  replaceSession,
+  migrateJobQueue,
+  startPermissionWorker,
+} from "@nsgfw/db";
+import { buildAppServer } from "../src/http.js";
+import { refreshDuePermissions } from "../src/environment-service.js";
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is required.");
+const owner = openDatabase(url, "migrate"),
+  schema = "test_" + randomUUID().replaceAll("-", "");
+const scoped = new URL(url);
+scoped.searchParams.set("options", "-c search_path=" + schema);
+const db = openDatabase(scoped.href);
+const tenantId = randomUUID(),
+  origin = "https://console.example.test";
+const azure = {
+  groupInventory: vi.fn<EnvironmentAccess["groupInventory"]>(),
+  verifySubscription: vi.fn<EnvironmentAccess["verifySubscription"]>(),
+  permissions: vi.fn<EnvironmentAccess["permissions"]>(),
+};
+const ctx = { db, tenantId, azure };
+const input = (...subscriptionIds: string[]): EnvironmentInput => ({
+  name: "Network",
+  scope: { kind: "subscriptions", subscriptionIds },
+  deploymentMode: "ARM",
+  ...patternDefaults,
+});
+const groupInput = (groupId: string): EnvironmentInput => ({
+  ...input(),
+  scope: { kind: "managementGroup", groupId },
+});
+const grant = (
+  actions: string[],
+  notActions: string[] = [],
+  conditional = false,
+) => ({ actions, notActions, conditional });
+let app: Awaited<ReturnType<typeof buildAppServer>>;
+async function session(admin: boolean) {
+  const token = randomBytes(32).toString("base64url");
+  await replaceSession(db, undefined, {
+    display_name: "Fixture",
+    tenant_id: tenantId,
+    object_id: randomUUID(),
+    instance_admin: admin,
+    session_hash: createHash("sha256").update(token).digest("base64url"),
+  });
+  return { "__Host-nsgfw-session": token };
+}
+let admin: Awaited<ReturnType<typeof session>>;
+const create = (payload: object, path = "/api/environments") =>
+  app.inject({
+    url: path,
+    method: "POST",
+    cookies: admin,
+    headers: { origin },
+    payload,
+  });
+const list = async () =>
+  environmentView
+    .array()
+    .parse(
+      (await app.inject({ url: "/api/environments", cookies: admin })).json(),
+    );
+beforeAll(async () => {
+  await owner.schema.createSchema(schema).execute();
+  await migrate(db);
+  app = await buildAppServer(undefined, {
+    ...ctx,
+    origin,
+    accessContact: "admin@example.test",
+    identityProvider: { authorizationUrl: vi.fn(), redeem: vi.fn() },
+  });
+  admin = await session(true);
+});
+afterAll(async () => {
+  await app.close();
+  await db.destroy();
+  await owner.schema.dropSchema(schema).ifExists().cascade().execute();
+  await owner.schema
+    .dropSchema(schema + "_queue")
+    .ifExists()
+    .cascade()
+    .execute();
+  await owner.destroy();
+});
+beforeEach(async () => {
+  await db.deleteFrom("permission_check").execute();
+  await db.deleteFrom("environment_member").execute();
+  await db.deleteFrom("environment").execute();
+  azure.verifySubscription.mockReset().mockResolvedValue(undefined);
+  azure.permissions.mockReset().mockResolvedValue([grant(["*"])]);
+  azure.groupInventory.mockReset().mockRejectedValue(new Error("unavailable"));
+});
+
+it("requires the InstanceAdmin session and same Origin before any Azure read", async () => {
+  const payload = input(randomUUID()),
+    guest = await session(false);
+  for (const path of ["/api/environments", "/api/environments/check"]) {
+    for (const [cookies, expected] of [
+      [{}, 401],
+      [guest, 403],
+    ] as const)
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: path,
+            headers: { origin },
+            cookies,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(expected);
+    for (const headers of [{}, { origin: "https://elsewhere.example.test" }])
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: path,
+            headers,
+            cookies: admin,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(403);
+  }
+  expect(
+    (await app.inject({ url: "/api/environments", cookies: guest })).statusCode,
+  ).toBe(403);
+  expect(azure.permissions).not.toHaveBeenCalled();
+  expect(azure.verifySubscription).not.toHaveBeenCalled();
+});
+
+it("validates both patterns, exclusive scope and immutable ARM mode at the API", async () => {
+  const id = randomUUID(),
+    valid = input(id);
+  for (const changes of [
+    { deploymentMode: "Terraform" },
+    {
+      scope: { kind: "subscriptions", subscriptionIds: [id, id.toUpperCase()] },
+    },
+    { scope: { kind: "subscriptions", subscriptionIds: [] } },
+    { scope: { ...valid.scope, groupId: "other" } },
+    { scope: { kind: "managementGroup", groupId: "../other" } },
+    { nsgPattern: "{zone}" },
+    { nsgPattern: "{subscriptionName}" },
+    { nsgPattern: "-bad" },
+    { nsgPattern: "a".repeat(81) },
+    { resourceGroupPattern: "{subnet}" },
+    { resourceGroupPattern: "bad." },
+    { resourceGroupPattern: "bad/{{region}}" },
+  ])
+    expect((await create({ ...valid, ...changes })).statusCode).toBe(400);
+  const payload = {
+    ...valid,
+    nsgPattern: "nsg-{vnet}.{subnet}-{vnetResourceGroup}_{region}",
+    resourceGroupPattern:
+      "Netz(ö)-{subscriptionName}.{region}_{vnetResourceGroup}",
+  };
+  expect((await create(payload, "/api/environments/check")).statusCode).toBe(
+    200,
+  );
+  expect(await list()).toEqual([]);
+  const result = await create(payload);
+  expect(result.statusCode).toBe(201);
+  const saved = environmentView.parse(result.json());
+  expect(
+    (
+      await app.inject({
+        url: "/api/environments/" + saved.id,
+        method: "PATCH",
+        cookies: admin,
+        headers: { origin },
+        payload: { deploymentMode: "Terraform" },
+      })
+    ).statusCode,
+  ).toBe(404);
+  expect((await list())[0]).toMatchObject({
+    ...payload,
+    deploymentMode: "ARM",
+  });
+  expect(azure.groupInventory).not.toHaveBeenCalled();
+});
+
+it("returns every missing action per scope, keeps unknowns distinct and requires Reader", async () => {
+  const a = randomUUID(),
+    b = randomUUID(),
+    c = randomUUID();
+  azure.permissions.mockImplementation((scope) => {
+    if (scope === subscriptionScope(a)) return Promise.resolve([]);
+    if (scope === subscriptionScope(b))
+      return Promise.resolve([
+        grant(["*"], ["Microsoft.Network/*/write"]),
+        grant(["Microsoft.Network/networkSecurityGroups/write"]),
+      ]);
+    return Promise.reject(new Error("sensitive provider detail"));
+  });
+  const result = await create(input(a, b, c));
+  expect(result.statusCode).toBe(422);
+  expect(result.body).not.toContain("sensitive");
+  const report = permissionCheck.parse(result.json<{ check: unknown }>().check);
+  expect(report.roles).toEqual([
+    {
+      role: "Reader",
+      scope: subscriptionScope(a),
+      missing: [...requiredActions.Reader],
+      unverified: [],
+    },
+    {
+      role: "Writer",
+      scope: subscriptionScope(a),
+      missing: [...requiredActions.Writer],
+      unverified: [],
+    },
+    {
+      role: "Reader",
+      scope: subscriptionScope(b),
+      missing: [],
+      unverified: [],
+    },
+    {
+      role: "Writer",
+      scope: subscriptionScope(b),
+      missing: ["Microsoft.Network/virtualNetworks/subnets/write"],
+      unverified: [],
+    },
+    {
+      role: "Reader",
+      scope: subscriptionScope(c),
+      missing: [],
+      unverified: [...requiredActions.Reader],
+    },
+    {
+      role: "Writer",
+      scope: subscriptionScope(c),
+      missing: [],
+      unverified: [...requiredActions.Writer],
+    },
+  ]);
+  expect(await list()).toEqual([]);
+  const warning = await create(input(b));
+  expect(warning.statusCode).toBe(201);
+  expect(environmentView.parse(warning.json()).check.roles[1]?.missing).toEqual(
+    ["Microsoft.Network/virtualNetworks/subnets/write"],
+  );
+});
+
+it("rejects nested groups, moved memberships and incomplete membership; admits a concurrent claim once", async () => {
+  const a = randomUUID(),
+    b = randomUUID();
+  azure.groupInventory.mockImplementation((id) =>
+    Promise.resolve({
+      groups: id === "outer" ? ["outer", "inner"] : [id],
+      subscriptions: id === "outer" ? [a] : [],
+    }),
+  );
+  expect((await create(groupInput("outer"))).statusCode).toBe(201);
+  expect((await create(groupInput("inner"))).statusCode).toBe(409);
+  expect((await create(input(a.toUpperCase()))).statusCode).toBe(409);
+  azure.groupInventory.mockResolvedValue({
+    groups: ["outer"],
+    subscriptions: [a, b],
+  });
+  expect((await create(input(b))).statusCode).toBe(409);
+  azure.groupInventory.mockRejectedValue(new Error("inventory incomplete"));
+  expect((await create(groupInput("unknown"))).statusCode).toBe(422);
+  expect((await create(input(b))).statusCode).toBe(503);
+  azure.groupInventory.mockResolvedValue({
+    groups: ["outer"],
+    subscriptions: [a],
+  });
+  const writes = await Promise.all([
+    create(input(b)),
+    create(input(b.toUpperCase())),
+  ]);
+  expect(writes.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+  expect((await list()).length).toBe(2);
+});
+
+it("checks group Reader at the root and permits Writer granted at a member subscription", async () => {
+  const a = randomUUID(),
+    b = randomUUID();
+  azure.groupInventory.mockResolvedValue({
+    groups: ["root"],
+    subscriptions: [a, b],
+  });
+  azure.permissions.mockImplementation((scope) =>
+    Promise.resolve(
+      scope === subscriptionScope(a)
+        ? [grant(["*"])]
+        : [grant([...requiredActions.Reader])],
+    ),
+  );
+  const saved = environmentView.parse(
+    (await create(groupInput("root"))).json(),
+  );
+  expect(
+    saved.check.roles.find((r) => r.scope === managementScope("root"))?.role,
+  ).toBe("Reader");
+  expect(
+    saved.check.roles
+      .filter((r) => r.role === "Writer")
+      .map((r) => [r.scope, r.missing]),
+  ).toEqual([
+    [subscriptionScope(a), []],
+    [subscriptionScope(b), [...requiredActions.Writer]],
+  ]);
+});
+
+it("refreshes through two pg-boss workers, preserves claims on failure, and catches up once after restart", async () => {
+  const first = randomUUID(),
+    second = randomUUID();
+  azure.groupInventory.mockResolvedValue({
+    groups: ["fleet"],
+    subscriptions: [first],
+  });
+  expect((await create(groupInput("fleet"))).statusCode).toBe(201);
+  expect((await create(input(second))).statusCode).toBe(201);
+  const queueSchema = schema + "_queue";
+  const run = () =>
+    startPermissionWorker(
+      scoped.href,
+      () => refreshDuePermissions(ctx),
+      queueSchema,
+    );
+  await expect(run()).rejects.toThrow(); // A serving role does not install its queue.
+  await migrateJobQueue(scoped.href, queueSchema);
+  await migrateJobQueue(scoped.href, queueSchema);
+  const due = () =>
+    db
+      .updateTable("environment")
+      .set({ next_check_at: new Date(0) })
+      .execute();
+  await due();
+  azure.groupInventory.mockRejectedValue(new Error("cannot read inventory"));
+  const [stopA, stopB] = await Promise.all([run(), run()]);
+  try {
+    await vi.waitFor(
+      async () => {
+        expect(
+          (await list()).every((e) => e.check.inventory === "unreadable"),
+        ).toBe(true);
+      },
+      { timeout: 15000, interval: 200 },
+    );
+    expect(
+      (await list()).find((e) => e.scope.kind === "managementGroup")
+        ?.subscriptionIds,
+    ).toEqual([first]);
+    expect(
+      (await list())
+        .find((e) => e.scope.kind === "managementGroup")
+        ?.check.roles.find(
+          (r) => r.scope === subscriptionScope(first) && r.role === "Reader",
+        )?.unverified,
+    ).toEqual(requiredActions.Reader);
+    expect(
+      (await db.selectFrom("environment").select("revision").execute()).map(
+        (r) => r.revision,
+      ),
+    ).toEqual([2, 2]);
+  } finally {
+    await Promise.all([stopA(), stopB()]);
+  }
+  azure.groupInventory.mockResolvedValue({
+    groups: ["fleet"],
+    subscriptions: [first, second],
+  });
+  azure.permissions.mockResolvedValue([grant([...requiredActions.Reader])]);
+  await due();
+  const stop = await run();
+  try {
+    await vi.waitFor(
+      async () => {
+        expect(
+          (await list()).every((e) => e.check.inventory === "overlap"),
+        ).toBe(true);
+      },
+      { timeout: 15000, interval: 200 },
+    );
+    for (const e of await list())
+      expect(e.check.roles.find((r) => r.role === "Writer")?.missing).toEqual(
+        requiredActions.Writer,
+      );
+    const saved = await list();
+    await refreshDuePermissions(ctx);
+    expect(await list()).toEqual(saved);
+  } finally {
+    await stop();
+  }
+  const moved = randomUUID();
+  azure.groupInventory.mockResolvedValue({
+    groups: ["fleet"],
+    subscriptions: [moved],
+  });
+  await due();
+  await refreshDuePermissions(ctx);
+  const recovered = await list();
+  expect(recovered.every((e) => e.check.inventory === "verified")).toBe(true);
+  expect(
+    recovered.find((e) => e.scope.kind === "managementGroup")?.subscriptionIds,
+  ).toEqual([moved]);
+  await due();
+  azure.permissions.mockClear();
+  await refreshDuePermissions({ db });
+  expect(azure.permissions).not.toHaveBeenCalled();
+  expect((await list()).every((e) => e.check.inventory === "unreadable")).toBe(
+    true,
+  );
+}, 45000);

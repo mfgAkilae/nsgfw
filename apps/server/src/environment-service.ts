@@ -1,0 +1,212 @@
+import { randomUUID } from "node:crypto";
+import {
+  checkScope,
+  managementScope,
+  subscriptionScope,
+  type EnvironmentAccess,
+  type GroupInventory,
+} from "@nsgfw/azure";
+import {
+  environmentCatalog,
+  duePermissionTenants,
+  saveObservations,
+  type openDatabase,
+} from "@nsgfw/db";
+import type {
+  Environment,
+  EnvironmentInput,
+  EnvironmentScope,
+  PermissionCheck,
+  RoleCheck,
+} from "@nsgfw/model/environments";
+
+export interface EnvironmentContext {
+  db: ReturnType<typeof openDatabase>;
+  tenantId: string;
+  azure: EnvironmentAccess;
+}
+type Inspection = {
+  check: PermissionCheck;
+  members: string[];
+  subscriptionIds: string[];
+};
+
+type Access = EnvironmentAccess | undefined;
+
+async function groupSnapshot(azure: Access, id: string) {
+  const roles = await checkScope(azure, managementScope(id), ["Reader"]);
+  const tree: GroupInventory | undefined = await azure
+    ?.groupInventory(id)
+    .catch(() => undefined);
+  const hierarchyActions = [
+    "Microsoft.Management/managementGroups/read",
+    "Microsoft.Resources/subscriptions/read",
+  ];
+  const incomplete = roles.some((r) =>
+    [...r.missing, ...r.unverified].some((action) =>
+      hierarchyActions.includes(action),
+    ),
+  );
+  return { roles, tree, complete: Boolean(tree) && !incomplete };
+}
+
+async function inspect(
+  azure: Access,
+  scope: EnvironmentScope,
+  previousSubscriptions: string[] = [],
+): Promise<Inspection> {
+  const roles: RoleCheck[] = [];
+  const members: string[] = [];
+  let inventory: PermissionCheck["inventory"] = "verified";
+  let subscriptionIds: string[];
+  let canInspect = true;
+  if (scope.kind === "managementGroup") {
+    const group = await groupSnapshot(azure, scope.groupId);
+    roles.push(...group.roles);
+    if (!group.complete) inventory = "unreadable";
+    canInspect = group.complete;
+    subscriptionIds = group.tree?.subscriptions ?? previousSubscriptions;
+    if (group.tree)
+      members.push(
+        ...group.tree.groups.map((id) => managementScope(id).toLowerCase()),
+      );
+  } else subscriptionIds = scope.subscriptionIds;
+
+  // Limit concurrent ARM calls even when a management group contains hundreds of subscriptions.
+  for (let offset = 0; offset < subscriptionIds.length; offset += 8) {
+    const batch = await Promise.all(
+      subscriptionIds.slice(offset, offset + 8).map(async (id) => {
+        const resource = subscriptionScope(id);
+        const verified =
+          canInspect &&
+          (await azure?.verifySubscription(id).then(
+            () => true,
+            () => false,
+          ));
+        return {
+          resource,
+          verified,
+          roles: await checkScope(verified ? azure : undefined, resource, [
+            "Reader",
+            "Writer",
+          ]),
+        };
+      }),
+    );
+    for (const sub of batch) {
+      if (!sub.verified) inventory = "unreadable";
+      members.push(sub.resource);
+      roles.push(...sub.roles);
+    }
+  }
+  return {
+    check: { checkedAt: new Date().toISOString(), inventory, roles },
+    members,
+    subscriptionIds,
+  };
+}
+
+function duplicates(lists: string[][]) {
+  const seen = new Set<string>(),
+    repeated = new Set<string>();
+  for (const list of lists)
+    for (const member of list) {
+      if (seen.has(member)) repeated.add(member);
+      seen.add(member);
+    }
+  return repeated;
+}
+export async function onboard(
+  ctx: EnvironmentContext,
+  input: EnvironmentInput,
+  preview: boolean,
+) {
+  const before = await environmentCatalog(ctx.db, ctx.tenantId);
+  const candidate = await inspect(ctx.azure, input.scope);
+  const { check } = candidate;
+  if (
+    check.inventory !== "verified" ||
+    check.roles.some(
+      (r) => r.role === "Reader" && (r.unverified.length || r.missing.length),
+    )
+  )
+    return { status: 422, body: { code: "access", check } };
+  // Resolve existing dynamic scopes afresh. Also keep last-known subscriptions reserved until the worker reconciles them.
+  const reserved = new Set(before.flatMap((row) => row.members));
+  for (const { environment } of before) {
+    if (environment.scope.kind !== "managementGroup") continue;
+    const snapshot = await groupSnapshot(ctx.azure, environment.scope.groupId);
+    if (!snapshot.complete || !snapshot.tree)
+      return { status: 503, body: { code: "existingInventory" } };
+    for (const id of snapshot.tree.groups)
+      reserved.add(managementScope(id).toLowerCase());
+    for (const id of snapshot.tree.subscriptions)
+      reserved.add(subscriptionScope(id));
+  }
+  if (candidate.members.some((m) => reserved.has(m)))
+    return { status: 409, body: { code: "overlap" } };
+  if (preview) return { status: 200, body: check };
+
+  const env: Environment = {
+    ...input,
+    id: randomUUID(),
+    subscriptionIds: candidate.subscriptionIds,
+    check,
+  };
+  const saved = await saveObservations(ctx.db, ctx.tenantId, before, [
+    { environment: env, members: candidate.members },
+  ]);
+  return saved
+    ? { status: 201, body: env }
+    : { status: 409, body: { code: "catalogChanged" } };
+}
+
+export async function refreshDuePermissions(ctx: {
+  db: EnvironmentContext["db"];
+  tenantId?: string;
+  azure?: EnvironmentAccess;
+}) {
+  const tenants = await duePermissionTenants(ctx.db);
+  for (const row of tenants) {
+    const azure = ctx.tenantId === row.tenant_id ? ctx.azure : undefined;
+    await refreshTenant(ctx.db, row.tenant_id, azure);
+  }
+}
+
+async function refreshTenant(
+  db: EnvironmentContext["db"],
+  tenantId: string,
+  azure: Access,
+) {
+  const before = await environmentCatalog(db, tenantId);
+  const observations = [];
+  for (const { environment } of before)
+    observations.push({
+      environment,
+      observation: await inspect(
+        azure,
+        environment.scope,
+        environment.subscriptionIds,
+      ),
+    });
+  const overlapping = duplicates(
+    observations.map((o) => o.observation.members),
+  );
+  const unknown = observations.some(
+    (o) => o.observation.check.inventory !== "verified",
+  );
+  // Apply the partition as a unit. Never release a reservation based on incomplete or conflicting observations.
+  const replaceMembers = !unknown && !overlapping.size;
+  const updates = observations.map(({ environment, observation }) => {
+    const check = observation.check;
+    if (observation.members.some((m) => overlapping.has(m)))
+      check.inventory = "overlap";
+    else if (!replaceMembers) check.inventory = "unreadable";
+    return {
+      environment: { ...environment, check },
+      members: replaceMembers ? observation.members : null,
+    };
+  });
+  if (!(await saveObservations(db, tenantId, before, updates)))
+    throw new Error("Environment catalog changed during the daily check.");
+}
