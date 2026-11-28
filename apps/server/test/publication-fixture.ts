@@ -266,6 +266,10 @@ const post = (
     payload,
   });
 export {
+  workspace,
+  allowCommit,
+  addSecondZone,
+  previousPublisher,
   address,
   root,
   schema,
@@ -287,3 +291,97 @@ export {
   post,
   type Cookies,
 };
+
+async function addSecondZone(
+  otherId: string,
+  posture = zone.settings.egressPosture,
+) {
+  const otherZone = {
+    ...zone,
+    id: otherId,
+    name: "Second",
+    settings: { ...zone.settings, egressPosture: posture },
+    subnetId: "subnet-b",
+    managedNsgId: "nsg-b",
+    prefixes: ["10.0.1.0/24"],
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: otherId,
+      kind: "zone",
+      value: JSON.stringify(otherZone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const facts = {
+    ...inventory,
+    subnets: [
+      ...inventory.subnets,
+      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
+    ],
+  };
+  const snapshot = createTranslationSnapshot(
+    { ...base, zones: [zone, otherZone] },
+    facts,
+  );
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(facts),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const actual = versionWriteState(snapshot);
+  await db
+    .insertInto("deployed_state")
+    .values([
+      ...actual.nsgs
+        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
+        .map((n) => ({
+          kind: "nsg" as const,
+          resource_id: n.managedNsgId,
+          value: JSON.stringify(n),
+          environment_id: envId,
+        })),
+      ...actual.subnets
+        .filter((s) => s.subnetId === otherZone.subnetId)
+        .map((s) => ({
+          kind: "subnet" as const,
+          resource_id: s.subnetId,
+          value: JSON.stringify(s),
+          environment_id: envId,
+        })),
+    ])
+    .execute();
+}
+
+const workspace = async (cookies: Cookies) =>
+  (await app.inject({ url: "/api/rule-base", cookies })).json<RuleWorkspace>();
+async function allowCommit(cookies: Cookies) {
+  const result = await app.inject({
+    url: "/api/instance/approval",
+    method: "PUT",
+    cookies,
+    headers: { origin },
+    payload: { level: "none" },
+  });
+  expect(result.statusCode).toBe(204);
+}
+
+function previousPublisher(number: number, request: CommitRequest) {
+  return {
+    tool_path_review: JSON.stringify({ reviewKey: "0".repeat(64) }),
+    number,
+    set_id: request.setId,
+    revision: request.revision,
+    edit_token: request.token,
+    actor_name: "Previous replica",
+    engine_version: "1.0.0",
+    description: request.description,
+    ticket: "",
+  };
+}

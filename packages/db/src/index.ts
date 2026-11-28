@@ -2,6 +2,8 @@ import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instance from "./migrations/001-instance.js";
+import * as adminSettings from "./migrations/018-admin-settings.js";
+export * from "./admin-settings.js";
 import * as sessions from "./migrations/002-sessions.js";
 import * as ruleEdits from "./migrations/003-rule-edits.js";
 import * as environments from "./migrations/004-environments.js";
@@ -39,6 +41,7 @@ export {
 } from "./effective-operations.js";
 import * as retiredScopeRead from "./migrations/016b-retired-scope-read.js";
 import * as retiredScopes from "./migrations/016-retired-vnet-scopes.js";
+import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -140,6 +143,8 @@ const migrations = {
   "017-tool-paths": toolPaths,
   "017a-deployment-reads": deploymentReads,
   "017b-deployment-recovery": recovery,
+  "018-admin-settings": adminSettings,
+  "019-policy-settings": policySettingsGuard,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

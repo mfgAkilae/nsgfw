@@ -474,8 +474,8 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
         ...(method === "PUT" && { role: "admin" }),
       },
     });
-  expect((await assign("environment:" + saved.id, "PUT")).statusCode).toBe(204);
   expect((await update(delegated)).statusCode).toBe(403);
+  expect((await assign("environment:" + saved.id, "PUT")).statusCode).toBe(204);
   expect((await assign("instance", "PUT")).statusCode).toBe(204);
   expect((await update(admin, "https://other.example.test")).statusCode).toBe(
     403,
@@ -511,6 +511,10 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
     output.mockRestore();
   }
   expect((await assign("instance", "DELETE")).statusCode).toBe(204);
+  expect((await update(delegated)).statusCode).toBe(204);
+  expect((await assign("environment:" + saved.id, "DELETE")).statusCode).toBe(
+    204,
+  );
   expect((await update(delegated)).statusCode).toBe(403);
   expect((await list())[0]).toMatchObject({ flushConnection: true });
   expect(azure.groupInventory).not.toHaveBeenCalled();
@@ -884,4 +888,123 @@ it("retires absent regional tags only after membership and subscription-wide VNe
   await recheck();
   await refresh();
   expect(await names()).toEqual(["eastus", "northcentralus"]);
+});
+
+it("derives Setup from persisted state and restricts Environment settings, Audit and Health to effective Roles", async () => {
+  const setup = async () =>
+    (await app.inject({ url: "/api/admin/setup", cookies: admin })).json<
+      Record<string, boolean>
+    >();
+  expect(await setup()).toMatchObject({
+    bootstrap: true,
+    environment: false,
+    permissions: false,
+    zones: false,
+    overwrite: false,
+    hidden: false,
+  });
+  const a = (await create(input(randomUUID()))).json<{ id: string }>();
+  const b = (await create(input(randomUUID()))).json<{ id: string }>();
+  expect(await setup()).toMatchObject({
+    environment: true,
+    permissions: true,
+    zones: false,
+  });
+  const principalId = randomUUID(),
+    scopedAdmin = await session(false, principalId);
+  const assign = (role: string) =>
+    app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      cookies: admin,
+      headers: { origin },
+      payload: {
+        principalId,
+        kind: "user",
+        role,
+        scope: "environment:" + a.id,
+      },
+    });
+  expect((await assign("admin")).statusCode).toBe(204);
+  const get = (url: string) => app.inject({ url, cookies: scopedAdmin });
+  const patch = (id: string, payload: object, from = origin) =>
+    app.inject({
+      method: "PATCH",
+      url: "/api/environments/" + id + "/settings",
+      cookies: scopedAdmin,
+      headers: { origin: from },
+      payload,
+    });
+  expect((await get("/api/instance/settings")).statusCode).toBe(403);
+  expect((await get("/api/admin/setup")).statusCode).toBe(403);
+  expect(
+    (await get("/api/environments")).json<{ id: string }[]>().map((e) => e.id),
+  ).toEqual([a.id]);
+  expect(
+    (await patch(a.id, { automaticOverwrite: true }, "https://invalid.example"))
+      .statusCode,
+  ).toBe(403);
+  expect((await patch(a.id, { secret: "never-record-this" })).statusCode).toBe(
+    400,
+  );
+  expect((await patch(a.id, { driftPollMinutes: 0 })).statusCode).toBe(400);
+  expect((await patch(b.id, { hitsWindowDays: 9 })).statusCode).toBe(403);
+  expect(
+    (
+      await patch(a.id, {
+        nsgPattern: "new-{subnet}",
+        hitsWindowDays: 9,
+        automaticOverwrite: true,
+        driftPollMinutes: 8,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/environments/" + a.id + "/flush-connection",
+        cookies: scopedAdmin,
+        headers: { origin },
+        payload: { flushConnection: true },
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await get("/api/environments")).json()).toMatchObject([
+    {
+      id: a.id,
+      nsgPattern: "new-{subnet}",
+      flushConnection: true,
+      hitsWindowDays: 9,
+      driftPollMinutes: 8,
+    },
+  ]);
+  expect(await setup()).toMatchObject({ assignments: true, overwrite: true });
+  expect((await assign("viewer")).statusCode).toBe(204);
+  expect((await patch(a.id, { automaticOverwrite: false })).statusCode).toBe(
+    403,
+  );
+  expect((await get("/api/environments")).statusCode).toBe(403);
+  const history = await get("/api/audit-log?kind=settings");
+  expect(history.statusCode).toBe(200);
+  expect(
+    history.json<{ entries: { action: string; scopes: string[] }[] }>().entries,
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        action: "setEnvironmentSettings",
+        scopes: ["environment:" + a.id],
+      }),
+    ]),
+  );
+  expect(history.body).not.toContain(b.id);
+  expect(history.body).not.toContain("never-record-this");
+  expect((await get("/api/health/audit-chain")).statusCode).toBe(403);
+  await db
+    .updateTable("permission_check")
+    .set({ missing: ["read-demo"] })
+    .execute();
+  expect((await get("/api/health/readiness")).body).toContain(a.id);
+  expect((await get("/api/health/readiness")).body).not.toContain(b.id);
+  expect(await setup()).toMatchObject({ permissions: false });
 });

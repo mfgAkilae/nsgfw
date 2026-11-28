@@ -20,6 +20,7 @@ import {
   ruleOperations,
   objectOperations,
   ownRuleEdits,
+  archiveOperations,
 } from "./effective-operations.js";
 
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
@@ -46,8 +47,17 @@ import { withCoverage, authoredRules } from "./coverage-access.js";
 import { readableRules } from "@nsgfw/engine";
 import { changeSetScopes, zoneScopes } from "./audit-log.js";
 import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
+import {
+  policySettings,
+  type PolicySettingsRequest,
+} from "./policy-settings.js";
+import {
+  readEditorWarningInputs,
+  editorRuleWarnings,
+} from "./editor-rule-warnings.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
+  | PolicySettingsRequest
   | ({ token: string } & (
       | { verb: "discard" }
       | { verb: "removeZone"; id: string; removeReferences: boolean }
@@ -57,7 +67,8 @@ type Edit =
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
   | { verb: "inspectRemoval"; id: string }
-  | { verb: "proposeZone"; environmentId: string; subnetId: string };
+  | { verb: "proposeZone"; environmentId: string; subnetId: string }
+  | { verb: "warnings"; token: string; id: string; accessContact: string };
 
 export async function baseline(
   db: Kysely<Database>,
@@ -155,586 +166,709 @@ export async function setCurrentRevision(
     .executeTakeFirstOrThrow();
 }
 
-export function ruleWorkspace(
+export async function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
   ownSubnets: readonly string[] = [],
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
+  const readsSettings =
+    (edit?.verb === "zoneSettings" || edit?.verb === "internalSpace") &&
+    !("token" in edit);
   const mode =
-    !edit || edit.verb === "proposeZone" || edit.verb === "inspectRemoval"
+    !edit ||
+    edit.verb === "proposeZone" ||
+    edit.verb === "inspectRemoval" ||
+    edit.verb === "warnings" ||
+    readsSettings
       ? "read"
       : "draft";
-  return withCoverage(scope, mode, async (trx, access, record) => {
-    const identity = {
-      tenantId: author.tenant,
-      actorId: author.id,
-      actor: author.name ?? author.id,
-      kind: "changeSets",
-      result: "success",
-    };
-    if (!hasRole(access.grants, edit ? "editor" : "viewer"))
-      return { status: 403 } as const;
-    const owner = { tenant_id: author.tenant, owner_id: author.id };
-    const current = await trx
-      .selectFrom("current_change_set")
-      .select(["token", "set_id"])
-      .where((eb) => eb.and(owner))
-      .executeTakeFirst();
-    let set = current?.set_id
-      ? await trx
-          .selectFrom("change_set")
-          .selectAll()
-          .where("id", "=", current.set_id)
-          .where((eb) => eb.and(owner))
-          .where("discarded", "=", false)
-          .executeTakeFirstOrThrow()
-      : undefined;
-    const { number: head } = await trx
-      .selectFrom("rule_base_version")
-      .select("number")
-      .orderBy("number", "desc")
-      .limit(1)
-      .executeTakeFirstOrThrow();
-    let token = JSON.stringify([
-      current?.token ?? [author.tenant, author.id],
-      set?.base_version ?? head,
-    ]);
-    if (edit && "token" in edit && edit.token !== token)
-      return { status: 409 } as const;
-    const committed = await baseline(trx, set?.base_version ?? head);
-    const base =
-      edit?.verb === "discard"
-        ? {
-            ...committed,
-            addresses: [...committed.addresses],
-            services: [...committed.services],
-            serviceGroups: [...committed.serviceGroups],
-          }
-        : committed;
-    const readFacts = () =>
-      trx
-        .selectFrom("version_translation")
-        .select(["inventory", "internal_address_space"])
-        .where("version", "=", set?.base_version ?? head)
-        .executeTakeFirst();
-    const spaceEdit =
-      !access.instance &&
-      set &&
-      (await trx
-        .selectFrom("internal_space_operation")
-        .select("prefixes")
-        .where("set_id", "=", set.id)
-        .orderBy("revision", "desc")
-        .executeTakeFirst());
-    let facts: ReturnType<typeof readFacts> | undefined;
-    function storedFacts() {
-      return (facts ??= readFacts());
-    }
-    const zoneOps = set ? await zoneOperations(trx, set.id) : [];
-    const committedZones = base.zones;
-    base.zones = replayZones(committedZones, zoneOps);
-    const operations = set ? await ruleOperations(trx, set.id) : [];
-    let rules = replayRules(base.rules, operations);
-    const changed = new Set(operations.map((op) => op.value.id));
-    const ownEdits = ownRuleEdits(operations, author);
-    const objectOps = set ? await objectOperations(trx, set.id) : [];
-    for (const op of objectOps)
-      applyObject(base, op.kind, op.object_id, op.value);
-    const changedObjects = new Set(objectOps.map((op) => op.object_id));
-    if (edit?.verb === "discard") {
-      if (!set) return { status: 404 } as const;
-      // Drafts can predate the Audit log or receive edits from an older replica.
-      // Reconstruct Scopes from retained operations on both sides of the edit.
-      const inventory = await draftInventory();
-      const before = [
-        ...committed.rules.filter((r) => changed.has(r.id)),
-        ...usersOfObjects(committed, committed.rules, changedObjects),
-      ];
-      const after = [
-        ...operations.map((op) => op.value),
-        ...usersOfObjects(base, rules, changedObjects),
-      ];
-      const scopes = [
-        ...(await changeSetScopes(trx, set.id)),
-        ...zoneScopes(zoneOps.map((op) => op.value)),
-        ...editScopes(committed, before, inventory),
-        ...editScopes(base, after, inventory),
-      ];
-      await trx
-        .updateTable("change_set")
-        .set({ discarded: true })
-        .where("id", "=", set.id)
-        .execute();
-      await trx
-        .updateTable("current_change_set")
-        .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
+  const result = await withCoverage(
+    scope,
+    mode,
+    async (trx, access, record) => {
+      const identity = {
+        tenantId: author.tenant,
+        actorId: author.id,
+        actor: author.name ?? author.id,
+        kind: "changeSets",
+        result: "success",
+      };
+      const needsEditor = !!edit && edit.verb !== "warnings" && !readsSettings;
+      if (!hasRole(access.grants, needsEditor ? "editor" : "viewer"))
+        return { status: 403 } as const;
+      const owner = { tenant_id: author.tenant, owner_id: author.id };
+      const current = await trx
+        .selectFrom("current_change_set")
+        .select(["token", "set_id"])
         .where((eb) => eb.and(owner))
-        .execute();
-      record({
-        ...identity,
-        action: "discardChangeSet",
-        setId: set.id,
-        subject: set.id,
-        reason: "Discarded the current Change set",
-        scopes,
-      });
-      return { status: 204 } as const;
-    }
-    const catalog = await trx
-      .selectFrom("service_tag_catalog")
-      .select("names")
-      .execute();
-    const serviceTags = [
-      ...new Set(catalog.flatMap((row) => row.names)),
-    ].sort();
-    const publishedAuthors = access.instance
-      ? new Set<string>()
-      : await authoredRules(
+        .executeTakeFirst();
+      let set = current?.set_id
+        ? await trx
+            .selectFrom("change_set")
+            .selectAll()
+            .where("id", "=", current.set_id)
+            .where((eb) => eb.and(owner))
+            .where("discarded", "=", false)
+            .executeTakeFirstOrThrow()
+        : undefined;
+      const { number: head } = await trx
+        .selectFrom("rule_base_version")
+        .select("number")
+        .orderBy("number", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      let token = JSON.stringify([
+        current?.token ?? [author.tenant, author.id],
+        set?.base_version ?? head,
+      ]);
+      if (edit && "token" in edit && edit.token !== token)
+        return { status: 409 } as const;
+      if (
+        edit &&
+        (edit.verb === "zoneSettings" || edit.verb === "internalSpace")
+      ) {
+        const result = await policySettings(
+          trx,
+          access,
+          author.tenant,
+          set?.base_version ?? head,
+          set?.id,
+          edit,
+          async (change, audit) => {
+            const active = await ensureChangeSet();
+            const stamp = {
+              set_id: active.id,
+              revision: ++active.revision,
+              author_id: author.id,
+              author_tenant: author.tenant,
+            };
+            if ("zone" in change) {
+              // One effective operation per Zone. Keep earlier reviewed revisions readable.
+              await archiveOperations(
+                trx,
+                "zone",
+                active.id,
+                active.base_version,
+                stamp.revision,
+                change.zone.id,
+              );
+              await trx
+                .insertInto("zone_operation")
+                .values({
+                  ...stamp,
+                  zone_id: change.zone.id,
+                  verb: "edit",
+                  value: JSON.stringify(change.zone),
+                  pins: "{}",
+                })
+                .execute();
+            } else {
+              await trx
+                .insertInto("internal_space_operation")
+                .values({ ...stamp, prefixes: change.prefixes })
+                .execute();
+            }
+            await updatePointer(active);
+            const action =
+              "zone" in change
+                ? "editZoneSettings"
+                : "editInternalAddressSpace";
+            record({
+              ...identity,
+              ...audit,
+              action,
+              setId: active.id,
+              reason: "Edited settings in Change set",
+            });
+          },
+        );
+        return result.status === 200
+          ? ({ status: 200, body: { ...result.body, token } } as const)
+          : result;
+      }
+      const committed = await baseline(trx, set?.base_version ?? head);
+      const base =
+        edit?.verb === "discard"
+          ? {
+              ...committed,
+              addresses: [...committed.addresses],
+              services: [...committed.services],
+              serviceGroups: [...committed.serviceGroups],
+            }
+          : committed;
+      const readFacts = () =>
+        trx
+          .selectFrom("version_translation")
+          .select(["inventory", "internal_address_space"])
+          .where("version", "=", set?.base_version ?? head)
+          .executeTakeFirst();
+      const spaceEdit =
+        (!access.instance || edit?.verb === "warnings") &&
+        set &&
+        (await trx
+          .selectFrom("internal_space_operation")
+          .select("prefixes")
+          .where("set_id", "=", set.id)
+          .orderBy("revision", "desc")
+          .executeTakeFirst());
+      let facts: ReturnType<typeof readFacts> | undefined;
+      function storedFacts() {
+        return (facts ??= readFacts());
+      }
+      const zoneOps = set ? await zoneOperations(trx, set.id) : [];
+      const committedZones = base.zones;
+      base.zones = replayZones(committedZones, zoneOps);
+      const operations = set ? await ruleOperations(trx, set.id) : [];
+      let rules = replayRules(base.rules, operations);
+      const changed = new Set(operations.map((op) => op.value.id));
+      const ownEdits = ownRuleEdits(operations, author);
+      const objectOps = set ? await objectOperations(trx, set.id) : [];
+      for (const op of objectOps)
+        applyObject(base, op.kind, op.object_id, op.value);
+      const changedObjects = new Set(objectOps.map((op) => op.object_id));
+      if (edit?.verb === "discard") {
+        if (!set) return { status: 404 } as const;
+        // Drafts can predate the Audit log or receive edits from an older replica.
+        // Reconstruct Scopes from retained operations on both sides of the edit.
+        const inventory = await draftInventory();
+        const before = [
+          ...committed.rules.filter((r) => changed.has(r.id)),
+          ...usersOfObjects(committed, committed.rules, changedObjects),
+        ];
+        const after = [
+          ...operations.map((op) => op.value),
+          ...usersOfObjects(base, rules, changedObjects),
+        ];
+        const scopes = [
+          ...(await changeSetScopes(trx, set.id)),
+          ...zoneScopes(zoneOps.map((op) => op.value)),
+          ...editScopes(committed, before, inventory),
+          ...editScopes(base, after, inventory),
+        ];
+        await trx
+          .updateTable("change_set")
+          .set({ discarded: true })
+          .where("id", "=", set.id)
+          .execute();
+        await trx
+          .updateTable("current_change_set")
+          .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
+          .where((eb) => eb.and(owner))
+          .execute();
+        record({
+          ...identity,
+          action: "discardChangeSet",
+          setId: set.id,
+          subject: set.id,
+          reason: "Discarded the current Change set",
+          scopes,
+        });
+        return { status: 204 } as const;
+      }
+      const publishedAuthors = access.instance
+        ? new Set<string>()
+        : await authoredRules(
+            trx,
+            author.tenant,
+            author.id,
+            set?.base_version ?? head,
+          );
+      async function visibility() {
+        if (access.instance)
+          return {
+            visible: new Set(rules.map((r) => r.id)),
+            throughChangeSet: new Set<string>(),
+          };
+        const stored = await storedFacts();
+        const internalAddressSpace = [
+          ...((spaceEdit && spaceEdit.prefixes) ||
+            stored?.internal_address_space ||
+            defaultInternalAddressSpace),
+        ];
+        return readableRules(
+          { ...base, rules, internalAddressSpace },
+          await draftInventory(),
+          new Set(base.zones.filter(access.canReadZone).map((z) => z.id)),
+          publishedAuthors,
+          ownEdits,
+        );
+      }
+      if (edit?.verb === "warnings") {
+        const rule = rules.find((row) => row.id === edit.id);
+        if (!rule || !(await visibility()).visible.has(rule.id))
+          return { status: 404 } as const;
+        const stored = await storedFacts();
+        const onboarded = zoneOps.filter((op) => op.verb === "onboard");
+        return readEditorWarningInputs(
           trx,
           author.tenant,
-          author.id,
-          set?.base_version ?? head,
+          access,
+          edit.accessContact,
+          rule,
+          {
+            ...base,
+            rules,
+            internalAddressSpace:
+              (spaceEdit && spaceEdit.prefixes) ||
+              stored?.internal_address_space ||
+              undefined,
+          },
+          onboarded.length
+            ? pinnedInventory(
+                stored?.inventory,
+                committedZones,
+                onboarded.map((op) => op.pins),
+              )
+            : (stored?.inventory ?? {
+                applicationGatewayV2SubnetIds: [],
+                outsideZonePrefixes: [],
+              }),
         );
-    async function visibility() {
-      if (access.instance)
+      }
+      const catalog = await trx
+        .selectFrom("service_tag_catalog")
+        .select("names")
+        .execute();
+      const serviceTags = [
+        ...new Set(catalog.flatMap((row) => row.names)),
+      ].sort();
+      async function workspace() {
+        const { visible, throughChangeSet } = await visibility();
+        const option = ({ id, name }: { id: string; name: string }) => ({
+          id,
+          name,
+        });
         return {
-          visible: new Set(rules.map((r) => r.id)),
-          throughChangeSet: new Set<string>(),
-        };
-      const stored = await storedFacts();
-      const internalAddressSpace = [
-        ...((spaceEdit && spaceEdit.prefixes) ||
-          stored?.internal_address_space ||
-          defaultInternalAddressSpace),
-      ];
-      return readableRules(
-        { ...base, rules, internalAddressSpace },
-        await draftInventory(),
-        new Set(base.zones.filter(access.canReadZone).map((z) => z.id)),
-        publishedAuthors,
-        ownEdits,
-      );
-    }
-    async function workspace() {
-      const { visible, throughChangeSet } = await visibility();
-      const option = ({ id, name }: { id: string; name: string }) => ({
-        id,
-        name,
-      });
-      return {
-        status: 200,
-        body: {
-          rules: rules.filter((r) => visible.has(r.id)),
-          totalRules: rules.length,
-          ruleNumbers: Object.fromEntries(
-            rules.flatMap((r, i) => (visible.has(r.id) ? [[r.id, i + 1]] : [])),
-          ) as Record<string, number>,
-          throughChangeSet: [...throughChangeSet],
-          scoped: !access.instance,
-          token,
-          authorId: author.id,
-          changeSet: set
-            ? {
-                id: set.id,
-                revision: set.revision,
-                baseVersion: set.base_version,
-                changedRuleIds: [...changed].filter((id) => visible.has(id)),
-                changedObjectIds: [...changedObjects],
-              }
-            : null,
-          objects: [...base.addresses, ...base.services, ...base.serviceGroups],
-          zones: base.zones.filter(access.canReadZone),
-          zoneNames: base.zones.map(option),
-          serviceTags,
-          addresses: [anyAddress, ...base.addresses, ...base.zones].map(option),
-          services: [anyService, ...base.services, ...base.serviceGroups].map(
-            option,
-          ),
-        },
-      } as const;
-    }
-    if (!edit) return workspace();
-    async function ensureChangeSet() {
-      set ??= await trx
-        .insertInto("change_set")
-        .values({ ...owner, base_version: head })
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      return set;
-    }
-    async function updatePointer(active: NonNullable<typeof set>) {
-      const pointer = await setCurrentRevision(trx, owner, active);
-      token = JSON.stringify([pointer.token, active.base_version]);
-    }
-    async function draftInventory() {
-      const stored = await storedFacts();
-      return pinnedInventory(
-        stored?.inventory,
-        committedZones,
-        zoneOps.map((o) => o.pins),
-      );
-    }
-    if (edit.verb === "inspectRemoval" || edit.verb === "removeZone") {
-      const zone = committedZones.find((z) => z.id === edit.id);
-      if (!zone) return { status: 404 } as const;
-      const nodes = await scopeNodes(trx, author.tenant);
-      const environment = "environment:" + zone.environmentId;
-      if (!nodes.has(environment)) return { status: 404 } as const;
-      if (!hasRole(access.grants, "editor", committedZonePath(nodes, zone)))
-        return { status: 403 } as const;
-      if (
-        (set && set.base_version !== head) ||
-        zoneOps.some((op) => op.value.id === zone.id)
-      )
-        return { status: 409 } as const;
-      const plan = planZoneRemoval(base, rules, zone.id);
-      const inventory = await draftInventory();
-      const body: ZoneRemovalProposal = {
-        gateway: inventory.applicationGatewayV2SubnetIds.some(
-          (id) => id.toLowerCase() === zone.subnetId.toLowerCase(),
-        ),
-        token,
-        rules: plan.references,
-        groups: plan.groups.map(({ id, name }) => ({ id, name })),
-      };
-      if (edit.verb === "inspectRemoval") return { status: 200, body } as const;
-      if (!edit.removeReferences && (body.rules.length || body.groups.length))
-        return { status: 422, body } as const;
-      const expired = plan.operations.find(
-        (op) => op.verb === "edit" && pastExpiry(op.value),
-      );
-      if (expired)
-        return {
-          status: 422,
-          body: { reason: "pastExpiry", id: expired.value.id },
+          status: 200,
+          body: {
+            rules: rules.filter((r) => visible.has(r.id)),
+            totalRules: rules.length,
+            ruleNumbers: Object.fromEntries(
+              rules.flatMap((r, i) =>
+                visible.has(r.id) ? [[r.id, i + 1]] : [],
+              ),
+            ) as Record<string, number>,
+            throughChangeSet: [...throughChangeSet],
+            scoped: !access.instance,
+            token,
+            authorId: author.id,
+            changeSet: set
+              ? {
+                  id: set.id,
+                  revision: set.revision,
+                  baseVersion: set.base_version,
+                  changedRuleIds: [...changed].filter((id) => visible.has(id)),
+                  changedObjectIds: [...changedObjects],
+                }
+              : null,
+            objects: [
+              ...base.addresses,
+              ...base.services,
+              ...base.serviceGroups,
+            ],
+            zones: base.zones.filter(access.canReadZone),
+            zoneNames: base.zones.map(option),
+            serviceTags,
+            addresses: [anyAddress, ...base.addresses, ...base.zones].map(
+              option,
+            ),
+            services: [anyService, ...base.services, ...base.serviceGroups].map(
+              option,
+            ),
+          },
         } as const;
-      if (set) {
-        const rules = plan.operations.map((op) => op.value.id);
-        const groups = plan.groups.map((group) => group.id);
-        const conflict =
-          await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null and (
+      }
+      if (!edit) return workspace();
+      async function ensureChangeSet() {
+        set ??= await trx
+          .insertInto("change_set")
+          .values({ ...owner, base_version: head })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        return set;
+      }
+      async function updatePointer(active: NonNullable<typeof set>) {
+        const pointer = await setCurrentRevision(trx, owner, active);
+        token = JSON.stringify([pointer.token, active.base_version]);
+      }
+      async function draftInventory() {
+        const stored = await storedFacts();
+        return pinnedInventory(
+          stored?.inventory,
+          committedZones,
+          zoneOps.map((o) => o.pins),
+        );
+      }
+      if (edit.verb === "inspectRemoval" || edit.verb === "removeZone") {
+        const zone = committedZones.find((z) => z.id === edit.id);
+        if (!zone) return { status: 404 } as const;
+        const nodes = await scopeNodes(trx, author.tenant);
+        const environment = "environment:" + zone.environmentId;
+        if (!nodes.has(environment)) return { status: 404 } as const;
+        if (!hasRole(access.grants, "editor", committedZonePath(nodes, zone)))
+          return { status: 403 } as const;
+        if (
+          (set && set.base_version !== head) ||
+          zoneOps.some((op) => op.value.id === zone.id)
+        )
+          return { status: 409 } as const;
+        const plan = planZoneRemoval(base, rules, zone.id);
+        const inventory = await draftInventory();
+        const body: ZoneRemovalProposal = {
+          gateway: inventory.applicationGatewayV2SubnetIds.some(
+            (id) => id.toLowerCase() === zone.subnetId.toLowerCase(),
+          ),
+          token,
+          rules: plan.references,
+          groups: plan.groups.map(({ id, name }) => ({ id, name })),
+        };
+        if (edit.verb === "inspectRemoval")
+          return { status: 200, body } as const;
+        if (!edit.removeReferences && (body.rules.length || body.groups.length))
+          return { status: 422, body } as const;
+        const expired = plan.operations.find(
+          (op) => op.verb === "edit" && pastExpiry(op.value),
+        );
+        if (expired)
+          return {
+            status: 422,
+            body: { reason: "pastExpiry", id: expired.value.id },
+          } as const;
+        if (set) {
+          const rules = plan.operations.map((op) => op.value.id);
+          const groups = plan.groups.map((group) => group.id);
+          const conflict =
+            await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null and (
             (kind='zone' and entity_id=${zone.id}) or
             (kind='object' and entity_id=any(${groups}::text[])) or
             (kind in ('rule','position') and entity_id=any(${rules}::text[])) or
             (kind='position' and peer=any(${rules}::text[]))
           ) limit 1`.execute(trx);
-        if (conflict.rows.length)
-          return {
-            status: 409,
-            body: { reason: "unresolvedConflicts" },
-          } as const;
-      }
-      const active = await ensureChangeSet();
-      const stamp = {
-        set_id: active.id,
-        author_tenant: author.tenant,
-        author_id: author.id,
-      };
-      const scopes = [
-        ...zoneScopes([zone]),
-        ...editScopes(base, plan.usedBy, inventory),
-      ];
-      await appendRuleOperations(trx, active, author, plan.operations);
-      for (const group of plan.groups)
-        await trx
-          .insertInto("object_operation")
-          .values({
-            ...stamp,
-            revision: ++active.revision,
-            object_id: group.id,
-            kind: "addresses",
-            verb: "edit",
-            value: JSON.stringify(group),
-          })
-          .execute();
-      await trx
-        .insertInto("zone_operation")
-        .values({
-          ...stamp,
-          revision: ++active.revision,
-          zone_id: zone.id,
-          verb: "remove",
-          value: JSON.stringify(zone),
-          pins: "{}",
-        })
-        .execute();
-      await updatePointer(active);
-      record({
-        ...identity,
-        action: "removeZone",
-        setId: active.id,
-        subject: zone.name + " [" + zone.id + "]",
-        reason: "Removed Zone from the current Change set",
-        scopes,
-      });
-      return { status: 204 } as const;
-    }
-    if (edit.verb === "proposeZone" || edit.verb === "onboard") {
-      if (
-        [...base.zones, ...committedZones].some(
-          (z) => z.subnetId.toLowerCase() === edit.subnetId.toLowerCase(),
-        )
-      )
-        return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
-      const retired = await retiredZones(
-        trx,
-        author.tenant,
-        set?.base_version ?? head,
-      );
-      const previous = retired.find(
-        (z) => z.subnetId.toLowerCase() === edit.subnetId.toLowerCase(),
-      );
-      if (
-        previous &&
-        (previous.environmentId !== edit.environmentId ||
-          !hasRole(
-            access.grants,
-            "editor",
-            committedZonePath(
-              await scopeNodes(trx, author.tenant),
-              previous,
-              true,
-            ),
-          ))
-      )
-        return { status: 404 } as const;
-      const candidate = await onboardingCandidate(
-        trx,
-        author.tenant,
-        edit.environmentId,
-        edit.subnetId,
-        await draftInventory(),
-        [
-          ...retired,
-          ...zoneOps.filter((op) => op.verb === "remove").map((op) => op.value),
-        ],
-        ownSubnets,
-      );
-      if (!candidate)
-        return {
-          status: 409,
-          body: { reason: "candidateUnavailable" },
-        } as const;
-      const needsNsgName =
-        Boolean(candidate.targetGroup) &&
-        !availableNsgId(candidate, base.zones, candidate.nsgName);
-      const key = proposalKey(candidate, needsNsgName);
-      if (edit.verb === "proposeZone") {
-        const name = base.zones.some(
-          (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
-        )
-          ? candidate.vnetName + "-" + candidate.subnet.name
-          : candidate.subnet.name;
-        return {
-          status: 200,
-          body: {
-            name,
-            nsgName: candidate.nsgName,
-            needsNsgName,
-            resourceGroup: candidate.resourceGroup,
-            dnsServers: candidate.dnsServers,
-            gateway: candidate.gateway,
-            unfilteredEndpoints: candidate.unfilteredEndpoints,
-            token,
-            proposalKey: key,
-          },
-        } as const;
-      }
-      if (edit.proposalKey !== key)
-        return {
-          status: 409,
-          body: { reason: "staleZoneProposal" },
-        } as const;
-      const plan = planOnboarding(
-        candidate,
-        { ...base, rules },
-        edit,
-        author.id,
-        await onboardingZoneId(trx, author.tenant, edit.subnetId),
-      );
-      if (plan.status !== 200) return plan;
-      const active = await ensureChangeSet();
-      const stamp = {
-        set_id: active.id,
-        author_tenant: author.tenant,
-        author_id: author.id,
-      };
-      await trx
-        .insertInto("zone_operation")
-        .values({
-          ...stamp,
-          revision: ++active.revision,
-          zone_id: plan.zone.id,
-          verb: "onboard",
-          value: JSON.stringify(plan.zone),
-          pins: JSON.stringify(plan.pins),
-        })
-        .execute();
-      base.zones.push(plan.zone);
-      zoneOps.push({
-        ...stamp,
-        value: plan.zone,
-        verb: "onboard",
-        pins: plan.pins,
-        revision: active.revision,
-      });
-      for (const kind of ["addresses", "services"] as const) {
-        for (const value of plan[kind]) {
+          if (conflict.rows.length)
+            return {
+              status: 409,
+              body: { reason: "unresolvedConflicts" },
+            } as const;
+        }
+        const active = await ensureChangeSet();
+        const stamp = {
+          set_id: active.id,
+          author_tenant: author.tenant,
+          author_id: author.id,
+        };
+        const scopes = [
+          ...zoneScopes([zone]),
+          ...editScopes(base, plan.usedBy, inventory),
+        ];
+        await appendRuleOperations(trx, active, author, plan.operations);
+        for (const group of plan.groups)
           await trx
             .insertInto("object_operation")
             .values({
               ...stamp,
               revision: ++active.revision,
-              kind,
-              verb: "create",
-              object_id: value.id,
-              value: JSON.stringify(value),
+              object_id: group.id,
+              kind: "addresses",
+              verb: "edit",
+              value: JSON.stringify(group),
             })
             .execute();
-          applyObject(base, kind, value.id, value);
-          changedObjects.add(value.id);
-        }
-      }
-      if (plan.rule) {
         await trx
-          .insertInto("rule_operation")
+          .insertInto("zone_operation")
           .values({
             ...stamp,
             revision: ++active.revision,
-            verb: "create",
-            rule_id: plan.rule.id,
-            previous_id: rules.at(-1)?.id ?? null,
-            next_id: null,
-            value: JSON.stringify(plan.rule),
+            zone_id: zone.id,
+            verb: "remove",
+            value: JSON.stringify(zone),
+            pins: "{}",
           })
           .execute();
-        rules.push(plan.rule);
-        changed.add(plan.rule.id);
-        ownEdits.add(plan.rule.id);
+        await updatePointer(active);
+        record({
+          ...identity,
+          action: "removeZone",
+          setId: active.id,
+          subject: zone.name + " [" + zone.id + "]",
+          reason: "Removed Zone from the current Change set",
+          scopes,
+        });
+        return { status: 204 } as const;
       }
-      await updatePointer(active);
-      record({
-        ...identity,
-        action: "onboardZone",
-        setId: active.id,
-        subject: plan.zone.name + " [" + plan.zone.id + "]",
-        reason: "Onboarded subnet " + plan.zone.subnetId,
-        scopes: zoneScopes([plan.zone]),
-      });
-      return workspace();
-    }
-    if (!access.instance && edit.verb !== "object") {
-      const { visible } = await visibility();
-      const targets =
-        "ids" in edit
-          ? [...edit.ids, ...(edit.verb === "move" ? [edit.target] : [])]
-          : [
-              ...(edit.verb === "edit" ? [edit.id] : []),
-              ...(edit.after !== undefined ? [edit.after] : []),
-            ];
-      if (targets.some((id) => !visible.has(id)))
-        return { status: 404 } as const;
-    }
-    if (set) {
-      const ids = "ids" in edit ? edit.ids : [edit.id];
-      const kind = edit.verb === "object" ? "object" : "rule";
-      const open =
-        await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
-        and ((kind=${kind} and entity_id=any(${ids}::text[])) or
-        (${kind}::text=\'rule\' and kind=\'position\' and (entity_id=any(${ids}::text[]) or peer=any(${ids}::text[])))) limit 1`.execute(
+      if (edit.verb === "proposeZone" || edit.verb === "onboard") {
+        if (
+          [...base.zones, ...committedZones].some(
+            (z) => z.subnetId.toLowerCase() === edit.subnetId.toLowerCase(),
+          )
+        )
+          return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
+        const retired = await retiredZones(
           trx,
+          author.tenant,
+          set?.base_version ?? head,
         );
-      if (open.rows.length)
-        return {
-          status: 409,
-          body: { reason: "unresolvedConflicts" },
-        } as const;
-    }
-    if (edit.verb === "object") {
-      const result = prepareObject({ ...base, rules }, edit, serviceTags);
-      if (result.status === 422 && result.body.usedBy && !access.instance) {
-        const { visible } = await visibility();
-        return {
-          status: 422,
-          body: {
-            usedBy: result.body.usedBy.filter(
-              (ref) => ref.kind !== "rule" || visible.has(ref.id),
-            ),
-          },
-        } as const;
-      }
-      if (result.status !== 200) return result;
-      if (result.unchanged) return workspace();
-      const active = await ensureChangeSet();
-      await trx
-        .insertInto("object_operation")
-        .values({
+        const previous = retired.find(
+          (z) => z.subnetId.toLowerCase() === edit.subnetId.toLowerCase(),
+        );
+        if (
+          previous &&
+          (previous.environmentId !== edit.environmentId ||
+            !hasRole(
+              access.grants,
+              "editor",
+              committedZonePath(
+                await scopeNodes(trx, author.tenant),
+                previous,
+                true,
+              ),
+            ))
+        )
+          return { status: 404 } as const;
+        const candidate = await onboardingCandidate(
+          trx,
+          author.tenant,
+          edit.environmentId,
+          edit.subnetId,
+          await draftInventory(),
+          [
+            ...retired,
+            ...zoneOps
+              .filter((op) => op.verb === "remove")
+              .map((op) => op.value),
+          ],
+          ownSubnets,
+        );
+        if (!candidate)
+          return {
+            status: 409,
+            body: { reason: "candidateUnavailable" },
+          } as const;
+        const needsNsgName =
+          Boolean(candidate.targetGroup) &&
+          !availableNsgId(candidate, base.zones, candidate.nsgName);
+        const key = proposalKey(candidate, needsNsgName);
+        if (edit.verb === "proposeZone") {
+          const name = base.zones.some(
+            (z) => z.name.toLowerCase() === candidate.subnet.name.toLowerCase(),
+          )
+            ? candidate.vnetName + "-" + candidate.subnet.name
+            : candidate.subnet.name;
+          return {
+            status: 200,
+            body: {
+              name,
+              nsgName: candidate.nsgName,
+              needsNsgName,
+              resourceGroup: candidate.resourceGroup,
+              dnsServers: candidate.dnsServers,
+              gateway: candidate.gateway,
+              unfilteredEndpoints: candidate.unfilteredEndpoints,
+              token,
+              proposalKey: key,
+            },
+          } as const;
+        }
+        if (edit.proposalKey !== key)
+          return {
+            status: 409,
+            body: { reason: "staleZoneProposal" },
+          } as const;
+        const plan = planOnboarding(
+          candidate,
+          { ...base, rules },
+          edit,
+          author.id,
+          await onboardingZoneId(trx, author.tenant, edit.subnetId),
+        );
+        if (plan.status !== 200) return plan;
+        const active = await ensureChangeSet();
+        const stamp = {
           set_id: active.id,
-          revision: ++active.revision,
-          object_id: edit.id,
           author_tenant: author.tenant,
           author_id: author.id,
-          kind: edit.collection,
-          verb: edit.action,
-          value: result.value === null ? null : JSON.stringify(result.value),
-        })
-        .execute();
-      const usedBy = usersOfObjects(base, rules, [edit.id]);
-      const previous = base[edit.collection].find((o) => o.id === edit.id);
-      const inventory = usedBy.length ? await draftInventory() : undefined;
-      const scopes = editScopes(base, usedBy, inventory);
-      applyObject(base, edit.collection, edit.id, result.value);
+        };
+        await trx
+          .insertInto("zone_operation")
+          .values({
+            ...stamp,
+            revision: ++active.revision,
+            zone_id: plan.zone.id,
+            verb: "onboard",
+            value: JSON.stringify(plan.zone),
+            pins: JSON.stringify(plan.pins),
+          })
+          .execute();
+        base.zones.push(plan.zone);
+        zoneOps.push({
+          ...stamp,
+          value: plan.zone,
+          verb: "onboard",
+          pins: plan.pins,
+          revision: active.revision,
+        });
+        for (const kind of ["addresses", "services"] as const) {
+          for (const value of plan[kind]) {
+            await trx
+              .insertInto("object_operation")
+              .values({
+                ...stamp,
+                revision: ++active.revision,
+                kind,
+                verb: "create",
+                object_id: value.id,
+                value: JSON.stringify(value),
+              })
+              .execute();
+            applyObject(base, kind, value.id, value);
+            changedObjects.add(value.id);
+          }
+        }
+        if (plan.rule) {
+          await trx
+            .insertInto("rule_operation")
+            .values({
+              ...stamp,
+              revision: ++active.revision,
+              verb: "create",
+              rule_id: plan.rule.id,
+              previous_id: rules.at(-1)?.id ?? null,
+              next_id: null,
+              value: JSON.stringify(plan.rule),
+            })
+            .execute();
+          rules.push(plan.rule);
+          changed.add(plan.rule.id);
+          ownEdits.add(plan.rule.id);
+        }
+        await updatePointer(active);
+        record({
+          ...identity,
+          action: "onboardZone",
+          setId: active.id,
+          subject: plan.zone.name + " [" + plan.zone.id + "]",
+          reason: "Onboarded subnet " + plan.zone.subnetId,
+          scopes: zoneScopes([plan.zone]),
+        });
+        return workspace();
+      }
+      if (!access.instance && edit.verb !== "object") {
+        const { visible } = await visibility();
+        const targets =
+          "ids" in edit
+            ? [...edit.ids, ...(edit.verb === "move" ? [edit.target] : [])]
+            : [
+                ...(edit.verb === "edit" ? [edit.id] : []),
+                ...(edit.after !== undefined ? [edit.after] : []),
+              ];
+        if (targets.some((id) => !visible.has(id)))
+          return { status: 404 } as const;
+      }
+      if (set) {
+        const ids = "ids" in edit ? edit.ids : [edit.id];
+        const kind = edit.verb === "object" ? "object" : "rule";
+        const open =
+          await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
+        and ((kind=${kind} and entity_id=any(${ids}::text[])) or
+        (${kind}::text=\'rule\' and kind=\'position\' and (entity_id=any(${ids}::text[]) or peer=any(${ids}::text[])))) limit 1`.execute(
+            trx,
+          );
+        if (open.rows.length)
+          return {
+            status: 409,
+            body: { reason: "unresolvedConflicts" },
+          } as const;
+      }
+      if (edit.verb === "object") {
+        const result = prepareObject({ ...base, rules }, edit, serviceTags);
+        if (result.status === 422 && result.body.usedBy && !access.instance) {
+          const { visible } = await visibility();
+          return {
+            status: 422,
+            body: {
+              usedBy: result.body.usedBy.filter(
+                (ref) => ref.kind !== "rule" || visible.has(ref.id),
+              ),
+            },
+          } as const;
+        }
+        if (result.status !== 200) return result;
+        if (result.unchanged) return workspace();
+        const active = await ensureChangeSet();
+        await trx
+          .insertInto("object_operation")
+          .values({
+            set_id: active.id,
+            revision: ++active.revision,
+            object_id: edit.id,
+            author_tenant: author.tenant,
+            author_id: author.id,
+            kind: edit.collection,
+            verb: edit.action,
+            value: result.value === null ? null : JSON.stringify(result.value),
+          })
+          .execute();
+        const usedBy = usersOfObjects(base, rules, [edit.id]);
+        const previous = base[edit.collection].find((o) => o.id === edit.id);
+        const inventory = usedBy.length ? await draftInventory() : undefined;
+        const scopes = editScopes(base, usedBy, inventory);
+        applyObject(base, edit.collection, edit.id, result.value);
+        record({
+          ...identity,
+          action: edit.action + "Object",
+          setId: active.id,
+          subject:
+            (result.value?.name ?? previous?.name ?? edit.id) +
+            " [" +
+            edit.id +
+            "]",
+          reason: "Changed " + edit.collection + " in the current Change set",
+          scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+        });
+        changedObjects.add(edit.id);
+        await updatePointer(active);
+        return workspace();
+      }
+      const plan = planRuleOperations(rules, base, changed, edit);
+      if ("status" in plan) return plan;
+      const pending = plan.operations;
+      const first = pending[0]?.value;
+      if (!first) return workspace();
+      const active = await ensureChangeSet();
+      await appendRuleOperations(trx, active, author, pending);
+      await updatePointer(active);
+      const touched = new Set(pending.map((op) => op.value.id));
+      const scopeRules = [
+        ...rules.filter((r) => touched.has(r.id)),
+        ...pending.map((op) => op.value),
+      ];
+      const subject = pending
+        .map((op) => op.value.name + " [" + op.value.id + "]")
+        .join(", ");
       record({
         ...identity,
-        action: edit.action + "Object",
+        action: edit.verb + "Rule",
         setId: active.id,
-        subject:
-          (result.value?.name ?? previous?.name ?? edit.id) +
-          " [" +
-          edit.id +
-          "]",
-        reason: "Changed " + edit.collection + " in the current Change set",
-        scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+        subject,
+        reason:
+          (pending.length === 1 && first.comment.trim()) ||
+          "Changed Rules in the current Change set",
+        ticket: pending.length === 1 ? first.ticketReference : null,
+        scopes: editScopes(base, scopeRules, await draftInventory()),
       });
-      changedObjects.add(edit.id);
-      await updatePointer(active);
+      for (const op of pending) {
+        changed.add(op.value.id);
+        if (op.verb === "create" || op.verb === "edit")
+          ownEdits.add(op.value.id);
+        if (op.verb === "delete") ownEdits.delete(op.value.id);
+      }
+      rules = replayRules(rules, pending);
       return workspace();
-    }
-    const plan = planRuleOperations(rules, base, changed, edit);
-    if ("status" in plan) return plan;
-    const pending = plan.operations;
-    const first = pending[0]?.value;
-    if (!first) return workspace();
-    const active = await ensureChangeSet();
-    await appendRuleOperations(trx, active, author, pending);
-    await updatePointer(active);
-    const touched = new Set(pending.map((op) => op.value.id));
-    const scopeRules = [
-      ...rules.filter((r) => touched.has(r.id)),
-      ...pending.map((op) => op.value),
-    ];
-    const subject = pending
-      .map((op) => op.value.name + " [" + op.value.id + "]")
-      .join(", ");
-    record({
-      ...identity,
-      action: edit.verb + "Rule",
-      setId: active.id,
-      subject,
-      reason:
-        (pending.length === 1 && first.comment.trim()) ||
-        "Changed Rules in the current Change set",
-      ticket: pending.length === 1 ? first.ticketReference : null,
-      scopes: editScopes(base, scopeRules, await draftInventory()),
-    });
-    for (const op of pending) {
-      changed.add(op.value.id);
-      if (op.verb === "create" || op.verb === "edit") ownEdits.add(op.value.id);
-      if (op.verb === "delete") ownEdits.delete(op.value.id);
-    }
-    rules = replayRules(rules, pending);
-    return workspace();
-  });
+    },
+  );
+  // Compile the read snapshot after releasing the author's edit and access locks.
+  if ("warningInputs" in result)
+    return editorRuleWarnings(result.warningInputs);
+  return result;
 }

@@ -20,6 +20,7 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Environment administrator" }).click();
   await page.getByRole("link", { name: "Admin", exact: true }).click();
+  await page.getByRole("link", { name: "Environments", exact: true }).click();
   await expect(page).toHaveURL(/#\/admin\/environments$/);
   await page.getByRole("button", { name: "Add Environment" }).click();
   await page.getByLabel("Environment name").fill(name);
@@ -48,11 +49,13 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   await expect(saved.getByText("fw-{subnet}", { exact: true })).toBeVisible();
   await expect(saved.getByText("nsgfw Reader", { exact: true })).toBeVisible();
   const flush = saved.getByRole("checkbox", {
-    name: "Reevaluate existing connections when NSG rules change",
+    name: "flushConnection",
+    exact: true,
   });
   await expect(flush).not.toBeChecked();
-  await flush.click();
-  await expect(flush).toBeChecked();
+  await flush.check();
+  await saved.getByRole("button", { name: "Save settings" }).click();
+  await expect(saved.getByRole("status")).toContainText("Settings saved");
   await page.reload();
   await page.locator("summary").filter({ hasText: name }).click();
   await expect(flush).toBeChecked();

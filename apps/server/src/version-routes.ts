@@ -6,6 +6,7 @@ import {
   type HistoryAction,
   type HistorySelection,
   approvalLevel,
+  approvalChosen,
   setApprovalLevel,
   versionList,
   exportVisibleVersion,
@@ -176,6 +177,7 @@ export function versionRoutes(
   );
   app.get("/api/instance/approval", async () => ({
     level: await approvalLevel(db),
+    chosen: await approvalChosen(db, tenantId),
   }));
   app.put<{ Body: { level: ApprovalLevel } }>(
     "/api/instance/approval",

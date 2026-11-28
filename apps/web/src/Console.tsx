@@ -1,4 +1,3 @@
-import { ToolPaths } from "./ToolPaths.js";
 import {
   ArrowExit20Regular,
   Branch24Regular,
@@ -20,18 +19,15 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { AuditLog } from "./AuditLog.js";
-import { AuditChain } from "./AuditChain.js";
-import { useDeploymentOverview } from "./deployment-api.js";
+import { Admin, AdminIndicator } from "./Admin.js";
 import { DraftBar } from "./DraftBar.js";
+import { Versions } from "./Versions.js";
+import { useDeploymentOverview } from "./deployment-api.js";
 import { Deployments, DeploymentIndicator } from "./Deployments.js";
-import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
 import { ZoneRules, zoneRulesPath } from "./ZoneRules.js";
-import { Environments } from "./Environments.js";
-import { Access } from "./Access.js";
 import { hasRole } from "@nsgfw/model/access";
 import { roleLabel } from "./access-messages.js";
 import type { Preferences, Session } from "./session.js";
@@ -95,12 +91,8 @@ function currentSection() {
   if (window.location.hash.startsWith("#/deployments/"))
     return sections.find((s) => s.id === "deployments") ?? sections[0];
   if (
-    [
-      "#/admin/access",
-      "#/admin/audit-log",
-      "#/admin/health",
-      "#/admin/tool-paths",
-    ].includes(window.location.hash)
+    window.location.hash === "#/admin" ||
+    window.location.hash.startsWith("#/admin/")
   )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
@@ -113,7 +105,7 @@ function currentSection() {
 }
 
 function sectionLink(id: string) {
-  return id === "adminArea" ? "#/admin/environments" : "#/" + id;
+  return id === "adminArea" ? "#/admin" : "#/" + id;
 }
 
 export function ConsoleShell({
@@ -146,17 +138,12 @@ export function ConsoleShell({
       };
     }
   }, [freshUntil]);
-  const section = useSyncExternalStore(observeSection, currentSection);
   const overview = useDeploymentOverview();
-  const canEdit = hasRole(session.grants, "editor"),
-    canAdmin = hasRole(session.grants, "admin"),
-    instanceViewer = hasRole(session.grants, "viewer", ["instance"]),
-    instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
+  const requested = useSyncExternalStore(observeSection, currentSection);
+  const canEdit = hasRole(session.grants, "editor");
+  const section = requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
   const zoneId = zoneRulesPath.exec(page)?.[1];
-  const audit = page === "#/admin/audit-log" && instanceAdmin;
-  const health = page === "#/admin/health" || !canAdmin;
-  const accessTab = page === "#/admin/access" || !instanceAdmin;
   const [reset, setReset] = useState(0);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
@@ -183,11 +170,8 @@ export function ConsoleShell({
             <a
               key={id}
               className="rail-item"
-              href={
-                id === "adminArea" && !canAdmin
-                  ? "#/admin/health"
-                  : sectionLink(id)
-              }
+              aria-label={t(id)}
+              href={sectionLink(id)}
               aria-current={section.id === id ? "page" : undefined}
             >
               <Icon aria-hidden="true" />
@@ -195,6 +179,7 @@ export function ConsoleShell({
               {id === "deployments" && (
                 <DeploymentIndicator environments={overview?.data} />
               )}
+              {id === "adminArea" && <AdminIndicator grants={session.grants} />}
             </a>
           ))}
         </nav>
@@ -276,85 +261,24 @@ export function ConsoleShell({
             </Suspense>
           ) : section.id === "zones" ? (
             zoneId ? (
-              <ZoneRules key={zoneId} encodedId={zoneId} />
+              <ZoneRules
+                key={zoneId + String(reset)}
+                encodedId={zoneId}
+                settings={page.endsWith("/settings")}
+                canEdit={canEdit}
+              />
             ) : (
               <Zones key={String(canEdit)} canEdit={canEdit} />
             )
           ) : section.id === "adminArea" ? (
-            <>
-              <nav className="admin-links" aria-label={t("adminArea")}>
-                {instanceAdmin && (
-                  <a
-                    href="#/admin/environments"
-                    aria-current={
-                      page === "#/admin/environments" ? "page" : undefined
-                    }
-                  >
-                    {t("environments")}
-                  </a>
-                )}
-                {instanceAdmin && (
-                  <a
-                    href="#/admin/audit-log"
-                    aria-current={
-                      page === "#/admin/audit-log" ? "page" : undefined
-                    }
-                  >
-                    {t("auditLog")}
-                  </a>
-                )}
-                {instanceAdmin && (
-                  <a
-                    href="#/admin/tool-paths"
-                    aria-current={
-                      page === "#/admin/tool-paths" ? "page" : undefined
-                    }
-                  >
-                    {t("toolPathsTitle")}
-                  </a>
-                )}
-                {canAdmin && (
-                  <a
-                    href="#/admin/access"
-                    aria-current={accessTab && !health ? "page" : undefined}
-                  >
-                    {t("accessView")}
-                  </a>
-                )}
-                <a
-                  href="#/admin/health"
-                  aria-current={health ? "page" : undefined}
-                >
-                  {t("stepUpHealth")}
-                </a>
-              </nav>
-              {instanceAdmin && page === "#/admin/tool-paths" ? (
-                <ToolPaths />
-              ) : health ? (
-                <section className="sheet">
-                  <h2>{t("stepUpHealth")}</h2>
-                  {instanceViewer && <AuditChain />}
-                  <p role="status">
-                    {t(
-                      freshUntil === null
-                        ? "stepUpUnavailable"
-                        : fresh
-                          ? "stepUpHealthy"
-                          : "stepUpExpired",
-                    )}
-                  </p>
-                </section>
-              ) : audit ? (
-                <AuditLog />
-              ) : accessTab ? (
-                <Access fresh={fresh} />
-              ) : (
-                <>
-                  <Environments />
-                  <ApprovalSetting fresh={fresh} />
-                </>
-              )}
-            </>
+            <Admin
+              key={JSON.stringify(session.grants)}
+              page={page}
+              grants={session.grants}
+              fresh={fresh}
+              freshUntil={freshUntil}
+              reset={reset}
+            />
           ) : section.id === "deployments" ? (
             <Deployments path={page} overview={overview} />
           ) : section.id === "versions" ? (

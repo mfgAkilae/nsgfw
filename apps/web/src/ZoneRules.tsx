@@ -6,7 +6,9 @@ import { useText } from "./messages.js";
 import { isAccessFailure, request } from "./session.js";
 import { formatPorts } from "./format-ports.js";
 
-export const zoneRulesPath = /^#\/zones\/([^/]+)\/rules$/;
+import { PolicySettings } from "./PolicySettings.js";
+
+export const zoneRulesPath = /^#\/zones\/([^/]+)\/(rules|settings)$/;
 type Direction = "inbound" | "outbound";
 interface RuleLabel {
   id: string;
@@ -111,7 +113,15 @@ function RuleTable({
   );
 }
 
-export function ZoneRules({ encodedId }: { encodedId: string }) {
+export function ZoneRules({
+  encodedId,
+  settings,
+  canEdit,
+}: {
+  encodedId: string;
+  settings: boolean;
+  canEdit: boolean;
+}) {
   const t = useText();
   const client = useQueryClient();
   const [viewKey] = useState(() => crypto.randomUUID());
@@ -169,66 +179,105 @@ export function ZoneRules({ encodedId }: { encodedId: string }) {
       {exceptions.unfilteredEndpoints === null && (
         <p>{t("zoneEndpointsUnknown")}</p>
       )}
-      <div role="tablist" aria-label={t("zoneTabs")} className="zone-tabs">
-        <button
-          role="tab"
-          id="zone-rules-tab"
-          aria-controls="zone-rules-panel"
-          aria-selected="true"
-        >
-          {t("rules")}
-        </button>
-      </div>
       <div
-        role="tabpanel"
-        id="zone-rules-panel"
-        aria-labelledby="zone-rules-tab"
+        role="tablist"
+        aria-label={t("zoneTabs")}
+        className="zone-tabs"
+        onKeyDown={(event) => {
+          const { key } = event;
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+          event.preventDefault();
+          const destination =
+            key === "Home"
+              ? "rules"
+              : key === "End"
+                ? "settings"
+                : settings
+                  ? "rules"
+                  : "settings";
+          const tab = event.currentTarget.querySelector<HTMLAnchorElement>(
+            "#zone-" + destination + "-tab",
+          );
+          tab?.focus();
+          tab?.click();
+        }}
       >
-        {!directions ? (
-          <p role="status">{t("zoneNoTranslation")}</p>
-        ) : (
-          <>
-            <div
-              className="zone-controls"
-              role="group"
-              aria-label={t("zoneDirection")}
-            >
-              {(["inbound", "outbound"] as const).map((d) => (
-                <button
-                  className="basic-button"
-                  key={d}
-                  aria-pressed={d === direction}
-                  onClick={() => {
-                    setDirection(d);
-                  }}
-                >
-                  {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
-                </button>
-              ))}
-            </div>
-            {order
-              .filter((key) => key !== "zoneEgress" || direction === "outbound")
-              .map((key) => {
-                const rows = directions[direction].filter(
-                  (row) => band(row) === key,
-                );
-                return key === "rules" ? (
-                  <section key={key}>
-                    <h3>{t(key)}</h3>
-                    <RuleTable rows={rows} labels={labels} />
-                  </section>
-                ) : (
-                  <details key={key}>
-                    <summary>
-                      {t(key)} ({rows.length})
-                    </summary>
-                    <RuleTable rows={rows} />
-                  </details>
-                );
-              })}
-          </>
-        )}
+        {(["rules", "settings"] as const).map((tab) => (
+          <a
+            key={tab}
+            role="tab"
+            href={"#/zones/" + encodedId + "/" + tab}
+            id={"zone-" + tab + "-tab"}
+            aria-controls={"zone-" + tab + "-panel"}
+            tabIndex={tab === (settings ? "settings" : "rules") ? 0 : -1}
+            aria-selected={tab === (settings ? "settings" : "rules")}
+          >
+            {t(tab === "settings" ? "zoneSettingsTab" : "rules")}
+          </a>
+        ))}
       </div>
+      {settings ? (
+        <div
+          role="tabpanel"
+          id="zone-settings-panel"
+          aria-labelledby="zone-settings-tab"
+        >
+          <PolicySettings encodedId={encodedId} canEdit={canEdit} />
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          id="zone-rules-panel"
+          aria-labelledby="zone-rules-tab"
+        >
+          {!directions ? (
+            <p role="status">{t("zoneNoTranslation")}</p>
+          ) : (
+            <>
+              <div
+                className="zone-controls"
+                role="group"
+                aria-label={t("zoneDirection")}
+              >
+                {(["inbound", "outbound"] as const).map((d) => (
+                  <button
+                    className="basic-button"
+                    key={d}
+                    aria-pressed={d === direction}
+                    onClick={() => {
+                      setDirection(d);
+                    }}
+                  >
+                    {t(d === "inbound" ? "zoneInbound" : "zoneOutbound")}
+                  </button>
+                ))}
+              </div>
+              {order
+                .filter(
+                  (key) => key !== "zoneEgress" || direction === "outbound",
+                )
+                .map((key) => {
+                  const rows = directions[direction].filter(
+                    (row) => band(row) === key,
+                  );
+                  return key === "rules" ? (
+                    <section key={key}>
+                      <h3>{t(key)}</h3>
+                      <RuleTable rows={rows} labels={labels} />
+                    </section>
+                  ) : (
+                    <details key={key}>
+                      <summary>
+                        {t(key)} ({rows.length})
+                      </summary>
+                      <RuleTable rows={rows} />
+                    </details>
+                  );
+                })}
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }

@@ -77,12 +77,200 @@ import {
   vnetId,
   subscriptionId,
   readyPreview,
+  addSecondZone,
+  workspace,
+  allowCommit,
+  previousPublisher,
   options,
   restartServer,
   type Cookies,
 } from "./publication-fixture.js";
 const ownerGroup = randomUUID(),
   editorId = randomUUID();
+async function withoutAudit(work: () => Promise<unknown>) {
+  await db.schema
+    .alterTable("audit_entry")
+    .renameTo("audit_fixture_unavailable")
+    .execute();
+  try {
+    await work();
+  } finally {
+    await db.schema
+      .alterTable("audit_fixture_unavailable")
+      .renameTo("audit_entry")
+      .execute();
+  }
+}
+it("scopes Deployment cards, history, ordered writes, errors and Version badges to the reader", async () => {
+  const { second, idle } = await seedDeploymentView(
+    db,
+    tenantId,
+    envId,
+    zone.id,
+    zone.vnetId,
+  );
+  const foreign = randomUUID();
+  const example = await db
+    .selectFrom("environment")
+    .selectAll()
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("environment")
+    .values({
+      ...example,
+      scope: JSON.stringify(example.scope),
+      id: foreign,
+      name: "Foreign",
+      tenant_id: randomUUID(),
+    })
+    .execute();
+  const admin = await session(randomUUID()),
+    person = randomUUID(),
+    viewer = await session(person, false);
+  const path = (env: string) => "/api/deployments/" + env + "/1";
+  const get = (url: string, cookies: Cookies) => app.inject({ url, cookies });
+  const detail = async (env: string, cookies: Cookies) =>
+    (await get(path(env), cookies)).json<DeploymentDetail>();
+  const badges = async (cookies: Cookies) =>
+    (await get("/api/versions", cookies)).json<
+      { number: number; deployments: DeploymentBadge[] }[]
+    >()[0]?.deployments;
+  async function assign(scope: string, remove = false) {
+    const result = await app.inject({
+      method: remove ? "DELETE" : "PUT",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        scope,
+        kind: "user",
+        principalId: person,
+        ...(!remove && { role: "viewer" }),
+      },
+    });
+    expect(result.statusCode).toBe(204);
+  }
+  for (const url of [
+    "/api/deployments/overview",
+    "/api/deployments",
+    path(envId),
+  ]) {
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await get(url, viewer)).statusCode).toBe(403);
+  }
+  const cards = (await get("/api/deployments/overview", admin)).json<
+    DeploymentEnvironment[]
+  >();
+  expect(cards.map((e) => e.environmentId).sort()).toEqual(
+    [envId, idle, second].sort(),
+  );
+  expect(cards.find((e) => e.environmentId === idle)?.latest).toBeNull();
+  expect(cards.find((e) => e.environmentId === envId)?.latest).toMatchObject({
+    status: "failed",
+    totalWrites: 2,
+    confirmedWrites: 1,
+  });
+  const jobs = (await get("/api/deployments", admin)).json<
+    DeploymentSummary[]
+  >();
+  expect(jobs).toHaveLength(2);
+  expect(await detail(envId, admin)).toMatchObject({
+    status: "failed",
+    error: "ARM HTTP 403",
+    writes: [
+      {
+        resourceId: "app-nsg",
+        status: "confirmed",
+        dependencies: [
+          {
+            resourceId: "west-nsg",
+            environmentId: second,
+            status: "confirmed",
+            seconds: 10,
+          },
+        ],
+      },
+      {
+        resourceId: "app-subnet",
+        status: "failed",
+        error: "ARM HTTP 403",
+        attempts: 2,
+        dependencies: [{ id: "nsg:app", seconds: 0 }],
+      },
+    ],
+  });
+  expect(await badges(admin)).toEqual([
+    { environmentId: envId, environmentName: "Versions", status: "failed" },
+    { environmentId: second, environmentName: "West", status: "deployed" },
+  ]);
+  expect((await get(path(foreign), admin)).statusCode).toBe(404);
+  expect((await get(path(idle), admin)).statusCode).toBe(404);
+  expect((await get(path("bad"), admin)).statusCode).toBe(400);
+  expect(
+    (await get("/api/deployments/" + envId + "/-1", admin)).statusCode,
+  ).toBe(400);
+  for (const scope of [
+    "environment:" + envId,
+    "subscription:" + subscriptionId,
+    "vnet:" + vnetId,
+    "zone:" + zone.id,
+  ]) {
+    await assign(scope);
+    const entire = scope.startsWith("environment:");
+    const view = await detail(envId, viewer);
+    expect(view.error).toBe(entire ? "ARM HTTP 403" : null);
+    expect(view.totalWrites).toBe(entire ? 2 : 1);
+    expect(view.writes.map((w) => w.resourceId)).toEqual(
+      entire ? ["app-nsg", "app-subnet"] : ["app-nsg"],
+    );
+    expect(view.writes[0]?.dependencies).toEqual([
+      {
+        id: null,
+        resourceId: null,
+        environmentId: null,
+        status: null,
+        seconds: 10,
+      },
+    ]);
+    const overview = (await get("/api/deployments/overview", viewer)).json<
+      DeploymentEnvironment[]
+    >();
+    expect(overview).toHaveLength(1);
+    expect(overview[0]?.latest).toMatchObject({
+      environmentId: envId,
+      totalWrites: view.totalWrites,
+      confirmedWrites: 1,
+      error: view.error,
+    });
+    expect(
+      (await get("/api/deployments", viewer)).json<DeploymentSummary[]>(),
+    ).toMatchObject([{ environmentId: envId, totalWrites: view.totalWrites }]);
+    expect(await badges(viewer)).toEqual([
+      { environmentId: envId, environmentName: "Versions", status: "failed" },
+    ]);
+    expect((await get(path(second), viewer)).statusCode).toBe(404);
+    await assign(scope, true);
+  }
+  expect((await get(path(envId), viewer)).statusCode).toBe(403);
+  await assign("environment:" + envId);
+  const cycle =
+    "Not orderable. west-private → east-private (10.1.0.1 → 10.2.0.1, Tcp/443)";
+  await sql`update arm_deployment set error=${cycle} where environment_id=${envId} and version=1`.execute(
+    db,
+  );
+  for (const url of [
+    path(envId),
+    "/api/deployments",
+    "/api/deployments/overview",
+  ]) {
+    const scoped = await get(url, viewer);
+    expect(scoped.statusCode).toBe(200);
+    expect(scoped.body).toContain("Not orderable.");
+    expect(scoped.body).not.toContain("west-private");
+    expect((await get(url, admin)).body).toContain("west-private");
+  }
+});
 
 it("reads only the selected Zone's committed NSG rules and global Rule numbers as a scoped Viewer", async () => {
   const owner = await session("publisher"),
@@ -337,191 +525,6 @@ it("reads recorded posture and Azure defaults in evaluation order, including Ver
     rules: [],
   });
 });
-async function withoutAudit(work: () => Promise<unknown>) {
-  await db.schema
-    .alterTable("audit_entry")
-    .renameTo("audit_fixture_unavailable")
-    .execute();
-  try {
-    await work();
-  } finally {
-    await db.schema
-      .alterTable("audit_fixture_unavailable")
-      .renameTo("audit_entry")
-      .execute();
-  }
-}
-it("scopes Deployment cards, history, ordered writes, errors and Version badges to the reader", async () => {
-  const { second, idle } = await seedDeploymentView(
-    db,
-    tenantId,
-    envId,
-    zone.id,
-    zone.vnetId,
-  );
-  const foreign = randomUUID();
-  const example = await db
-    .selectFrom("environment")
-    .selectAll()
-    .where("id", "=", envId)
-    .executeTakeFirstOrThrow();
-  await db
-    .insertInto("environment")
-    .values({
-      ...example,
-      scope: JSON.stringify(example.scope),
-      id: foreign,
-      name: "Foreign",
-      tenant_id: randomUUID(),
-    })
-    .execute();
-  const admin = await session(randomUUID()),
-    person = randomUUID(),
-    viewer = await session(person, false);
-  const path = (env: string) => "/api/deployments/" + env + "/1";
-  const get = (url: string, cookies: Cookies) => app.inject({ url, cookies });
-  const detail = async (env: string, cookies: Cookies) =>
-    (await get(path(env), cookies)).json<DeploymentDetail>();
-  const badges = async (cookies: Cookies) =>
-    (await get("/api/versions", cookies)).json<
-      { number: number; deployments: DeploymentBadge[] }[]
-    >()[0]?.deployments;
-  async function assign(scope: string, remove = false) {
-    const result = await app.inject({
-      method: remove ? "DELETE" : "PUT",
-      url: "/api/access/assignments",
-      headers: { origin },
-      cookies: admin,
-      payload: {
-        scope,
-        kind: "user",
-        principalId: person,
-        ...(!remove && { role: "viewer" }),
-      },
-    });
-    expect(result.statusCode).toBe(204);
-  }
-  for (const url of [
-    "/api/deployments/overview",
-    "/api/deployments",
-    path(envId),
-  ]) {
-    expect((await app.inject({ url })).statusCode).toBe(401);
-    expect((await get(url, viewer)).statusCode).toBe(403);
-  }
-  const cards = (await get("/api/deployments/overview", admin)).json<
-    DeploymentEnvironment[]
-  >();
-  expect(cards.map((e) => e.environmentId).sort()).toEqual(
-    [envId, idle, second].sort(),
-  );
-  expect(cards.find((e) => e.environmentId === idle)?.latest).toBeNull();
-  expect(cards.find((e) => e.environmentId === envId)?.latest).toMatchObject({
-    status: "failed",
-    totalWrites: 2,
-    confirmedWrites: 1,
-  });
-  const jobs = (await get("/api/deployments", admin)).json<
-    DeploymentSummary[]
-  >();
-  expect(jobs).toHaveLength(2);
-  expect(await detail(envId, admin)).toMatchObject({
-    status: "failed",
-    error: "ARM HTTP 403",
-    writes: [
-      {
-        resourceId: "app-nsg",
-        status: "confirmed",
-        dependencies: [
-          {
-            resourceId: "west-nsg",
-            environmentId: second,
-            status: "confirmed",
-            seconds: 10,
-          },
-        ],
-      },
-      {
-        resourceId: "app-subnet",
-        status: "failed",
-        error: "ARM HTTP 403",
-        attempts: 2,
-        dependencies: [{ id: "nsg:app", seconds: 0 }],
-      },
-    ],
-  });
-  expect(await badges(admin)).toEqual([
-    { environmentId: envId, environmentName: "Versions", status: "failed" },
-    { environmentId: second, environmentName: "West", status: "deployed" },
-  ]);
-  expect((await get(path(foreign), admin)).statusCode).toBe(404);
-  expect((await get(path(idle), admin)).statusCode).toBe(404);
-  expect((await get(path("bad"), admin)).statusCode).toBe(400);
-  expect(
-    (await get("/api/deployments/" + envId + "/-1", admin)).statusCode,
-  ).toBe(400);
-  for (const scope of [
-    "environment:" + envId,
-    "subscription:" + subscriptionId,
-    "vnet:" + vnetId,
-    "zone:" + zone.id,
-  ]) {
-    await assign(scope);
-    const entire = scope.startsWith("environment:");
-    const view = await detail(envId, viewer);
-    expect(view.error).toBe(entire ? "ARM HTTP 403" : null);
-    expect(view.totalWrites).toBe(entire ? 2 : 1);
-    expect(view.writes.map((w) => w.resourceId)).toEqual(
-      entire ? ["app-nsg", "app-subnet"] : ["app-nsg"],
-    );
-    expect(view.writes[0]?.dependencies).toEqual([
-      {
-        id: null,
-        resourceId: null,
-        environmentId: null,
-        status: null,
-        seconds: 10,
-      },
-    ]);
-    const overview = (await get("/api/deployments/overview", viewer)).json<
-      DeploymentEnvironment[]
-    >();
-    expect(overview).toHaveLength(1);
-    expect(overview[0]?.latest).toMatchObject({
-      environmentId: envId,
-      totalWrites: view.totalWrites,
-      confirmedWrites: 1,
-      error: view.error,
-    });
-    expect(
-      (await get("/api/deployments", viewer)).json<DeploymentSummary[]>(),
-    ).toMatchObject([{ environmentId: envId, totalWrites: view.totalWrites }]);
-    expect(await badges(viewer)).toEqual([
-      { environmentId: envId, environmentName: "Versions", status: "failed" },
-    ]);
-    expect((await get(path(second), viewer)).statusCode).toBe(404);
-    await assign(scope, true);
-  }
-  expect((await get(path(envId), viewer)).statusCode).toBe(403);
-  await assign("environment:" + envId);
-  const cycle =
-    "Not orderable. west-private → east-private (10.1.0.1 → 10.2.0.1, Tcp/443)";
-  await sql`update arm_deployment set error=${cycle} where environment_id=${envId} and version=1`.execute(
-    db,
-  );
-  for (const url of [
-    path(envId),
-    "/api/deployments",
-    "/api/deployments/overview",
-  ]) {
-    const scoped = await get(url, viewer);
-    expect(scoped.statusCode).toBe(200);
-    expect(scoped.body).toContain("Not orderable.");
-    expect(scoped.body).not.toContain("west-private");
-    expect((await get(url, admin)).body).toContain("west-private");
-  }
-});
-
 it("downloads stable historical policy and only the recorded public settings through REST", async () => {
   const owner = await session("exporter");
   const download = (number: number, server = app) =>
@@ -649,6 +652,8 @@ it("downloads stable historical policy and only the recorded public settings thr
       publicOrigin: origin,
       toolClientId: null,
       toolSubnetIds: [],
+      deploymentToolPaths: options.paths,
+      additionalToolPaths: [],
       internalAddressSpace: ["10.0.0.0/8"],
       managementPorts: [22, 3389, 5985, 5986].map((port) => ({
         protocol: "tcp",
@@ -659,6 +664,20 @@ it("downloads stable historical policy and only the recorded public settings thr
       privateEndpointSettleSeconds: 30,
       alertChannel: null,
     },
+    environmentSettings: [
+      {
+        id: envId,
+        name: "Versions",
+        scope: { kind: "subscriptions", subscriptionIds: [] },
+        deploymentMode: "ARM",
+        nsgPattern: "safe",
+        resourceGroupPattern: "test",
+        driftPollMinutes: 5,
+        hitsWindowDays: 30,
+        flushConnection: false,
+        automaticOverwrite: false,
+      },
+    ],
     generatedNsgs: document.generatedNsgs,
   });
   expect(v1.body).not.toContain(owner["__Host-nsgfw-session"]);
@@ -667,15 +686,83 @@ it("downloads stable historical policy and only the recorded public settings thr
   expect((await approval("four-eyes")).statusCode).toBe(204);
   expect((await download(1, replica)).body).toBe(v1.body);
   expect((await approval("none")).statusCode).toBe(204);
+  const editedSettings = {
+    accessContact: "Network desk",
+    settleSeconds: 21,
+    privateEndpointSettleSeconds: 55,
+    fanOutThreshold: 24,
+    managementPorts: [{ protocol: "udp", port: 1194 }],
+    alertChannel: {
+      kind: "webhook",
+      format: "teams",
+      secretName: "alert-endpoint",
+    },
+  };
+  const patchSettings = (url: string, payload: object) =>
+    app.inject({
+      method: "PATCH",
+      url,
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+  expect(
+    (
+      await patchSettings("/api/instance/settings", {
+        alertChannel: {
+          ...editedSettings.alertChannel,
+          url: "https://forbidden.example/secret",
+        },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await patchSettings("/api/instance/settings", editedSettings)).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await patchSettings("/api/environments/" + envId + "/settings", {
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      })
+    ).statusCode,
+  ).toBe(204);
   const two = await edit(owner, "r-a", "Second policy", "edit");
   expect((await post(replica, owner, two)).statusCode).toBe(201);
   expect((await download(2)).json()).toMatchObject({
     version: 2,
-    instanceSettings: { accessContact: "contact-two" },
+    instanceSettings: editedSettings,
+    environmentSettings: [
+      expect.objectContaining({
+        id: envId,
+        automaticOverwrite: true,
+        hitsWindowDays: 14,
+        flushConnection: true,
+      }),
+    ],
     rules: [{ name: "Second policy" }],
   });
   expect((await download(1)).body).toBe(v1.body);
   expect((await download(0)).body).toBe(genesis.body);
+
+  // A legacy writer recorded private metadata on both sides of the public edit.
+  await sql`update version_fact set value=jsonb_set(value,'{scope,legacyToken}',to_jsonb('private-scope-fixture'::text))
+    where kind='environmentSetting' and id=${envId}`.execute(db);
+  const compared = await get("/api/versions/compare?from=1&to=2", owner);
+  expect(compared.statusCode).toBe(200);
+  expect(compared.body).not.toContain("private-scope-fixture");
+  expect(compared.json()).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        kind: "environmentSetting",
+        id: envId,
+        before: expect.objectContaining({ hitsWindowDays: 30 }) as unknown,
+        after: expect.objectContaining({ hitsWindowDays: 14 }) as unknown,
+      }),
+    ]) as unknown,
+  });
+  expect((await download(1)).body).toBe(v1.body);
 }, 30000);
 
 it("exports a genesis Version even when no translation or settings were recorded", async () => {
@@ -721,6 +808,18 @@ it("projects only the public fields of historical settings", async () => {
       },
       {
         kind: "setting",
+        id: "additionalToolPaths",
+        first_version: 0,
+        value: JSON.stringify([
+          {
+            ...expiryPath,
+            token: secret,
+            source: { ...expiryPath.source, token: secret },
+          },
+        ]),
+      },
+      {
+        kind: "setting",
         id: "privateKey",
         first_version: 0,
         value: JSON.stringify(secret),
@@ -734,7 +833,7 @@ it("projects only the public fields of historical settings", async () => {
   expect(response.statusCode).toBe(200);
   expect(
     response.json<{ instanceSettings: unknown }>().instanceSettings,
-  ).toEqual({ alertChannel: webhook });
+  ).toEqual({ alertChannel: webhook, additionalToolPaths: [expiryPath] });
   expect(response.body).not.toContain(secret);
 });
 
@@ -1445,69 +1544,6 @@ it("publishes one Version across two replicas, preserves a stale private draft a
   ]);
 }, 30000);
 
-async function addSecondZone(otherId: string) {
-  const otherZone = {
-    ...zone,
-    id: otherId,
-    name: "Second",
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
-    prefixes: ["10.0.1.0/24"],
-  };
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      id: otherId,
-      kind: "zone",
-      value: JSON.stringify(otherZone),
-      first_version: 0,
-      end_version: null,
-    })
-    .execute();
-  const facts = {
-    ...inventory,
-    subnets: [
-      ...inventory.subnets,
-      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
-    ],
-  };
-  const snapshot = createTranslationSnapshot(
-    { ...base, zones: [zone, otherZone] },
-    facts,
-  );
-  await db
-    .updateTable("legacy_version_translation")
-    .set({
-      inventory: JSON.stringify(facts),
-      nsgs: JSON.stringify(snapshot.nsgs),
-      usage: JSON.stringify(snapshot.usage),
-    })
-    .where("version", "=", 0)
-    .execute();
-  const actual = versionWriteState(snapshot);
-  await db
-    .insertInto("deployed_state")
-    .values([
-      ...actual.nsgs
-        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
-        .map((n) => ({
-          kind: "nsg" as const,
-          resource_id: n.managedNsgId,
-          value: JSON.stringify(n),
-          environment_id: envId,
-        })),
-      ...actual.subnets
-        .filter((s) => s.subnetId === otherZone.subnetId)
-        .map((s) => ({
-          kind: "subnet" as const,
-          resource_id: s.subnetId,
-          value: JSON.stringify(s),
-          environment_id: envId,
-        })),
-    ])
-    .execute();
-}
-
 it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
   const root = await session("bootstrap"),
     id = randomUUID(),
@@ -2080,6 +2116,119 @@ it.each(["none", "approver", "four-eyes"] as const)(
   },
   20000,
 );
+
+it("records current Instance and Environment settings on automatic expiry and preserves older facts", async () => {
+  const admin = await session("admin");
+  await policy(admin, "none");
+  // A newer or legacy writer owns these intervals. Neither publication can reconstruct them.
+  await sql`insert into version_fact(kind,id,value,first_version) values
+    ('setting','legacyDisplayMode','"quiet"',0), ('legacyInventory','fixture','{"count":2}',0)`.execute(
+    db,
+  );
+  const additionalPath = { ...expiryPath, port: 443 };
+  expect((await putPaths(admin, 0, [additionalPath])).statusCode).toBe(200);
+  const request = await edit(
+    admin,
+    "temporary",
+    "Temporary inbound",
+    "create",
+    {
+      source: [anyAddress.id],
+      destination: [zone.id],
+      action: "allow",
+      expiryDate: "2099-03-15",
+    },
+  );
+  expect((await post(app, admin, request)).statusCode).toBe(201);
+  const download = async (number: number) => {
+    const response = await app.inject({
+      url: "/api/versions/" + String(number) + "/export",
+      cookies: admin,
+    });
+    expect(response.statusCode).toBe(200);
+    return response;
+  };
+  const original = await download(1);
+  expect(original.json()).toMatchObject({
+    instanceSettings: {
+      settleSeconds: 10,
+      deploymentToolPaths: options.paths,
+      additionalToolPaths: [additionalPath],
+      accessContact: options.accessContact,
+      publicOrigin: origin,
+    },
+    environmentSettings: [{ id: envId, hitsWindowDays: 30 }],
+  });
+  const patch = (url: string, payload: object) =>
+    app.inject({
+      url,
+      method: "PATCH",
+      cookies: admin,
+      headers: { origin },
+      payload,
+    });
+  expect(
+    (
+      await patch("/api/instance/settings", {
+        settleSeconds: 18,
+        accessContact: "Night operations",
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await patch("/api/environments/" + envId + "/settings", {
+        hitsWindowDays: 16,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await putPaths(admin, 1, [])).statusCode).toBe(200);
+  await runRuleExpiry(db, { paths: [expiryPath] }, new Date("2099-03-16"));
+  const expired = await download(2);
+  expect(expired.json()).toMatchObject({
+    commit: { actorId: "tool:rule-expiry" },
+    instanceSettings: {
+      settleSeconds: 18,
+      deploymentToolPaths: [expiryPath],
+      additionalToolPaths: [],
+      accessContact: "Night operations",
+      publicOrigin: origin,
+      toolClientId: null,
+      toolSubnetIds: [],
+    },
+    environmentSettings: [{ id: envId, hitsWindowDays: 16 }],
+    rules: [{ id: "temporary", enabled: false }],
+  });
+  expect(expired.body).not.toContain("legacyDisplayMode");
+  expect((await download(1)).rawPayload).toEqual(original.rawPayload);
+  expect(
+    (
+      await sql`select kind,id,first_version,end_version from version_fact
+    where kind='legacyInventory' or id in ('legacyDisplayMode','publicOrigin') order by kind,id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    {
+      kind: "legacyInventory",
+      id: "fixture",
+      first_version: 0,
+      end_version: null,
+    },
+    {
+      kind: "setting",
+      id: "legacyDisplayMode",
+      first_version: 0,
+      end_version: null,
+    },
+    {
+      kind: "setting",
+      id: "publicOrigin",
+      first_version: 1,
+      end_version: null,
+    },
+  ]);
+}, 20000);
 
 it("holds a closing Tool path and prepares a private deny change once, even after an outage", async () => {
   const human = await session("operator");
@@ -3172,6 +3321,50 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
   );
 }, 30000);
 
+it("requires the new Tool path confirmation after editing Internal address space", async () => {
+  const owner = await session("internal-space-confirmation");
+  await allowCommit(owner);
+  expect((await putPaths(owner, 0, [expiryPath])).statusCode).toBe(200);
+  const allow = await edit(
+    owner,
+    "tool-path",
+    "Allow managed dependency",
+    "create",
+    { action: "allow" },
+  );
+  expect((await post(app, owner, allow)).statusCode).toBe(201);
+  await edit(owner, "tool-path", "Close managed dependency", "edit", {
+    action: "allow",
+    enabled: false,
+  });
+  const prior = await latestReview(owner);
+  expect(prior.impact.hold).toBe("closingToolPath");
+  const stage = await app.inject({
+    method: "PUT",
+    url: "/api/instance/internal-address-space",
+    cookies: owner,
+    headers: { origin },
+    payload: { token: prior.request.token, value: ["10.0.0.0/8", "fd12::/16"] },
+  });
+  expect(stage.statusCode, stage.body).toBe(200);
+  const next = await latestReview(owner);
+  expect(next.request.setId).toBe(prior.request.setId);
+  expect(next.request.revision).toBeGreaterThan(prior.request.revision);
+  expect(next.impact.hold).toBe("closingToolPath");
+  expect(next.impact.reviewKey).not.toBe(prior.impact.reviewKey);
+  const submit = (reviewKey: string) =>
+    post(app, owner, {
+      ...next.request,
+      description: "Update Internal address space and retire the dependency",
+      toolPathConfirmation: { reviewKey, reason: "Dependency retired" },
+    });
+  const stale = await submit(prior.impact.reviewKey);
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json()).toEqual({ reason: "toolPathConfirmationRequired" });
+  const published = await submit(next.impact.reviewKey);
+  expect(published.statusCode, published.body).toBe(201);
+}, 20000);
+
 it("requires a fresh Tool path confirmation after a concurrent Commit rebases and resolves the Rule", async () => {
   const publisher = await session("dependency-operator");
   const editor = await session("dependency-editor");
@@ -3518,18 +3711,6 @@ it("does not authorize a Commit from reconstructed NSGs when the managed baselin
   });
 });
 
-const workspace = async (cookies: Cookies) =>
-  (await app.inject({ url: "/api/rule-base", cookies })).json<RuleWorkspace>();
-async function allowCommit(cookies: Cookies) {
-  const result = await app.inject({
-    url: "/api/instance/approval",
-    method: "PUT",
-    cookies,
-    headers: { origin },
-    payload: { level: "none" },
-  });
-  expect(result.statusCode).toBe(204);
-}
 async function tableAction(
   cookies: Cookies,
   verb: string,
@@ -3549,20 +3730,6 @@ async function tableAction(
     },
   });
   expect(result.statusCode, result.body).toBe(200);
-}
-function previousPublisher(number: number, request: CommitRequest) {
-  return {
-    // Satisfy the independent Tool path guard to exercise the history constraint.
-    tool_path_review: JSON.stringify({ reviewKey: "0".repeat(64) }),
-    number,
-    set_id: request.setId,
-    revision: request.revision,
-    edit_token: request.token,
-    actor_name: "Previous replica",
-    engine_version: "1.0.0",
-    description: request.description,
-    ticket: "",
-  };
 }
 const publishHistory = async (owner: Cookies, description: string) => {
   await readyPreview(owner);
