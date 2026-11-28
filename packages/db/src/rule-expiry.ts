@@ -1,0 +1,360 @@
+import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
+import { ruleBaseSchema, type Rule } from "@nsgfw/model";
+import {
+  expiryPathHold,
+  resolveCoverage,
+  translateIncremental,
+  type Flow,
+} from "@nsgfw/engine";
+import { baseline } from "./rule-edits.js";
+import {
+  approvalLevel,
+  commitSettingValues,
+  publishVersion,
+  type CommitSettings,
+} from "./versions.js";
+import { ruleBaseValues, translationValues } from "./version-values.js";
+import type { Database } from "./index.js";
+
+type Db = Kysely<Database>;
+const toolActor = "tool:rule-expiry";
+
+async function prepare(
+  db: Db,
+  tenant: string,
+  base: number,
+  rule: Rule,
+  first: number,
+) {
+  await sql`insert into user_preferences (tenant_id,object_id) values (${tenant},${toolActor}) on conflict do nothing`.execute(
+    db,
+  );
+  const set = await db
+    .insertInto("change_set")
+    .values({
+      tenant_id: tenant,
+      owner_id: toolActor,
+      base_version: base,
+      revision: 1,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("rule_operation")
+    .values({
+      set_id: set.id,
+      revision: 1,
+      rule_id: rule.id,
+      author_tenant: tenant,
+      author_id: toolActor,
+      verb: "edit",
+      value: JSON.stringify({ ...rule, enabled: false }),
+      previous_id: null,
+      next_id: null,
+    })
+    .execute();
+  await sql`insert into rule_expiry_action values(${tenant},${rule.id},${first},${set.id})`.execute(
+    db,
+  );
+  return set.id;
+}
+
+export interface ExpirySettings extends Partial<CommitSettings> {
+  paths?: readonly Flow[];
+}
+
+async function processRule(
+  db: Db,
+  settings: ExpirySettings,
+  id: string,
+  today: string,
+) {
+  // Serialize with human Commits and other replicas. Each Rule sees the Version
+  // published by its predecessor, including when two Rules protect the same flow.
+  const level = await approvalLevel(db, true);
+  const current = (
+    await sql<{
+      value: Rule;
+      first_version: number;
+    }>`select value,first_version from rule_base_value
+    where kind='rule' and id=${id} and end_version is null and value->>'enabled'='true'
+    and value->>'expiryDate' <= to_char(${today}::date+14,'YYYY-MM-DD')`.execute(
+      db,
+    )
+  ).rows[0];
+  const rule = current?.value;
+  if (!current || !rule?.expiryDate) return;
+  const head = (
+    await sql<{
+      number: number;
+      tenant: string | null;
+    }>`select v.number,s.tenant_id as tenant
+    from rule_base_version v left join version_commit c on c.number=v.number
+    left join change_set s on s.id=c.set_id order by v.number desc limit 1`.execute(
+      db,
+    )
+  ).rows[0];
+  const tenant = settings.tenantId ?? head?.tenant;
+  if (!head || !tenant || (head.tenant !== null && head.tenant !== tenant))
+    return;
+  if (rule.expiryDate <= today && rule.action === "deny") {
+    const existing =
+      await sql`select 1 from rule_expiry_action where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}`.execute(
+        db,
+      );
+    if (!existing.rows.length)
+      await prepare(db, tenant, head.number, rule, current.first_version);
+    return;
+  }
+  const stored = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", head.number)
+    .executeTakeFirst();
+  const base = ruleBaseSchema.parse({
+    ...(await baseline(db, head.number)),
+    internalAddressSpace: stored?.internal_address_space ?? undefined,
+  });
+  const snapshot = stored && {
+    base,
+    inventory: stored.inventory,
+    nsgs: stored.nsgs,
+    usage: stored.usage,
+    ...(stored.placements && { placements: stored.placements }),
+  };
+  const expiryDate = rule.expiryDate;
+  async function notice(
+    kind: "upcoming" | "held",
+    audience: string,
+    target: string,
+    reason: string | null = null,
+  ) {
+    await sql`insert into rule_expiry_notice (tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+      values (${tenant},${id},${expiryDate},${kind},${audience},${target},${reason}) on conflict do nothing`.execute(
+      db,
+    );
+  }
+  if (rule.expiryDate > today) {
+    await notice("upcoming", rule.owner.kind, rule.owner.id);
+    const inventory = snapshot?.inventory ?? {
+      applicationGatewayV2SubnetIds: [],
+      outsideZonePrefixes: [],
+    };
+    const zones = resolveCoverage(base, inventory).coveredZoneIds(
+      rule.destination,
+    );
+    for (const zone of zones) await notice("upcoming", "zoneEditors", zone);
+    return;
+  }
+  const candidate = {
+    ...base,
+    rules: base.rules.map((r) => (r.id === id ? { ...r, enabled: false } : r)),
+  };
+  const next =
+    snapshot &&
+    translateIncremental(snapshot, candidate, snapshot.inventory, []).snapshot;
+  const hold =
+    snapshot && next
+      ? expiryPathHold(snapshot, next, settings.paths)
+      : "missingTranslation";
+  if (hold || !next) {
+    await notice("held", rule.owner.kind, rule.owner.id, hold);
+    await notice("held", "instanceAdmins", tenant, hold);
+    return;
+  }
+  const setId = await prepare(
+    db,
+    tenant,
+    head.number,
+    rule,
+    current.first_version,
+  );
+  // A worker can run with just the database connection. Preserve settings
+  // already pinned by the API, including fields introduced by newer versions.
+  const prior = await sql<{
+    id: string;
+    value: unknown;
+  }>`select id,value from version_fact where kind='setting' and end_version is null`.execute(
+    db,
+  );
+  const settingsFacts = prior.rows.length
+    ? prior.rows
+        .filter((row) => row.id !== "approvalLevel")
+        .map((row) => ({ kind: "setting", ...row }))
+        .concat([{ kind: "setting", id: "approvalLevel", value: level }])
+    : commitSettingValues(
+        { publicOrigin: "", accessContact: "", ...settings, tenantId: tenant },
+        level,
+        candidate.internalAddressSpace,
+      );
+  const facts = [...translationValues(next), ...settingsFacts];
+  await publishVersion(
+    db,
+    head.number + 1,
+    "Rule expiry",
+    {
+      setId,
+      token: randomUUID(),
+      revision: 1,
+      description: `Disable expired allow Rule ${id}`,
+    },
+    ruleBaseValues(candidate),
+    facts,
+  );
+}
+
+export async function runRuleExpiry(
+  db: Db,
+  settings: ExpirySettings,
+  now = new Date(),
+) {
+  const today = now.toISOString().slice(0, 10);
+  const due = await sql<{
+    id: string;
+  }>`select id from rule_base_value where kind='rule' and end_version is null
+    and value->>'enabled'='true' and value ? 'expiryDate'
+    and value->>'expiryDate' <= to_char(${today}::date+14,'YYYY-MM-DD') order by id`.execute(
+    db,
+  );
+  const errors: unknown[] = [];
+  for (const { id } of due.rows) {
+    try {
+      await db
+        .transaction()
+        .execute((trx) => processRule(trx, settings, id, today));
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length)
+    throw new AggregateError(errors, "Rule expiry processing failed");
+}
+
+export async function expiryReport(db: Db, tenant: string) {
+  const notices =
+    await sql`select rule_id as "ruleId",expiry_date::text as "expiryDate",kind,reason,case when kind='held' then 'high' else 'info' end as severity,audience,recipient_id as "recipientId"
+     , case when audience in ('user','group') then
+      case when recipient_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' then 'pendingDirectory' else 'unresolvedOwner' end
+      else 'scope' end as "targetStatus" from rule_expiry_notice where tenant_id=${tenant} order by rule_id,expiry_date,kind,audience,recipient_id`.execute(
+      db,
+    );
+  const prepared =
+    await sql`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
+    from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id
+    join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded and op.value->>'action'='deny' order by a.rule_id`.execute(
+      db,
+    );
+  return { notices: notices.rows, prepared: prepared.rows };
+}
+
+/** Resolve audiences against the current authenticated session and Scope tree.
+ * Migration 013 adds group facts and inherited assignments. An installation
+ * without it has only the bootstrap InstanceAdmin and direct owner identity. */
+export async function expiryNoticesFor(
+  db: Db,
+  tenant: string,
+  sessionHash: string,
+) {
+  const scoped = await db
+    .selectFrom("kysely_migration")
+    .select("name")
+    .where("name", "=", "013-scope-assignments")
+    .executeTakeFirst();
+  const groups = scoped
+    ? sql`case when group_checked_at > now()-interval '15 minutes' then group_ids else '{}'::text[] end`
+    : sql`'{}'::text[]`;
+  const editorScopes = scoped
+    ? sql`
+    select a.scope,a.role from scope_assignment a cross join principal p
+      where a.tenant_id=${tenant} and a.role in ('editor','approver','admin')
+      and (a.scope='instance' or exists(select 1 from access_scope n where n.key=a.scope and n.tenant_id=a.tenant_id))
+      and ((a.kind='user' and a.principal_id::text=lower(p.object_id))
+        or (a.kind='group' and a.principal_id::text=any(p.groups)))
+    union select n.key,e.role from access_scope n join editors e on e.scope=n.parent where n.tenant_id=${tenant}
+  `
+    : sql`select null::text,null::text where false`;
+  return (
+    await sql`with recursive principal as (
+    select object_id, instance_admin, ${groups} as groups from auth_session where tenant_id=${tenant}
+    and session_hash=${sessionHash} and least(expires_at,idle_until)>now()
+  ), editors(scope,role) as (${editorScopes})
+    select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",kind,reason
+    from rule_expiry_notice cross join principal p where tenant_id=${tenant} and (
+      (audience='user' and lower(recipient_id)=lower(p.object_id))
+      or (audience='group' and lower(recipient_id)=any(p.groups))
+      or (audience='zoneEditors' and (p.instance_admin or 'zone:'||recipient_id in (select scope from editors)))
+      or (audience='instanceAdmins' and (p.instance_admin or exists(select 1 from editors where scope='instance' and role='admin')))
+    ) order by "expiryDate","ruleId",kind`.execute(db)
+  ).rows;
+}
+
+/** Take the tool's proposed deny edit into the human's ordinary private
+ * workspace. Preserve the operation author and never overwrite an open draft. */
+export async function claimExpiryProposal(
+  db: Db,
+  tenant: string,
+  user: string,
+  setId: string,
+) {
+  return db.transaction().execute(async (trx) => {
+    await trx
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("tenant_id", "=", tenant)
+      .where("object_id", "=", user)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    await approvalLevel(trx, true);
+    const current = await trx
+      .selectFrom("current_change_set")
+      .select("set_id")
+      .where("tenant_id", "=", tenant)
+      .where("owner_id", "=", user)
+      .executeTakeFirst();
+    const proposal = (
+      await sql<{
+        owner: string;
+        base: number;
+        live: boolean;
+      }>`select s.owner_id as owner,s.base_version as base,
+      exists(select 1 from rule_base_value r where r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null) as live
+      from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id and op.revision=1
+      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and op.value->>'action'='deny'`.execute(
+        trx,
+      )
+    ).rows[0];
+    if (current?.set_id === setId && proposal?.owner === user) return 200;
+    if (!proposal || proposal.owner !== toolActor) return 404;
+    if (current?.set_id || !proposal.live) return 409;
+    const head = await trx
+      .selectFrom("rule_base_version")
+      .select("number")
+      .orderBy("number", "desc")
+      .limit(1)
+      .executeTakeFirstOrThrow();
+    await trx
+      .updateTable("change_set")
+      .set({
+        owner_id: user,
+        base_version: head.number,
+        ...(head.number !== proposal.base && {
+          revision: sql<number>`revision+1`,
+        }),
+      })
+      .where("id", "=", setId)
+      .execute();
+    await trx
+      .insertInto("current_change_set")
+      .values({ tenant_id: tenant, owner_id: user, set_id: setId })
+      .onConflict((c) =>
+        c.columns(["tenant_id", "owner_id"]).doUpdateSet({
+          set_id: setId,
+          token: sql<string>`gen_random_uuid()`,
+        }),
+      )
+      .execute();
+    return 200;
+  });
+}

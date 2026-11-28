@@ -6,6 +6,7 @@ import {
   type InventoryJobs,
 } from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
+const expiryQueue = "rule-expiry";
 const tagQueue = "regional-service-tags";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
@@ -33,7 +34,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     // The 12.40 scheduler still drains this queue during rolling upgrades.
     // The pinned startup patch only looks it up when migrate is disabled.
     await boss.createQueue("__pgboss__send-it");
-    for (const name of [permissionQueue, tagQueue]) {
+    for (const name of [permissionQueue, tagQueue, expiryQueue]) {
       await boss.createQueue(name, {
         policy: "exclusive",
         retryLimit: 3,
@@ -43,6 +44,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     }
     await boss.schedule(permissionQueue, "* * * * *");
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
+    await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateInventoryJobs(boss);
   } finally {
     await boss.stop();
@@ -61,6 +63,7 @@ export async function startInstanceWorker(
   url: string,
   jobs: {
     permissions: () => Promise<void>;
+    expiry?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
   },
@@ -72,6 +75,7 @@ export async function startInstanceWorker(
     const handlers: [string, () => Promise<void>][] = [
       [permissionQueue, jobs.permissions],
     ];
+    if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     for (const [name, run] of handlers) {
       await boss.work(name, run);

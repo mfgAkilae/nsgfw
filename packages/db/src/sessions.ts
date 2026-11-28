@@ -122,7 +122,12 @@ export function accessSession(
       .executeTakeFirst();
     if (!session) return undefined;
     const displayName = session.display_name;
-    if (!session.instance_admin) return { displayName, preferences: null };
+    if (!session.instance_admin)
+      return {
+        displayName,
+        instanceAdmin: false,
+        preferences: null,
+      };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
@@ -139,6 +144,11 @@ export function accessSession(
           .where(owner)
           .select(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
-    return { displayName, objectId: session.object_id, preferences: saved };
+    return {
+      displayName,
+      objectId: session.object_id,
+      instanceAdmin: true,
+      preferences: saved,
+    };
   });
 }

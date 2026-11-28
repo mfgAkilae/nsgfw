@@ -141,6 +141,44 @@ async function replaceValues(
   );
 }
 
+export function commitSettingValues(
+  settings: CommitSettings,
+  level: ApprovalLevel,
+  internalAddressSpace: readonly string[],
+): VersionValue[] {
+  return Object.entries({
+    approvalLevel: level,
+    accessContact: settings.accessContact,
+    tenantId: settings.tenantId,
+    publicOrigin: settings.publicOrigin,
+    toolClientId: settings.toolClientId ?? null,
+    toolSubnetIds: settings.toolSubnetIds ?? [],
+    internalAddressSpace: internalAddressSpace,
+    ...defaultWarningSettings,
+    settleSeconds: 10,
+    privateEndpointSettleSeconds: 30,
+    alertChannel: null,
+  }).map(([id, value]) => ({ kind: "setting", id, value }));
+}
+
+/** Caller holds the instance publication lock and has verified the base Version. */
+export async function publishVersion(
+  trx: Db,
+  number: number,
+  actorName: string,
+  request: CommitRequest,
+  baseValues: VersionValue[],
+  facts: VersionValue[],
+) {
+  await trx.insertInto("rule_base_version").values({ number }).execute();
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
+      values(${number},${request.setId},${request.revision},${request.token},${actorName},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
+    trx,
+  );
+  await replaceValues(trx, "rule_base_value", number, baseValues);
+  await replaceValues(trx, "version_fact", number, facts);
+}
+
 /** The HTTP worker performs materialization ahead of the Instance publication lock.
  * The author lock also serializes with the edit API in older replicas. */
 export async function commitVersion(
@@ -175,21 +213,13 @@ export async function commitVersion(
   const actual = computeDraftPreview(draft, translated);
   const baseValues = ruleBaseValues(translated.snapshot.base);
   const facts = translationValues(translated.snapshot);
-  const historicalSettings = {
-    approvalLevel: "none",
-    accessContact: settings.accessContact,
-    tenantId: settings.tenantId,
-    publicOrigin: settings.publicOrigin,
-    toolClientId: settings.toolClientId ?? null,
-    toolSubnetIds: settings.toolSubnetIds ?? [],
-    internalAddressSpace: draft.candidate.internalAddressSpace,
-    ...defaultWarningSettings,
-    settleSeconds: 10,
-    privateEndpointSettleSeconds: 30,
-    alertChannel: null,
-  };
-  for (const [id, value] of Object.entries(historicalSettings))
-    facts.push({ kind: "setting", id, value });
+  facts.push(
+    ...commitSettingValues(
+      settings,
+      "none",
+      draft.candidate.internalAddressSpace,
+    ),
+  );
   return db.transaction().execute(async (trx) => {
     await trx
       .selectFrom("user_preferences")
@@ -252,13 +282,7 @@ export async function commitVersion(
       return { status: 409, body: { reason: "previewChanged" } } as const;
     }
     const number = head.number + 1;
-    await trx.insertInto("rule_base_version").values({ number }).execute();
-    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion})`.execute(
-      trx,
-    );
-    await replaceValues(trx, "rule_base_value", number, baseValues);
-    await replaceValues(trx, "version_fact", number, facts);
+    await publishVersion(trx, number, actor.name, request, baseValues, facts);
     await trx
       .updateTable("current_change_set")
       .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
