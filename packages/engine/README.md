@@ -29,6 +29,20 @@ In generated names, uppercase ASCII letters in the Rule ID use an underscore fol
 
 When a subnet has recorded private endpoint IPs, its product limit applies regardless of its filtering policy. Compact inventories can supply the complete set of subnet IDs in `privateEndpointSubnetIds`. An empty set or a subnet's empty `privateEndpointIps` records confirmed absence. If a rule exceeds the product limit and endpoint presence is unknown, translation reports `missingPrivateEndpointInventory` for that rule. Resource and membership planners can supply `projectedUsage` including unmanaged usage.
 
+### Incremental translation and Preview
+
+`createTranslationSnapshot(base, inventory, previous?)` builds an immutable Version input for subsequent edits. Persist its Rule base, pinned inventory, NSGs, per-NSG usage and placement index together. The index includes outbound candidates that egress later elides. A stored Version without this optional index can still reuse its NSGs and usage.
+
+`translateIncremental(previousSnapshot, base, inventory, movedRuleIds?)` returns the next `snapshot`, the `translatedNsgIds` in target Zone order, and the `preview`. Keep Version inputs immutable. For successive draft edits against one deployed Version, pass that same Version as `previousSnapshot` each time. For a sequence of committed Versions, pass each returned snapshot to the next call.
+
+The Preview groups added, removed, changed and priority-only renumbered NSG rules by Managed NSG. It includes both sides of changes, each subnet association change, target limit counts per NSG and the Affected Zone IDs. `previewResources(before, after)` also accepts two existing `{ base, nsgs }` results for the resource diff alone.
+
+For an inventory-only edit, the engine identifies selectors whose membership or destination coverage can change. A disjoint unmanaged prefix skips Rule scope resolution entirely. An interval index serves overlap queries and retains the Zone ID for each matching range. Comparing two complete input snapshots still takes a pass over their records.
+
+Run `node packages/engine/bench/incremental.mjs 1000 20000` after the build to measure a disjoint prefix, overlapping subnet, private endpoint and Rule rename. In one local Node 24 run with 20,000 Zones and 10,000 enabled Rules, the disjoint prefix took 202 ms and translated zero NSGs. The overlapping subnet took 281 ms and translated one. The overlapping endpoint and rename each translated two.
+
+Approval uses the Rule base and pinned inventory on both sides of the edit. Supply the moved Rule IDs from the retained Change set operations for exact attribution. Two Versions alone cannot distinguish moving C ahead of A and B from moving A and B together after C. With snapshot data alone, the engine includes every Rule whose order relative to another surviving Rule reversed. Inserts and deletes preserve the relative order of their unchanged neighbours. [Approval by Affected Zones](../../docs/adr/0008-approval-by-affected-zones.md)
+
 Run `pnpm build` and `pnpm exec vitest run --project unit packages/engine` at the repository root. The fixtures cover the placement and posture examples, the partition and priority tables in examples 2, 3, 7, 8 and 16, and the limits in Step 9. [Translation engine design](../../docs/design/translation-engine.md)
 
 See [Flow evaluation and Rule warnings](EVALUATION.md) for the first-match API, tag cases and instance settings.
