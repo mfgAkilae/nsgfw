@@ -15,6 +15,7 @@ import type { AuditTables } from "./audit-log.js";
 export * from "./audit-log.js";
 import * as versions from "./migrations/009-versions.js";
 import * as onboarding from "./migrations/010-zone-onboarding.js";
+import * as deployment from "./migrations/013c-arm-deployment.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -115,6 +116,7 @@ const migrations = {
   "012b-history-retirement-guard": historyGuards,
   "013-scope-assignments": access,
   "013b-audit-verification": auditVerification,
+  "013c-arm-deployment": deployment,
   "014-rebase": rebase,
   "015-rule-expiry": expiry,
   "017-tool-paths": toolPaths,
@@ -180,3 +182,4 @@ export async function hasRequiredSchema(
     throw error;
   }
 }
+export * from "./arm-deployments.js";

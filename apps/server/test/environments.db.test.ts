@@ -448,6 +448,70 @@ it("validates both patterns, exclusive scope and immutable ARM mode at the API",
     ...payload,
     deploymentMode: "ARM",
   });
+  expect(saved.flushConnection).toBe(false);
+  const update = (cookies: typeof admin, requestOrigin = origin) =>
+    app.inject({
+      url: "/api/environments/" + saved.id + "/flush-connection",
+      method: "PUT",
+      cookies,
+      headers: { origin: requestOrigin },
+      payload: { flushConnection: true },
+    });
+  expect((await update(await session(false))).statusCode).toBe(403);
+  const principalId = randomUUID();
+  const delegated = await session(false, principalId);
+  const assign = (scope: string, method: "PUT" | "DELETE") =>
+    app.inject({
+      method,
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        scope,
+        kind: "user",
+        principalId,
+        ...(method === "PUT" && { role: "admin" }),
+      },
+    });
+  expect((await assign("environment:" + saved.id, "PUT")).statusCode).toBe(204);
+  expect((await update(delegated)).statusCode).toBe(403);
+  expect((await assign("instance", "PUT")).statusCode).toBe(204);
+  expect((await update(admin, "https://other.example.test")).statusCode).toBe(
+    403,
+  );
+  const output = vi.spyOn(process.stdout, "write");
+  try {
+    expect((await update(delegated)).statusCode).toBe(204);
+    expect((await update(admin)).statusCode).toBe(204);
+    const entries = (
+      await app.inject({
+        url: "/api/audit-log?kind=settings&scope=environment:" + saved.id,
+        cookies: admin,
+      })
+    )
+      .json<{ entries: { action: string }[] }>()
+      .entries.filter((e) => e.action === "setFlushConnection");
+    expect(entries).toMatchObject([
+      {
+        actor: "Fixture",
+        reason: "Enable flushConnection",
+        result: "success",
+        scopes: ["environment:" + saved.id],
+      },
+    ]);
+    const lines = output.mock.calls
+      .map((c) => String(c[0]))
+      .join("")
+      .split("\n")
+      .filter((line) => line.startsWith('{"id"'))
+      .map((line) => JSON.parse(line) as unknown);
+    expect(lines).toEqual(entries);
+  } finally {
+    output.mockRestore();
+  }
+  expect((await assign("instance", "DELETE")).statusCode).toBe(204);
+  expect((await update(delegated)).statusCode).toBe(403);
+  expect((await list())[0]).toMatchObject({ flushConnection: true });
   expect(azure.groupInventory).not.toHaveBeenCalled();
 });
 

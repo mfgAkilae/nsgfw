@@ -47,6 +47,15 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
     .filter({ has: page.locator("summary").filter({ hasText: name }) });
   await expect(saved.getByText("fw-{subnet}", { exact: true })).toBeVisible();
   await expect(saved.getByText("nsgfw Reader", { exact: true })).toBeVisible();
+  const flush = saved.getByRole("checkbox", {
+    name: "Reevaluate existing connections when NSG rules change",
+  });
+  await expect(flush).not.toBeChecked();
+  await flush.click();
+  await expect(flush).toBeChecked();
+  await page.reload();
+  await page.locator("summary").filter({ hasText: name }).click();
+  await expect(flush).toBeChecked();
   await page.getByRole("button", { name: "Deutsch" }).click();
   await page.getByRole("button", { name: "Environment hinzufügen" }).click();
   await page.getByLabel("Environment-Name").fill("Duplicate");

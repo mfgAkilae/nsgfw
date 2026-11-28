@@ -1,0 +1,308 @@
+import {
+  reservedZoneSubnet,
+  excludesZoneDelegation,
+} from "@nsgfw/model/inventory";
+import {
+  armMatches,
+  usableEtag,
+  ArmFailure,
+  checkScope,
+  subscriptionScope,
+  type deploymentArm,
+  type EnvironmentAccess,
+} from "@nsgfw/azure";
+import {
+  dueArmDeployments,
+  environmentCatalog,
+  runArmDeployment,
+  type ArmWrite,
+  type WriteResult,
+  type WritePermit,
+  type openDatabase,
+} from "@nsgfw/db";
+
+type Adapter = ReturnType<typeof deploymentArm>;
+type Resource = Awaited<ReturnType<Adapter["get"]>>;
+function provisioning(live: Resource) {
+  return (
+    live?.properties as { provisioningState?: string } | undefined
+  )?.provisioningState?.toLowerCase();
+}
+function retry(reason: string, delay = 1000): WriteResult {
+  return { status: "retry", reason, delay };
+}
+function sameSet(actual: unknown, expected: readonly string[]) {
+  return (
+    Array.isArray(actual) &&
+    actual.every((v: unknown) => typeof v === "string") &&
+    JSON.stringify(actual.map((v: string) => v.toLowerCase()).sort()) ===
+      JSON.stringify(expected.map((v) => v.toLowerCase()).sort())
+  );
+}
+function onboardingCheck(
+  step: ArmWrite,
+  live: Resource,
+): WriteResult | undefined {
+  if (!step.onboarding) return;
+  const { pin, observed, gateway, endpointIds } = step.onboarding;
+  if (
+    !pin?.prefixes.length ||
+    !pin.region ||
+    !pin.privateEndpointNetworkPolicies
+  )
+    return { status: "failed", reason: "Missing pinned subnet facts." };
+  const id = step.resource_id.toLowerCase();
+  const properties = live?.properties as Record<string, unknown> | undefined;
+  const ids = (refs: unknown) =>
+    Array.isArray(refs)
+      ? refs.map((r: { id?: unknown } | null) => r?.id)
+      : undefined;
+  const name = id.split("/").at(-1) ?? "";
+  if (
+    !properties ||
+    id !== pin.vnetId.toLowerCase() + "/subnets/" + name ||
+    (live?.name !== undefined &&
+      (typeof live.name !== "string" || live.name.toLowerCase() !== name)) ||
+    reservedZoneSubnet(name) ||
+    (live?.type !== undefined &&
+      (typeof live.type !== "string" ||
+        live.type.toLowerCase() !==
+          "microsoft.network/virtualnetworks/subnets")) ||
+    (live?.location !== undefined &&
+      (typeof live.location !== "string" ||
+        live.location.toLowerCase() !== pin.region.toLowerCase())) ||
+    !sameSet(
+      properties.addressPrefixes ?? [properties.addressPrefix],
+      pin.prefixes,
+    )
+  )
+    return {
+      status: "failed",
+      reason:
+        "Subnet identity, association or prefixes differ from pinned facts.",
+    };
+  const delegations = properties.delegations ?? [];
+  if (
+    !Array.isArray(delegations) ||
+    delegations.some((d: { properties?: { serviceName?: unknown } } | null) => {
+      const service = d?.properties?.serviceName;
+      return (
+        typeof service !== "string" ||
+        !service ||
+        excludesZoneDelegation(service)
+      );
+    })
+  )
+    return {
+      status: "failed",
+      reason: "Ineligible or unknown subnet delegation.",
+    };
+  if (!observed) return retry("Current scoped subnet inventory unavailable.");
+  if (observed.reasons.length)
+    return {
+      status: "failed",
+      reason:
+        "Subnet is ineligible: " +
+        observed.reasons.map((r) => r.code).join(", "),
+    };
+  if (
+    observed.name.toLowerCase() !== name ||
+    observed.vnetId.toLowerCase() !== pin.vnetId.toLowerCase() ||
+    observed.region.toLowerCase() !== pin.region.toLowerCase() ||
+    observed.nsgId !== null ||
+    !sameSet(observed.prefixes, pin.prefixes)
+  )
+    return {
+      status: "failed",
+      reason:
+        "Scoped inventory differs from pinned subnet identity, association or prefixes.",
+    };
+  const configs = observed.applicationGatewayIPConfigurationIds ?? [];
+  if (
+    gateway !== Boolean(observed.applicationGatewayV2) ||
+    (gateway && !configs.length) ||
+    !sameSet(
+      ids(properties.applicationGatewayIPConfigurations ?? []),
+      configs,
+    ) ||
+    !sameSet(ids(properties.privateEndpoints ?? []), endpointIds) ||
+    !sameSet(observed.privateEndpointIps, pin.privateEndpointIps ?? []) ||
+    observed.privateEndpointNetworkPolicies !==
+      pin.privateEndpointNetworkPolicies ||
+    properties.privateEndpointNetworkPolicies !==
+      pin.privateEndpointNetworkPolicies
+  )
+    return {
+      status: "failed",
+      reason: "Subnet platform facts differ from pinned inventory.",
+    };
+}
+async function deliver(
+  arm: Adapter,
+  step: ArmWrite,
+  start: () => Promise<WritePermit>,
+): Promise<WriteResult> {
+  try {
+    let operationFailed = false,
+      terminal = false;
+    if (step.operation) {
+      const poll = await arm.poll(step.operation);
+      operationFailed = poll.failed === true;
+      terminal = poll.terminal === true;
+      if (!poll.done)
+        return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
+    }
+    const live = await arm.get(step.resource_id);
+    const state = provisioning(live);
+    if (
+      live &&
+      (!state || !["succeeded", "failed", "canceled"].includes(state))
+    )
+      return retry("Waiting for terminal resource provisioning state.");
+    if (
+      step.status === "inflight" &&
+      (!live || state === "succeeded") &&
+      armMatches(live, step.target)
+    )
+      return {
+        status: "confirmed",
+        observed:
+          step.target?.kind === "nsg" && typeof live?.location === "string"
+            ? { ...step.target, location: live.location }
+            : step.target,
+      };
+    if (!armMatches(live, step.previous))
+      return {
+        status: "failed",
+        reason: "Drift",
+        resolved: terminal,
+      };
+    if (
+      operationFailed ||
+      (step.accepted && (state === "failed" || state === "canceled"))
+    )
+      return {
+        status: "failed",
+        reason: "ARM operation failed.",
+        resolved: terminal,
+      };
+    if (step.accepted || (step.superseded && step.status === "inflight"))
+      return retry("Waiting for target readback.");
+    if (step.superseded) return { status: "superseded" };
+    const eligibility = onboardingCheck(step, live);
+    if (eligibility) return eligibility;
+    if (live && !usableEtag(live.etag))
+      return {
+        status: "failed",
+        reason: "Missing or invalid ARM resource ETag.",
+      };
+    if (step.expired) return retry("ARM retry deadline reached.");
+    if (
+      step.target?.kind === "nsg" &&
+      !step.target.location &&
+      typeof live?.location !== "string"
+    )
+      return { status: "failed", reason: "Missing pinned NSG location." };
+    const permit = await start();
+    if (permit === "superseded")
+      return step.status === "inflight"
+        ? retry("Waiting for target readback.")
+        : { status: "superseded" };
+    if (permit === "outsideEnvironment")
+      return { status: "failed", reason: "Environment membership changed." };
+    if (permit === "uncertain")
+      return {
+        status: "failed",
+        reason: "Conflicting ARM operation remains unresolved.",
+      };
+    if (permit === "busy")
+      return { status: "retry", delay: 600, deferred: true };
+    const result = await arm.write(step.resource_id, live, step.target);
+    return {
+      status: "retry",
+      operation: result.operation,
+      delay: result.delay,
+      accepted: true,
+    };
+  } catch (error) {
+    if (error instanceof ArmFailure && error.retryMs === undefined)
+      return {
+        status: "failed",
+        reason: error.message,
+        resolved: error.writeRejected,
+      };
+    return {
+      status: "retry",
+      delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
+      rejected: error instanceof ArmFailure && error.writeRejected,
+      reason: "ARM request unavailable.",
+    };
+  }
+}
+export function armDeploymentJobs(
+  db: ReturnType<typeof openDatabase>,
+  tenant: string,
+  azure: EnvironmentAccess,
+  arm: Adapter,
+) {
+  return {
+    due: () => dueArmDeployments(db, tenant),
+    async deploy(requestTenant: string, env: string) {
+      if (requestTenant !== tenant) return;
+      const [entry] = await environmentCatalog(db, tenant, env);
+      if (!entry) return;
+      const { environment } = entry;
+      const checked = new Set<string>();
+      async function access(
+        resourceId: string,
+      ): Promise<WriteResult | undefined> {
+        const scope = resourceId.split("/").slice(0, 3).join("/").toLowerCase();
+        if (
+          environment.check.inventory !== "verified" ||
+          !environment.subscriptionIds.some(
+            (sub) => subscriptionScope(sub).toLowerCase() === scope,
+          )
+        )
+          return {
+            status: "failed",
+            reason: "Resource outside verified Environment.",
+          };
+        if (!checked.has(scope)) {
+          const roles = await checkScope(azure, scope, ["Reader", "Writer"]);
+          if (roles.some((r) => r.missing.length || r.unverified.length))
+            return {
+              status: "failed",
+              reason: "Deployment permissions unavailable.",
+            };
+          checked.add(scope);
+        }
+      }
+      await runArmDeployment(
+        db,
+        tenant,
+        env,
+        async (step, start) =>
+          (await access(step.resource_id)) ?? deliver(arm, step, start),
+        async (id, target) => {
+          try {
+            const denied = await access(id);
+            if (denied) return denied;
+            const live = await arm.get(id);
+            if (live && provisioning(live) !== "succeeded")
+              return retry("Waiting for successful resource readback.");
+            return armMatches(live, target)
+              ? { status: "confirmed" }
+              : { status: "failed", reason: "Drift" };
+          } catch (error) {
+            if (error instanceof ArmFailure && error.retryMs === undefined)
+              return { status: "failed", reason: error.message };
+            return retry(
+              "Final resource readback unavailable.",
+              error instanceof ArmFailure ? error.retryMs : undefined,
+            );
+          }
+        },
+      );
+    },
+  };
+}

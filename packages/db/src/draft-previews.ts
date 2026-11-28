@@ -9,6 +9,7 @@ import type {
   WriteState,
 } from "@nsgfw/engine";
 import { previewSummary, type PreviewSummary } from "@nsgfw/engine";
+import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
@@ -27,6 +28,11 @@ export interface PreviewTables {
     environment_id: string;
     resource_id: string;
     kind: "subnet" | "nsg";
+    arm_state: JSONColumnType<
+      ArmTarget | null,
+      string | null | undefined,
+      string | null
+    >;
     value: JSONColumnType<
       WriteState["nsgs"][number] | WriteState["subnets"][number]
     >;

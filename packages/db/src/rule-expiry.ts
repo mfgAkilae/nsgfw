@@ -500,7 +500,8 @@ export async function claimExpiryProposal(
         proposed: Rule;
       }>`select s.owner_id as owner,s.base_version as base,r.value || '{"enabled":false}'::jsonb as proposed, r.end_version is null as live
       from rule_expiry_action a join change_set s on s.id=a.set_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version
-      where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and r.value->>'action'='deny' for update of s`.execute(
+      where a.tenant_id=${tenant} and s.id=${setId} and r.value->>'action'='deny'
+      and (not s.discarded or (s.owner_id=${toolActor} and r.end_version is not null)) for update of s`.execute(
         trx,
       )
     ).rows[0];

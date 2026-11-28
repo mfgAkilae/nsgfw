@@ -266,8 +266,8 @@ const post = (
   });
 export {
   address,
-  schema,
   root,
+  schema,
   options,
   base,
   subscriptionId,
