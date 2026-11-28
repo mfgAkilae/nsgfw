@@ -85,6 +85,7 @@ export function ruleWorkspace(
   db: Kysely<Database>,
   author: Author,
   edit?: Edit,
+  ownSubnets: readonly string[] = [],
 ) {
   return auditTransaction(db, async (trx, record) => {
     const identity = {
@@ -298,6 +299,7 @@ export function ruleWorkspace(
         edit.environmentId,
         edit.subnetId,
         await draftInventory(),
+        ownSubnets,
       );
       if (!candidate)
         return {

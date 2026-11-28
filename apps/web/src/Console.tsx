@@ -1,3 +1,4 @@
+import { ToolPaths } from "./ToolPaths.js";
 import {
   ArrowExit20Regular,
   Branch24Regular,
@@ -84,16 +85,16 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
-  if (window.location.hash === "#/admin/audit-log")
+  if (
+    ["#/admin/access", "#/admin/audit-log", "#/admin/tool-paths"].includes(
+      window.location.hash,
+    )
+  )
     return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
-    (window.location.hash === "#/admin/access"
-      ? sections.find((s) => s.id === "adminArea")
-      : undefined) ??
     sections.find(
       (section) => sectionLink(section.id) === window.location.hash,
-    ) ??
-    sections[0]
+    ) ?? sections[0]
   );
 }
 
@@ -121,13 +122,9 @@ export function ConsoleShell({
     instanceAdmin = hasRole(session.grants, "admin", ["instance"]);
   const section =
     requested.id === "adminArea" && !canAdmin ? sections[0] : requested;
-  const accessTab = useSyncExternalStore(
+  const adminPage = useSyncExternalStore(
     observeSection,
-    () => window.location.hash === "#/admin/access",
-  );
-  const audit = useSyncExternalStore(
-    observeSection,
-    () => window.location.hash === "#/admin/audit-log",
+    () => window.location.hash,
   );
   const [reset, setReset] = useState(0);
   const { preferences } = session;
@@ -247,21 +244,51 @@ export function ConsoleShell({
             <>
               <nav className="admin-links" aria-label={t("adminArea")}>
                 {instanceAdmin && (
-                  <a href="#/admin/environments">{t("environments")}</a>
+                  <a
+                    href="#/admin/environments"
+                    aria-current={
+                      adminPage === "#/admin/environments" ? "page" : undefined
+                    }
+                  >
+                    {t("environments")}
+                  </a>
                 )}
                 {instanceAdmin && (
                   <a
                     href="#/admin/audit-log"
-                    aria-current={audit ? "page" : undefined}
+                    aria-current={
+                      adminPage === "#/admin/audit-log" ? "page" : undefined
+                    }
                   >
                     {t("auditLog")}
                   </a>
                 )}
-                <a href="#/admin/access">{t("accessView")}</a>
+                {instanceAdmin && (
+                  <a
+                    href="#/admin/tool-paths"
+                    aria-current={
+                      adminPage === "#/admin/tool-paths" ? "page" : undefined
+                    }
+                  >
+                    {t("toolPathsTitle")}
+                  </a>
+                )}
+                <a
+                  href="#/admin/access"
+                  aria-current={
+                    adminPage === "#/admin/access" || !instanceAdmin
+                      ? "page"
+                      : undefined
+                  }
+                >
+                  {t("accessView")}
+                </a>
               </nav>
-              {audit && instanceAdmin ? (
+              {instanceAdmin && adminPage === "#/admin/tool-paths" ? (
+                <ToolPaths />
+              ) : adminPage === "#/admin/audit-log" && instanceAdmin ? (
                 <AuditLog />
-              ) : accessTab || !instanceAdmin ? (
+              ) : adminPage === "#/admin/access" || !instanceAdmin ? (
                 <Access />
               ) : (
                 <>

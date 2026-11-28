@@ -21,7 +21,7 @@ export function ruleRoutes(
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
     scope.addHook("onReady", (done) => {
-      if (options) stopPreview = startPreviewPool(options.db);
+      if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
     });
     scope.addHook("onClose", async () => {
@@ -139,6 +139,7 @@ export function ruleRoutes(
           sessionHash: actor.sessionHash,
         },
         edit,
+        options.toolSubnetIds,
       );
     }
     const target = {

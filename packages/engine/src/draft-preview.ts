@@ -1,3 +1,5 @@
+import { evaluateToolPaths } from "./expiry-paths.js";
+import type { Flow } from "./evaluate.js";
 import type { RuleBase } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
@@ -30,6 +32,7 @@ export interface PreviewEdit {
   };
 }
 export interface DraftInput {
+  toolPaths: { reviewKey: string; paths: readonly Flow[] };
   baseline: RuleBase;
   candidate: RuleBase;
   candidateInventory?: PlacementInventory;
@@ -55,12 +58,13 @@ export function translateDraft(input: DraftInput) {
         outsideZonePrefixes: [],
       });
   const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
-  return translateIncremental(
+  const translated = translateIncremental(
     previous,
     candidate,
     input.candidateInventory ?? previous.inventory,
     moved,
   );
+  return { ...translated, previous };
 }
 
 export function computeDraftPreview(
@@ -69,7 +73,7 @@ export function computeDraftPreview(
 ) {
   const { edits, deployed, observedVnets } = input;
   try {
-    const { snapshot, preview } = translated ?? translateDraft(input);
+    const { snapshot, preview, previous } = translated ?? translateDraft(input);
     const target = versionWriteState(snapshot);
     const subnets = new Map(
       deployed.subnets.map((s) => [s.subnetId.toLowerCase(), s]),
@@ -97,7 +101,15 @@ export function computeDraftPreview(
         pinnedVnets: snapshot.inventory.vnets ?? [],
         observedVnets,
       });
-      return { status: "ready", edits, preview, plan } as const;
+      const toolPaths = {
+        reviewKey: input.toolPaths.reviewKey,
+        ...evaluateToolPaths(
+          input.stored || !input.baseline.zones.length ? previous : null,
+          snapshot,
+          input.toolPaths.paths,
+        ),
+      };
+      return { status: "ready", edits, preview, plan, toolPaths } as const;
     } catch (e) {
       if (e instanceof WriteOrderError)
         return {
@@ -128,6 +140,12 @@ export function previewSummary(artifact: DraftPreview) {
     status: artifact.status,
     edits: artifact.edits.length,
     nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
+    ...(artifact.status === "ready" && {
+      toolPaths: {
+        ...artifact.toolPaths,
+        results: artifact.toolPaths.results.filter((r) => r.status !== "safe"),
+      },
+    }),
     steps: artifact.status === "ready" ? artifact.plan.steps.length : null,
     reason: artifact.status === "blocked" ? artifact.reason : null,
     limits:

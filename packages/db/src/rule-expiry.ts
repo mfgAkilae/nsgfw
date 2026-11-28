@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { ruleBaseSchema, type Rule } from "@nsgfw/model";
 import {
-  expiryPathHold,
+  evaluateToolPaths,
   resolveCoverage,
   translateIncremental,
-  type Flow,
 } from "@nsgfw/engine";
+import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { baseline } from "./rule-edits.js";
 import {
   approvalLevel,
@@ -65,9 +65,7 @@ async function prepare(
   return set.id;
 }
 
-export interface ExpirySettings extends Partial<CommitSettings> {
-  paths?: readonly Flow[];
-}
+export type ExpirySettings = Partial<CommitSettings>;
 
 async function processRule(
   db: Db,
@@ -201,10 +199,23 @@ async function processRule(
     snapshot &&
     translateIncremental(snapshot, candidate, snapshot.inventory, []);
   const next = translation?.snapshot;
-  const hold =
-    snapshot && next
-      ? expiryPathHold(snapshot, next, settings.paths)
-      : "missingTranslation";
+  const policy = await readToolPaths(db, tenant);
+  const impact =
+    snapshot &&
+    next &&
+    evaluateToolPaths(snapshot, next, [
+      ...(settings.paths ?? []),
+      ...policy.additions,
+    ]);
+  const hold = impact ? impact.hold : "missingTranslation";
+  const scopes = [
+    ...editScopes(base, [rule], snapshot?.inventory),
+    ...zoneScopes(
+      base.zones.filter((z) =>
+        translation?.preview.affectedZoneIds.includes(z.id),
+      ),
+    ),
+  ];
   if (hold || !next) {
     const ownerNotice = await notice(
       "held",
@@ -221,7 +232,7 @@ async function processRule(
         subject: id,
         reason: hold ?? "missingTranslation",
         result: "pending",
-        scopes: editScopes(base, [rule], stored?.inventory),
+        scopes,
       });
     return;
   }
@@ -270,8 +281,8 @@ async function processRule(
     },
     values,
     facts,
+    reviewToolPaths(setId, 1, policy, settings.paths ?? []).reviewKey,
   );
-  const affected = new Set(translation.preview.affectedZoneIds);
   record({
     ...identity,
     kind: "commits",
@@ -280,7 +291,7 @@ async function processRule(
     setId,
     reason: "Disable expired allow Rule " + id,
     result: "success",
-    scopes: zoneScopes(base.zones.filter((z) => affected.has(z.id))),
+    scopes,
   });
 }
 

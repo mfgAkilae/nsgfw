@@ -106,7 +106,7 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 
 The worker checks enabled Rules at midnight UTC and on startup. It records each notice once per tenant, Rule, expiry date and audience. Destination Zone audiences follow the Rule's destination Coverage. The window includes the fourteenth day and catches up until the expiry date. The worker then prepares an expired deny Rule for a person or commits the disable of an expired allow Rule at the current Approval level.
 
-Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies source and destination addresses, protocol and destination port. Include the managed NSG ID for each endpoint covered by a Zone, and its pinned ASG IDs if the policy references ASGs. List all applicable source addresses and dependencies. The following flow protects a DNS lookup.
+Configure `NSGFW_TOOL_PATHS` identically on every API and worker replica with the complete JSON array of initiating flows to the Instance's dependencies. Each flow specifies source and destination addresses, protocol and destination port. Include the managed NSG ID for each endpoint covered by a Zone, and its pinned ASG IDs if the policy references ASGs. List all applicable source addresses and dependencies. The following flow protects a DNS lookup.
 
 ```json
 [
@@ -119,7 +119,7 @@ Configure `NSGFW_TOOL_PATHS` on every worker with the complete JSON array of ini
 ]
 ```
 
-An absent path configuration, unavailable pinned translation, uncertain verdict or newly denied flow holds the allow Rule and records a high-severity notice for its owner and Instance admins. The next sweep evaluates it again. `GET /api/instance/rule-expiry` shows Instance admins the durable notices and outstanding deny proposals, including their Change set IDs and proposed Rules. A same-origin POST to `/api/instance/rule-expiry/{setId}/claim` takes a current deny proposal into an admin’s empty private workspace for ordinary Review and Commit. `GET /api/me/rule-expiry` returns only the authenticated recipient's notices. The API resolves recipient access from the active Session, fresh Entra group membership and inherited Role assignments. A delegated Instance admin can review and claim deny proposals. Audit entries record the first notices, holds, proposals, claims and successful expiry Commits in the same transaction as each change. Legacy owner IDs remain visible in the admin report for correction. Inbox presentation and external delivery consume these notices.
+An empty effective path list, unavailable pinned translation, uncertain verdict or newly denied flow holds the allow Rule and records a high-severity notice for its owner and Instance admins. The next sweep evaluates it again. `GET /api/instance/rule-expiry` shows Instance admins the durable notices and outstanding deny proposals, including their Change set IDs and proposed Rules. A same-origin POST to `/api/instance/rule-expiry/{setId}/claim` takes a current deny proposal into an admin’s empty private workspace for ordinary Review and Commit. `GET /api/me/rule-expiry` returns only the authenticated recipient's notices. The API resolves recipient access from the active Session, fresh Entra group membership and inherited Role assignments. A delegated Instance admin can review and claim deny proposals. Audit entries record the first notices, holds, proposals, claims and successful expiry Commits in the same transaction as each change. Legacy owner IDs remain visible in the admin report for correction. Inbox presentation and external delivery consume these notices.
 
 Migration 015 adds `rule_expiry_notice` and `rule_expiry_action`. Grant the worker SELECT and INSERT on both tables, INSERT on `user_preferences`, `change_set` and `rule_operation`, the Version publication privileges and SELECT on `zone_operation` for the deferred Commit check. The API needs SELECT on the two expiry tables. Claiming a proposal also requires UPDATE on `change_set.owner_id`, `base_version` and `revision`, alongside the usual private workspace pointer privileges.
 
@@ -132,6 +132,16 @@ On upgrade, apply the updated Instance Terraform module (or add `Microsoft.Netwo
 Migration 010 schedules a fresh network observation for existing Environments. API and combined database roles need SELECT and INSERT on `zone_operation` and `zone_pin_revision`, INSERT on `deployed_state`, and their existing network observation permissions.
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
+
+#### Tool paths and no self-lockout
+
+**Admin → Tool paths** shows the deployment flows and own subnet IDs read-only. An admin at Instance Scope, including a delegated admin, can add, edit or remove additional flows immediately. The REST resource is `/api/instance/tool-paths`. PUT accepts the last read `revision` and the complete `additions` list. A competing edit returns HTTP 409. The audit log records each change and its actor.
+
+**Review** shows each effective flow and its verdict in the base and candidate Versions. Both manual Commit and Rule expiry check the same pinned NSGs and Zone geometry. If either verdict cannot be established, or no paths are configured, publication waits for corrected settings or inventory. An allow-to-deny change needs the committer to confirm the listed flows and give a reason. The REST Commit includes `toolPathConfirmation` with the Preview's `reviewKey` and a nonblank `reason`. A changed Revision or path configuration requires a fresh Preview. Confirmation requires Editor access to every affected Zone at Commit. The hash-chained audit entry ties the reason to the Version, Revision, affected Scopes and flow verdicts. An exact Commit retry returns the published Version.
+
+The current `NSGFW_TOOL_SUBNET_IDS` configuration and the exclusions in the latest complete observation both apply at Zone proposal, staging and Commit. This also protects a subnet added to the configuration after the last inventory read.
+
+**Release order.** Integrate Zone onboarding (#68, migration 010), audit (#65, 011) then Version history (#80, 012), scoped access (#84, 013), Rebase (#82, 014) and Rule expiry (#81, 015). Release #69 (016) before enabling #98 (017). Migration 017 adds `admin_tool_paths` and a Tool path review receipt on `version_commit`. API and combined roles need SELECT, INSERT and UPDATE on the settings table. Dedicated workers need SELECT and their existing publication and audit grants. Migration 017 rejects new Versions from older writers that omit the review receipt. Upgrade API and worker replicas together and use the same deployment configuration on each. Existing Versions and immutable Previews remain readable. The next Commit of a pre-upgrade draft requests a fresh Preview.
 
 ## Checks
 

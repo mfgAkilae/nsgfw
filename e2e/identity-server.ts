@@ -6,6 +6,8 @@ import {
   openDatabase,
   saveNetworkRead,
 } from "../packages/db/dist/index.js";
+import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
+import { ruleBaseSchema } from "../packages/model/dist/index.js";
 import { onboardingFixture } from "./onboarding-fixture.ts";
 
 const versionFixture = process.argv.includes("--versions");
@@ -177,6 +179,28 @@ await db
   })
   .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
   .execute();
+if (isolated) {
+  const base = ruleBaseSchema.parse({
+    zones: [zone],
+    addresses: [],
+    services: [],
+    serviceGroups: [],
+    rules: [],
+  });
+  const snapshot = createTranslationSnapshot(base, {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  });
+  await db
+    .insertInto("legacy_version_translation")
+    .values({
+      version: 0,
+      inventory: JSON.stringify(snapshot.inventory),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .execute();
+}
 if (onboarding) {
   await saveNetworkRead(db, zone.environmentId, 1, onboardingFixture());
   await db
@@ -185,6 +209,14 @@ if (onboarding) {
     .execute();
 }
 const app = await buildAppServer(undefined, {
+  paths: [
+    {
+      source: { address: "192.0.2.4" },
+      destination: { address: "198.51.100.53" },
+      protocol: "udp" as const,
+      port: 53,
+    },
+  ],
   db,
   origin,
   tenantId,

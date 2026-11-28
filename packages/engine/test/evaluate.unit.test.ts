@@ -1,6 +1,8 @@
 import { anyAddress } from "@nsgfw/model";
 import {
   evaluateFlow,
+  createTranslationSnapshot,
+  evaluateToolPaths,
   translate,
   type EvaluationRow,
   type Flow,
@@ -424,4 +426,52 @@ it("example 11: a tag Rule lands only on its own side in each Version", () => {
   ]);
   expect(before.verdict).toBe("deny");
   expect(after.verdict).toBe("deny");
+});
+
+it("a private endpoint without NSG filtering cannot mask an outbound Tool path closure", () => {
+  const web = zone("web", "10.1.1.0/24"),
+    db = zone("db", "10.1.3.0/24");
+  web.settings.egressPosture = "strict";
+  const pinned = {
+    ...inventory,
+    subnets: [
+      { id: web.subnetId, vnetId: web.vnetId, prefixes: web.prefixes },
+      {
+        id: db.subnetId,
+        vnetId: db.vnetId,
+        prefixes: db.prefixes,
+        region: "eastus",
+        privateEndpointNetworkPolicies: "Disabled" as const,
+        privateEndpointIps: [packet.destination.address],
+      },
+    ],
+    privateEndpointSubnetIds: [db.subnetId],
+  };
+  const after = createTranslationSnapshot(estate([], [web, db]), pinned);
+  const before = createTranslationSnapshot(
+    estate([rule("SQL")], [web, db]),
+    pinned,
+  );
+  const deployed = {
+    ...before,
+    nsgs: before.nsgs.map((n) =>
+      n.zoneId === db.id
+        ? (after.nsgs.find((a) => a.zoneId === db.id) ?? n)
+        : n,
+    ),
+  };
+  expect(
+    evaluateFlow(deployed.nsgs, packet, { scopes: [web, db] }).verdict,
+  ).toBe("deny");
+  expect(evaluateToolPaths(deployed, after, [packet])).toMatchObject({
+    hold: "closingToolPath",
+    results: [{ before: "allow", after: "deny" }],
+  });
+  expect(
+    evaluateToolPaths(
+      { ...deployed, inventory: { ...pinned, subnets: [] } },
+      after,
+      [packet],
+    ).hold,
+  ).toBe("unknownToolPath");
 });

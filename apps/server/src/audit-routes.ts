@@ -62,6 +62,7 @@ export async function recordFailedRequest(
 ) {
   const body = fields(request.body);
   const committing = path === "/api/versions";
+  const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
   const setId =
     committing && typeof body.setId === "string" && uuid.test(body.setId)
@@ -80,7 +81,7 @@ export async function recordFailedRequest(
     onboarding || /^\/api\/(?:rules|objects|change-sets)\//.test(path);
   // Domain handlers send reason codes. Ignore validation details and all request text.
   const response =
-    (committing || onboarding) &&
+    (committing || onboarding || pathSettings) &&
     typeof payload === "string" &&
     payload.startsWith("{")
       ? fields(JSON.parse(payload))
@@ -104,11 +105,13 @@ export async function recordFailedRequest(
       actorId: actor.id,
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
-      action: onboarding
-        ? "onboardZone"
-        : committing
-          ? "commit"
-          : "attemptMutation",
+      action: pathSettings
+        ? "setToolPaths"
+        : onboarding
+          ? "onboardZone"
+          : committing
+            ? "commit"
+            : "attemptMutation",
       subject: request.method + " " + path,
       reason,
       result: "HTTP " + String(status),

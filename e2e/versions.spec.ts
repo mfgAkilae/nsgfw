@@ -16,6 +16,29 @@ test("publishes a described Change set, reopens its Version and compares the sto
   await expect(
     page.getByText("Approval level saved.", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("link", { name: "Tool paths" }).click();
+  await expect(
+    page.getByText("192.0.2.4 → 198.51.100.53 · UDP/53"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Add Tool path" }).click();
+  for (const [side, address] of [
+    ["Source", "10.0.0.4"],
+    ["Destination", "10.0.0.7"],
+  ] as const) {
+    const endpoint = page.getByRole("group", { name: side, exact: true });
+    await endpoint.getByLabel("IP address").fill(address);
+    await endpoint.getByLabel("Managed NSG ID").fill("nsg-a");
+  }
+  await page.getByRole("button", { name: "Save Tool paths" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Tool paths saved." }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page
+      .getByRole("group", { name: "Source", exact: true })
+      .getByLabel("IP address"),
+  ).toHaveValue("10.0.0.4");
   await page.goto("/#/rules");
   await page.getByRole("button", { name: "New Rule" }).click();
   const editor = page.getByRole("dialog");
@@ -34,6 +57,13 @@ test("publishes a described Change set, reopens its Version and compares the sto
   await expect(publish).toBeDisabled();
   await dialog.getByLabel("Description").fill("Close outbound public access");
   await dialog.getByLabel("Ticket reference (optional)").fill("NET-64");
+  await expect(dialog.getByText(/Closes \(allow → deny\)/)).toBeVisible();
+  await expect(publish).toBeDisabled();
+  await dialog.getByLabel("I confirm the listed Tool path closures.").check();
+  await expect(publish).toBeDisabled();
+  await dialog
+    .getByLabel("Reason for closing these Tool paths")
+    .fill("DNS has moved to the replacement subnet.");
   await publish.click();
   await expect(page).toHaveURL(/#\/versions$/);
   const row = page
@@ -79,5 +109,16 @@ test("publishes a described Change set, reopens its Version and compares the sto
       .locator(".version-history details summary")
       .filter({ hasText: /rule · / })
       .first(),
+  ).toBeVisible();
+  await page.goto("/#/admin/tool-paths");
+  await expect(
+    page.getByRole("heading", { name: "Aus dem Deployment (read-only)" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("IP-Adresse").first()).toHaveValue("10.0.0.4");
+  await page.getByRole("button", { name: "Tool Path entfernen" }).click();
+  await page.getByRole("button", { name: "Tool Paths speichern" }).click();
+  await expect(page.getByText("Tool Paths gespeichert.")).toBeVisible();
+  await expect(
+    page.getByText("192.0.2.4 → 198.51.100.53 · UDP/53"),
   ).toBeVisible();
 });

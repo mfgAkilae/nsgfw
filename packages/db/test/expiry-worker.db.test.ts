@@ -18,6 +18,7 @@ import {
   requireAuditRuntime,
   type AuditEntry,
 } from "../src/index.js";
+import { reviewToolPaths } from "../src/tool-paths.js";
 import { ruleBaseValues, translationValues } from "../src/version-values.js";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 
@@ -69,7 +70,7 @@ it("starts the worker with configured Tool paths and commits expiry under the re
           .replaceAll(':"runtime_role"', role),
       )
       .execute(owner);
-    await sql`grant select on kysely_migration, audit_entry, audit_stdout, auth_session, user_preferences, scope_assignment, access_scope, rule_expiry_action, rule_expiry_notice, change_set, rule_operation, zone_operation, rule_base_version, version_commit, rule_base_value, instance_commit_policy, version_fact, version_translation, legacy_version_translation, environment, environment_member, permission_check, deployed_state, network_observation, preview_request, change_set_preview to ${sql.id(role)}`.execute(
+    await sql`grant select on admin_tool_paths, kysely_migration, audit_entry, audit_stdout, auth_session, user_preferences, scope_assignment, access_scope, rule_expiry_action, rule_expiry_notice, change_set, rule_operation, zone_operation, rule_base_version, version_commit, rule_base_value, instance_commit_policy, version_fact, version_translation, legacy_version_translation, environment, environment_member, permission_check, deployed_state, network_observation, preview_request, change_set_preview to ${sql.id(role)}`.execute(
       owner,
     );
     await sql`grant insert on audit_entry,rule_expiry_action,rule_expiry_notice,user_preferences,change_set,rule_operation,rule_base_version,version_commit,version_fact,rule_base_value to ${sql.id(role)}`.execute(
@@ -128,6 +129,14 @@ it("starts the worker with configured Tool paths and commits expiry under the re
       })
       .returning("id")
       .executeTakeFirstOrThrow();
+    const paths = [
+      {
+        source: { address: "192.0.2.2" },
+        destination: { address: "192.0.2.3" },
+        protocol: "tcp",
+        port: 443,
+      },
+    ] as const;
     await owner.transaction().execute((trx) =>
       publishVersion(
         trx,
@@ -141,16 +150,10 @@ it("starts the worker with configured Tool paths and commits expiry under the re
         },
         ruleBaseValues(base),
         translationValues(snapshot),
+        reviewToolPaths(set.id, 1, { revision: 0, additions: [] }, paths)
+          .reviewKey,
       ),
     );
-    const paths = [
-      {
-        source: { address: "192.0.2.2" },
-        destination: { address: "192.0.2.3" },
-        protocol: "tcp",
-        port: 443,
-      },
-    ] as const;
     await sql`revoke insert on audit_entry from ${sql.id(role)}`.execute(owner);
     const failure: unknown = await runRuleExpiry(writer, { paths }).catch(
       (error: unknown) => error,

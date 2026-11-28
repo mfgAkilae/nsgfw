@@ -15,6 +15,8 @@ import * as onboarding from "./migrations/010-zone-onboarding.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as access from "./migrations/013-scope-assignments.js";
 export * from "./access.js";
+import * as toolPaths from "./migrations/017-tool-paths.js";
+export { readToolPaths, setToolPaths } from "./tool-paths.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 export * from "./rule-expiry.js";
 import type { PreviewTables } from "./draft-previews.js";
@@ -76,6 +78,7 @@ const migrations = {
   "011-audit-log": audit,
   "013-scope-assignments": access,
   "015-rule-expiry": expiry,
+  "017-tool-paths": toolPaths,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

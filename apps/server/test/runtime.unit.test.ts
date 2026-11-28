@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { readConfig, readExpiryPaths } from "../src/config.js";
+import { readConfig, readToolPathsConfig } from "../src/config.js";
 import { buildAppServer, buildHealthServer } from "../src/http.js";
 
 const databaseEnv = { DATABASE_URL: "postgresql://localhost/nsgfw" };
@@ -133,10 +133,10 @@ describe("web serving", () => {
 });
 
 it("validates configured Tool paths before starting the worker", () => {
-  expect(readExpiryPaths(undefined)).toBeUndefined();
-  expect(() => readExpiryPaths("[]")).toThrow("NSGFW_TOOL_PATHS");
+  expect(readToolPathsConfig(undefined)).toBeUndefined();
+  expect(() => readToolPathsConfig("[]")).toThrow("NSGFW_TOOL_PATHS");
   expect(() =>
-    readExpiryPaths('[{"source":{"address":"10.0.0.0/8"}}]'),
+    readToolPathsConfig('[{"source":{"address":"10.0.0.0/8"}}]'),
   ).toThrow("NSGFW_TOOL_PATHS");
   const path = {
     source: { address: "10.0.0.1" },
@@ -144,5 +144,5 @@ it("validates configured Tool paths before starting the worker", () => {
     protocol: "tcp",
     port: 53,
   };
-  expect(readExpiryPaths(JSON.stringify([path]))).toEqual([path]);
+  expect(readToolPathsConfig(JSON.stringify([path]))).toEqual([path]);
 });

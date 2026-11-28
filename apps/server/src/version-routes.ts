@@ -128,6 +128,15 @@ export function versionRoutes(
               pattern: "\\S",
             },
             ticket: { type: "string", maxLength: 256 },
+            toolPathConfirmation: {
+              type: "object",
+              additionalProperties: false,
+              required: ["reviewKey", "reason"],
+              properties: {
+                reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+                reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+              },
+            },
           },
         },
       },
@@ -147,6 +156,7 @@ export function versionRoutes(
           tenantId,
           accessContact: options.accessContact,
           publicOrigin: options.origin,
+          ...(options.paths && { paths: options.paths }),
           ...(options.toolClientId && { toolClientId: options.toolClientId }),
           ...(options.toolSubnetIds && {
             toolSubnetIds: options.toolSubnetIds,

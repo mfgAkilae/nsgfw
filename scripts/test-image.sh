@@ -84,6 +84,8 @@ grant select on environment to nsgfw_api;
 grant select, insert on zone_operation, zone_pin_revision to nsgfw_runtime, nsgfw_api;
 grant insert on deployed_state to nsgfw_runtime, nsgfw_api;
 grant select on access_scope to nsgfw_runtime, nsgfw_api;
+grant select on auth_session, user_preferences to nsgfw_api;
+grant update(idle_until) on auth_session to nsgfw_api;
 grant select, insert, update, delete on scope_assignment to nsgfw_runtime, nsgfw_api;
 grant select on legacy_version_translation, version_fact, version_commit, rule_base_version,
   instance_commit_policy to nsgfw_runtime, nsgfw_api;
@@ -92,6 +94,7 @@ grant insert on version_commit, rule_base_version, version_fact, rule_base_value
 grant update (end_version) on version_fact, rule_base_value to nsgfw_api, nsgfw_runtime;
 grant update (approval_level) on instance_commit_policy to nsgfw_api, nsgfw_runtime;
 grant select, insert on rule_expiry_action, rule_expiry_notice to nsgfw_runtime;
+grant select, insert, update on admin_tool_paths to nsgfw_runtime, nsgfw_api;
 grant select on rule_expiry_action, rule_expiry_notice to nsgfw_api;
 grant insert on user_preferences, change_set, rule_operation to nsgfw_runtime;
 grant update(owner_id, base_version, revision) on change_set to nsgfw_runtime, nsgfw_api;
@@ -122,6 +125,13 @@ for role in all api worker; do
   login=nsgfw_runtime
   if [[ "$role" == api ]]; then login=nsgfw_api; fi
   options=(--network "container:$db" --env "DATABASE_URL=postgresql://$login@127.0.0.1/postgres")
+  if [[ "$role" == api ]]; then
+    options+=(--env PUBLIC_ORIGIN=https://console.example.test --env ACCESS_CONTACT=fixture
+      --env ENTRA_TENANT_ID=00000000-0000-4000-8000-000000000098
+      --env ENTRA_CLIENT_ID=00000000-0000-4000-8000-000000000001
+      --env ENTRA_MANAGED_IDENTITY_CLIENT_ID=00000000-0000-4000-8000-000000000002
+      --env 'NSGFW_TOOL_PATHS=[{"source":{"address":"192.0.2.1"},"destination":{"address":"198.51.100.53"},"protocol":"udp","port":53}]')
+  fi
   started=$(sql "select clock_timestamp()")
   sql "update environment set inventory='verified', next_check_at=now()"
   sql "update network_observation set next_read_at=now()"
@@ -153,6 +163,35 @@ for role in all api worker; do
       and attempted_at >= '$started' and next_read_at between attempted_at + interval '4 minutes 59 seconds'
       and attempted_at + interval '5 minutes 1 second'" 1 100
   else
+    echo "Checking deployed and admin Tool paths through the restricted API"
+    docker exec -i --workdir /app/apps/server "$app" node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { openDatabase, replaceSession } from "@nsgfw/db";
+
+const admin = openDatabase("postgresql://postgres@127.0.0.1/postgres", "migrate");
+const url = "http://127.0.0.1:8080/api/instance/tool-paths";
+const cookie = randomBytes(32).toString("base64url");
+try {
+  await replaceSession(admin, undefined, {
+    session_hash: createHash("sha256").update(cookie).digest("base64url"),
+    tenant_id: process.env.ENTRA_TENANT_ID, object_id: randomUUID(),
+    display_name: "Image fixture", instance_admin: true,
+  }, []);
+  const headers = { cookie: "__Host-nsgfw-session=" + cookie, origin: process.env.PUBLIC_ORIGIN, "content-type": "application/json" };
+  assert.equal((await fetch(url)).status, 401);
+  const deployment = JSON.parse(process.env.NSGFW_TOOL_PATHS);
+  const start = await fetch(url, { headers });
+  assert.equal(start.status, 200);
+  assert.deepEqual(await start.json(), { deployment, ownSubnetIds: [], revision: 0, additions: [] });
+  const extra = { ...deployment[0], port: 443, protocol: "tcp" };
+  const update = await fetch(url, { method: "PUT", headers, body: JSON.stringify({ revision: 0, additions: [extra] }) });
+  assert.equal(update.status, 200, await update.text());
+  assert.deepEqual(await (await fetch(url, {headers})).json(), { deployment, ownSubnetIds: [], revision: 1, additions: [extra] });
+} finally {
+  await admin.destroy();
+}
+JS
     [[ $(sql "select inventory from environment") == verified ]]
     [[ $(sql "select count(*) from network_observation where attempted_at >= '$started'") == 0 ]]
   fi
