@@ -20,6 +20,8 @@ import * as writeOrderCycle from "./migrations/020b-write-order-cycle.js";
 import * as deployment from "./migrations/013c-arm-deployment.js";
 import * as deploymentReads from "./migrations/017a-deployment-reads.js";
 import * as recovery from "./migrations/017b-deployment-recovery.js";
+import * as prechecks from "./migrations/022-deployment-prechecks.js";
+import * as writeAttempts from "./migrations/022a-regional-write-attempts.js";
 import type { OnboardingTables } from "./zone-onboarding.js";
 import * as historyZones from "./migrations/012-history-zone-operations.js";
 import * as historyGuards from "./migrations/012b-history-retirement-guard.js";
@@ -53,6 +55,12 @@ export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export * from "./versions.js";
 export * from "./deployment-views.js";
+export { verifiedPrecheckScopes } from "./precheck.js";
+export type {
+  DeploymentPrecheck,
+  PrecheckResource,
+  PrecheckContext,
+} from "./precheck.js";
 export { exportVersion } from "./version-export.js";
 export * from "./history-drafts.js";
 export {
@@ -129,6 +137,8 @@ const migrations = {
   "017b-deployment-recovery": recovery,
   "020-write-order": writeOrder,
   "020b-write-order-cycle": writeOrderCycle,
+  "022-deployment-prechecks": prechecks,
+  "022a-regional-write-attempts": writeAttempts,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

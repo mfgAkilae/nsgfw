@@ -41,6 +41,7 @@ const options = {
   tenantId,
   origin,
   accessContact: "contact-one",
+  commitPrecheck: () => Promise.resolve(null),
   identityProvider: {
     credential: "fixture-only-identity-credential",
     authorizationUrl() {

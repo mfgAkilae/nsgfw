@@ -278,6 +278,8 @@ beforeAll(async () => {
     "017b-deployment-recovery",
     "020-write-order",
     "020b-write-order-cycle",
+    "022-deployment-prechecks",
+    "022a-regional-write-attempts",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
     owner,
