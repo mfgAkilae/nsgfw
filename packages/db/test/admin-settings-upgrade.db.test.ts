@@ -96,17 +96,10 @@ it.each(["delegated", "signed-out", "denied", "new", "expiry-worker"] as const)(
             session_hash: "original",
           })
           .execute();
-        await db
-          .insertInto("scope_assignment")
-          .values({
-            tenant_id: tenant,
-            scope: "instance",
-            kind: "user",
-            principal_id: delegate,
-            role: "admin",
-            assigned_by: bootstrap,
-          })
-          .execute();
+        await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+          values(${tenant},'instance','user',${delegate},'admin',${bootstrap})`.execute(
+          db,
+        );
         await endSession(db, "original");
       }
       if (state === "signed-out" || state === "denied") {

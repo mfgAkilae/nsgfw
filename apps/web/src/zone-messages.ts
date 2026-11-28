@@ -1,8 +1,5 @@
 export const zoneMessages = {
   en: {
-    inboundFromVirtualNetwork: "Inbound from VirtualNetwork",
-    outboundToVirtualNetwork: "Outbound to VirtualNetwork",
-    outboundToInternet: "Outbound to Internet",
     severity_blocking: "Blocking",
     severity_warning: "Warning",
     severity_info: "Info",
@@ -170,9 +167,6 @@ export const zoneMessages = {
     usableSubnet: "This subnet remains available as a subnet Address object.",
   },
   de: {
-    inboundFromVirtualNetwork: "Inbound aus VirtualNetwork",
-    outboundToVirtualNetwork: "Outbound zu VirtualNetwork",
-    outboundToInternet: "Outbound zum Internet",
     severity_blocking: "Blockierend",
     severity_warning: "Warnung",
     severity_info: "Info",

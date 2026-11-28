@@ -1,6 +1,9 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // A batch upgrade holds its DDL locks through 022a. Use the worker's order
+  // before taking either write table, including when upgrading from 021b.
+  await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
   await sql`alter table arm_deployment add column prechecked boolean not null default false`.execute(
     db,
   );

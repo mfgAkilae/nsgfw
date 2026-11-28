@@ -563,7 +563,7 @@ export async function commitVersion(
       const entry = zone && imports.get(zone.id);
       const adoption = entry && entry.nsgId.toLowerCase() === id;
       const swap = entry && w.kind === "associateSubnet";
-      if (adoption && zone) checkedIds.add(zone.subnetId.toLowerCase());
+      if (adoption) checkedIds.add(zone.subnetId.toLowerCase());
       if (swap) checkedIds.add(entry.nsgId.toLowerCase());
       const baseline = adoption
         ? importedBaseline(entry.snapshot)
@@ -575,13 +575,12 @@ export async function commitVersion(
         region:
           pins.get(zone?.subnetId.toLowerCase() ?? id) ??
           (baseline?.kind === "nsg" ? baseline.location : null),
-        ...(adoption &&
-          zone && {
-            related: {
-              resourceId: zone.subnetId,
-              previous: { kind: "subnet" as const, nsgId: entry.nsgId },
-            },
-          }),
+        ...(adoption && {
+          related: {
+            resourceId: zone.subnetId,
+            previous: { kind: "subnet" as const, nsgId: entry.nsgId },
+          },
+        }),
         ...(swap && {
           related: {
             resourceId: entry.nsgId,
