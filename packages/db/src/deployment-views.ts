@@ -197,6 +197,7 @@ async function readDetail(
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
             where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'
+            and ('environment:'||w.environment_id)=any(a.scopes)
             and a.subject=concat('V',w.version,' · ',w.kind,' ',w.resource_id)) as attempts,w.confirmed_at as "confirmedAt",
           coalesce((select jsonb_agg(jsonb_build_object(
             'id',prior.id,'environmentId',prior.environment_id,'resourceId',prior.resource_id,

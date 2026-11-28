@@ -4611,10 +4611,18 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
       .selectAll()
       .where("resource_id", "=", nsg)
       .executeTakeFirst();
-  await run();
+  await expect
+    .poll(
+      async () => {
+        await run();
+        return fake.reads.filter((read) => read === "/operations/fixture")
+          .length;
+      },
+      { timeout: 7000 },
+    )
+    .toBeGreaterThanOrEqual(2);
   fake.control.completed = true;
   await run();
-  expect(fake.reads).toContain("/operations/fixture");
   expect(await checkpoint()).toBeUndefined();
   fake.control.visible = true;
   const liveSubnet = fake.resources.get(subnet);
@@ -4644,8 +4652,13 @@ it("dispatches the committed Zone, resumes whole-resource writes and confirms Az
     confirmedWrites: 1,
     totalWrites: 2,
     writes: [
-      { kind: "createNsg", status: "confirmed" },
-      { kind: "associateSubnet", status: "failed", error: "Drift" },
+      { kind: "createNsg", status: "confirmed", attempts: 1 },
+      {
+        kind: "associateSubnet",
+        status: "failed",
+        error: "Drift",
+        attempts: 0,
+      },
     ],
   });
   delete liveSubnet.properties.networkSecurityGroup;
