@@ -18,3 +18,8 @@ export function networkAddress(prefix: string) {
   const family = prefix.includes(":") ? ipaddr.IPv6 : ipaddr.IPv4;
   return family.networkAddressFromCIDR(literal(prefix));
 }
+
+// Works for validated host literals and network prefixes, including dotted IPv6.
+export function sameIpFamily(left: string, right: string) {
+  return left.includes(":") === right.includes(":");
+}

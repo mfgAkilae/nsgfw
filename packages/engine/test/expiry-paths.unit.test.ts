@@ -12,7 +12,7 @@ it("holds unknown inherited defaults as well as a definite closure on a managed 
         action ? [rule("temporary", { action, source: [anyAddress.id] })] : [],
         [destination],
       ),
-      inventory,
+      { ...inventory, privateEndpointSubnetIds: [] },
     );
   const path = { ...packet, source: { address: "198.51.100.1" } };
   const allow = snapshot("allow"),
@@ -45,8 +45,9 @@ it.each([
       name: "Client",
       address: client,
     });
-    const before = createTranslationSnapshot(base, inventory);
-    const after = createTranslationSnapshot({ ...base, rules: [] }, inventory);
+    const facts = { ...inventory, privateEndpointSubnetIds: [] };
+    const before = createTranslationSnapshot(base, facts);
+    const after = createTranslationSnapshot({ ...base, rules: [] }, facts);
     const path = {
       ...packet,
       source: { address: prefix },
@@ -54,5 +55,21 @@ it.each([
     };
     expect(expiryPathHold(before, before, [path])).toBeNull();
     expect(expiryPathHold(before, after, [path])).toBe("closingToolPath");
+    // The destination might bypass its NSG when private endpoint inventory
+    // is incomplete. A source prefix needs the same proof as a host.
+    const unlocated = createTranslationSnapshot(base, inventory);
+    expect(expiryPathHold(unlocated, unlocated, [path])).toBe(
+      "unknownToolPath",
+    );
   },
 );
+
+it("holds a mixed-family path in older settings even when both endpoints are unmanaged", () => {
+  const snapshot = createTranslationSnapshot(estate([], []), inventory);
+  const path = {
+    ...packet,
+    source: { address: "192.0.2.1" },
+    destination: { address: "2001:db8::1" },
+  };
+  expect(expiryPathHold(snapshot, snapshot, [path])).toBe("unknownToolPath");
+});

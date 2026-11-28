@@ -1,3 +1,4 @@
+import { sameIpFamily } from "@nsgfw/model";
 import ipaddr from "ipaddr.js";
 import { azureLoadBalancerAddress, type Flow } from "./evaluate.js";
 import type { TranslationSnapshot } from "./incremental.js";
@@ -19,6 +20,7 @@ function* sourcePredicates(snapshot: TranslationSnapshot) {
   yield* inventory.outsideZonePrefixes;
   for (const vnet of inventory.vnets ?? []) yield* vnet.addressSpaces;
   for (const nsg of snapshot.nsgs) {
+    yield* nsg.retiredSubnet?.prefixes ?? [];
     for (const rows of [nsg.inbound, nsg.outbound]) {
       for (const row of rows) {
         if ("sourcePartition" in row && row.sourcePartition[0] === "asg")
@@ -37,6 +39,9 @@ export function sourcePackets(
   before: TranslationSnapshot | null,
   after: TranslationSnapshot,
 ): Flow[] {
+  // Older settings may predate path validation. No packet can witness a flow
+  // between different families, even if both endpoints are unmanaged.
+  if (!sameIpFamily(path.source.address, path.destination.address)) return [];
   if (!path.source.address.includes("/")) return [path];
   const range = addressRange(path.source.address);
   const starts = new Set([range.first]);

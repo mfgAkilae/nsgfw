@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sameIpFamily } from "./ip-literal.js";
 import { networkPrefix } from "./schemas.js";
 
 const host = z.ipv4().or(z.ipv6());
@@ -23,7 +24,7 @@ export const toolPathSchema = z
   })
   .refine(
     ({ source, destination }) =>
-      source.address.includes(":") === destination.address.includes(":"),
+      sameIpFamily(source.address, destination.address),
     {
       path: ["destination", "address"],
       error: "Tool path endpoints must use the same IP family",
