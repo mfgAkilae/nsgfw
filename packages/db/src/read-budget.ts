@@ -1,6 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { sql, type Kysely } from "kysely";
-import type { AzureReadBudget } from "@nsgfw/model/inventory";
+import {
+  AzureReadDeferred,
+  type AzureReadBudget,
+} from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 
 // A single advisory slot per bucket covers all API and worker processes. ARM
@@ -52,7 +55,10 @@ export function sharedReadBudget(db: Kysely<Database>): AzureReadBudget {
         });
         if ("value" in result) return result.value;
         if (Date.now() + result.wait > deadline)
-          throw new Error("Azure read budget unavailable.");
+          throw new AzureReadDeferred(
+            "Azure read budget unavailable.",
+            result.wait,
+          );
         await sleep(result.wait);
       }
     },

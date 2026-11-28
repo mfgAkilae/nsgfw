@@ -263,6 +263,32 @@ beforeAll(async () => {
     ).rows,
   ).toEqual([{ relation: null }]);
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("021b-import-review");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await sql`grant insert on rule_base_version to ${identifiers.role}`.execute(
+    owner,
+  );
+  await migrateThrough("022-deployment-prechecks");
+  expect(
+    await writer.selectFrom("nsgfw_instance").select("id").execute(),
+  ).toHaveLength(1);
+  await expect(
+    writer.selectFrom("nsgfw_instance").select("singleton").execute(),
+  ).rejects.toThrow(/permission denied/);
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  const crossingOwner = randomUUID();
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+      trx,
+    );
+    const renewed =
+      await sql`insert into arm_environment_lease values(${leaseEnv},${crossingOwner},clock_timestamp()+interval '1 hour')
+      on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+      where arm_environment_lease.expires_at<=clock_timestamp() and arm_environment_lease.owner=${oldLease} returning owner`.execute(
+        trx,
+      );
+    expect(renewed.rows).toEqual([{ owner: crossingOwner }]);
+  });
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
@@ -271,7 +297,7 @@ beforeAll(async () => {
   }>`select owner,expires_at<=clock_timestamp() expired from arm_environment_lease where environment_id=${leaseEnv}`.execute(
     owner,
   );
-  expect(former.rows).toEqual([{ owner: oldLease, expired: true }]);
+  expect(former.rows).toEqual([{ owner: crossingOwner, expired: true }]);
   const oldClaim =
     await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
     on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
@@ -279,6 +305,18 @@ beforeAll(async () => {
       owner,
     );
   expect(oldClaim.rows).toEqual([]);
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+      trx,
+    );
+    const priorWorker =
+      await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),clock_timestamp()+interval '45 seconds')
+      on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+      where arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+        trx,
+      );
+    expect(priorWorker.rows).toEqual([]);
+  });
   await sql`delete from environment where id=${leaseEnv}`.execute(owner);
   // A pre-existing grant to the view survives the upgrade without granting
   // the reader access to the Version facts behind it.
@@ -355,11 +393,14 @@ beforeAll(async () => {
     "020b-write-order-cycle",
     "021-zone-import",
     "021b-import-review",
+    "022-deployment-prechecks",
+    "022a-regional-write-attempts",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
     .select("name")
     .where("name", "in", upgradedMigrations)
+    .orderBy("timestamp")
     .orderBy("name")
     .execute();
   expect(ledger.map((row) => row.name)).toEqual(upgradedMigrations);

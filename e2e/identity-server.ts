@@ -401,6 +401,7 @@ const app = await buildAppServer(undefined, {
       port: 53,
     },
   ],
+  commitPrecheck: () => Promise.resolve(null),
   db: runtime,
   origin,
   tenantId,

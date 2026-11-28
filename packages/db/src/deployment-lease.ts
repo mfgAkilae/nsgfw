@@ -1,3 +1,4 @@
+import { closeAbandonedAttempts } from "./write-budget.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
@@ -33,7 +34,7 @@ export async function withDeploymentLease(
     try {
       const acquired = await conn.transaction().execute(async (trx) => {
         await publicationLock.execute(trx);
-        await sql`select set_config('nsgfw.arm_write_order','020',true)`.execute(
+        await sql`select set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
           trx,
         );
         const existing = await sql<{
@@ -49,6 +50,7 @@ export async function withDeploymentLease(
           );
         if (!claim.rows.length) return false;
         if (existing.rows[0]?.owner !== null) {
+          await closeAbandonedAttempts(trx, env);
           await sql`select set_config('nsgfw.arm_lease',${owner},true)`.execute(
             trx,
           );
