@@ -1,3 +1,12 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  FileMigrationProvider,
+  Migrator,
+  type Migration,
+} from "kysely/migration";
+import { anyAddress, anyService } from "@nsgfw/model";
 import { Writable } from "node:stream";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, afterAll, it, expect, vi } from "vitest";
@@ -33,8 +42,105 @@ scoped.searchParams.set(
 const writer = openDatabase(scoped.href);
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 const identifiers = { schema: sql.id(schema), role: sql.id(role) };
+const legacySet = randomUUID(),
+  legacyToken = randomUUID(),
+  legacyOwner = "principal-410";
+async function seedLegacyDraft() {
+  const legacy = new Migrator({
+    db: owner,
+    migrationTableSchema: schema,
+    provider: new FileMigrationProvider({
+      fs,
+      path,
+      import: (file) => import(pathToFileURL(file).href) as Promise<Migration>,
+      migrationFolder: fileURLToPath(
+        new URL("../dist/migrations/", import.meta.url),
+      ),
+    }),
+  });
+  const { error } = await legacy.migrateTo("010-zone-onboarding");
+  if (error) throw new Error("Cannot seed schema 010", { cause: error });
+  const zone = {
+    id: "legacy-zone",
+    name: "Legacy",
+    environmentId: "old-env",
+    vnetId: "old-vnet",
+    subnetId: "old-subnet",
+    managedNsgId: "old-nsg",
+    prefixes: ["10.10.0.0/24"],
+    settings: {
+      egressPosture: "strict",
+      extraPrefixes: [],
+      inheritedDefaults: {
+        inboundFromVirtualNetwork: false,
+        outboundToVirtualNetwork: false,
+        outboundToInternet: false,
+      },
+    },
+  };
+  await owner
+    .insertInto("rule_base_value")
+    .values({
+      kind: "zone",
+      id: zone.id,
+      first_version: 0,
+      end_version: null,
+      value: JSON.stringify(zone),
+    })
+    .execute();
+  await owner
+    .insertInto("user_preferences")
+    .values({ tenant_id: tenantId, object_id: legacyOwner })
+    .execute();
+  await owner
+    .insertInto("change_set")
+    .values({
+      id: legacySet,
+      tenant_id: tenantId,
+      owner_id: legacyOwner,
+      base_version: 0,
+      revision: 1,
+    })
+    .execute();
+  await owner
+    .insertInto("current_change_set")
+    .values({
+      set_id: legacySet,
+      tenant_id: tenantId,
+      owner_id: legacyOwner,
+      token: legacyToken,
+    })
+    .execute();
+  const rule = {
+    id: "legacy-rule",
+    name: "Legacy Rule",
+    action: "deny",
+    source: [zone.id],
+    destination: [anyAddress.id],
+    service: [anyService.id],
+    owner: { kind: "group", id: "net" },
+    enabled: true,
+    ticketReference: "",
+    comment: "",
+  };
+  await owner
+    .insertInto("rule_operation")
+    .values({
+      set_id: legacySet,
+      revision: 1,
+      verb: "create",
+      rule_id: rule.id,
+      author_tenant: tenantId,
+      author_id: legacyOwner,
+      previous_id: null,
+      next_id: null,
+      value: JSON.stringify(rule),
+    })
+    .execute();
+}
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
+  await seedLegacyDraft();
   await migrate(owner);
   await sql`create role ${identifiers.role}`.execute(root);
   await sql`grant ${identifiers.role} to current_user`.execute(root);
@@ -48,6 +154,15 @@ beforeAll(async () => {
     owner,
   );
   await sql`grant select,insert,update,delete on auth_session,user_preferences,login_attempt to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select on rule_base_version,rule_base_value,version_translation,rule_operation,zone_operation,zone_pin_revision,object_operation to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,update on change_set,current_change_set to ${identifiers.role}`.execute(
+    owner,
+  );
+  await sql`grant select,insert,update,delete on preview_request to ${identifiers.role}`.execute(
     owner,
   );
   await requireAuditRuntime(writer);
@@ -65,9 +180,9 @@ beforeAll(async () => {
       },
     },
   });
+  return () => app.close();
 });
 afterAll(async () => {
-  await app.close();
   await writer.destroy();
   await owner.destroy();
   await root.schema.dropSchema(schema).ifExists().cascade().execute();
@@ -313,4 +428,28 @@ it("records authenticated denials without granting access or exposing credential
     { action: "signIn", result: "noAccess", actorId: "principal-350" },
   ]);
   expect(JSON.stringify(entries)).not.toContain(guest["__Host-nsgfw-session"]);
+});
+
+it("discards an unaudited schema-010 draft after upgrade with its original Rule Scopes", async () => {
+  const cookies = await session(410);
+  const response = await app.inject({
+    method: "DELETE",
+    url: "/api/change-sets/current",
+    headers: { origin },
+    cookies,
+    payload: { token: JSON.stringify([legacyToken, 0]) },
+  });
+  expect(response.statusCode).toBe(204);
+  const records = (await history(cookies, "?scope=zone:legacy-zone")).json<{
+    entries: AuditEntry[];
+  }>().entries;
+  expect(records).toMatchObject([
+    {
+      action: "discardChangeSet",
+      actorId: legacyOwner,
+      setId: legacySet,
+      result: "success",
+      scopes: ["environment:old-env", "vnet:old-vnet", "zone:legacy-zone"],
+    },
+  ]);
 });
