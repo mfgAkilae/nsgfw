@@ -20,6 +20,20 @@ node apps/server/dist/index.js --role all
 
 The console listens on `APP_PORT` (default 8080). The separate `HEALTH_PORT` (default 8081) serves `/livez` and `/readyz`. The image accepts the same role arguments. Use `--role api` or `--role worker` to run the roles in separate processes.
 
+### Console sign-in
+
+Configure the following environment settings on the API process. Register the exact `PUBLIC_ORIGIN/auth/callback` URL as a **Web** redirect URI in the single-tenant Entra app registration. Define the `InstanceAdmin` app role and assign it to the administrators who need access to the console.
+
+| Setting                                 | Value                                                                                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUBLIC_ORIGIN`                         | The HTTPS origin where users open the console.                                                                                                                           |
+| `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID` | The tenant and application (client) IDs of the app registration.                                                                                                         |
+| `ACCESS_CONTACT`                        | The access contact shown to signed-in users without a Role.                                                                                                              |
+| `ENTRA_CERTIFICATE_PATH`                | For certificate authentication, the path to the read-only mounted PEM containing the certificate and private key. Register its public certificate with Entra.            |
+| `ENTRA_MANAGED_IDENTITY_CLIENT_ID`      | For managed identity authentication in Azure, the client ID of the user-assigned managed identity configured as a federated identity credential of the app registration. |
+
+Choose one credential method. With sign-in unconfigured, the console shows its signed-out screen. After sign-in, the browser holds an HTTP-only Session cookie. Theme and language preferences are stored per user in PostgreSQL. See the [identity decision](docs/adr/0013-backend-sign-in-and-separate-directory-and-azure-principals.md) for the identity setup.
+
 ## Checks
 
 ```sh
