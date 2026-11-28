@@ -241,7 +241,7 @@ beforeAll(async () => {
         .orderBy("name")
         .execute()
     )
-      .slice(-6)
+      .slice(-7)
       .map((row) => row.name),
   ).toEqual([
     "011-audit-log",
@@ -250,6 +250,7 @@ beforeAll(async () => {
     "013-scope-assignments",
     "013b-audit-verification",
     "013c-arm-deployment",
+    "019-deployment-recovery",
   ]);
   await sql`grant select,update(request_id) on audit_verification to ${identifiers.role}`.execute(
     owner,

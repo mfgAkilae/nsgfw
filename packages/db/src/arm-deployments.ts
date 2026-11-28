@@ -11,6 +11,8 @@ import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { prepareDeployment, publicationLock } from "./deployment-plan.js";
 
+import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
+
 type Db = Kysely<Database>;
 export interface ArmWrite {
   id: string;
@@ -20,6 +22,7 @@ export interface ArmWrite {
   target: ArmTarget | null;
   status: "pending" | "inflight";
   accepted: boolean;
+  recovering: boolean;
   operation: string | null;
   attempts: number;
   previous: ArmBaseline | null;
@@ -64,7 +67,9 @@ export async function dueArmDeployments(db: Db, tenant: string) {
     id: string;
     tenant_id: string;
   }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
+    not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running'))
+    or exists(select from arm_deployment_retry r where r.environment_id=e.id)
     or exists(select from arm_resource_write w where w.environment_id=e.id and w.status='inflight')) order by e.id`.execute(
     db,
   );
@@ -76,8 +81,9 @@ async function runWrites(
   env: string,
   execute: Execute,
   verify: Verify,
+  guard: LeaseGuard,
 ) {
-  await prepareDeployment(db, tenant, env);
+  await prepareDeployment(db, tenant, env, guard);
   const { rows } = await sql<
     ArmWrite & {
       engine_value: unknown;
@@ -113,9 +119,10 @@ async function runWrites(
       resource: { id: step.resource_id, kind: step.kind, scopes: step.scopes },
     });
     // Persist intent BEFORE sending. A process may die after Azure accepts it.
-    const start = () =>
-      auditTransaction(db, async (trx, record) => {
+    const start = async () => {
+      const permit = await auditTransaction(db, async (trx, record) => {
         await publicationLock.execute(trx);
+        await guard(trx);
         const newer =
           await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
             trx,
@@ -133,7 +140,7 @@ async function runWrites(
           status: string;
         }>`select status from arm_resource_write where (version,id)<>(${step.version},${step.id})
           and status in ('inflight','uncertain') and (
-            (status='inflight' and environment_id=${env}) or lower(resource_id)=lower(${step.resource_id})
+            lower(resource_id)=lower(${step.resource_id})
             or (kind='associateSubnet' and ${step.kind}='associateSubnet'
             and split_part(lower(resource_id),'/subnets/',1)=split_part(lower(${step.resource_id}),'/subnets/',1)))
           order by status desc limit 1`.execute(trx);
@@ -146,12 +153,20 @@ async function runWrites(
             trx,
           );
         if (!permit.rows.length) return "busy" as const;
-        await sql`update arm_resource_write set status='inflight',retry_started_at=coalesce(retry_started_at,clock_timestamp()),accepted=false,operation=null where ${where}`.execute(
+        await sql`update arm_resource_write set status='inflight',recovering=false,retry_started_at=case when recovering then clock_timestamp() else coalesce(retry_started_at,clock_timestamp()) end,accepted=false,operation=null where ${where}`.execute(
           trx,
         );
         await auditDeployment(trx, record, tenant, [event("sending")]);
         return "ready" as const;
       });
+      // Audit delivery may have blocked after the intent committed. Check
+      // ownership again immediately before returning the network permit.
+      if (permit === "ready") {
+        await guard(db);
+        if (step.recovering) step.expired = false;
+      }
+      return permit;
+    };
     // Before 013c an adopted NSG carried its policy rows but no tool markers.
     if (step.legacy_policy) {
       try {
@@ -208,10 +223,11 @@ async function runWrites(
         : await execute(step, start);
     await auditTransaction(db, async (trx, record) => {
       await publicationLock.execute(trx);
+      await guard(trx);
       if (outcome.status === "retry") {
         const attempts = step.attempts + (outcome.deferred ? 0 : 1);
         const busy = outcome.deferred && step.status === "pending";
-        if (busy || !step.expired) {
+        if (busy || !step.expired || (outcome.deferred && step.recovering)) {
           const backoff =
             outcome.accepted || outcome.deferred
               ? 0
@@ -262,15 +278,18 @@ async function runWrites(
     });
   }
   // Fail local descendants, while cross-Environment dependencies remain waiting.
-  await sql`with recursive blocked(version,id) as (
+  await db.transaction().execute(async (trx) => {
+    await guard(trx);
+    await sql`with recursive blocked(version,id) as (
     select version,id from arm_resource_write where environment_id=${env} and status in ('failed','uncertain')
     union select w.version,w.id from arm_resource_write w join blocked b on b.version=w.version
       and w.dependencies @> jsonb_build_array(jsonb_build_object('id',b.id))
       where w.environment_id=${env} and w.status='pending'
   ) update arm_resource_write w set status='failed',error='Dependency failed.'
     from blocked b where (w.version,w.id)=(b.version,b.id) and w.status='pending'`.execute(
-    db,
-  );
+      trx,
+    );
+  });
   const { rows: ready } = await sql<{
     version: number;
     failure: string | null;
@@ -315,14 +334,18 @@ async function runWrites(
       }
     }
     if (result.status === "retry" && !job.expired) {
-      await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
+      await db.transaction().execute(async (trx) => {
+        await guard(trx);
+        await sql`update arm_deployment set verify_started_at=coalesce(verify_started_at,clock_timestamp()),
         verify_due_at=clock_timestamp()+${Math.min(1800000, Math.max(250, result.delay))}::float8*interval '1 millisecond',
         error=${result.reason ?? null} where environment_id=${env} and version=${job.version} and status='running'`.execute(
-        db,
-      );
+          trx,
+        );
+      });
     } else {
       await auditTransaction(db, async (trx, record) => {
         await publicationLock.execute(trx);
+        await guard(trx);
         const completed =
           await sql<DeploymentChange>`update arm_deployment d set status=case when exists(select from arm_deployment n where n.environment_id=d.environment_id and n.version>d.version) then 'superseded'
         else ${result.status === "confirmed" ? "deployed" : "failed"} end,error=${result.reason ?? null}
@@ -340,23 +363,13 @@ export async function runArmDeployment(
   env: string,
   execute: Execute,
   verify: Verify,
+  leaseMs?: number,
 ) {
-  // Session leases release automatically if the worker loses its connection.
-  return db.connection().execute(async (conn) => {
-    const {
-      rows: [lock],
-    } = await sql<{
-      locked: boolean;
-    }>`select pg_try_advisory_lock(69,hashtext(id::text)) locked from environment where id=${env} and tenant_id=${tenant}`.execute(
-      conn,
-    );
-    if (!lock?.locked) return;
-    try {
-      await runWrites(conn, tenant, env, execute, verify);
-    } finally {
-      await sql`select pg_advisory_unlock(69,hashtext(${env}::uuid::text))`.execute(
-        conn,
-      );
-    }
-  });
+  return withDeploymentLease(
+    db,
+    tenant,
+    env,
+    (conn, guard) => runWrites(conn, tenant, env, execute, verify, guard),
+    leaseMs,
+  );
 }

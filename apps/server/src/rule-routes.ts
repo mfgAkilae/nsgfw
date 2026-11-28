@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
+import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
 export function ruleRoutes(
@@ -64,6 +65,7 @@ export function ruleRoutes(
         hasRole(actor(req).grants, "admin", ["instance"]),
       );
     versionRoutes(scope, options, actor);
+    deploymentRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
       if (!id || !options) throw new Error("Missing Preview author");

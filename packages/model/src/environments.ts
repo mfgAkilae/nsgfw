@@ -94,3 +94,31 @@ export type ArmTarget =
     };
 
 export type ArmBaseline = ArmTarget | { kind: "adoptedNsg"; rules: unknown[] };
+
+export interface ArmDeploymentWriteView {
+  id: string;
+  resourceId: string;
+  kind: string;
+  status:
+    | "pending"
+    | "inflight"
+    | "confirmed"
+    | "failed"
+    | "uncertain"
+    | "superseded";
+  error: string | null;
+  attempts: number;
+  confirmedAt: string | null;
+  dependencies: { id: string; seconds: number }[];
+  canRetry: boolean;
+}
+export interface ArmDeploymentView {
+  environmentId: string;
+  version: number;
+  status:
+    "queued" | "running" | "waiting" | "failed" | "deployed" | "superseded";
+  error: string | null;
+  canRetry: boolean;
+  retryQueued: boolean;
+  writes: ArmDeploymentWriteView[];
+}

@@ -64,6 +64,7 @@ export async function recordFailedRequest(
   const committing = path === "/api/versions";
   const onboarding = path === "/api/zones/onboarding";
   const flush = path === "/api/environments/:id/flush-connection";
+  const retry = path === "/api/deployments/:environmentId/:version/retry";
   const params = fields(request.params);
   const history =
     path === "/api/versions/:version/:action" &&
@@ -119,17 +120,19 @@ export async function recordFailedRequest(
       actorId: actor.id,
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
-      action: flush
-        ? "setFlushConnection"
-        : history
-          ? history.action === "restore"
-            ? "restoreVersion"
-            : "revertCommit"
-          : onboarding
-            ? "onboardZone"
-            : committing
-              ? "commit"
-              : "attemptMutation",
+      action: retry
+        ? "retryArmDeployment"
+        : flush
+          ? "setFlushConnection"
+          : history
+            ? history.action === "restore"
+              ? "restoreVersion"
+              : "revertCommit"
+            : onboarding
+              ? "onboardZone"
+              : committing
+                ? "commit"
+                : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +

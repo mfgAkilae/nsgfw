@@ -131,6 +131,8 @@ Migration 013c dispatches ARM Deployments in the Version publication transaction
 
 Grant API roles UPDATE(flush_connection) on `environment`. Grant API and worker roles SELECT and INSERT(environment_id, version) on `arm_deployment`. Workers additionally need UPDATE on that table, SELECT, INSERT and UPDATE on `arm_resource_write` and `arm_write_budget`, SELECT on `nsgfw_instance`, and SELECT, INSERT, UPDATE and DELETE on `deployed_state`. Migration 013c narrows existing INSERT grants on `deployed_state` to the four original onboarding columns. For new API-only roles, grant INSERT(environment_id, kind, resource_id, value). The worker records resource write intents, confirmed readbacks and Deployment outcomes in the Audit log with the originating Change set and Commit ticket. Apply these grants with the migration before restarting workers.
 
+For migration 019, grant API roles SELECT on `arm_resource_write` and SELECT, INSERT on `arm_deployment_retry`. Workers need SELECT, DELETE on `arm_deployment_retry` and SELECT, INSERT, UPDATE on `arm_environment_lease`. Each worker renews its 45-second Environment lease every 15 seconds. A replacement checks outstanding writes against Azure before continuing.
+
 ## Checks
 
 ```sh

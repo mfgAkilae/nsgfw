@@ -143,11 +143,13 @@ async function deliver(
   start: () => Promise<WritePermit>,
 ): Promise<WriteResult> {
   try {
+    let operationReason: string | undefined;
     let operationFailed = false,
       terminal = false;
     if (step.operation) {
       const poll = await arm.poll(step.operation);
       operationFailed = poll.failed === true;
+      operationReason = poll.reason;
       terminal = poll.terminal === true;
       if (!poll.done)
         return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
@@ -175,18 +177,23 @@ async function deliver(
       return {
         status: "failed",
         reason: "Drift",
-        resolved: terminal,
+        resolved:
+          terminal || (step.recovering && !step.operation && !step.accepted),
       };
     if (
-      operationFailed ||
-      (step.accepted && (state === "failed" || state === "canceled"))
+      !step.recovering &&
+      (operationFailed ||
+        (step.accepted && (state === "failed" || state === "canceled")))
     )
       return {
         status: "failed",
-        reason: "ARM operation failed.",
+        reason: operationReason ?? "ARM operation failed.",
         resolved: terminal,
       };
-    if (step.accepted || (step.superseded && step.status === "inflight"))
+    if (
+      (step.accepted && !step.recovering && !step.superseded) ||
+      (step.superseded && step.status === "inflight" && !terminal)
+    )
       return retry("Waiting for target readback.");
     if (step.superseded) return { status: "superseded" };
     const eligibility = onboardingCheck(step, live);
@@ -196,7 +203,8 @@ async function deliver(
         status: "failed",
         reason: "Missing or invalid ARM resource ETag.",
       };
-    if (step.expired) return retry("ARM retry deadline reached.");
+    if (step.expired && !step.recovering)
+      return retry("ARM retry deadline reached.");
     if (
       step.target?.kind === "nsg" &&
       !step.target.location &&
@@ -235,7 +243,10 @@ async function deliver(
       status: "retry",
       delay: error instanceof ArmFailure ? (error.retryMs ?? 1000) : 1000,
       rejected: error instanceof ArmFailure && error.writeRejected,
-      reason: "ARM request unavailable.",
+      reason:
+        error instanceof ArmFailure
+          ? error.message
+          : "ARM request unavailable.",
     };
   }
 }
