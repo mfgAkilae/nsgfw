@@ -6,10 +6,10 @@ import { onboard, type EnvironmentContext } from "./environment-service.js";
 export function environmentRoutes(
   app: FastifyInstance,
   context: EnvironmentContext | undefined,
-  authorize: (req: FastifyRequest) => Promise<AccessActor | 401 | 403>,
+  authorize: (req: FastifyRequest) => Promise<(AccessActor & { name: string }) | 401 | 403>,
 ) {
   app.register((router, _options, done) => {
-    const actors = new WeakMap<FastifyRequest, AccessActor>();
+    const actors = new WeakMap<FastifyRequest, (AccessActor & { name: string })>();
     router.addHook("onRequest", async (req, res) => {
       const actor = await authorize(req);
       if (typeof actor === "number") return res.code(actor).send();

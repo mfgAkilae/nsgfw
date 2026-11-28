@@ -9,6 +9,7 @@ import {
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
 
@@ -58,6 +59,7 @@ export function ruleRoutes(
       if (!who) throw new Error("Missing authenticated committer");
       return who;
     }
+    if (options) auditRoutes(scope, options.db, options.tenantId, req => hasRole(actor(req).grants, "admin", ["instance"]));
     versionRoutes(scope, options, actor);
     function author(req: FastifyRequest) {
       const id = authors.get(req)?.id;
@@ -111,12 +113,12 @@ export function ruleRoutes(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
     ) {
-      const id = authors.get(req)?.id;
-      if (!options || !id)
+      const actor = authors.get(req);
+      if (!options || !actor)
         throw new Error("Missing authenticated Rule workspace");
       return ruleWorkspace(
         options.db,
-        { tenant: options.tenantId, id, sessionHash: actor(req).sessionHash },
+        { tenant: options.tenantId, id: actor.id, name: actor.name, sessionHash: actor.sessionHash },
         edit,
       );
     }

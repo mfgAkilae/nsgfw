@@ -1,4 +1,5 @@
 import { sql, type Kysely } from "kysely";
+import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
 import { isDeepStrictEqual } from "node:util";
 import { versionSettingsSchema } from "@nsgfw/model";
 import {
@@ -72,9 +73,9 @@ export function setApprovalLevel(
   db: Db,
   level: ApprovalLevel,
   tenant: string,
-  actor: AccessActor,
+  actor: AccessActor & { name: string },
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     if (
       !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
@@ -87,6 +88,17 @@ export function setApprovalLevel(
     );
     await sql`insert into instance_approval_event(tenant_id,actor_id,previous_level,new_level)
       values(${tenant},${actor.id},${before},${level})`.execute(trx);
+    record({
+      tenantId: tenant,
+      actorId: actor.id,
+      actor: actor.name,
+      kind: "settings",
+      action: "setApprovalLevel",
+      subject: "Instance Approval level",
+      reason: before + " â†’ " + level,
+      result: "success",
+      scopes: ["instance"],
+    });
     return 204;
   });
 }
@@ -235,7 +247,7 @@ export async function commitVersion(
       draft.candidate.internalAddressSpace,
     ),
   );
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenantId, actor);
     const missing = await missingEditorScopes(
@@ -299,7 +311,7 @@ export async function commitVersion(
     if (pins === "candidateUnavailable")
       return { status: 409, body: { reason: pins } } as const;
     if (
-      pins === "changed" ||
+      pins.length > 0 ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
         set.result,
@@ -318,6 +330,26 @@ export async function commitVersion(
         .set({ token: sql<string>`gen_random_uuid()` })
         .where("set_id", "=", request.setId)
         .execute();
+      record({
+        tenantId,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "changeSets",
+        action: pins.length ? "refreshOnboardingPins" : "refreshPreview",
+        setId: request.setId,
+        subject: request.setId,
+        reason: pins.length
+          ? "Subnet or VNet inventory changed since Review"
+          : "Deployment inputs changed since Review",
+        result: "newRevision",
+        scopes: pins.length
+          ? zoneScopes(
+              source.zones
+                .filter((op) => pins.includes(op.value.id))
+                .map((op) => op.value),
+            )
+          : await changeSetScopes(trx, request.setId),
+      });
       return { status: 409, body: { reason: "previewChanged" } } as const;
     }
     const number = head.number + 1;
@@ -347,6 +379,25 @@ export async function commitVersion(
       .where("tenant_id", "=", tenantId)
       .where("owner_id", "=", actor.id)
       .execute();
+    const affected = new Set(actual.preview.affectedZoneIds);
+    const scopes = zoneScopes(
+      [...draft.baseline.zones, ...draft.candidate.zones].filter((z) =>
+        affected.has(z.id),
+      ),
+    );
+    record({
+      tenantId,
+      actorId: actor.id,
+      actor: actor.name,
+      kind: "commits",
+      action: "commit",
+      setId: request.setId,
+      subject: "V" + String(number) + " · " + request.setId,
+      reason: request.description.trim(),
+      ticket: request.ticket?.trim() || null,
+      result: "success",
+      scopes: [...scopes, ...(await changeSetScopes(trx, request.setId))],
+    });
     return { status: 201, body: { number } } as const;
   });
 }

@@ -1,5 +1,7 @@
 import {
   hasRequiredSchema,
+  requireAuditRuntime,
+  startAuditDelivery,
   migrate,
   migrateJobQueue,
   runRuleExpiry,
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
 
   const servers: FastifyInstance[] = [];
   let stopWorker: (() => Promise<void>) | undefined;
+  let stopAudit: (() => Promise<void>) | undefined;
   let stopping = false;
   async function close() {
     if (stopping) return;
@@ -37,6 +40,7 @@ async function main(): Promise<void> {
       const results = await Promise.allSettled([
         ...servers.map((server) => server.close()),
         stopWorker?.(),
+        stopAudit?.(),
       ]);
       await db.destroy();
       if (results.some((result) => result.status === "rejected"))
@@ -68,8 +72,19 @@ async function main(): Promise<void> {
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
     servers.push(health);
+    const entra = config.role !== "worker" && readEntraConfig(process.env);
+    // An unconfigured API serves only sign-in setup and health; it cannot write.
+    if (entra || config.role !== "api") {
+      try {
+        await requireAuditRuntime(db);
+      } catch {
+        throw new StartupError(
+          "Audit writers require a non-owner runtime role. Apply the audit grants after migration.",
+        );
+      }
+      stopAudit = startAuditDelivery(db);
+    }
     if (config.role !== "worker") {
-      const entra = readEntraConfig(process.env);
       const sessions = entra && {
         db,
         origin: entra.origin,
@@ -84,7 +99,7 @@ async function main(): Promise<void> {
           entra,
         ),
       };
-      const app = await buildAppServer(undefined, sessions);
+      const app = await buildAppServer(undefined, sessions || undefined);
       servers.push(app);
       await app.listen({ port: config.appPort, host: "0.0.0.0" });
     }

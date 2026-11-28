@@ -18,6 +18,7 @@ import type { EnvironmentAccess } from "@nsgfw/azure";
 import { inventoryRoutes } from "./inventory-routes.js";
 import { accessRoutes } from "./access-routes.js";
 import { accessRoles, hasRole } from "@nsgfw/model/access";
+import { recordFailedRequest } from "./audit-routes.js";
 import { environmentRoutes } from "./environment-routes.js";
 import { ruleRoutes } from "./rule-routes.js";
 
@@ -81,16 +82,51 @@ export async function sessionRoutes(
   const sameOrigin = (request: FastifyRequest) =>
     Boolean(options && request.headers.origin === options.origin);
 
+  const auditActors = new WeakMap<
+    FastifyRequest,
+    { id: string; name: string; admin: boolean }
+  >();
+  app.addHook("onSend", async (request, reply, payload) => {
+    const who = auditActors.get(request);
+    const path = request.routeOptions.url;
+    if (
+      options &&
+      who &&
+      path?.startsWith("/api/") &&
+      path !== "/api/environments/check" &&
+      !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      reply.statusCode >= 400
+    ) {
+      auditActors.delete(request);
+      await recordFailedRequest(
+        options.db,
+        options.tenantId,
+        who,
+        request,
+        path,
+        reply.statusCode,
+        payload,
+      );
+    }
+    return payload;
+  });
   async function session(request: FastifyRequest, preferences?: Preferences) {
     const hash = cookieHash(request, sessionCookie);
     if (!options || !hash) return undefined;
-    return accessSession(
+    const active = await accessSession(
       options.db,
       options.tenantId,
       hash,
       preferences,
       options.identityProvider.directory?.groups,
     );
+    if (active?.objectId)
+      auditActors.set(request, {
+        id: active.objectId,
+        name: active.displayName,
+        admin: hasRole(active.grants, "admin", ["instance"]),
+      });
+    return active;
   }
 
   accessRoutes(app, options, session);
@@ -152,7 +188,7 @@ export async function sessionRoutes(
         !hasRole(active.grants, "admin", ["instance"])
       )
         return 403;
-      return { id: active.objectId, sessionHash: active.sessionHash };
+      return { id: active.objectId, sessionHash: active.sessionHash, name: active.displayName };
     },
   );
 
@@ -278,7 +314,10 @@ export async function sessionRoutes(
 
   app.patch("/api/preferences", async (request, reply) => {
     if (!sameOrigin(request)) return reply.code(403).send();
-    if (!validPreferences(request.body)) return reply.code(400).send();
+    if (!validPreferences(request.body)) {
+      await session(request);
+      return reply.code(400).send();
+    }
     const active = await session(request, request.body);
     if (!active) return reply.code(401).send();
     if (!active.preferences) return reply.code(403).send();

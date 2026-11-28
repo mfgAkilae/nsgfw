@@ -28,7 +28,9 @@ import {
 
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
-type Author = AccessActor & { tenant: string };
+import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
+import { editScopes, usersOfObject } from "./edit-audit-scopes.js";
+type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | ({ token: string } & (
       | { verb: "discard" }
@@ -84,7 +86,14 @@ export function ruleWorkspace(
   author: Author,
   edit?: Edit,
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
+    const identity = {
+      tenantId: author.tenant,
+      actorId: author.id,
+      actor: author.name ?? author.id,
+      kind: "changeSets",
+      result: "success",
+    };
     if (edit) {
       await lockAccess(trx);
       if (!hasRole(await sessionGrants(trx, author.tenant, author), "editor"))
@@ -138,6 +147,14 @@ export function ruleWorkspace(
         .set({ set_id: null, token: sql<string>`gen_random_uuid()` })
         .where((eb) => eb.and(owner))
         .execute();
+      record({
+        ...identity,
+        action: "discardChangeSet",
+        setId: set.id,
+        subject: set.id,
+        reason: "Discarded the current Change set",
+        scopes: await changeSetScopes(trx, set.id),
+      });
       return { status: 204 } as const;
     }
     const base = await baseline(trx, set?.base_version ?? head);
@@ -230,6 +247,18 @@ export function ruleWorkspace(
         .executeTakeFirstOrThrow();
       token = JSON.stringify([pointer.token, active.base_version]);
     }
+    async function draftInventory() {
+      const stored = await trx
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", set?.base_version ?? head)
+        .executeTakeFirst();
+      return pinnedInventory(
+        stored?.inventory,
+        committedZones,
+        zoneOps.map((o) => o.pins),
+      );
+    }
     if (edit.verb === "proposeZone" || edit.verb === "onboard") {
       if (
         base.zones.some(
@@ -237,21 +266,12 @@ export function ruleWorkspace(
         )
       )
         return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
-      const stored = await trx
-        .selectFrom("version_translation")
-        .select("inventory")
-        .where("version", "=", set?.base_version ?? head)
-        .executeTakeFirst();
       const candidate = await onboardingCandidate(
         trx,
         author.tenant,
         edit.environmentId,
         edit.subnetId,
-        pinnedInventory(
-          stored?.inventory,
-          committedZones,
-          zoneOps.map((o) => o.pins),
-        ),
+        await draftInventory(),
       );
       if (!candidate)
         return {
@@ -344,6 +364,14 @@ export function ruleWorkspace(
         changed.add(plan.rule.id);
       }
       await updatePointer(active);
+      record({
+        ...identity,
+        action: "onboardZone",
+        setId: active.id,
+        subject: plan.zone.name + " [" + plan.zone.id + "]",
+        reason: "Onboarded subnet " + plan.zone.subnetId,
+        scopes: zoneScopes([plan.zone]),
+      });
       return workspace();
     }
     if (edit.verb === "object") {
@@ -364,7 +392,23 @@ export function ruleWorkspace(
           value: result.value === null ? null : JSON.stringify(result.value),
         })
         .execute();
+      const usedBy = usersOfObject(base, rules, edit.id);
+      const previous = base[edit.collection].find((o) => o.id === edit.id);
+      const inventory = usedBy.length ? await draftInventory() : undefined;
+      const scopes = editScopes(base, usedBy, inventory);
       applyObject(base, edit.collection, edit.id, result.value);
+      record({
+        ...identity,
+        action: edit.action + "Object",
+        setId: active.id,
+        subject:
+          (result.value?.name ?? previous?.name ?? edit.id) +
+          " [" +
+          edit.id +
+          "]",
+        reason: "Changed " + edit.collection + " in the current Change set",
+        scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+      });
       changedObjects.add(edit.id);
       await updatePointer(active);
       return workspace();
@@ -372,7 +416,8 @@ export function ruleWorkspace(
     const plan = planRuleOperations(rules, base, changed, edit);
     if ("status" in plan) return plan;
     const pending = plan.operations;
-    if (!pending.length) return workspace();
+    const first = pending[0]?.value;
+    if (!first) return workspace();
     const active = await ensureChangeSet();
     // Keep large selections below PostgreSQL's bind-parameter limit. The
     // whole request shares the author's transaction and a single new token.
@@ -389,6 +434,25 @@ export function ruleWorkspace(
       await trx.insertInto("rule_operation").values(entries).execute();
     }
     await updatePointer(active);
+    const touched = new Set(pending.map((op) => op.value.id));
+    const scopeRules = [
+      ...rules.filter((r) => touched.has(r.id)),
+      ...pending.map((op) => op.value),
+    ];
+    const subject = pending
+      .map((op) => op.value.name + " [" + op.value.id + "]")
+      .join(", ");
+    record({
+      ...identity,
+      action: edit.verb + "Rule",
+      setId: active.id,
+      subject,
+      reason:
+        (pending.length === 1 && first.comment.trim()) ||
+        "Changed Rules in the current Change set",
+      ticket: pending.length === 1 ? first.ticketReference : null,
+      scopes: editScopes(base, scopeRules, await draftInventory()),
+    });
     for (const op of pending) changed.add(op.value.id);
     rules = replayRules(rules, pending);
     return workspace();

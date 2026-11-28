@@ -1,4 +1,5 @@
 import { expressionBuilder, sql, type Generated, type Kysely } from "kysely";
+import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
 import { sessionGrants } from "./access.js";
 
@@ -69,7 +70,8 @@ function deleteSession(db: Kysely<Database>, sessionHash: string) {
   return db
     .deleteFrom("auth_session")
     .where("session_hash", "=", sessionHash)
-    .execute();
+    .returning(["tenant_id", "object_id", "display_name", "instance_admin"])
+    .executeTakeFirst();
 }
 
 export function endSession(
@@ -77,8 +79,22 @@ export function endSession(
   sessionHash?: string,
   browserHash?: string,
 ) {
-  return db.transaction().execute(async (trx) => {
-    if (sessionHash) await deleteSession(trx, sessionHash);
+  return auditTransaction(db, async (trx, record) => {
+    const ended = sessionHash
+      ? await deleteSession(trx, sessionHash)
+      : undefined;
+    if (ended)
+      record({
+        tenantId: ended.tenant_id,
+        actorId: ended.object_id,
+        actor: ended.display_name,
+        kind: "access",
+        action: "signOut",
+        subject: "Session",
+        reason: "Signed out of the console",
+        result: "success",
+        scopes: ["instance"],
+      });
     if (browserHash)
       await trx
         .deleteFrom("login_attempt")
@@ -96,7 +112,7 @@ export async function replaceSession(
   >,
   groups?: string[] | null,
 ) {
-  await db.transaction().execute(async (trx) => {
+  await auditTransaction(db, async (trx, record) => {
     if (previousHash) await deleteSession(trx, previousHash);
     await trx
       .insertInto("user_preferences")
@@ -114,6 +130,20 @@ export async function replaceSession(
           groups === undefined ? null : sql<Date>`clock_timestamp()`,
       })
       .execute();
+    const grants = await sessionGrants(trx, session.tenant_id, { id: session.object_id, sessionHash: session.session_hash });
+    record({
+      tenantId: session.tenant_id,
+      actorId: session.object_id,
+      actor: session.display_name,
+      kind: grants.length ? "access" : "denied",
+      action: "signIn",
+      subject: "Session",
+      reason: grants.length
+        ? "Signed in to the console"
+        : "Console Role required",
+      result: grants.length ? "success" : "noAccess",
+      scopes: ["instance"],
+    });
   });
 }
 
@@ -126,7 +156,7 @@ export function accessSession(
   preferences?: Preferences,
   groups?: (id: string) => Promise<string[]>,
 ) {
-  return db.transaction().execute(async (trx) => {
+  return auditTransaction(db, async (trx, record) => {
     const session = await trx
       .updateTable("auth_session")
       .set({ idle_until: sql<Date>`clock_timestamp() + interval '60 minutes'` })
@@ -157,22 +187,46 @@ export function accessSession(
       id: session.object_id,
       sessionHash,
     });
-    if (!grants.length) return { displayName, preferences: null, grants };
+    if (!grants.length) return { displayName, objectId: session.object_id, preferences: null, grants };
 
     const owner = expressionBuilder<Database, "user_preferences">().and({
       tenant_id: tenantId,
       object_id: session.object_id,
     });
-    const query = preferences
-      ? trx
-          .updateTable("user_preferences")
-          .where(owner)
-          .set(preferences)
-          .returning(["language", "theme"])
-      : trx
-          .selectFrom("user_preferences")
-          .where(owner)
-          .select(["language", "theme"]);
+    const readPreferences = trx
+      .selectFrom("user_preferences")
+      .where(owner)
+      .select(["language", "theme"]);
+    const previous = await (
+      preferences ? readPreferences.forUpdate() : readPreferences
+    ).executeTakeFirstOrThrow();
+    if (
+      !preferences ||
+      (previous.language === preferences.language &&
+        previous.theme === preferences.theme)
+    )
+      return {
+        displayName,
+        objectId: session.object_id,
+        instanceAdmin: session.instance_admin, sessionHash, grants,
+        preferences: previous,
+      };
+    record({
+      tenantId,
+      actorId: session.object_id,
+      actor: displayName,
+      kind: "settings",
+      action: "setPreferences",
+      subject: "Console preferences",
+      reason: preferences.language + " / " + preferences.theme,
+      result: "success",
+      scopes: ["instance"],
+    });
+    const query = trx
+      .updateTable("user_preferences")
+      .where(owner)
+      .set(preferences)
+      .returning(["language", "theme"]);
     const saved = await query.executeTakeFirstOrThrow();
     return {
       displayName,

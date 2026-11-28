@@ -17,6 +17,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { AuditLog } from "./AuditLog.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions, ApprovalSetting } from "./Versions.js";
 import { useText } from "./messages.js";
@@ -83,6 +84,8 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
+  if (window.location.hash === "#/admin/audit-log")
+    return sections.find((s) => s.id === "adminArea") ?? sections[0];
   return (
     (window.location.hash === "#/admin/access"
       ? sections.find((s) => s.id === "adminArea")
@@ -121,6 +124,10 @@ export function ConsoleShell({
   const accessTab = useSyncExternalStore(
     observeSection,
     () => window.location.hash === "#/admin/access",
+  );
+  const audit = useSyncExternalStore(
+    observeSection,
+    () => window.location.hash === "#/admin/audit-log",
   );
   const [reset, setReset] = useState(0);
   const { preferences } = session;
@@ -238,13 +245,14 @@ export function ConsoleShell({
             <Zones />
           ) : section.id === "adminArea" ? (
             <>
-              <nav className="rules-toolbar" aria-label={t("adminArea")}>
+              <nav className="admin-links" aria-label={t("adminArea")}>
                 {instanceAdmin && (
                   <a href="#/admin/environments">{t("environments")}</a>
                 )}
+                {instanceAdmin && <a href="#/admin/audit-log" aria-current={audit ? "page" : undefined}>{t("auditLog")}</a>}
                 <a href="#/admin/access">{t("accessView")}</a>
               </nav>
-              {accessTab || !instanceAdmin ? (
+              {audit && instanceAdmin ? <AuditLog/> : accessTab || !instanceAdmin ? (
                 <Access />
               ) : (
                 <>

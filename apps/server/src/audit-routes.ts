@@ -1,0 +1,118 @@
+import {
+  auditHistory,
+  auditTransaction,
+  failedMutationContext,
+  type AuditFilter,
+  type openDatabase,
+} from "@nsgfw/db";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+
+// Registered inside the authenticated InstanceAdmin route scope.
+export function auditRoutes(
+  app: FastifyInstance,
+  db: ReturnType<typeof openDatabase>,
+  tenantId: string,
+  canRead: (req: FastifyRequest) => boolean,
+) {
+  app.get<{ Querystring: AuditFilter }>(
+    "/api/audit-log",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            q: { type: "string", maxLength: 500 },
+            scope: { type: "string", maxLength: 1000 },
+            kind: { type: "string", maxLength: 64 },
+            before: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
+            from: { type: "string", format: "date-time" },
+            to: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      if (!canRead(req)) return reply.code(403).send();
+      const { before, from, to } = req.query;
+      if (
+        (before && BigInt(before) > 9223372036854775807n) ||
+        (from && to && Date.parse(from) > Date.parse(to))
+      )
+        return reply.code(400).send();
+      return auditHistory(db, tenantId, req.query);
+    },
+  );
+}
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : {};
+}
+export async function recordFailedRequest(
+  db: ReturnType<typeof openDatabase>,
+  tenantId: string,
+  actor: { id: string; name: string; admin: boolean },
+  request: FastifyRequest,
+  path: string,
+  status: number,
+  payload: unknown,
+) {
+  const body = fields(request.body);
+  const committing = path === "/api/versions";
+  const onboarding = path === "/api/zones/onboarding";
+  const setId =
+    committing && typeof body.setId === "string" && uuid.test(body.setId)
+      ? body.setId
+      : undefined;
+  const target =
+    actor.admin &&
+    onboarding &&
+    typeof body.environmentId === "string" &&
+    uuid.test(body.environmentId) &&
+    typeof body.subnetId === "string" &&
+    body.subnetId.length <= 2048
+      ? { environmentId: body.environmentId, subnetId: body.subnetId }
+      : undefined;
+  const workspace =
+    onboarding || /^\/api\/(?:rules|objects|change-sets)\//.test(path);
+  // Domain handlers send reason codes. Ignore validation details and all request text.
+  const response =
+    (committing || onboarding) &&
+    typeof payload === "string" &&
+    payload.startsWith("{")
+      ? fields(JSON.parse(payload))
+      : {};
+  const reason =
+    typeof response.reason === "string" &&
+    /^[a-zA-Z]{1,64}$/.test(response.reason)
+      ? response.reason
+      : "Requested a console change";
+  await auditTransaction(db, async (trx, record) => {
+    const context = await failedMutationContext(
+      trx,
+      tenantId,
+      actor.id,
+      actor.admin && (workspace || !!setId),
+      setId,
+      target,
+    );
+    record({
+      tenantId,
+      actorId: actor.id,
+      actor: actor.name,
+      kind: status === 403 ? "denied" : "failed",
+      action: onboarding
+        ? "onboardZone"
+        : committing
+          ? "commit"
+          : "attemptMutation",
+      subject: request.method + " " + path,
+      reason,
+      result: "HTTP " + String(status),
+      ...context,
+    });
+  });
+}
