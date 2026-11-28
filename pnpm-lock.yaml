@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  pg-boss@12.40.0:
+    hash: ba8695f74b95acbf77b6b3c966f7e43a2101eb4fad17ce87e5fb750752bbdaf6
+    path: patches/pg-boss@12.40.0.patch
+
 importers:
 
   .:
@@ -127,7 +132,7 @@ importers:
         version: 8.23.1
       pg-boss:
         specifier: 12.40.0
-        version: 12.40.0(@opentelemetry/api@1.10.0)
+        version: 12.40.0(patch_hash=ba8695f74b95acbf77b6b3c966f7e43a2101eb4fad17ce87e5fb750752bbdaf6)(@opentelemetry/api@1.10.0)
     devDependencies:
       '@types/pg':
         specifier: 8.23.1
@@ -2808,7 +2813,7 @@ snapshots:
 
   pathe@2.0.3: {}
 
-  pg-boss@12.40.0(@opentelemetry/api@1.10.0):
+  pg-boss@12.40.0(patch_hash=ba8695f74b95acbf77b6b3c966f7e43a2101eb4fad17ce87e5fb750752bbdaf6)(@opentelemetry/api@1.10.0):
     dependencies:
       '@opentelemetry/api': 1.10.0
       cron-parser: 5.10.6

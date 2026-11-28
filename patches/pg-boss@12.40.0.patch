@@ -1,0 +1,18 @@
+diff --git a/dist/timekeeper.js b/dist/timekeeper.js
+index 38aad7b0f676e697003e3212dae7f40527458a69..ed4fb7470b5205b2e01ac33aba520cfedf8a31b2 100644
+--- a/dist/timekeeper.js
++++ b/dist/timekeeper.js
+@@ -407,7 +407,12 @@ class Timekeeper extends EventEmitter {
+         await this.cacheClockSkew();
+         // Kept until v13 without a worker. Releases before 12.40 queue occurrences on it during a
+         // rolling upgrade, the cron statement files completed rows on it, and the pass drains it.
+-        await this.manager.createQueue(QUEUES.SEND_IT);
++        if (this.config.migrate) {
++            await this.manager.createQueue(QUEUES.SEND_IT);
++        }
++        else {
++            await this.manager.getQueueCache(QUEUES.SEND_IT);
++        }
+         setImmediate(() => this.onCron());
+         this.cronMonitorTimer = new ClaimTimer(this.config.clock, this.config.cronMonitorIntervalSeconds, () => this.onCron());
+         this.cronMonitorTimer.start();

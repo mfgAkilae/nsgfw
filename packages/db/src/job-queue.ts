@@ -9,6 +9,8 @@ function queue(connectionString: string, migrate: boolean, schema: string) {
     createSchema: migrate,
     schedule: !migrate,
     supervise: !migrate,
+    reindex: false,
+    persistQueueStats: false,
     persistWarnings: false,
     application_name: "nsgfw-permissions",
   });
@@ -22,6 +24,9 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
   const boss = queue(url, true, schema);
   try {
     await boss.start();
+    // The 12.40 scheduler still drains this queue during rolling upgrades.
+    // The pinned startup patch only looks it up when migrate is disabled.
+    await boss.createQueue("__pgboss__send-it");
     await boss.createQueue(permissionQueue, {
       policy: "exclusive",
       retryLimit: 3,
