@@ -23,7 +23,8 @@ export {
   type Preferences,
 } from "./sessions.js";
 
-export interface Database extends SessionTables, RuleTables, EnvironmentTables, ObjectTables {
+export interface Database
+  extends SessionTables, RuleTables, EnvironmentTables, ObjectTables {
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
   kysely_migration: { name: string; timestamp: string };
 }

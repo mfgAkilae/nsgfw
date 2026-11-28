@@ -444,6 +444,28 @@ it("keeps the last good snapshot and refreshes every due VNet region once across
     "Storage.northcentralus",
     "Storage.westus",
   ]);
+  let token = (await get(reader)).json<RuleWorkspace>().token;
+  async function addressTag(
+    tag: string,
+    verb: "create" | "edit",
+    name: string,
+  ) {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/archive",
+      cookies: reader,
+      headers: { origin },
+      payload: {
+        token,
+        verb,
+        object: { kind: "serviceTag", id: "archive", name, tag },
+      },
+    });
+    if (result.statusCode === 200) token = result.json<RuleWorkspace>().token;
+    return result.statusCode;
+  }
+  expect(await addressTag("Storage.unknown", "create", "Archive")).toBe(422);
+  expect(await addressTag("Storage.westus", "create", "Archive")).toBe(200);
   broken = true;
   await expect(
     refreshServiceTagCatalog(db, subscriptions, azure, tomorrow),
@@ -469,4 +491,8 @@ it("keeps the last good snapshot and refreshes every due VNet region once across
     "Storage.eastus",
     "Storage.northcentralus",
   ]);
+  // Existing references remain editable even when the observed tag disappears.
+  expect(await addressTag("Storage.westus", "edit", "Legacy archive")).toBe(
+    200,
+  );
 });
