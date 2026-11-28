@@ -1,6 +1,15 @@
 import ipaddr from "ipaddr.js";
-import type { LayerRule, Zone, ZoneSecurityLayers } from "@nsgfw/model";
-import { hasPolicyOverlap, type PolicyRow } from "./flow-space.js";
+import type {
+  AdminLayerRule,
+  LayerRule,
+  Zone,
+  ZoneSecurityLayers,
+} from "@nsgfw/model";
+import {
+  hasPolicyOverlap,
+  type ExcludedPolicyMatch,
+  type PolicyRow,
+} from "./flow-space.js";
 import type { Direction, ManagedNsg, ServiceMatch } from "./types.js";
 
 type Layer = "avnm" | "nic";
@@ -117,19 +126,57 @@ function subnetMatch(
   };
 }
 
+function hasUnconfirmedAdminEffect(rule: LayerRule) {
+  return rule.defaultRule || "flag" in rule;
+}
+
+function avnmExclusions(
+  rules: readonly AdminLayerRule[],
+  direction: Direction,
+): ExcludedPolicyMatch[] {
+  const directional = rules.filter((rule) => rule.direction === direction);
+  const passes = directional.flatMap((rule) => {
+    if (rule.action !== "Allow" || hasUnconfirmedAdminEffect(rule)) return [];
+    const match = layerMatch(rule, false);
+    return match ? [{ rule, match }] : [];
+  });
+  // A certified first-match Allow exempts its slice from each later
+  // terminator in the same manager. An earlier possible terminator still
+  // removes its own slice independently.
+  return directional.flatMap((rule) => {
+    if (rule.action === "Allow" && !hasUnconfirmedAdminEffect(rule)) return [];
+    return [
+      {
+        match: layerMatch(rule, true),
+        exceptions: passes
+          .filter(
+            (pass) =>
+              pass.rule.managerId === rule.managerId &&
+              pass.rule.priority < rule.priority,
+          )
+          .map((pass) => pass.match),
+      },
+    ];
+  });
+}
+
 export function securityLayerWarnings(
   nsg: ManagedNsg,
   zone: Zone,
-  layers: ZoneSecurityLayers,
+  layers: ZoneSecurityLayers & {
+    avnmApplicability?: {
+      status: "applies" | "exempt" | "unknown";
+      observedAt: string | null;
+    };
+  },
   ruleId: string,
-  avnmEligible: boolean,
 ): SecurityLayerWarning[] {
   const warnings: SecurityLayerWarning[] = [];
   const inspect = (
     layer: Layer,
     rules: readonly LayerRule[],
     direction: Direction,
-    nicGroupId?: string,
+    nic?: { groupId: string; avnm: readonly ExcludedPolicyMatch[] },
   ) => {
     const directional = rules.filter((row) => row.direction === direction);
     const subnetRows = nsg[direction].filter(
@@ -142,8 +189,7 @@ export function securityLayerWarnings(
     }));
     const earlierSubnet = nsg[direction].map((row) => subnetMatch(row, true));
     for (const [index, layerRule] of directional.entries()) {
-      if (layer === "avnm" && (layerRule.defaultRule || "flag" in layerRule))
-        continue;
+      if (layer === "avnm" && hasUnconfirmedAdminEffect(layerRule)) continue;
       const action = layerRule.action;
       if (action === "Allow" || (action === "AlwaysAllow" && layer === "nic"))
         continue;
@@ -168,8 +214,11 @@ export function securityLayerWarnings(
             candidate,
             match,
             [
-              ...earlierSubnet.filter((prior) => prior.priority < row.priority),
-              ...earlierLayer,
+              ...earlierSubnet
+                .filter((prior) => prior.priority < row.priority)
+                .map((match) => ({ match })),
+              ...earlierLayer.map((match) => ({ match })),
+              ...(nic?.avnm ?? []),
             ],
             direction,
             zone.prefixes,
@@ -191,18 +240,32 @@ export function securityLayerWarnings(
             layer,
             layerRuleName: layerRule.name,
             layerRuleId: layerRule.id,
-            ...(nicGroupId && { nicGroupId }),
+            ...(nic && { nicGroupId: nic.groupId }),
           },
         });
     }
   };
+  const applicability = layers.avnmApplicability?.status;
+  const admin =
+    applicability === "applies" && layers.avnm.status === "complete"
+      ? layers.avnm.facts
+      : undefined;
+  const dualStack =
+    zone.prefixes.some((p) => p.includes(":")) &&
+    zone.prefixes.some((p) => !p.includes(":"));
   for (const direction of ["inbound", "outbound"] as const) {
-    if (avnmEligible && layers.avnm.status === "complete")
-      inspect("avnm", layers.avnm.facts, direction);
-    if (layers.nic.status === "complete")
+    if (admin) inspect("avnm", admin, direction);
+    // Association facts carry subnet IDs, without the NIC's address family.
+    if (
+      !dualStack &&
+      layers.nic.status === "complete" &&
+      (admin || applicability === "exempt")
+    ) {
+      const avnm = admin ? avnmExclusions(admin, direction) : [];
       for (const group of layers.nic.facts.groups)
         if (group.interfaceIds.length)
-          inspect("nic", group.rules, direction, group.id);
+          inspect("nic", group.rules, direction, { groupId: group.id, avnm });
+    }
   }
   return warnings;
 }

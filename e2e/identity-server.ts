@@ -12,6 +12,7 @@ import {
   ruleBaseSchema,
   anyService,
   type Zone,
+  type LayerRule,
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
@@ -267,6 +268,19 @@ if (!adminSetup) {
       .select("revision")
       .where("id", "=", zone.environmentId)
       .executeTakeFirstOrThrow();
+    const nic: LayerRule = {
+      id: "fixture-nic-nsg/block-https",
+      name: "nic-block-https",
+      direction: "inbound",
+      priority: 100,
+      action: "Deny",
+      protocol: "Tcp",
+      sources: [{ kind: "prefix", value: "203.0.113.0/24" }],
+      destinations: [{ kind: "prefix", value: "*" }],
+      sourcePorts: ["*"],
+      destinationPorts: ["443"],
+      defaultRule: false,
+    };
     await saveSecurityLayers(
       db,
       zone.environmentId,
@@ -278,6 +292,14 @@ if (!adminSetup) {
           [
             zone.vnetId,
             [
+              {
+                ...nic,
+                id: "fixture-manager/always-allow-ingress",
+                name: "always-allow-ingress",
+                managerId: "fixture-manager",
+                groupIds: [],
+                action: "AlwaysAllow",
+              },
               {
                 id: "fixture-manager/always-allow-egress",
                 name: "always-allow-egress",
@@ -296,7 +318,30 @@ if (!adminSetup) {
             ],
           ],
         ]),
-        nic: new Map(),
+        nic: new Map([
+          [
+            zone.subnetId,
+            {
+              interfaceCount: 1,
+              groups: [
+                {
+                  id: "fixture-nic-nsg",
+                  interfaceIds: ["fixture-nic"],
+                  rules: [
+                    nic,
+                    {
+                      ...nic,
+                      id: "fixture-nic-nsg/block-alt-https",
+                      name: "nic-block-alt-https",
+                      priority: 101,
+                      destinationPorts: ["8443"],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        ]),
       },
     );
   }

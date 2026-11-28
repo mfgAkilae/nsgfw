@@ -439,11 +439,24 @@ export function witness(box: Box): CrossingWitness | undefined {
   };
 }
 
+export interface ExcludedPolicyMatch {
+  match: PolicyRow;
+  /** Proven earlier passes that make this exclusion unreachable. */
+  exceptions?: readonly PolicyRow[];
+}
+
+function subtractMatch(pending: readonly Box[], match: Box) {
+  return pending.flatMap((box) => {
+    const overlap = intersection(box, match);
+    return overlap ? remainder(box, overlap) : [box];
+  });
+}
+
 /** Find a concrete overlap after excluding every possible earlier match. */
 export function hasPolicyOverlap(
   rule: PolicyRow,
   layer: PolicyRow,
-  earlier: readonly PolicyRow[],
+  excluded: readonly ExcludedPolicyMatch[],
   direction: Direction,
   prefixes: readonly string[],
   wholeLocal: boolean,
@@ -473,13 +486,24 @@ export function hasPolicyOverlap(
       const hit = pair && intersection(pair, universe);
       if (!hit) continue;
       let pending = [hit];
-      for (const row of earlier) {
-        const [match] = boxes(row);
-        if (!match) continue;
-        pending = pending.flatMap((box) => {
-          const overlap = intersection(box, match);
-          return overlap ? remainder(box, overlap) : [box];
-        });
+      for (const { match, exceptions } of excluded) {
+        const [bounds] = boxes(match);
+        const overlap = bounds && intersection(hit, bounds);
+        if (!overlap) continue;
+        let removed = [overlap];
+        for (const exception of exceptions ?? []) {
+          const [pass] = boxes(exception);
+          if (pass) removed = subtractMatch(removed, pass);
+          if (removed.length > 256) {
+            // Keep the entire possible exclusion if its exceptions fragment it.
+            removed = [overlap];
+            break;
+          }
+        }
+        for (const box of removed) {
+          pending = subtractMatch(pending, box);
+          if (!pending.length || pending.length > 256) break;
+        }
         if (!pending.length || pending.length > 256) break;
       }
       // The NIC observation gives associations, not endpoint IPs. Require

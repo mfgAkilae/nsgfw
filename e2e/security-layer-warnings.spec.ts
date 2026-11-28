@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test.use({ baseURL: "http://127.0.0.1:18104" });
 
-test("shows the AVNM bypass in English and German and permits a normal Commit", async ({
+test("shows only reachable NIC warnings, shows the AVNM bypass, and permits a normal Commit", async ({
   page,
 }) => {
   await page.goto("/auth/login");
@@ -10,6 +10,29 @@ test("shows the AVNM bypass in English and German and permits a normal Commit", 
   await page.goto("/#/rules");
   await page.getByRole("button", { name: "New Rule", exact: true }).click();
   const editor = page.getByRole("dialog");
+  await editor.getByLabel("Name", { exact: true }).fill("Allow ingress");
+  await editor.getByLabel("Action", { exact: true }).selectOption("allow");
+  await editor
+    .getByLabel("Destination", { exact: true })
+    .selectOption("fixture-zone");
+  await editor.getByRole("button", { name: "Save and check warnings" }).click();
+  await expect(editor).toContainText(
+    "Medium App subnet (inbound): rule nic-block-alt-https",
+  );
+  await expect(editor).not.toContainText("nic-block-https");
+  await editor.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Deutsch", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Rule-Details · Allow ingress", exact: true })
+    .click();
+  await expect(editor).toContainText(
+    "Mittel App subnet (eingehend): Die Regel nic-block-alt-https",
+  );
+  await expect(editor).not.toContainText("nic-block-https");
+  await editor.getByRole("button", { name: "Fertig", exact: true }).click();
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.getByRole("button", { name: "New Rule", exact: true }).click();
+
   await editor.getByLabel("Name", { exact: true }).fill("Deny egress");
   await editor.getByLabel("Action", { exact: true }).selectOption("deny");
   await editor

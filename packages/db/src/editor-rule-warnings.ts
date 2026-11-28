@@ -106,18 +106,7 @@ export function editorRuleWarnings({
       const zone = zones.get(nsg.zoneId);
       const facts = layers.get(nsg.zoneId);
       if (!zone || !facts) return [];
-      const subnet = zone.subnetId.toLowerCase();
-      const avnmEligible =
-        !/\/(azurebastionsubnet|azurefirewallsubnet|routeserversubnet|gatewaysubnet)$/i.test(
-          subnet,
-        ) &&
-        !inventory.applicationGatewayV2SubnetIds.some(
-          (id) => id.toLowerCase() === subnet,
-        ) &&
-        !inventory.privateEndpointSubnetIds?.some(
-          (id) => id.toLowerCase() === subnet,
-        );
-      return securityLayerWarnings(nsg, zone, facts, ruleId, avnmEligible);
+      return securityLayerWarnings(nsg, zone, facts, ruleId);
     });
     return {
       status: 200,

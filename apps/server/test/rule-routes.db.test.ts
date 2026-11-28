@@ -832,6 +832,10 @@ it(
           .json<{ warnings: SecurityLayerWarning[] }>()
           .warnings.filter((w) => w.code === "blockedBySecurityLayer");
       };
+      const scopedLayerNames = async () =>
+        (await layerWarnings(scoped, view.token)).map(
+          (w) => w.params.layerRuleName,
+        );
       await observe([adminRule]);
       const zoneRead = await app.inject({
         url: "/api/zones/public/rules",
@@ -840,6 +844,7 @@ it(
       expect(zoneRead.json()).toMatchObject({
         securityLayers: {
           avnm: { status: "complete" },
+          avnmApplicability: { status: "applies" },
           nic: { status: "complete" },
         },
       });
@@ -848,29 +853,48 @@ it(
           severity: "medium",
           params: { layerRuleName: adminRule.name, zoneName: "public" },
         },
-        {
-          severity: "medium",
-          params: { layerRuleName: nic.name, zoneName: "public" },
-        },
       ]);
       expect(
         (await layerWarnings(admin, before.token))
           .map((w) => w.params.zoneName)
           .sort(),
-      ).toEqual(["hidden", "public", "public"]);
-      // A later failed read retains the stored observation for display metadata,
-      // but must no longer contribute facts to the warning evaluator.
-      await observe(null);
-      expect(await layerWarnings(scoped, view.token)).toMatchObject([
+      ).toEqual(["hidden", "public"]);
+
+      const alwaysAllow = { ...adminRule, action: "AlwaysAllow" as const };
+      await observe([alwaysAllow]);
+      expect(await scopedLayerNames()).toEqual([]);
+      await observe([
         {
-          severity: "medium",
-          params: { layerRuleName: nic.name, zoneName: "public" },
+          ...alwaysAllow,
+          sources: [{ kind: "prefix", value: "192.0.2.0/25" }],
         },
       ]);
+      expect(await scopedLayerNames()).toEqual([nic.name]);
+      const exception = {
+        ...alwaysAllow,
+        id: "allow-exception",
+        priority: 90,
+        action: "Allow" as const,
+      };
+      await observe([alwaysAllow, exception]);
+      expect(await scopedLayerNames()).toEqual([nic.name]);
+      await observe([
+        alwaysAllow,
+        { ...exception, priority: alwaysAllow.priority },
+      ]);
+      expect(await scopedLayerNames()).toEqual([]);
+      await observe([
+        alwaysAllow,
+        { ...exception, sources: [{ kind: "networkGroup", value: "unknown" }] },
+      ]);
+      expect(await scopedLayerNames()).toEqual([]);
       await observe([{ ...adminRule, flag: "unconfirmed" }]);
-      expect(await layerWarnings(scoped, view.token)).toHaveLength(1);
-      await observe([adminRule, { ...adminRule, id: "tie", action: "Allow" }]);
-      expect(await layerWarnings(scoped, view.token)).toHaveLength(1);
+      expect(await scopedLayerNames()).toEqual([]);
+
+      // The failed AVNM read retains its old observedAt, with insufficient
+      // facts to prove that traffic reaches the NIC.
+      await observe(null);
+      expect(await scopedLayerNames()).toEqual([]);
       const draft = await put(scoped, view.token, {
         ...sample,
         id: "private-warning",
