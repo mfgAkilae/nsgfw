@@ -94,7 +94,7 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
       (change) =>
         change.kind === "added" &&
         change.after.direction === "outbound" &&
-        change.after.rule.origin.kind === "system" &&
+        change.after.rule.origin?.kind === "system" &&
         change.after.rule.origin.element === "egressAllow",
     ),
   ).toBe(true);
