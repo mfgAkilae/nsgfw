@@ -4,6 +4,7 @@ import {
   evaluateFlow,
   versionWriteState,
   planWrites,
+  remainingSettleTimes,
   WriteOrderError,
   type PolicyRow,
   type PlanPolicy,
@@ -146,6 +147,18 @@ describe("Deployment write order", () => {
       planWrites(mixed, after, { pinnedVnets: vnets, observedVnets: vnets })
         .steps,
     ).toEqual([["nsg:nsg-api"]]);
+    const previous = before.nsgs.find((n) => n.managedNsgId === "nsg-web");
+    if (!previous) throw new Error("Missing web baseline.");
+    expect(
+      remainingSettleTimes(
+        mixed,
+        after,
+        { pinnedVnets: vnets, observedVnets: vnets },
+        [{ id: "nsg:nsg-web", previous, confirmedAt: new Date(1000) }],
+        10,
+        30,
+      ),
+    ).toEqual(new Map([["nsg:nsg-api", 11000]]));
   });
   it("orders Example 11's exact SSH Crossing flow and reports its per-NSG tag assumptions", () => {
     const before = state([nsg("web", [], [sshOut]), nsg("api")]);

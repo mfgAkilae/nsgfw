@@ -201,10 +201,38 @@ beforeAll(async () => {
     .executeTakeFirstOrThrow();
   await migrateThrough("012-history-zone-operations");
   expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("012b-history-retirement-guard");
+  // The existing #80 API publisher has table INSERT. After upgrade it may dispatch
+  // an Environment and Version, while only workers can report a confirmed write.
+  await sql`grant insert on version_commit,deployed_state to ${identifiers.role}`.execute(
+    owner,
+  );
   await migrateThrough("013-scope-assignments");
+  expect(await hasRequiredSchema(owner)).toBe(false);
+  await migrateThrough("013b-audit-verification");
   expect(await hasRequiredSchema(owner)).toBe(false);
   await migrate(owner);
   expect(await hasRequiredSchema(owner)).toBe(true);
+  const access = await sql<{
+    can_dispatch: boolean;
+    can_complete: boolean;
+    can_confirm: boolean;
+    can_onboard: boolean;
+  }>`select
+    has_column_privilege(current_user,'arm_deployment','version','INSERT') as can_dispatch,
+    has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
+    has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
+    has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
+    writer,
+  );
+  expect(access.rows).toEqual([
+    {
+      can_dispatch: true,
+      can_complete: false,
+      can_confirm: false,
+      can_onboard: true,
+    },
+  ]);
   expect(
     (
       await owner
@@ -220,6 +248,7 @@ beforeAll(async () => {
     "012b-history-retirement-guard",
     "013-scope-assignments",
     "013b-audit-verification",
+    "013c-arm-deployment",
     "014-rebase",
   ]);
   await sql`grant select, update(approval_level) on instance_commit_policy to ${identifiers.role}`.execute(
@@ -687,6 +716,15 @@ it("makes Restore draft creation and publication atomic for the non-owner API, i
       description: "Restore service policy",
       ticket: "NET-80",
     });
+  // Both rolling publishers and workers must lock publication before appending
+  // to the audit chain. Dispatch itself runs after the Version facts are written.
+  await sql`create function assert_arm_lock_order() returns trigger language plpgsql as $$ begin
+    if new.action='commit' and not exists(select from pg_locks where pid=pg_backend_pid()
+      and locktype='advisory' and granted and classid=1314080582 and objid=69) then
+      raise exception 'Publication lock missing at audit append'; end if; return new;
+    end $$`.execute(owner);
+  await sql`create trigger check_publisher_locks before insert on audit_entry
+    for each row execute function assert_arm_lock_order()`.execute(owner);
   await expectRollback(publish);
   expect(
     await owner

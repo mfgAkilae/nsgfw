@@ -125,7 +125,7 @@ Migration 010 schedules a fresh network observation for existing Environments. A
 
 Migration 014 adds Rebase conflicts and an archive of superseded operations. API and combined roles need SELECT, INSERT and UPDATE on `rebase_conflict`, INSERT on `superseded_operation`, DELETE on operation and Zone pin tables, and the draft write grants in `scripts/test-image.sh`. Each publication advances all open Change sets and queues a new revision-scoped Preview. The current operation tables are the effective input for Preview and Revert. The archive retains prior operations, their base Version and Authors. The conflict record retains the whole-entity or placement choice and its Author.
 
-Migration 014 follows the scoped access migration 013 and the Audit verification migration 013b. Automatic Rebase entries link the affected Change set, old and new Versions, open conflict count and Scopes. Resolution entries retain the Author, chosen alternative and conflict ID in the same transaction as the decision. The conflict and overlap endpoints require an Editor Role. Commit checks the current Session and grants against the affected Zones, including the parent Scope of a private candidate Zone.
+Migration 014 follows scoped access (013), Audit verification (013b) and ARM Deployment (013c). Automatic Rebase entries link the affected Change set, old and new Versions, open conflict count and Scopes. Resolution entries retain the Author, chosen alternative and conflict ID in the same transaction as the decision. The conflict and overlap endpoints require an Editor Role. Commit checks the current Session and grants against the affected Zones, including the parent Scope of a private candidate Zone.
 
 During a rolling update, apply migration 014 and grant the API and combined roles UPDATE on `change_set.rebase_positions` before starting the new binaries. Route draft writes and Commits to the new replicas once they are ready. The database rejects a Commit from a preceding replica if it would leave an unresolved conflict or a draft on the old Version. The rebasing publisher releases the policy lock if an older transaction already holds a required author row. After four attempts it returns HTTP 503 with `Retry-After`. Repeating the same Commit request returns its receipt if either replica already published it.
 
@@ -134,6 +134,12 @@ The Rebase screen reads `GET /api/change-sets/current/conflicts`. Posting a choi
 To test a rolling update locally, set `NSGFW_PREVIOUS_COMMIT_WORKER` to the absolute path of the built `apps/server/dist/commit-worker.js` from the preceding release. Run `pnpm exec vitest run --project db packages/db/test/rolling-publication.db.test.ts --maxWorkers=1` with a disposable PostgreSQL database. The checks use real policy and author locks and verify the receipt from both binaries.
 
 The first Commit records the empty association in Deployed state for subsequent write plans. A changed pin requires another Review. Commit stops if the candidate disappears or gains an NSG.
+
+#### ARM Deployment
+
+Migration 013c dispatches ARM Deployments in the Version publication transaction. The worker sweeps pending Environments at startup and every minute. Configure `flushConnection` in the Environment settings to reevaluate existing connections on whole-NSG updates. Its default is off. Each accepted write remains in flight until the worker confirms the target through ARM GET.
+
+Grant API roles UPDATE(flush_connection) on `environment`. Grant API and worker roles SELECT and INSERT(environment_id, version) on `arm_deployment`. Workers additionally need UPDATE on that table, SELECT, INSERT and UPDATE on `arm_resource_write` and `arm_write_budget`, SELECT on `nsgfw_instance`, and SELECT, INSERT, UPDATE and DELETE on `deployed_state`. Migration 013c narrows existing INSERT grants on `deployed_state` to the four original onboarding columns. For new API-only roles, grant INSERT(environment_id, kind, resource_id, value). The worker records resource write intents, confirmed readbacks and Deployment outcomes in the Audit log with the originating Change set and Commit ticket. Apply these grants with the migration before restarting workers.
 
 ## Checks
 

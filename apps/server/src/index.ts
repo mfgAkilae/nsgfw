@@ -63,11 +63,13 @@ async function main(): Promise<void> {
     const {
       armCredential,
       azureRead,
+      deploymentArm,
       azureEnvironmentAccess,
       readNetworkInventory,
     } = await import("@nsgfw/azure");
-    const read =
-      identity && azureRead(armCredential(identity), sharedReadBudget(db));
+    const credential = identity && armCredential(identity);
+    const budget = sharedReadBudget(db);
+    const read = credential && azureRead(credential, budget);
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
@@ -109,8 +111,19 @@ async function main(): Promise<void> {
       const { inventoryJobs, toolSubnets } =
         await import("./network-inventory.js");
       const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
+      const { armDeploymentJobs } = await import("./arm-deployment.js");
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         auditVerification: () => verifyAuditIfDue(db),
+        ...(identity &&
+          credential &&
+          azure && {
+            deployments: armDeploymentJobs(
+              db,
+              identity.tenantId,
+              azure,
+              deploymentArm(credential, budget),
+            ),
+          }),
         inventory: inventoryJobs(
           db,
           identity && azure
