@@ -3271,6 +3271,19 @@ it("binds Tool path confirmation to the reviewed Revision and settings, and keep
     ],
   });
   expect((await post(app, owner, allow)).statusCode).toBe(201);
+  // Record V1 as deployed so closing its Tool path needs a live Stage 1 check.
+  const publishedPolicy = await db
+    .selectFrom("version_translation")
+    .select(["nsgs", "inventory"])
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  for (const nsg of versionWriteState({ ...publishedPolicy, base }).nsgs)
+    await db
+      .updateTable("deployed_state")
+      .set({ value: JSON.stringify(nsg) })
+      .where("environment_id", "=", envId)
+      .where("resource_id", "=", nsg.managedNsgId)
+      .execute();
   // The worker has a safe deployment path; only the admin addition prevents this automatic Commit.
   await runRuleExpiry(
     db,
@@ -7113,19 +7126,38 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     .execute();
   await db.schema
     .alterTable("arm_resource_write")
+    .dropColumn("region")
+    .dropColumn("precheck_denied")
     .dropColumn("succeeded_at")
     .dropColumn("legacy_settle")
     .execute();
   await db.schema
     .alterTable("arm_deployment")
+    .dropColumn("prechecked")
+    .dropColumn("precheck_due_at")
     .dropColumn("settle_from")
     .dropColumn("settle_sweep_active")
     .dropColumn("write_order_recorded")
     .dropColumn("write_order_cycle")
     .execute();
+  await sql`drop function require_regional_arm_worker() cascade`.execute(db);
+  await sql`drop function guard_legacy_write_budget() cascade`.execute(db);
+  await sql`drop index arm_active_regional_writes`.execute(db);
+  await sql`delete from arm_write_budget where position('/' in subscription)>0`.execute(
+    db,
+  );
+  await sql`alter table arm_write_budget drop column environment_id, drop column version, drop column write_id,
+    drop column reserved_at, drop column closed_at, drop column cooldown_until`.execute(
+    db,
+  );
   await db
     .deleteFrom("kysely_migration")
-    .where("name", "in", ["020-write-order", "020b-write-order-cycle"])
+    .where("name", "in", [
+      "020-write-order",
+      "020b-write-order-cycle",
+      "022-deployment-prechecks",
+      "022a-regional-write-attempts",
+    ])
     .execute();
   await migrate(db);
   // A worker still running the previous binary can report a cycle after the
@@ -7815,9 +7847,8 @@ it.each(["revision", "head"] as const)(
       }
       const result = await publishing;
       expect(result.statusCode).toBe(409);
-      expect(result.json()).toEqual({
-        reason: change === "head" ? "rebaseRequired" : "staleRevision",
-      });
+      // Publishing the peer draft rebases the open author's revision in the same transaction.
+      expect(result.json()).toEqual({ reason: "staleRevision" });
       expect((await workspace(owner)).changeSet?.id).toBe(request.setId);
     } finally {
       signals.emit("release");
@@ -7853,6 +7884,8 @@ it("continues a healthy Zone after a Stage 2 Writer denial in the same Environme
       environment_id: a.id,
     })
     .execute();
+  if (!a.observation.naming || !secondary.naming)
+    throw new Error("Missing naming fixture.");
   const obs = {
     ...a.observation,
     subnets: [...a.observation.subnets, ...secondary.subnets],

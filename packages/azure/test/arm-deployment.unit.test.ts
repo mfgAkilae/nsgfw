@@ -81,6 +81,21 @@ it("allows at most one wire dispatch per unexpired permit, including credential 
     arm.write(id, null, target, performance.now() - 1),
   ).rejects.toThrow("permit expired");
   expect(sendRequest).not.toHaveBeenCalled();
-  await expect(arm.write(id, null, target)).rejects.toThrow("fresh permit");
+  const ready = vi.fn(() => Promise.resolve(performance.now() + 15000));
+  await expect(arm.write(id, null, target, ready)).rejects.toThrow(
+    "fresh permit",
+  );
+  expect(ready).toHaveBeenCalledTimes(1);
+  expect(sendRequest).toHaveBeenCalledTimes(1);
+
+  const unavailable = deploymentArm(
+    { getToken: () => Promise.reject(new Error("Credential unavailable")) },
+    { run: async (_scope, send) => (await send()).value },
+    { sendRequest },
+  );
+  await expect(unavailable.write(id, null, target, ready)).rejects.toThrow(
+    "Credential unavailable",
+  );
+  expect(ready).toHaveBeenCalledTimes(1);
   expect(sendRequest).toHaveBeenCalledTimes(1);
 });
