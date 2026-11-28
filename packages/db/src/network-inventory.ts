@@ -156,29 +156,29 @@ export async function zoneOverview(
   const rows = await inventoryRows(db, tenantId).execute();
   const committed = await db
     .selectFrom("rule_base_value")
-    .select("value")
+    .select(["id", "value"])
     .where("kind", "=", "zone")
     .where("end_version", "is", null)
     .execute();
   const zones = new Map(
-    committed.map(({ value }) => [
+    committed.map(({ id, value }) => [
       String(value.environmentId) + ":" + String(value.subnetId).toLowerCase(),
-      String(value.name),
+      { id, name: String(value.name) },
     ]),
   );
   return rows.map((row) => ({
     ...state(row),
     subnets: (row.snapshot?.subnets ?? []).map((s) => {
-      const zoneName = zones.get(row.id + ":" + s.id) ?? null;
+      const zone = zones.get(row.id + ":" + s.id.toLowerCase());
       return {
         ...s,
-        zoneName,
-        classification:
-          zoneName !== null
-            ? "zone"
-            : s.reasons.length
-              ? "notOnboardable"
-              : "notZone",
+        zoneId: zone?.id ?? null,
+        zoneName: zone?.name ?? null,
+        classification: zone
+          ? "zone"
+          : s.reasons.length
+            ? "notOnboardable"
+            : "notZone",
       };
     }),
   }));

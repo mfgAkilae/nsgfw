@@ -6,6 +6,7 @@ import { request } from "./session.js";
 import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
+import { formatPorts } from "./format-ports.js";
 
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
@@ -61,21 +62,12 @@ function Blocker({ summary }: { summary: PreviewSummary }) {
   );
 }
 function ruleLine(rule: NsgRule) {
-  const ports = rule.destinationPorts;
-  const list =
-    ports === "*"
-      ? "*"
-      : ("from" in ports ? [ports] : ports)
-          .map((p) =>
-            p.from === p.to ? String(p.from) : [p.from, p.to].join("–"),
-          )
-          .join(", ");
   return [
     rule.priority,
     rule.access,
     rule.source.join(", ") + " → " + rule.destination.join(", "),
     rule.protocol,
-    list,
+    formatPorts(rule.destinationPorts),
   ].join(" · ");
 }
 function Review({ set, close }: { set: Summary; close: () => void }) {

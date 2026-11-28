@@ -115,6 +115,12 @@ Migration 009 stores changed values in half-open intervals and retains the commi
 - INSERT on `version_commit`, `version_fact`, `rule_base_value`, `rule_base_version` and `instance_approval_event`.
 - UPDATE on `end_version` in both interval tables and on `approval_level` in `instance_commit_policy`.
 
+#### Zone Rules
+
+Open a managed Zone from **Zones** to inspect its committed Managed NSG. The Rules tab lists inbound and outbound evaluation separately. Expand a default or posture band to see its NSG rules. Each user Rule retains its global Rule number and shows the generated names, priorities and matches on this Zone.
+
+`GET /api/zones/{id}/rules` returns the same committed Version and priority-ordered directions, including Azure default rules, for a Viewer whose Scope includes the Zone. A Version without a recorded translation returns `directions: null`.
+
 #### Zone onboarding
 
 Under **Zones → Candidates**, select an eligible subnet without an associated NSG. Review the Zone name, Managed NSG name, target resource group and Egress posture. For a VNet with custom DNS, the form proposes an allow Rule to those servers on UDP and TCP port 53. **Add Zone to Change set** makes the Zone, Rule and supporting Objects available in the current draft. Review shows the pinned inventory facts, generated NSG rules and subnet association. Commit publishes the Zone for every editor.

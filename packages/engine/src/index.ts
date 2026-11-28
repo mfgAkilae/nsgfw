@@ -26,6 +26,7 @@ export * from "./write-plan.js";
 export * from "./draft-preview.js";
 
 export {
+  azureDefaults,
   evaluateFlow,
   type Flow,
   type FlowEndpoint,
