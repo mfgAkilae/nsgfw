@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
-import { ruleBaseSchema, type Rule } from "@nsgfw/model";
+import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
 import {
   evaluateToolPaths,
   resolveCoverage,
@@ -14,10 +14,16 @@ import {
   publishVersion,
   type CommitSettings,
 } from "./versions.js";
-import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
+import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { editScopes } from "./edit-audit-scopes.js";
-import { hasRole } from "@nsgfw/model/access";
-import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import { hasRole, scopePath } from "@nsgfw/model/access";
+import {
+  lockAccess,
+  missingEditorScopes,
+  scopeNodes,
+  sessionGrants,
+  type AccessActor,
+} from "./access.js";
 import { type AuditEvent } from "@nsgfw/model";
 import { translationValues, versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
@@ -66,6 +72,59 @@ async function prepare(
 }
 
 export type ExpirySettings = Partial<CommitSettings>;
+
+async function expiryBaseline(db: Db, version: number) {
+  const stored = await db
+    .selectFrom("version_translation")
+    .selectAll()
+    .where("version", "=", version)
+    .executeTakeFirst();
+  const base = ruleBaseSchema.parse({
+    ...(await baseline(db, version)),
+    internalAddressSpace: stored?.internal_address_space ?? undefined,
+  });
+  const snapshot = stored && {
+    base,
+    inventory: stored.inventory,
+    nsgs: stored.nsgs,
+    usage: stored.usage,
+    ...(stored.placements && { placements: stored.placements }),
+  };
+  return { base, snapshot };
+}
+
+function denyImpact(
+  { base, snapshot }: Awaited<ReturnType<typeof expiryBaseline>>,
+  proposed: Rule,
+) {
+  const candidate = {
+    ...base,
+    rules: base.rules.map((rule) =>
+      rule.id === proposed.id ? proposed : rule,
+    ),
+  };
+  return translateDraft({
+    baseline: base,
+    candidate,
+    stored: snapshot ?? null,
+    edits: [],
+  }).preview.affectedZoneIds;
+}
+
+async function affectedScopes(
+  db: Db,
+  tenant: string,
+  zones: RuleBase["zones"],
+  ids: string[],
+) {
+  const nodes = await scopeNodes(db, tenant);
+  return [
+    ...zoneScopes(zones.filter((z) => ids.includes(z.id))),
+    ...ids.flatMap((id) =>
+      scopePath(nodes, "zone:" + id).filter((key) => key !== "instance"),
+    ),
+  ];
+}
 
 async function processRule(
   db: Db,
@@ -117,12 +176,8 @@ async function processRule(
         rule,
         current.first_version,
       );
-      const baselineRules = await baseline(db, head.number);
-      const stored = await db
-        .selectFrom("version_translation")
-        .select("inventory")
-        .where("version", "=", head.number)
-        .executeTakeFirst();
+      const source = await expiryBaseline(db, head.number);
+      const affected = denyImpact(source, { ...rule, enabled: false });
       record({
         ...identity,
         kind: "changeSets",
@@ -131,27 +186,12 @@ async function processRule(
         setId,
         reason: "Deny Rule expired on " + rule.expiryDate,
         result: "success",
-        scopes: editScopes(baselineRules, [rule], stored?.inventory),
+        scopes: await affectedScopes(db, tenant, source.base.zones, affected),
       });
     }
     return;
   }
-  const stored = await db
-    .selectFrom("version_translation")
-    .selectAll()
-    .where("version", "=", head.number)
-    .executeTakeFirst();
-  const base = ruleBaseSchema.parse({
-    ...(await baseline(db, head.number)),
-    internalAddressSpace: stored?.internal_address_space ?? undefined,
-  });
-  const snapshot = stored && {
-    base,
-    inventory: stored.inventory,
-    nsgs: stored.nsgs,
-    usage: stored.usage,
-    ...(stored.placements && { placements: stored.placements }),
-  };
+  const { base, snapshot } = await expiryBaseline(db, head.number);
   const expiryDate = rule.expiryDate;
   async function notice(
     kind: "upcoming" | "held",
@@ -330,14 +370,64 @@ export async function expiryReport(db: Db, tenant: string) {
       else 'scope' end as "targetStatus" from rule_expiry_notice where tenant_id=${tenant} order by rule_id,expiry_date,kind,audience,recipient_id`.execute(
       db,
     );
-  const prepared =
-    await sql`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
+  return { notices: notices.rows, prepared: await liveProposals(db, tenant) };
+}
+
+function latestVersion(db: Db) {
+  return db
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .limit(1)
+    .executeTakeFirstOrThrow();
+}
+
+async function liveProposals(db: Db, tenant: string) {
+  return (
+    await sql<{
+      setId: string;
+      ruleId: string;
+      baseVersion: number;
+      proposedRule: Rule;
+    }>`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
     from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
     where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded and op.value->>'action'='deny' order by a.rule_id`.execute(
       db,
-    );
-  return { notices: notices.rows, prepared: prepared.rows };
+    )
+  ).rows;
+}
+
+export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
+  return db.transaction().execute(async (trx) => {
+    await lockAccess(trx);
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "editor")) return [];
+    // Keep the proposal list, translation and current Scope tree on the same head.
+    await trx
+      .selectFrom("instance_commit_policy")
+      .select("approval_level")
+      .where("singleton", "=", true)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const proposals = await liveProposals(trx, tenant);
+    if (!proposals.length || hasRole(grants, "editor", ["instance"]))
+      return proposals;
+    const source = await expiryBaseline(trx, (await latestVersion(trx)).number);
+    const eligible = [];
+    for (const proposal of proposals) {
+      const affected = denyImpact(source, proposal.proposedRule);
+      const missing = await missingEditorScopes(
+        trx,
+        tenant,
+        grants,
+        affected,
+        source.base.zones,
+      );
+      if (!missing.length) eligible.push(proposal);
+    }
+    return eligible;
+  });
 }
 
 export async function expiryNoticesFor(
@@ -378,10 +468,8 @@ export async function claimExpiryProposal(
   const user = actor.id;
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
-    if (
-      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
-    )
-      return 403;
+    const grants = await sessionGrants(trx, tenant, actor);
+    if (!hasRole(grants, "editor")) return 403;
     await trx
       .selectFrom("user_preferences")
       .select("object_id")
@@ -401,23 +489,33 @@ export async function claimExpiryProposal(
         owner: string;
         base: number;
         live: boolean;
-      }>`select s.owner_id as owner,s.base_version as base,
+        proposed: Rule;
+      }>`select s.owner_id as owner,s.base_version as base,op.value as proposed,
       exists(select 1 from rule_base_value r where r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null) as live
       from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id and op.revision=1
       where a.tenant_id=${tenant} and s.id=${setId} and not s.discarded and op.value->>'action'='deny'`.execute(
         trx,
       )
     ).rows[0];
-    if (current?.set_id === setId && proposal?.owner === user)
-      return proposal.live ? 200 : 409;
-    if (!proposal || proposal.owner !== toolActor) return 404;
-    if (current?.set_id || !proposal.live) return 409;
-    const head = await trx
-      .selectFrom("rule_base_version")
-      .select("number")
-      .orderBy("number", "desc")
-      .limit(1)
-      .executeTakeFirstOrThrow();
+    const own = current?.set_id === setId && proposal?.owner === user;
+    if (!proposal || (!own && proposal.owner !== toolActor)) return 404;
+    if (!proposal.live)
+      return own || hasRole(grants, "editor", ["instance"]) ? 409 : 404;
+    const head = await latestVersion(trx);
+    const source = await expiryBaseline(trx, head.number);
+    const affected = denyImpact(source, proposal.proposed);
+    // Waiting on the workspace or publication lock can outlast the Session or
+    // its cached group membership. Recheck after translating the locked head.
+    const missing = await missingEditorScopes(
+      trx,
+      tenant,
+      await sessionGrants(trx, tenant, actor),
+      affected,
+      source.base.zones,
+    );
+    if (missing.length) return 404;
+    if (own) return 200;
+    if (current?.set_id) return 409;
     await trx
       .updateTable("change_set")
       .set({
@@ -449,7 +547,7 @@ export async function claimExpiryProposal(
       setId,
       reason: "Take expired deny Rule into private Change set",
       result: "success",
-      scopes: await changeSetScopes(trx, setId),
+      scopes: await affectedScopes(trx, tenant, source.base.zones, affected),
     });
     return 200;
   });

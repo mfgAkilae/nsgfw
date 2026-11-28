@@ -1223,6 +1223,69 @@ it("publishes one Version across two replicas, preserves a stale private draft a
   ]);
 }, 30000);
 
+async function addSecondZone(otherId: string) {
+  const otherZone = {
+    ...zone,
+    id: otherId,
+    name: "Second",
+    subnetId: "subnet-b",
+    managedNsgId: "nsg-b",
+    prefixes: ["10.0.1.0/24"],
+  };
+  await db
+    .insertInto("rule_base_value")
+    .values({
+      id: otherId,
+      kind: "zone",
+      value: JSON.stringify(otherZone),
+      first_version: 0,
+      end_version: null,
+    })
+    .execute();
+  const facts = {
+    ...inventory,
+    subnets: [
+      ...inventory.subnets,
+      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
+    ],
+  };
+  const snapshot = createTranslationSnapshot(
+    { ...base, zones: [zone, otherZone] },
+    facts,
+  );
+  await db
+    .updateTable("legacy_version_translation")
+    .set({
+      inventory: JSON.stringify(facts),
+      nsgs: JSON.stringify(snapshot.nsgs),
+      usage: JSON.stringify(snapshot.usage),
+    })
+    .where("version", "=", 0)
+    .execute();
+  const actual = versionWriteState(snapshot);
+  await db
+    .insertInto("deployed_state")
+    .values([
+      ...actual.nsgs
+        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
+        .map((n) => ({
+          kind: "nsg" as const,
+          resource_id: n.managedNsgId,
+          value: JSON.stringify(n),
+          environment_id: envId,
+        })),
+      ...actual.subnets
+        .filter((s) => s.subnetId === otherZone.subnetId)
+        .map((s) => ({
+          kind: "subnet" as const,
+          resource_id: s.subnetId,
+          value: JSON.stringify(s),
+          environment_id: envId,
+        })),
+    ])
+    .execute();
+}
+
 it("inherits Roles across the Scope tree and gates publication on every Affected Zone", async () => {
   const root = await session("bootstrap"),
     id = randomUUID(),
@@ -1300,66 +1363,7 @@ it("inherits Roles across the Scope tree and gates publication on every Affected
     cookies: root,
     payload: { level: "none" },
   });
-  const otherZone = {
-    ...zone,
-    id: otherId,
-    name: "Second",
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
-    prefixes: ["10.0.1.0/24"],
-  };
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      id: otherId,
-      kind: "zone",
-      value: JSON.stringify(otherZone),
-      first_version: 0,
-      end_version: null,
-    })
-    .execute();
-  const facts = {
-    ...inventory,
-    subnets: [
-      ...inventory.subnets,
-      { id: otherZone.subnetId, vnetId, prefixes: otherZone.prefixes },
-    ],
-  };
-  const snapshot = createTranslationSnapshot(
-    { ...base, zones: [zone, otherZone] },
-    facts,
-  );
-  await db
-    .updateTable("legacy_version_translation")
-    .set({
-      inventory: JSON.stringify(facts),
-      nsgs: JSON.stringify(snapshot.nsgs),
-      usage: JSON.stringify(snapshot.usage),
-    })
-    .where("version", "=", 0)
-    .execute();
-  const actual = versionWriteState(snapshot);
-  await db
-    .insertInto("deployed_state")
-    .values([
-      ...actual.nsgs
-        .filter((n) => n.managedNsgId === otherZone.managedNsgId)
-        .map((n) => ({
-          kind: "nsg" as const,
-          resource_id: n.managedNsgId,
-          value: JSON.stringify(n),
-          environment_id: envId,
-        })),
-      ...actual.subnets
-        .filter((s) => s.subnetId === otherZone.subnetId)
-        .map((s) => ({
-          kind: "subnet" as const,
-          resource_id: s.subnetId,
-          value: JSON.stringify(s),
-          environment_id: envId,
-        })),
-    ])
-    .execute();
+  await addSecondZone(otherId);
   const draft = await edit(editor, "scope-test", "Across both Zones", "create");
   expect((await post(app, editor, draft)).json()).toEqual({
     reason: "editorRequired",
@@ -1966,6 +1970,182 @@ it("holds a closing Tool path and prepares a private deny change once, even afte
       })
     ).statusCode,
   ).toBe(201);
+}, 30000);
+
+it("discovers and claims an expired deny using every currently affected Zone", async () => {
+  const admin = await session("bootstrap");
+  const editor = await session(editorId, false);
+  const partialId = randomUUID();
+  const partial = await session(partialId, false);
+  const second = "second-zone";
+  await addSecondZone(second);
+  const assign = async (
+    scope: string,
+    principalId: string,
+    role: string,
+    kind = "user",
+  ) => {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      headers: { origin },
+      cookies: admin,
+      payload: { scope, principalId, role, kind },
+    });
+    expect(result.statusCode, result.body).toBe(204);
+  };
+  await assign("environment:" + envId, editorId, "editor");
+  await assign("zone:" + zone.id, partialId, "editor");
+  await policy(admin, "none");
+  const address = {
+    id: "expiry-target",
+    name: "Expiry target",
+    kind: "ip",
+    address: "10.0.0.5",
+  };
+  const saveAddress = async (verb: string, ip: string) => {
+    const result = await app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/" + address.id,
+      headers: { origin },
+      cookies: editor,
+      payload: {
+        verb,
+        token: (await workspace(editor)).token,
+        object: { ...address, address: ip },
+      },
+    });
+    expect(result.statusCode, result.body).toBe(200);
+    return result.json<RuleWorkspace>();
+  };
+  await saveAddress("create", address.address);
+  const create = await edit(
+    editor,
+    "temporary-deny",
+    "Temporary deny",
+    "create",
+    { destination: [address.id], expiryDate: "2099-03-15" },
+  );
+  expect((await post(app, editor, create)).statusCode).toBe(201);
+  await sweep("2099-03-16");
+  const endpoint = await replica.listen({ host: "127.0.0.1", port: 0 });
+  const headers = (cookies: Cookies) => ({
+    cookie: "__Host-nsgfw-session=" + cookies["__Host-nsgfw-session"],
+    origin,
+  });
+  const proposals = async (cookies: Cookies) => {
+    const result = await fetch(endpoint + "/api/me/rule-expiry/proposals", {
+      headers: headers(cookies),
+    });
+    expect(result.status).toBe(200);
+    return (await result.json()) as { setId: string; ruleId: string }[];
+  };
+  const [proposal] = await proposals(partial);
+  if (!proposal) throw Error("Missing proposal for original Zone");
+  const { setId } = proposal;
+  const claim = (cookies: Cookies, id = setId) =>
+    fetch(endpoint + "/api/instance/rule-expiry/" + id + "/claim", {
+      method: "POST",
+      headers: headers(cookies),
+    });
+  const unrelatedId = randomUUID();
+  const unrelated = await session(unrelatedId, false);
+  await assign("zone:" + second, unrelatedId, "editor");
+  expect(await proposals(unrelated)).toEqual([]);
+  expect((await claim(unrelated)).status).toBe(404);
+  const changed = await saveAddress("edit", "10.0.1.5");
+  await readyPreview(editor);
+  if (!changed.changeSet) throw Error("Missing address edit");
+  expect((await claim(editor)).status).toBe(409);
+  expect((await workspace(editor)).changeSet?.id).toBe(changed.changeSet.id);
+  expect(
+    (
+      await post(app, editor, {
+        token: changed.token,
+        setId: changed.changeSet.id,
+        revision: changed.changeSet.revision,
+        description: "Move target to second Zone",
+      })
+    ).statusCode,
+  ).toBe(201);
+  expect(await proposals(partial)).toEqual([]);
+  expect((await claim(partial)).status).toBe(404);
+  expect((await claim(partial, randomUUID())).status).toBe(404);
+  await assign("zone:" + second, ownerGroup, "editor", "group");
+  await db
+    .updateTable("auth_session")
+    .set({ group_ids: [ownerGroup], group_checked_at: new Date() })
+    .where("object_id", "=", partialId)
+    .execute();
+  expect(await proposals(partial)).toMatchObject([{ setId }]);
+  await db
+    .updateTable("auth_session")
+    .set({ group_checked_at: new Date(Date.now() - 16 * 60_000) })
+    .where("object_id", "=", partialId)
+    .execute();
+  expect((await claim(partial)).status).toBe(404);
+  expect(await proposals(partial)).toEqual([]);
+  await assign("environment:" + envId, editorId, "viewer");
+  expect(await proposals(editor)).toEqual([]);
+  expect((await claim(editor)).status).toBe(403);
+  await assign("environment:" + envId, editorId, "editor");
+  expect(await proposals(editor)).toMatchObject([
+    { setId, ruleId: "temporary-deny" },
+  ]);
+  expect(
+    (await app.inject({ url: "/api/instance/rule-expiry", cookies: editor }))
+      .statusCode,
+  ).toBe(403);
+  expect((await claim(editor)).status).toBe(200);
+  expect((await claim(editor)).status).toBe(200);
+  expect(await proposals(editor)).toEqual([]);
+  const audit = (
+    await app.inject({
+      url: "/api/audit-log?q=claimExpiredDeny",
+      cookies: admin,
+    })
+  ).json<{ entries: AuditEntry[] }>();
+  expect(audit.entries).toMatchObject([
+    {
+      setId,
+      actorId: editorId,
+      scopes: [
+        "environment:" + envId,
+        "subscription:" + subscriptionId,
+        "vnet:" + vnetId,
+        "zone:" + zone.id,
+        "zone:" + second,
+      ].sort(),
+    },
+  ]);
+  const claimed = await workspace(editor);
+  if (!claimed.changeSet) throw Error("Missing claimed Change set");
+  await readyPreview(editor);
+  const commit = {
+    setId,
+    revision: claimed.changeSet.revision,
+    token: claimed.token,
+    description: "Disable expired deny",
+  };
+  await policy(admin, "approver");
+  expect((await post(app, editor, commit)).json()).toEqual({
+    reason: "approvalRequired",
+  });
+  await policy(admin, "none");
+  expect((await post(app, editor, commit)).statusCode).toBe(201);
+  for (const [version, enabled] of [
+    [1, true],
+    [2, true],
+    [3, false],
+  ] as const) {
+    const historical = await app.inject({
+      url: "/api/versions/" + String(version) + "/export",
+      cookies: admin,
+    });
+    expect(historical.json()).toMatchObject({
+      rules: [{ id: "temporary-deny", enabled }],
+    });
+  }
 }, 30000);
 
 it("invalidates a prepared deny proposal and a held allow when a later human Commit extends their expiry", async () => {
