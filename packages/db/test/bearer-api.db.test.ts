@@ -984,3 +984,27 @@ it("projects cross-Zone draft overlap only for its script author and rechecks a 
   expect(response.status).toBe(403);
   expect(projected.status).toBe(403);
 });
+
+it("creates the first explicit Change set for a script principal without a cookie login", async () => {
+  const id = randomUUID(),
+    token = signed(id, { idtyp: "app" });
+  await grant(id, "servicePrincipal", "editor");
+  const listing = await call(token, "/api/change-sets");
+  expect(listing.status).toBe(200);
+  const before = (await listing.json()) as { token: string };
+  expect(
+    await db
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("object_id", "=", id)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    (await call(token, "/api/change-sets", 1, "POST", { token: before.token }))
+      .status,
+  ).toBe(204);
+  const sets = await call(token, "/api/change-sets");
+  expect(await sets.json()).toMatchObject({
+    sets: [{ ownerId: id, current: true }],
+  });
+});

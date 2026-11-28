@@ -49,7 +49,20 @@ export interface OnboardingTables {
   };
 }
 
-export async function zoneOperations(db: Kysely<Database>, setId: string) {
+import { operationsAt } from "./effective-operations.js";
+export async function zoneOperations(
+  db: Kysely<Database>,
+  setId: string,
+  revision?: number,
+) {
+  const ops =
+    revision === undefined
+      ? sql`zone_operation`
+      : operationsAt("zone_operation", setId, revision);
+  const pins =
+    revision === undefined
+      ? sql`zone_pin_revision`
+      : operationsAt("zone_pin_revision", setId, revision);
   const { rows } = await sql<{
     value: Zone;
     verb: OnboardingTables["zone_operation"]["verb"];
@@ -58,7 +71,7 @@ export async function zoneOperations(db: Kysely<Database>, setId: string) {
     author_id: string;
     author_tenant: string;
   }>`select o.verb,o.value,o.author_id,o.author_tenant,coalesce(p.pins,o.pins) pins,o.revision
-    from zone_operation o left join lateral(select pins from zone_pin_revision where set_id=o.set_id and zone_id=o.zone_id
+    from ${ops} o left join lateral(select pins from ${pins} z where set_id=o.set_id and zone_id=o.zone_id
       order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
     db,
   );

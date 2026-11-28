@@ -25,6 +25,7 @@ import {
   ruleOperations,
   objectOperations,
   archiveOperations,
+  operationsAt,
 } from "./effective-operations.js";
 import {
   applyObject,
@@ -251,12 +252,13 @@ function draftOverlap(candidate: RuleBase, pins: PlacementInventory) {
 
 export async function rebaseCandidate(
   db: Db,
-  set: OpenSet,
+  set: Pick<OpenSet, "id">,
   head: RuleBase,
   inventory: PlacementInventory,
+  revision?: number,
 ) {
-  const rules = await ruleOperations(db, set.id),
-    zones = await zoneOperations(db, set.id);
+  const rules = await ruleOperations(db, set.id, revision),
+    zones = await zoneOperations(db, set.id, revision);
   const candidate = {
     ...head,
     rules: replayRules(head.rules, rules),
@@ -265,12 +267,13 @@ export async function rebaseCandidate(
     services: [...head.services],
     serviceGroups: [...head.serviceGroups],
   };
-  for (const op of await objectOperations(db, set.id))
+  for (const op of await objectOperations(db, set.id, revision))
     applyObject(candidate, op.kind, op.object_id, op.value);
   const space = await db
-    .selectFrom("internal_space_operation")
+    .selectFrom(
+      operationsAt("internal_space_operation", set.id, revision).as("op"),
+    )
     .select("prefixes")
-    .where("set_id", "=", set.id)
     .orderBy("revision", "desc")
     .limit(1)
     .executeTakeFirst();
@@ -288,7 +291,7 @@ export async function rebaseCandidate(
       .filter((r) => r.verb === "move" || r.verb === "create")
       .map((r) => r.rule_id),
   );
-  return { candidate, pins, placed };
+  return { candidate, pins, placed, rules };
 }
 
 /** Each decision is checked against the actual candidate, including earlier
@@ -438,6 +441,14 @@ export async function rebaseOpenSets(
     )
   ).rows;
   for (const set of sets) {
+    if (set.revision === 0) {
+      await db
+        .updateTable("change_set")
+        .set({ base_version: version })
+        .where("id", "=", set.id)
+        .execute();
+      continue;
+    }
     const base = await baseline(db, set.base_version);
     const rules = await ruleOperations(db, set.id),
       objects = await objectOperations(db, set.id);

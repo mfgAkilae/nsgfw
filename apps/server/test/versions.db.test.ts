@@ -7086,6 +7086,36 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
     .where("id", "=", "nsg:" + openingId)
     .where("version", "=", 2)
     .execute();
+  // These fixture operations are private. Restore their original owner FKs
+  // before replaying the complete ordered migration suffix.
+  await sql`drop function check_selected_participant(), invalidate_shared_draft(), record_draft_committer() cascade`.execute(
+    db,
+  );
+  await sql`drop table zone_flow_cache`.execute(db);
+  await sql`drop table change_set_coeditor`.execute(db);
+  await sql`drop index current_set_participants`.execute(db);
+  await sql`alter table current_change_set drop constraint current_change_set_set_id_tenant_id_fkey,
+    add foreign key(set_id,tenant_id,owner_id) references change_set(id,tenant_id,owner_id)`.execute(
+    db,
+  );
+  for (const table of [
+    "object_operation",
+    "zone_operation",
+    "internal_space_operation",
+  ]) {
+    await sql`alter table ${sql.id(table)} drop constraint ${sql.id(table + "_set_id_author_tenant_fkey")},
+      drop constraint ${sql.id(table + "_author_tenant_author_id_fkey")},
+      add foreign key(set_id,author_tenant,author_id) references change_set(id,tenant_id,owner_id)`.execute(
+      db,
+    );
+  }
+  await sql`alter table change_set drop constraint change_set_id_tenant_id_key, drop column description, drop column ticket`.execute(
+    db,
+  );
+  await sql`alter table version_commit drop column actor_id`.execute(db);
+  await sql`alter table instance_commit_policy drop column sharing_enabled`.execute(
+    db,
+  );
   await db.schema
     .alterTable("arm_resource_write")
     .dropColumn("region")
@@ -7128,6 +7158,8 @@ it("carries the confirmed Crossing predecessor into a superseding Version", asyn
       "021b-import-review",
       "022-deployment-prechecks",
       "022a-regional-write-attempts",
+      "023-change-set-coeditors",
+      "024-zone-flows",
     ])
     .execute();
   await migrate(db);

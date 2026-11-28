@@ -15,11 +15,13 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useCallback,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Admin, AdminIndicator } from "./Admin.js";
+import { ChangeSets, useChangeSets } from "./ChangeSets.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions } from "./Versions.js";
 import { useDeploymentOverview } from "./deployment-api.js";
@@ -145,6 +147,10 @@ export function ConsoleShell({
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
   const zoneId = zoneRulesPath.exec(page)?.[1];
   const [reset, setReset] = useState(0);
+  const refreshWorkspace = useCallback(() => {
+    setReset((n) => n + 1);
+  }, []);
+  const management = useChangeSets(refreshWorkspace);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
   const nextLanguage = preferences.language === "en" ? "de" : "en";
@@ -247,11 +253,13 @@ export function ConsoleShell({
         <main className="page" id="content" tabIndex={-1}>
           <h1>{t(section.title)}</h1>
           {feedback}
-          {section.id === "rules" || section.id === "changes" ? (
+          {management.error && <p role="alert">{t("setFailure")}</p>}
+          {section.id === "changes" ? (
+            <ChangeSets management={management} canEdit={canEdit} />
+          ) : section.id === "rules" ? (
             <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
               <RuleWorkspace
                 key={section.id + String(reset)}
-                changes={section.id === "changes"}
                 readOnly={!canEdit}
               />
             </Suspense>
@@ -274,7 +282,7 @@ export function ConsoleShell({
                 canEdit={canEdit}
               />
             ) : (
-              <Zones key={String(canEdit)} canEdit={canEdit} />
+              <Zones key={String(canEdit) + String(reset)} canEdit={canEdit} />
             )
           ) : section.id === "adminArea" ? (
             <Admin
@@ -305,6 +313,7 @@ export function ConsoleShell({
         </main>
         {canEdit && (
           <DraftBar
+            management={management}
             onDiscard={() => {
               setReset((n) => n + 1);
             }}
