@@ -10,13 +10,8 @@ import {
   type AddressSide,
   type PlacementCandidate,
 } from "./coverage.js";
-import { frame } from "./frame.js";
-import {
-  inside,
-  internalRanges,
-  overlap,
-  intersectPrefixes,
-} from "./prefixes.js";
+import { frame, ranked } from "./frame.js";
+import { effectiveOutbound, prepareEgress } from "./egress.js";
 import type {
   ManagedNsg,
   PlacementInventory,
@@ -88,68 +83,6 @@ function* placements(
         };
 }
 
-function known(side: readonly string[]) {
-  // A placement side is homogeneous: a prefix list, a single tag or any.
-  return /^\d/.test(side[0] ?? "");
-}
-
-function sidesOverlap(a: readonly string[], b: readonly string[]) {
-  return !known(a) || !known(b) || overlap(a, b);
-}
-
-function servicesOverlap(a: ServiceMatch, b: ServiceMatch) {
-  if (a.protocol !== "*" && b.protocol !== "*" && a.protocol !== b.protocol)
-    return false;
-  const left = a.destinationPorts;
-  const right = b.destinationPorts;
-  return (
-    left === "*" ||
-    right === "*" ||
-    (left.from <= right.to && right.from <= left.to)
-  );
-}
-
-function effectiveOutbound(
-  rules: ZoneRules,
-  gateway: boolean,
-  internal: ReturnType<typeof internalRanges>,
-  outsideZonePrefixes: readonly string[],
-  inboundDenyRanges: Map<string, ReturnType<typeof internalRanges>>,
-) {
-  if (gateway) return rules.outbound.filter((rule) => rule.access === "allow");
-  if (rules.zone.settings.egressPosture === "strict") return rules.outbound;
-
-  const denies: RulePlacement[] = [];
-  const kept: RulePlacement[] = [];
-  for (const rule of rules.outbound.toReversed()) {
-    if (rule.access === "deny") {
-      if (
-        known(rule.destination) &&
-        inside(
-          rule.destination,
-          inboundDenyRanges.get(rule.origin.ruleId) ?? [],
-        ) &&
-        !overlap(rule.destination, outsideZonePrefixes)
-      )
-        continue;
-      denies.push(rule);
-    } else if (
-      known(rule.destination) &&
-      inside(rule.destination, internal) &&
-      !denies.some(
-        (deny) =>
-          servicesOverlap(rule, deny) &&
-          sidesOverlap(rule.source, deny.source) &&
-          sidesOverlap(rule.destination, deny.destination),
-      )
-    ) {
-      continue;
-    }
-    kept.push(rule);
-  }
-  return kept.reverse();
-}
-
 /** Translate a validated IPv4 Rule base against its pinned inventory. */
 export function translate(
   base: RuleBase,
@@ -157,7 +90,7 @@ export function translate(
 ): ManagedNsg[] {
   const coverage = resolveCoverage(base, inventory);
   const zones = new Map<string, ZoneRules>(
-    base.zones.map((zone) => [
+    coverage.zones.map((zone) => [
       zone.id,
       {
         zone,
@@ -167,48 +100,45 @@ export function translate(
       },
     ]),
   );
-  const inboundDenyRanges = new Map<
-    string,
-    ReturnType<typeof internalRanges>
-  >();
   for (const rule of base.rules) {
-    const deniedInside: string[] = [];
     for (const candidate of coverage.candidates(rule)) {
       const target = required(zones, candidate.zoneId, "placement Zone");
-      for (const placement of placements(rule, candidate))
+      for (const placement of placements(rule, candidate)) {
         target[candidate.direction].push(placement);
-      if (rule.action === "deny" && candidate.direction === "inbound") {
-        // Only addresses actually matched by the deny on the destination NSG.
-        const covered = candidate.destination.any
-          ? target.prefixes
-          : intersectPrefixes(target.prefixes, candidate.destination.prefixes);
-        for (const prefix of covered) deniedInside.push(prefix);
       }
     }
-    if (deniedInside.length)
-      inboundDenyRanges.set(rule.id, internalRanges(deniedInside));
   }
 
   const gateways = new Set(
     inventory.applicationGatewayV2SubnetIds.map((id) => id.toLowerCase()),
   );
-  const internal = internalRanges(base.internalAddressSpace);
+  const facts = prepareEgress(
+    base.internalAddressSpace,
+    zones.values(),
+    inventory,
+  );
   return [...zones.values()].map((rules) => {
     const gateway = gateways.has(rules.zone.subnetId.toLowerCase());
     const outbound = effectiveOutbound(
-      rules,
+      rules.outbound,
+      rules.zone,
       gateway,
-      internal,
-      coverage.outsideZonePrefixes,
-      inboundDenyRanges,
+      facts,
     );
-    return frame(
+    const nsg = frame(
       rules.zone,
       rules.prefixes,
       gateway,
       base.internalAddressSpace,
-      rules.inbound,
-      outbound,
     );
+    return {
+      ...nsg,
+      inbound: [...nsg.inbound, ...ranked(rules.inbound, rules.zone)].sort(
+        (a, b) => a.priority - b.priority,
+      ),
+      outbound: [...nsg.outbound, ...ranked(outbound, rules.zone)].sort(
+        (a, b) => a.priority - b.priority,
+      ),
+    };
   });
 }

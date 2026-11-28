@@ -330,7 +330,7 @@ it("keeps symbolic and uncovered destinations outbound on a destination-enforced
 });
 
 it("retains the outbound deny when an unmanaged subnet reuses a Zone prefix", () => {
-  const base = estate(["web"], ["app"]);
+  const base = estate(["web"], ["app", "labapp"]);
   for (const rule of base.rules) rule.action = "deny";
   for (const zone of base.zones)
     zone.settings.egressPosture = "destination-enforced";
@@ -346,6 +346,26 @@ it("retains the outbound deny when an unmanaged subnet reuses a Zone prefix", ()
       destination: ["10.1.2.0/24"],
       protocol: "*",
     },
+  ]);
+});
+
+it("keeps the source deny when an overlapping Zone is outside the destination binding", () => {
+  const base = estate(["labapp"], ["bound"]);
+  for (const rule of base.rules) rule.action = "deny";
+  for (const zone of base.zones)
+    zone.settings.egressPosture = "destination-enforced";
+  const result = translate(base, inventory);
+  const denied = (direction: "inbound" | "outbound") =>
+    result.flatMap((nsg) =>
+      nsg[direction]
+        .filter((row) => row.origin.kind === "rule" && row.access === "deny")
+        .map((row) => ({ zone: nsg.zoneId, destination: row.destination })),
+    );
+  expect(denied("inbound")).toEqual([
+    { zone: "app", destination: ["10.1.2.5"] },
+  ]);
+  expect(denied("outbound")).toEqual([
+    { zone: "labapp", destination: ["10.1.2.5"] },
   ]);
 });
 

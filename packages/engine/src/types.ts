@@ -11,19 +11,29 @@ export interface InventoryVnet {
   }[];
 }
 
+/** Subnet and private endpoint facts pinned in the Version's inventory. */
 export interface InventorySubnet {
   readonly id: string;
   readonly vnetId: string;
   readonly prefixes: readonly string[];
+  readonly region?: string;
+  readonly privateEndpointIps?: readonly string[];
+  readonly privateEndpointNetworkPolicies?:
+    | "Enabled"
+    | "NetworkSecurityGroupEnabled"
+    | "Disabled"
+    | "RouteTableEnabled";
 }
 
-/** Pinned IPv4 placement facts. Each supplied collection represents a complete snapshot. */
+/** Supplied collections represent a complete inventory snapshot. */
 export interface PlacementInventory {
   readonly vnets?: readonly InventoryVnet[];
-  readonly subnets?: readonly InventorySubnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** IPv4 CIDRs of unmanaged subnets and /32s of private endpoints without NSG filtering. */
   readonly outsideZonePrefixes: readonly string[];
+  readonly subnets?: readonly InventorySubnet[];
+  /** Presence regardless of NSG filtering. Endpoint IPs, when available, are in subnets. */
+  readonly privateEndpointSubnetIds?: readonly string[];
 }
 
 export interface ServiceMatch {
@@ -44,7 +54,13 @@ export interface RulePlacement extends RuleMatch {
 }
 
 type PostureElement =
-  "platformException" | "intraZoneDefault" | "egressAllow" | "denyAll";
+  | "platformException"
+  | "intraZoneDefault"
+  | "inboundFromVirtualNetwork"
+  | "outboundToVirtualNetwork"
+  | "outboundToInternet"
+  | "egressAllow"
+  | "denyAll";
 
 export interface FrameRule extends RuleMatch {
   origin: { kind: "system"; element: PostureElement };

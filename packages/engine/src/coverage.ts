@@ -69,7 +69,7 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
   const zonePrefixes = new Map<string, string[]>();
   const leaves = new Map<string, Member>();
 
-  for (const zone of base.zones) {
+  const zones = base.zones.map((zone) => {
     const subnet =
       inventory.subnets &&
       required(subnets, zone.subnetId.toLowerCase(), "Zone subnet");
@@ -83,7 +83,8 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     ]);
     zonePrefixes.set(zone.id, prefixes);
     leaves.set(zone.id, { zones: new Set([zone.id]), prefixes });
-  }
+    return subnet ? { ...zone, prefixes: [...subnet.prefixes] } : zone;
+  });
   const outsideZonePrefixes = prefixList([
     ...inventory.outsideZonePrefixes,
     ...[...subnets.values()]
@@ -210,5 +211,11 @@ export function resolveCoverage(base: RuleBase, inventory: PlacementInventory) {
     );
   }
 
-  return { zonePrefixes, outsideZonePrefixes, candidates, coveredZoneIds };
+  return {
+    zones,
+    zonePrefixes,
+    outsideZonePrefixes,
+    candidates,
+    coveredZoneIds,
+  };
 }
