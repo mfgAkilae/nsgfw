@@ -225,6 +225,14 @@ beforeAll(async () => {
   ).toEqual(published);
   await requireAuditRuntime(writer);
   app = await buildAppServer(undefined, {
+    paths: [
+      {
+        source: { address: "192.0.2.4" },
+        destination: { address: "198.51.100.53" },
+        protocol: "udp",
+        port: 53,
+      },
+    ],
     db: writer,
     origin,
     tenantId,
