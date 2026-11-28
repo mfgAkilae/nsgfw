@@ -34,24 +34,32 @@ for _ in {1..30}; do
   sleep 1
 done
 migrate_image() {
-  docker run --rm "${network[@]}" -e DATABASE_URL=postgresql://postgres@127.0.0.1/postgres "$1" --role migrate
+  docker run --rm "${network[@]}" -e "DATABASE_URL=postgresql://postgres@127.0.0.1/${2:-postgres}" "$1" --role migrate
 }
 ledger() {
-  docker exec "$db" psql -XAt -U postgres -c 'select name from kysely_migration order by name'
+  docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "select $2 from kysely_migration order by name"
 }
 if [[ -n "$previous" ]]; then
+  docker exec "$db" createdb -U postgres nsgfw_target
+  migrate_image "$image" nsgfw_target
+  expected=$(ledger nsgfw_target name)
+
   migrate_image "$previous"
-  before=$(ledger)
-  case "${before##*$'\n'}" in
-    015c-bearer-refresh) expected="$before"$'\n016-retired-vnet-scopes\n016b-retired-scope-read\n017-tool-paths' ;;
-    016b-retired-scope-read) expected="$before"$'\n017-tool-paths' ;;
-    017-tool-paths) expected="$before" ;;
-    *) echo "Unexpected prior migration ledger" >&2; exit 1 ;;
-  esac
+  before=$(ledger postgres name)
+  original=$(ledger postgres "json_build_array(name, timestamp)")
+  if [[ -z "$before" || "$expected"$'\n' != "$before"$'\n'* ]]; then
+    echo "The prior migration ledger is not a prefix of the target ledger" >&2
+    exit 1
+  fi
 fi
 migrate_image "$image"
 if [[ -n "$previous" ]]; then
-  [[ $(ledger) == "$expected"$'\n017a-deployment-reads\n017b-deployment-recovery' ]]
+  actual=$(ledger postgres name)
+  upgraded=$(ledger postgres "json_build_array(name, timestamp)")
+  if [[ "$actual" != "$expected" || "$upgraded"$'\n' != "$original"$'\n'* ]]; then
+    echo "The upgrade changed prior ledger entries or differs from a fresh migration" >&2
+    exit 1
+  fi
 fi
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image-roles.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
