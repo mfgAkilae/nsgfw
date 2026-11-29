@@ -13,15 +13,6 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "node e2e/identity-server.ts --retranslation",
-      url:
-        "http://127.0.0.1:" +
-        (process.env.RETRANSLATION_PORT ?? "18136") +
-        "/api/session",
-      reuseExistingServer: false,
-      stderr: "pipe",
-    },
-    {
       command: "node e2e/identity-server.ts --scheduled-commits",
       url:
         "http://127.0.0.1:" +
@@ -47,6 +38,15 @@ export default defineConfig({
         "/api/session",
       reuseExistingServer: false,
       timeout: 60000,
+    },
+    {
+      command: "node e2e/identity-server.ts --inbox",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.INBOX_FIXTURE_PORT ?? "18108") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
     },
     {
       command: "node e2e/identity-server.ts --policy",

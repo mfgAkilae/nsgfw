@@ -551,9 +551,12 @@ for (const language of ["en", "de"] as const) {
               .getByRole("link", { name: "Access administrator" })
               .click();
             await reviewer.getByRole("button", { name: "Deutsch" }).click();
-            await reviewer.goto("/#/changes");
             await reviewer
-              .locator("p")
+              .getByRole("link", { name: "Inbox (1 offen)" })
+              .click();
+            await reviewer
+              .getByRole("region", { name: "Wartet auf dich" })
+              .getByRole("listitem")
               .filter({ hasText: first.slice(0, 8) })
               .getByRole("button", { name: "Review", exact: true })
               .click();

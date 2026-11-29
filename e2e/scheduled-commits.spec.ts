@@ -89,24 +89,27 @@ for (const { de, emergency } of [
           })
           .click();
         const show = async () => {
-          await reviewer.goto("/#/changes");
+          await reviewer.goto("/#/inbox");
           await reviewer.reload();
-          const detail = reviewer.waitForResponse(
-            (r) =>
-              r.request().method() === "GET" &&
-              new URL(r.url()).pathname.match(
-                new RegExp(
-                  "^/api/change-sets/" + draft.setId + "/previews/[0-9]+$",
-                ),
-              ) !== null,
-          );
-          await reviewer
-            .locator("p")
-            .filter({ hasText: draft.setId.slice(0, 8) })
-            .getByRole("button", { name: "Review", exact: true })
-            .click();
-          const response = await detail;
-          expect(response.status(), await response.text()).toBe(200);
+          const entry = reviewer
+            .getByRole("region", {
+              name: de ? "Wartet auf dich" : "Waiting for you",
+            })
+            .getByRole("listitem")
+            .filter({ hasText: draft.setId.slice(0, 8) });
+          const [response] = await Promise.all([
+            reviewer.waitForResponse(
+              (r) =>
+                r.request().method() === "GET" &&
+                new URL(r.url()).pathname.match(
+                  new RegExp(
+                    "^/api/change-sets/" + draft.setId + "/previews/[0-9]+$",
+                  ),
+                ) !== null,
+            ),
+            entry.getByRole("button", { name: "Review", exact: true }).click(),
+          ]);
+          expect(response.status()).toBe(200);
           return reviewer.getByRole("dialog");
         };
         const approve = async (tab: Page) => {
@@ -298,10 +301,11 @@ for (const { de, emergency } of [
         ).toHaveCount(0);
         await page.goto("/#/changes");
         await expect(
-          page
-            .locator("p")
-            .filter({ hasText: draft.setId.slice(0, 8) })
-            .first(),
+          page.getByRole("article").filter({
+            has: page.getByRole("heading", {
+              name: new RegExp("^" + draft.setId.slice(0, 8)),
+            }),
+          }),
         ).toContainText(de ? "Freigegeben" : "Approved");
       } finally {
         await ctx.close();

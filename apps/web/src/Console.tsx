@@ -10,7 +10,7 @@ import {
   Globe24Regular,
   Layer24Regular,
   List24Regular,
-  Mail24Regular,
+  Alert24Regular,
   Settings24Regular,
   WeatherMoon24Regular,
   WeatherSunny24Regular,
@@ -27,6 +27,7 @@ import {
 import { Admin, AdminIndicator } from "./Admin.js";
 import { ChangeSets, useChangeSets } from "./ChangeSets.js";
 import { RecoveryPanel } from "./RecoveryPanel.js";
+import { useInbox } from "./Inbox.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions } from "./Versions.js";
 import { useDeploymentRead, useDeploymentOverview } from "./deployment-api.js";
@@ -76,7 +77,7 @@ const sections = [
 
     Icon: Branch24Regular,
   },
-  { id: "inbox", title: "inbox", notice: "inboxPending", Icon: Mail24Regular },
+  { id: "inbox", title: "inbox", Icon: Alert24Regular },
   { id: "versions", title: "versions", Icon: Branch24Regular },
   { id: "deployments", title: "deployments", Icon: ArrowUpload24Regular },
   {
@@ -194,6 +195,7 @@ export function ConsoleShell({
     setReset((n) => n + 1);
   }, []);
   const management = useChangeSets(refreshWorkspace);
+  const inbox = useInbox(page);
   const { preferences } = session;
   const dark = preferences.theme === "dark";
   const nextLanguage = preferences.language === "en" ? "de" : "en";
@@ -228,7 +230,11 @@ export function ConsoleShell({
             <a
               key={id}
               className="rail-item"
-              aria-label={t(id)}
+              aria-label={
+                id === "inbox" && inbox.rows
+                  ? t("inboxCount", { count: inbox.rows.length })
+                  : t(id)
+              }
               href={sectionLink(id)}
               aria-current={
                 !recoveryPage && section.id === id ? "page" : undefined
@@ -236,6 +242,11 @@ export function ConsoleShell({
             >
               <Icon aria-hidden="true" />
               <span>{t(id)}</span>
+              {id === "inbox" && inbox.rows && (
+                <span className="inbox-count" aria-hidden="true">
+                  {inbox.rows.length}
+                </span>
+              )}
               {id === "deployments" && (
                 <DeploymentIndicator environments={overview?.data} />
               )}
@@ -305,7 +316,15 @@ export function ConsoleShell({
           </div>
         </header>
         <main className="page" id="content" tabIndex={-1}>
-          <h1>{t(recoveryPage ? "recoveryTitle" : section.title)}</h1>
+          <h1>
+            {t(
+              recoveryPage
+                ? "recoveryTitle"
+                : section.id === "inbox"
+                  ? "changes"
+                  : section.title,
+            )}
+          </h1>
           {session.recovery && !recoveryPage && (
             <p className="recovery-band" role="status">
               {t("recoveryTitle")} · {session.recovery.reason} ·{" "}
@@ -340,8 +359,15 @@ export function ConsoleShell({
                 />
               )}
             </section>
-          ) : section.id === "changes" ? (
-            <ChangeSets management={management} canEdit={canEdit} />
+          ) : section.id === "changes" || section.id === "inbox" ? (
+            <>
+              <ChangeSets
+                management={management}
+                canEdit={canEdit}
+                inbox={inbox}
+              />
+              {section.id === "inbox" && <ScheduleInbox />}
+            </>
           ) : section.id === "rules" ? (
             <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
               <RuleWorkspace
@@ -381,15 +407,13 @@ export function ConsoleShell({
             />
           ) : section.id === "deployments" ? (
             <Deployments path={page} overview={overview} />
-          ) : section.id === "versions" ? (
+          ) : (
             <Versions
               key={String(reset) + ":" + String(canEdit)}
               canEdit={canEdit}
               environments={overview?.data ?? []}
               canExport={hasRole(session.grants, "viewer", ["instance"])}
             />
-          ) : (
-            <ScheduleInbox />
           )}
         </main>
         {canEdit && (

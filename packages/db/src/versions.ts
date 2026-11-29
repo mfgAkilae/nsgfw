@@ -109,6 +109,7 @@ import {
   approvalRequirements,
   invalidateRebasedApprovals,
   missingApprovals,
+  missingCommitEditorScopes,
 } from "./approval-review.js";
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
@@ -1010,9 +1011,7 @@ async function publishReviewedVersion(
     reviewed.plan.writes.length
   ) {
     const grants = await publisherGrants(db, tenantId, actor);
-    const missing = requirements
-      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
-      .map((r) => r.scope);
+    const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {
         status: 403,
@@ -1268,9 +1267,7 @@ async function publishReviewedVersion(
     if (manualProposal && !requirements.some((r) => r.level === "none"))
       return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
-    const missing = requirements
-      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
-      .map((r) => r.scope);
+    const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {
         status: 403,
@@ -1470,11 +1467,10 @@ async function publishReviewedVersion(
         ))
     )
       return { status: 403, body: { reason: "editorRequired" } } as const;
-    const missingAtPublication = requirements
-      .filter(
-        (r) => r.level === "none" && !hasRole(currentGrants, "editor", r.path),
-      )
-      .map((r) => r.scope);
+    const missingAtPublication = missingCommitEditorScopes(
+      requirements,
+      currentGrants,
+    );
     if (
       source.adopt &&
       "kind" in actor &&

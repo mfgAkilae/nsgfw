@@ -19,6 +19,7 @@ import {
   setScopedLevel,
   reviewInbox,
   readHandover,
+  personalInbox,
   decideReview,
   type Decision,
   versionList,
@@ -320,6 +321,8 @@ export function versionRoutes(
       const who = actor(req);
       if (req.body.decision === "approve" && !("sessionHash" in who))
         return reply.code(403).send();
+      if (req.body.decision !== "approve" && !hasRole(who.grants, "editor"))
+        return reply.code(403).send({ reason: "editorRequired" });
       let evidence;
       if (req.body.decision === "submit") {
         const policy = await draftPolicyCheck(
@@ -454,6 +457,13 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
+  app.get("/api/me/inbox", async (req, reply) => {
+    const result = await personalInbox(db, tenantId, actor(req));
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
   app.get("/api/change-sets/reviews", async (req, reply) => {
     const result = await reviewInbox(db, tenantId, actor(req));
     return reply

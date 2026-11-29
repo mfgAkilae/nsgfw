@@ -172,8 +172,31 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
       headers: { origin },
       cookies,
     });
-  expect((await claim(await session(limited, false))).statusCode).toBe(403);
+  const viewer = await session(limited, false);
+  const inboxRows = async (cookies: typeof admin) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<{ id: string; kind: string }[]>()
+      .filter((row) => row.id === set.id);
+  };
+  expect(await inboxRows(viewer)).toEqual([]);
+  const editorGroup = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','group',${editorGroup},'editor','fixture')`.execute(
+    db,
+  );
+  const groupEditor = await session(limited, false, [editorGroup]);
+  expect(await inboxRows(groupEditor)).toHaveLength(1);
+  await session(limited, false, []);
+  expect(await inboxRows(groupEditor)).toEqual([]);
+  expect(await inboxRows(admin)).toEqual([
+    { id: set.id, kind: "inventoryAdopt", canTakeOver: true },
+  ]);
+  expect((await claim(viewer)).statusCode).toBe(403);
   expect((await claim(admin)).statusCode).toBe(200);
+  expect(
+    (await inboxRows(admin)).some((row) => row.kind === "inventoryAdopt"),
+  ).toBe(false);
   const detail = await app.inject({
     url: "/api/change-sets/" + set.id + "/previews/" + String(set.revision),
     cookies: admin,

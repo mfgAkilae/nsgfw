@@ -13,6 +13,7 @@ import {
   resolveCoverage,
   translateDraft,
 } from "@nsgfw/engine";
+import { lockSelection, selectDraft } from "./change-sets.js";
 import { lockDraftAuthor } from "./draft-author.js";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { lockDraftPublication } from "./effective-operations.js";
@@ -139,6 +140,14 @@ async function claimScopes(
   return none.length ? none : ids;
 }
 
+async function expiryEscalated(db: Db, tenant: string, setId: string) {
+  const result =
+    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
+      db,
+    );
+  return result.rows.length > 0;
+}
+
 async function canClaimExpiry(
   db: Db,
   tenant: string,
@@ -146,12 +155,10 @@ async function canClaimExpiry(
   grants: Awaited<ReturnType<typeof sessionGrants>>,
   zones: RuleBase["zones"],
   affected: string[],
+  escalated?: boolean,
 ) {
-  const escalated =
-    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
-      db,
-    );
-  if (escalated.rows.length) {
+  if (!hasRole(grants, "editor")) return false;
+  if (escalated ?? (await expiryEscalated(db, tenant, setId))) {
     const nodes = await scopeNodes(db, tenant);
     return (
       hasRole(grants, "admin", ["instance"]) ||
@@ -491,7 +498,8 @@ async function liveProposals(db: Db, tenant: string) {
     }>`select s.id as "setId",a.rule_id as "ruleId",s.base_version as "baseVersion",op.value as "proposedRule"
     from rule_expiry_action a join change_set s on s.id=a.set_id join rule_operation op on op.set_id=s.id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
-    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded and op.value->>'action'='deny' order by a.rule_id`.execute(
+    where a.tenant_id=${tenant} and s.owner_id=${toolActor} and not s.discarded
+    and not exists(select from version_commit v where v.set_id=s.id) and op.value->>'action'='deny' order by a.rule_id`.execute(
       db,
     )
   ).rows;
@@ -500,7 +508,7 @@ async function liveProposals(db: Db, tenant: string) {
 export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
   return db.transaction().execute(async (trx) => {
     await lockAccess(trx);
-    const grants = await sessionGrants(trx, tenant, actor);
+    const grants = await sessionGrants(trx, tenant, actor, true);
     if (!hasRole(grants, "editor")) return [];
     // Keep the proposal list, translation and current Scope tree on the same head.
     await trx
@@ -532,6 +540,44 @@ export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
   });
 }
 
+export async function waitingExpiryProposals(
+  db: Db,
+  tenant: string,
+  grants: Awaited<ReturnType<typeof sessionGrants>>,
+  ready: ReadonlySet<string>,
+) {
+  const proposals = await liveProposals(db, tenant);
+  if (!proposals.length) return [];
+  const source = await expiryBaseline(db, (await latestVersion(db)).number);
+
+  const waiting = [];
+  for (const proposal of proposals) {
+    const id = proposal.setId;
+    const escalated = await expiryEscalated(db, tenant, id);
+    if (!escalated && !ready.has(id)) continue;
+    const affected = denyImpact(source, proposal.proposedRule);
+    if (
+      await canClaimExpiry(
+        db,
+        tenant,
+        id,
+        grants,
+        source.base.zones,
+        affected,
+        escalated,
+      )
+    )
+      waiting.push({
+        id,
+        kind: escalated
+          ? ("expiryEscalated" as const)
+          : ("expiryCommit" as const),
+        canTakeOver: true,
+      });
+  }
+  return waiting;
+}
+
 export async function expiryNoticesFor(
   db: Db,
   tenant: string,
@@ -559,7 +605,7 @@ export async function expiryNoticesFor(
 }
 
 /** Take the tool's proposed deny edit into the human's ordinary private
- * workspace. Preserve the operation author and never overwrite an open draft. */
+ * workspace. Park the previous selection by rotating its pointer. */
 export async function claimExpiryProposal(
   db: Db,
   tenant: string,
@@ -570,10 +616,12 @@ export async function claimExpiryProposal(
   return auditTransaction(db, async (trx, record) => {
     if ((await recoveryStatus(trx, "share")).mode !== "normal") return 409;
     await lockAccess(trx);
-    const grants = await sessionGrants(trx, tenant, actor);
+    const grants = await sessionGrants(trx, tenant, actor, true);
     if (!hasRole(grants, "editor")) return 403;
     await lockDraftAuthor(trx, tenant, actor);
     await lockDraftPublication(trx);
+    const person = { tenant, id: user };
+    await lockSelection(trx, person);
     const current = await trx
       .selectFrom("current_change_set")
       .select("set_id")
@@ -607,14 +655,13 @@ export async function claimExpiryProposal(
         trx,
         tenant,
         setId,
-        await sessionGrants(trx, tenant, actor),
+        await sessionGrants(trx, tenant, actor, true),
         source.base.zones,
         affected,
       ))
     )
       return 404;
     if (own) return 200;
-    if (current?.set_id) return 409;
     await trx
       .updateTable("change_set")
       .set({
@@ -626,16 +673,7 @@ export async function claimExpiryProposal(
       })
       .where("id", "=", setId)
       .execute();
-    await trx
-      .insertInto("current_change_set")
-      .values({ tenant_id: tenant, owner_id: user, set_id: setId })
-      .onConflict((c) =>
-        c.columns(["tenant_id", "owner_id"]).doUpdateSet({
-          set_id: setId,
-          token: sql<string>`gen_random_uuid()`,
-        }),
-      )
-      .execute();
+    await selectDraft(trx, person, setId);
     record({
       tenantId: tenant,
       actorId: user,

@@ -11,12 +11,19 @@ export const test = browserTest.extend<{
   recoveryDeployment: boolean;
   detachedNsg: boolean;
   recoveryOnboarding: boolean;
+  retranslation: boolean;
 }>({
   detachedNsg: [false, { option: true }],
   flowHelpers: [false, { option: true }],
   recoveryOnboarding: [false, { option: true }],
   recoveryDeployment: [false, { option: true }],
-  instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
+  retranslation: [false, { option: true }],
+  instanceSchema: async ({ retranslation }, use) => {
+    const prefix = retranslation
+      ? "browser_retranslation_"
+      : "browser_settings_";
+    await use(prefix + randomUUID().replaceAll("-", ""));
+  },
   baseURL: async (
     {
       instanceSchema,
@@ -24,12 +31,18 @@ export const test = browserTest.extend<{
       recoveryOnboarding,
       detachedNsg,
       flowHelpers,
+      retranslation,
     },
     use,
     info,
   ) => {
     const port =
-      Number(process.env.SETTINGS_PORT ?? 22000) + 2 * info.parallelIndex;
+      Number(
+        retranslation
+          ? (process.env.RETRANSLATION_PORT ?? 18136)
+          : (process.env.SETTINGS_PORT ?? 22000),
+      ) +
+      2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
     if (flowHelpers && process.env.NSGFW_IMAGE_TEST) {
       await use(baseURL);
@@ -39,12 +52,14 @@ export const test = browserTest.extend<{
       process.execPath,
       [
         "e2e/identity-server.ts",
-        recoveryDeployment
-          ? "--deployments"
-          : recoveryOnboarding
-            ? "--onboarding"
-            : "--settings",
-        "--recovery-fixture",
+        retranslation
+          ? "--retranslation"
+          : recoveryDeployment
+            ? "--deployments"
+            : recoveryOnboarding
+              ? "--onboarding"
+              : "--settings",
+        ...(retranslation ? [] : ["--recovery-fixture"]),
         ...(detachedNsg ? ["--detached-nsg"] : []),
         ...(flowHelpers ? ["--flow-helpers"] : []),
       ],
@@ -54,27 +69,43 @@ export const test = browserTest.extend<{
           ONBOARDING_PORT: String(port),
           SETTINGS_PORT: String(port),
           DEPLOYMENT_FIXTURE_PORT: String(port),
+          RETRANSLATION_PORT: String(port),
           NSGFW_FIXTURE_SCHEMA: instanceSchema,
         },
         windowsHide: true,
         stdio: ["ignore", "ignore", "inherit", "ipc"],
       },
     );
-    const stopped = once(server, "exit");
+    const stopped = new Promise<number | null>((resolve) => {
+      server.once("exit", resolve);
+    });
+    let ready = false;
     try {
-      const ready: unknown[] = await Promise.race([
+      const message: unknown[] = await Promise.race([
         once(server, "message", { signal: AbortSignal.timeout(30000) }),
-        stopped.then(([code]) => {
+        stopped.then((code) => {
           throw new Error(
             `Settings fixture exited before startup (${String(code)})`,
           );
         }),
       ]);
-      expect(ready[0]).toBe(instanceSchema);
+      expect(message[0]).toBe(instanceSchema);
+      ready = true;
       await use(baseURL);
     } finally {
-      server.kill("SIGTERM");
-      await stopped;
+      if (ready && server.connected) {
+        const timeout = setTimeout(() => server.kill("SIGTERM"), 10000);
+        server.send("stop", (error) => {
+          if (error) server.kill("SIGTERM");
+        });
+        const code = await stopped.finally(() => {
+          clearTimeout(timeout);
+        });
+        expect(code, "Identity fixture cleanup exit code").toBe(0);
+      } else {
+        server.kill("SIGTERM");
+        await stopped;
+      }
     }
   },
 });

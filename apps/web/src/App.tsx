@@ -9,11 +9,10 @@ import {
   readSession,
   savePreferences,
   signOut,
+  sessionKey,
   type Preferences,
   type Session,
 } from "./session.js";
-
-const sessionKey = ["session"] as const;
 
 export function App() {
   const client = useQueryClient();
