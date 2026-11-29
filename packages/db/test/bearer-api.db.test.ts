@@ -689,37 +689,77 @@ it("folds no-Role retries across replicas, applies new grants immediately and pr
     release.resolve();
   }
   const responses = [await first, ...(await waiting)];
-  expect(responses.filter((r) => r.status === 403)).toHaveLength(5);
-  expect(responses.filter((r) => r.status === 429)).toHaveLength(19);
+  const counters = async () =>
+    (
+      await sql<{ attempts: number }>`select attempts::int from bearer_denial
+        where tenant_id=${tenantId} and object_id=${id}::uuid order by hour`.execute(
+        db,
+      )
+    ).rows.map(({ attempts }) => attempts);
+  const buckets = await counters();
+  expect(buckets.reduce((sum, count) => sum + count, 0)).toBe(24);
+  // A real UTC rollover can split the burst. Each hour has its own allowance.
+  const allowed = buckets.reduce((sum, count) => sum + Math.min(count, 5), 0);
+  expect(responses.filter((r) => r.status === 403)).toHaveLength(allowed);
+  expect(responses.filter((r) => r.status === 429)).toHaveLength(24 - allowed);
   expect(
     Number(responses.find((r) => r.status === 429)?.headers.get("Retry-After")),
   ).toBeGreaterThan(0);
   expect(groups.mock.calls.filter(([who]) => who === id)).toHaveLength(1);
   await grant(id, "servicePrincipal", "viewer");
   expect((await call(token, "/api/audit-log/export")).status).toBe(200);
+  expect(await counters()).toEqual(buckets);
   await sql`delete from scope_assignment where principal_id=${id}::uuid`.execute(
     db,
   );
-  expect((await call(token, "/api/zones", 1)).status).toBe(429);
+  const denied = await call(token, "/api/zones", 1);
+  const actual = await counters();
+  expect(actual.reduce((sum, count) => sum + count, 0)).toBe(25);
+  expect(denied.status).toBe((actual.at(-1) ?? 0) > 5 ? 429 : 403);
   const log = () =>
     db.selectFrom("audit_entry").selectAll().orderBy("id").execute();
+  // This scenario owns the audit assertions. Earlier HTTP cases can leave
+  // unrelated counters in this file's shared schema on either side of UTC rollover.
+  await sql`delete from bearer_denial where (tenant_id, object_id) <> (${tenantId}, ${id}::uuid)`.execute(
+    db,
+  );
+  // Keep the real attempts in a bucket that stays open even if UTC rolls over
+  // between statements. Move that same bucket to a reliably closed hour below.
+  await sql`with attempts as (
+      delete from bearer_denial where tenant_id=${tenantId} and object_id=${id}::uuid
+      returning attempts
+    )
+    insert into bearer_denial (hour,tenant_id,object_id,attempts)
+    select date_trunc('hour',statement_timestamp(),'UTC')+interval '1 hour',
+      ${tenantId},${id}::uuid,sum(attempts)::bigint from attempts`.execute(db);
   const previous = await log();
   await flushBearerDenials(db);
   expect(await log()).toEqual(previous);
-  await sql`update bearer_denial set hour=hour-interval '1 hour' where object_id=${id}::uuid`.execute(
+  expect(await counters()).toEqual([25]);
+  const {
+    rows: [closed],
+  } = await sql<{ hour: Date }>`update bearer_denial
+    set hour=date_trunc('hour',statement_timestamp(),'UTC')-interval '1 hour'
+    where tenant_id=${tenantId} and object_id=${id}::uuid returning hour`.execute(
     db,
   );
+  if (!closed) throw Error("Missing closed denial bucket");
   // A failed audit append must also roll back removal of the closed counter.
   await sql`alter table audit_entry add constraint fixture_pause_fold check(action <> 'bearerNoRole')`.execute(
     db,
   );
   await expect(flushBearerDenials(db)).rejects.toThrow();
+  expect(await log()).toEqual(previous);
+  expect(await counters()).toEqual([25]);
   await sql`alter table audit_entry drop constraint fixture_pause_fold`.execute(
     db,
   );
   await Promise.all([flushBearerDenials(db), flushBearerDenials(secondary)]);
-  await flushBearerDenials(db);
   const entries = await log();
+  expect(entries).toHaveLength(previous.length + 1);
+  expect(await counters()).toEqual([]);
+  await flushBearerDenials(db);
+  expect(await log()).toEqual(entries);
   expect(entries.slice(0, -1)).toEqual(previous);
   const last = entries.at(-1);
   if (!last) throw Error("Missing folded entry");
@@ -728,7 +768,9 @@ it("folds no-Role retries across replicas, applies new grants immediately and pr
     actorId: id,
     previousHash: previous.at(-1)?.hash ?? null,
   });
-  expect(last.reason).toMatch(/^25 denied requests/);
+  expect(last.reason).toBe(
+    `25 denied requests during the UTC hour starting ${closed.hour.toISOString()}`,
+  );
   expect(last.hash).toBe(
     auditHash({ ...last, timestamp: last.timestamp.toISOString() }),
   );
