@@ -16,6 +16,7 @@ export const homeVnet =
 export async function seedCoverage(
   db: ReturnType<typeof openDatabase>,
   home: Zone,
+  flowHelpers = false,
 ) {
   const remote = {
     ...home,
@@ -64,9 +65,16 @@ export async function seedCoverage(
     protocol: "udp",
     ports: { from: 53, to: 53 },
   };
+  const extra = {
+    ...https,
+    id: "flow-helper-tcp",
+    name: "TCP 9443",
+    ports: { from: 9443, to: 9443 },
+  };
+  const services = flowHelpers ? [https, dns, extra] : [https, dns];
   for (const [kind, values] of [
     ["address", [tag]],
-    ["service", [https, dns]],
+    ["service", services],
   ] as const) {
     await db
       .insertInto("rule_base_value")
@@ -100,6 +108,19 @@ export async function seedCoverage(
     enabled: true,
     action: "deny",
   }));
+  if (flowHelpers)
+    rules.push({
+      id: "flow-helper-allow",
+      name: "Original VNet allow",
+      action: "allow",
+      enabled: true,
+      source: [home.id],
+      destination: [tag.id],
+      service: [extra.id],
+      owner: { kind: "group", id: "net" },
+      ticketReference: "",
+      comment: "",
+    });
   for (const [i, r] of rules.entries()) {
     await db
       .insertInto("rule_base_value")
@@ -125,7 +146,7 @@ export async function seedCoverage(
     id: z.vnetId,
     name: z.name,
     region: "eastus",
-    addressSpaces: z.prefixes,
+    addressSpaces: flowHelpers && z === home ? ["10.0.0.0/16"] : z.prefixes,
     peerings: [],
   }));
   const subnets = [home, remote].map((z) => ({
@@ -160,7 +181,7 @@ export async function seedCoverage(
   const base = ruleBaseSchema.parse({
     zones: [home, remote],
     addresses: [tag],
-    services: [https, dns],
+    services,
     serviceGroups: [],
     rules,
   });

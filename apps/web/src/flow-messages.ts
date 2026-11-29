@@ -1,5 +1,17 @@
 export const flowMessages = {
   en: {
+    flowImpactIfDisabled: "If switched off.",
+    flowImpactSelection: "Effect of the selected settings",
+    flowImpactNoConfirmed: "No confirmed stops in the last 30 days.",
+    flowImpactCount:
+      "{count, plural, one {# observed flow would stop} other {# observed flows would stop}} in the last 30 days.",
+    flowImpactRules:
+      "{count, plural, one {# additional allow Rule applies} other {# additional allow Rules apply}} on this Managed NSG.",
+    flowImpactUncertain:
+      "{count, plural, one {# observed flow could not be evaluated} other {# observed flows could not be evaluated}}.",
+    flowImpactNoAccess: "Flow observations are inaccessible.",
+    flowImpactUnconfigured: "Traffic Analytics is unconfigured for this Zone.",
+
     flows: "Flows",
     flowLatest: "Newest flow {age}",
     flowLast: "Last seen",
@@ -37,6 +49,20 @@ export const flowMessages = {
     flowOutside: "Outside the tool",
   },
   de: {
+    flowImpactIfDisabled: "Wenn ausgeschaltet.",
+    flowImpactSelection: "Auswirkung der gewählten Einstellungen",
+    flowImpactNoConfirmed:
+      "Keine bestätigten Unterbrechungen in den letzten 30 Tagen.",
+    flowImpactCount:
+      "{count, plural, one {# beobachteter Flow würde gestoppt} other {# beobachtete Flows würden gestoppt}} (letzte 30 Tage).",
+    flowImpactRules:
+      "{count, plural, one {# zusätzliche Allow-Regel gilt} other {# zusätzliche Allow-Regeln gelten}} auf diesem verwalteten NSG.",
+    flowImpactUncertain:
+      "{count, plural, one {# beobachteter Flow ließ sich nicht auswerten} other {# beobachtete Flows ließen sich nicht auswerten}}.",
+    flowImpactNoAccess: "Kein Zugriff auf Flow-Beobachtungen.",
+    flowImpactUnconfigured:
+      "Traffic Analytics ist für diese Zone nicht konfiguriert.",
+
     flows: "Flows",
     flowLatest: "Neuester Flow {age}",
     flowLast: "Zuletzt gesehen",

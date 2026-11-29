@@ -14,6 +14,7 @@ import { writeRule, type FieldError, type RuleWorkspace } from "./rule-api.js";
 import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
 import { ObjectPicker } from "./ObjectPicker.js";
 import { RuleWarnings } from "./RuleWarnings.js";
+import "./rules.css";
 
 const validation: Record<string, MessageId> = {
   emptySelection: "emptySelection",
@@ -26,6 +27,7 @@ export function RuleEditor({
   initial,
   creating: initiallyCreating,
   after,
+  selectName = false,
   data,
   onUpdate,
   onClose,
@@ -33,6 +35,7 @@ export function RuleEditor({
   initial: Rule;
   creating: boolean;
   after?: string | undefined;
+  selectName?: boolean;
   data: RuleWorkspace;
   onUpdate: (data: RuleWorkspace) => void;
   onClose: () => void;
@@ -63,8 +66,10 @@ export function RuleEditor({
     stale = useRef(false);
   useEffect(() => {
     dialog.current?.showModal();
-    dialog.current?.querySelector("input")?.focus();
-  }, []);
+    const name = dialog.current?.querySelector("input");
+    name?.focus();
+    if (selectName) name?.select();
+  }, [selectName]);
   const [focusRequest, setFocusRequest] = useState(0);
   useLayoutEffect(() => {
     // Focus after the invalid fields are rendered and re-enabled, before the
