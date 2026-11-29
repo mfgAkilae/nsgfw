@@ -16,7 +16,7 @@ The scoped path checks visibility before an edit that references existing Rules 
 
 ## Invariants and rollout
 
-The release integration adds `039a-rule-base-generation` after Folder history. The database updates the stamp with the first Rule Base write in a transaction. Later statements in the same bulk publication keep that stamp, and the writer bypasses the cache for the rest of the transaction. Statement triggers take the same advisory lock as Version publication before row writes. TRUNCATE has its own exclusive table lock. The stamp commits or rolls back with the data.
+The release integration adds `039a-rule-base-generation` after Folder history. The database updates the stamp with the first Rule Base write in a transaction. Later statements in the same bulk publication keep that stamp, and the writer bypasses the cache for the rest of the transaction. Version publication already holds its advisory lock before writing Rule Base rows. Other DML tries the same lock before changing rows and returns SQLSTATE `40001` on contention, so a privileged refill after TRUNCATE can roll back and release its exclusive table lock. The stamp commits or rolls back with the data.
 
 The reader resolves the normal Rule Base relation in the current transaction, acquires its ordinary read lock, and checks the exact relation's column grants and row security. The marker, Instance and Recovery rows come from that relation's namespace. A read-committed miss checks the marker before and after loading. The Preview worker reads inside its repeatable-read transaction. Keys also bind Version, Tenant, database role, relation storage, server start and Recovery markers.
 

@@ -207,3 +207,95 @@ it("rechecks version, current database visibility and transactional changes befo
     await root.destroy();
   }
 });
+
+it("serializes publication around truncate-and-refill without a lock cycle", async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("Missing test database");
+  const schema = "base_lock_" + randomUUID().replaceAll("-", "");
+  const root = openDatabase(url, "migrate");
+  const address = new URL(url);
+  address.searchParams.set("options", "-c search_path=" + schema);
+  const db = openDatabase(address.href, "migrate");
+
+  try {
+    await root.schema.createSchema(schema).execute();
+    await migrate(db);
+    await sql`update instance_recovery set checked_at=clock_timestamp(),check_pending=false`.execute(
+      db,
+    );
+    const read = publishedRuleBaseReader();
+    const fresh = () =>
+      db.transaction().execute((trx) => read(trx, "tenant", 0));
+
+    for (const refillFirst of [false, true]) {
+      const maintenance = await db.startTransaction().execute();
+      const publisher = await db.startTransaction().execute();
+      const refill = () =>
+        sql`insert into rule_base_value(kind,id,first_version,value)
+        values ('rule','refilled',0,'{"id":"refilled"}')`.execute(maintenance);
+      let publication: Promise<unknown> | undefined;
+      try {
+        await sql`set local statement_timeout='5s'`.execute(maintenance);
+        await sql`set local statement_timeout='5s'`.execute(publisher);
+        await sql`truncate table rule_base_value`.execute(maintenance);
+        if (refillFirst) await refill();
+        const backend = await sql<{
+          pid: number;
+        }>`select pg_backend_pid() as pid`.execute(publisher);
+        const pid = backend.rows[0]?.pid;
+        if (!pid) throw new Error("Publication session did not return a PID");
+        // This is the same advisory lock taken by the BEFORE version_commit trigger.
+        publication = (async () => {
+          await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(
+            publisher,
+          );
+          await sql`insert into rule_base_value(kind,id,first_version,value)
+            values ('rule',${refillFirst ? "after-refill" : "after-rollback"},0,
+              jsonb_build_object('id',${refillFirst ? "after-refill" : "after-rollback"}::text))`.execute(
+            publisher,
+          );
+          await publisher.commit().execute();
+        })();
+        // Attach a handler even if the regression makes the publisher a deadlock victim.
+        void publication.catch(() => undefined);
+        await expect
+          .poll(async () => {
+            const result = await sql<{
+              waiting: boolean;
+            }>`select pg_backend_pid()=any(pg_blocking_pids(${pid})) as waiting`.execute(
+              maintenance,
+            );
+            return result.rows[0]?.waiting;
+          })
+          .toBe(true);
+
+        if (refillFirst) {
+          await sql`update rule_base_value set value=value where id='refilled'`.execute(
+            maintenance,
+          );
+          await maintenance.commit().execute();
+        } else {
+          await expect(refill()).rejects.toMatchObject({ code: "40001" });
+          await maintenance.rollback().execute();
+        }
+        await publication;
+      } finally {
+        if (!maintenance.isCommitted && !maintenance.isRolledBack)
+          await maintenance.rollback().execute();
+        await publication?.catch(() => undefined);
+        if (!publisher.isCommitted && !publisher.isRolledBack)
+          await publisher.rollback().execute();
+      }
+
+      const base = await fresh();
+      expect(base.rules.map((rule) => rule.id)).toEqual(
+        refillFirst ? ["after-refill", "refilled"] : ["after-rollback"],
+      );
+      expect(await fresh()).toBe(base);
+    }
+  } finally {
+    await db.destroy();
+    await root.schema.dropSchema(schema).ifExists().cascade().execute();
+    await root.destroy();
+  }
+});

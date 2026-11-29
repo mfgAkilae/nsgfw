@@ -28,12 +28,16 @@ export async function up(db: Kysely<unknown>) {
   await sql`revoke execute on function stamp_rule_base() from public`.execute(
     db,
   );
-  // Match dispatch_arm_version's publication lock before taking row locks.
-  // TRUNCATE already excludes all concurrent table readers and writers.
+  // Publication already holds this lock before it writes the table. For other
+  // writers the table lock comes first, so never wait for the advisory lock here.
+  // This includes a refill after TRUNCATE has taken AccessExclusiveLock.
   await sql`create function lock_rule_base_publication() returns trigger
     language plpgsql set search_path=pg_catalog as $$
     begin
-      perform pg_advisory_xact_lock(1314080582,69);
+      if not pg_try_advisory_xact_lock(1314080582,69) then
+        raise exception 'Concurrent Rule Base publication requires retrying the transaction'
+          using errcode='40001';
+      end if;
       return null;
     end $$`.execute(db);
   await sql`create trigger lock_rule_base_publication before insert or update or delete on rule_base_value
