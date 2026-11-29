@@ -10,7 +10,7 @@ import {
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { openDatabase } from "../src/index.js";
-import { claimPreview, finishPreview } from "../src/draft-previews.js";
+import { claimPreview } from "../src/draft-previews.js";
 import { versionFolders } from "../src/folder-layout.js";
 
 it("upgrades real 033 permissions and layout, fencing an old Folder Preview without consuming it", async () => {
@@ -164,21 +164,17 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
             connection,
           );
         expect(queued.rows).toHaveLength(1);
-        expect(
-          await finishPreview(connection, claim, {
-            status: "blocked",
-            reason: "invalidInputs",
-            edits: [
-              {
-                revision: 1,
-                kind: "folder",
-                verb: "edit",
-                id: "42",
-                name: "Renamed",
-              },
-            ],
-          }),
-        ).toBe(true);
+        // Write the 034 worker's receipt while the database is still on 034.
+        const finished = await sql`with owned as (
+          delete from preview_request where set_id=${claim.set_id}
+            and revision=${claim.revision} and claim=${claim.claim}
+          returning set_id,revision
+        ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,result,summary)
+          select set_id,revision,true,true,true,true,
+            '{"status":"blocked","reason":"invalidInputs","edits":[{"revision":1,"kind":"folder","verb":"edit","id":"42","name":"Renamed"}]}',
+            '{"status":"blocked","reason":"invalidInputs","edits":1}'
+          from owned returning set_id`.execute(connection);
+        expect(finished.rows).toHaveLength(1);
         const preview =
           await sql`select read_folder_operations,summary->>'edits' as edits from change_set_preview where set_id=${set}`.execute(
             connection,

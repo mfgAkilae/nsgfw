@@ -32,6 +32,7 @@ import {
   zone,
   allowCommit,
   approvalKey,
+  readyPreview,
   post,
   edit,
   options,
@@ -292,11 +293,8 @@ it.each(["remove", "forget", "rehome"] as const)(
         setId: string;
         revision: number;
         token: string;
-        summary?: { status: string };
       }>();
-    await expect
-      .poll(async () => (await current()).summary?.status)
-      .toBe("ready");
+    await readyPreview(admin);
     const { setId, revision, token } = await current();
     const review = (
       await app.inject({
