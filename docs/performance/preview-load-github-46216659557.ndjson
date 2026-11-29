@@ -1,0 +1,352 @@
+{"phase":"starting baseline translation","zones":20000,"rules":10000,"objects":10000}
+{"phase":"seed translation","zones":20000,"ms":879.85967,"peakKiB":363252}
+{"phase":"seeding version","table":"rule_base_value","rows":50000}
+{"phase":"seeding version","table":"version_fact","rows":180001}
+{"phase":"preparing wave","size":1,"wave":0,"editors":20}
+{"phase":"starting samples","size":1,"wave":0,"editors":20}
+{"phase":"database","size":1,"wave":0,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":52,"ms":54207},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":10072},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":4933}]}
+{"size":1,"id":"e-1-0-0","error":"The operation was aborted due to timeout","timeout":true,"pending":349,"elapsed":90002.806633}
+{"size":1,"id":"e-1-0-1","error":"The operation was aborted due to timeout","timeout":true,"pending":346,"elapsed":90004.033922}
+{"size":1,"id":"e-1-0-2","error":"The operation was aborted due to timeout","timeout":true,"pending":351,"elapsed":90004.42767}
+{"size":1,"id":"e-1-0-3","error":"The operation was aborted due to timeout","timeout":true,"pending":344,"elapsed":90005.701456}
+{"size":1,"id":"e-1-0-4","error":"/api/rules/e-1-0-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":5708.9068290000005}
+{"size":1,"id":"e-1-0-5","error":"The operation was aborted due to timeout","timeout":true,"pending":346,"elapsed":90006.50844}
+{"size":1,"id":"e-1-0-6","error":"/api/rules/e-1-0-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":5708.911685000001}
+{"size":1,"id":"e-1-0-7","error":"The operation was aborted due to timeout","timeout":true,"pending":354,"elapsed":90007.451929}
+{"size":1,"id":"e-1-0-8","error":"/api/rules/e-1-0-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":5709.102772}
+{"size":1,"id":"e-1-0-9","error":"/api/rules/e-1-0-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":5705.899667999999}
+{"size":1,"id":"e-1-0-10","error":"The operation was aborted due to timeout","timeout":true,"pending":347,"elapsed":90008.153691}
+{"size":1,"id":"e-1-0-11","error":"The operation was aborted due to timeout","timeout":true,"pending":350,"elapsed":90008.479455}
+{"size":1,"id":"e-1-0-12","error":"The operation was aborted due to timeout","timeout":true,"pending":343,"elapsed":90008.969178}
+{"size":1,"id":"e-1-0-13","error":"/api/rules/e-1-0-13 HTTP 500 ","timeout":false,"pending":0,"elapsed":5705.171990999999}
+{"size":1,"id":"e-1-0-14","error":"The operation was aborted due to timeout","timeout":true,"pending":350,"elapsed":90009.329478}
+{"size":1,"id":"e-1-0-15","error":"/api/rules/e-1-0-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":5569.2573600000005}
+{"size":1,"id":"e-1-0-16","error":"/api/rules/e-1-0-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":5705.250389999999}
+{"size":1,"id":"e-1-0-17","error":"/api/rules/e-1-0-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5707.976538999999}
+{"size":1,"id":"e-1-0-18","error":"/api/rules/e-1-0-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5707.745881}
+{"size":1,"id":"e-1-0-19","error":"/api/rules/e-1-0-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5708.119871}
+{"phase":"preparing wave","size":1,"wave":1,"editors":20}
+{"phase":"starting samples","size":1,"wave":1,"editors":20}
+{"phase":"database","size":1,"wave":1,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":37905},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":15352},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":5340}]}
+{"size":1,"id":"e-1-1-0","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90035.532978}
+{"size":1,"id":"e-1-1-1","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90035.175325}
+{"size":1,"id":"e-1-1-2","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90035.08390199998}
+{"size":1,"id":"e-1-1-3","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90037.079516}
+{"size":1,"id":"e-1-1-4","error":"/api/rules/e-1-1-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":4558.652677999999}
+{"size":1,"id":"e-1-1-5","error":"/api/rules/e-1-1-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":4467.682847000004}
+{"size":1,"id":"e-1-1-6","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90034.682045}
+{"size":1,"id":"e-1-1-7","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90049.231316}
+{"size":1,"id":"e-1-1-8","error":"/api/rules/e-1-1-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":4567.311956999998}
+{"size":1,"id":"e-1-1-9","error":"/api/rules/e-1-1-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":4562.489811000007}
+{"size":1,"id":"e-1-1-10","error":"/api/rules/e-1-1-10 HTTP 500 ","timeout":false,"pending":0,"elapsed":4553.946572999994}
+{"size":1,"id":"e-1-1-11","error":"The operation was aborted due to timeout","timeout":true,"pending":354,"elapsed":90042.58133100001}
+{"size":1,"id":"e-1-1-12","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90047.71851}
+{"size":1,"id":"e-1-1-13","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90034.10335}
+{"size":1,"id":"e-1-1-14","error":"/api/rules/e-1-1-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":4420.290604999987}
+{"size":1,"id":"e-1-1-15","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90002.345731}
+{"size":1,"id":"e-1-1-16","error":"/api/rules/e-1-1-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":4420.023021000001}
+{"size":1,"id":"e-1-1-17","error":"/api/rules/e-1-1-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":4560.705792000008}
+{"size":1,"id":"e-1-1-18","error":"/api/rules/e-1-1-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":4457.758000000002}
+{"size":1,"id":"e-1-1-19","error":"/api/rules/e-1-1-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":4565.567783000006}
+{"phase":"preparing wave","size":1,"wave":2,"editors":20}
+{"phase":"starting samples","size":1,"wave":2,"editors":20}
+{"phase":"database","size":1,"wave":2,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":37414},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":13155},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":5196}]}
+{"size":1,"id":"e-1-2-0","error":"The operation was aborted due to timeout","timeout":true,"pending":366,"elapsed":90001.524939}
+{"size":1,"id":"e-1-2-1","error":"/api/rules/e-1-2-1 HTTP 500 ","timeout":false,"pending":0,"elapsed":4806.200165999995}
+{"size":1,"id":"e-1-2-2","error":"/api/rules/e-1-2-2 HTTP 500 ","timeout":false,"pending":0,"elapsed":4806.944652999984}
+{"size":1,"id":"e-1-2-3","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90003.03232199998}
+{"size":1,"id":"e-1-2-4","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90003.55732399996}
+{"size":1,"id":"e-1-2-5","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90004.05338700002}
+{"size":1,"id":"e-1-2-6","error":"/api/rules/e-1-2-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":4807.637954000005}
+{"size":1,"id":"e-1-2-7","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90004.41898399999}
+{"size":1,"id":"e-1-2-8","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90004.86190199998}
+{"size":1,"id":"e-1-2-9","error":"/api/rules/e-1-2-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":4809.4407630000205}
+{"size":1,"id":"e-1-2-10","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90005.27174600001}
+{"size":1,"id":"e-1-2-11","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90006.09030899999}
+{"size":1,"id":"e-1-2-12","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90006.791119}
+{"size":1,"id":"e-1-2-13","error":"/api/rules/e-1-2-13 HTTP 500 ","timeout":false,"pending":0,"elapsed":4795.8016380000045}
+{"size":1,"id":"e-1-2-14","error":"/api/rules/e-1-2-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":4795.571793999989}
+{"size":1,"id":"e-1-2-15","error":"The operation was aborted due to timeout","timeout":true,"pending":370,"elapsed":90007.46624600003}
+{"size":1,"id":"e-1-2-16","error":"/api/rules/e-1-2-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":4808.2361329999985}
+{"size":1,"id":"e-1-2-17","error":"/api/rules/e-1-2-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":4804.335986999999}
+{"size":1,"id":"e-1-2-18","error":"/api/rules/e-1-2-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":4810.0354529999895}
+{"size":1,"id":"e-1-2-19","error":"/api/rules/e-1-2-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":4797.708924000006}
+{"phase":"preparing wave","size":1,"wave":3,"editors":20}
+{"phase":"starting samples","size":1,"wave":3,"editors":20}
+{"phase":"database","size":1,"wave":3,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":37749},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":15985},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":6346}]}
+{"size":1,"id":"e-1-3-0","error":"The operation was aborted due to timeout","timeout":true,"pending":352,"elapsed":90001.37963899999}
+{"size":1,"id":"e-1-3-1","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90001.30064699997}
+{"size":1,"id":"e-1-3-2","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90001.38377199997}
+{"size":1,"id":"e-1-3-3","error":"The operation was aborted due to timeout","timeout":true,"pending":352,"elapsed":90001.51478499995}
+{"size":1,"id":"e-1-3-4","error":"/api/rules/e-1-3-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.814396000002}
+{"size":1,"id":"e-1-3-5","error":"/api/rules/e-1-3-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.4815359999775}
+{"size":1,"id":"e-1-3-6","error":"/api/rules/e-1-3-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.666486000002}
+{"size":1,"id":"e-1-3-7","error":"/api/rules/e-1-3-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.6645460000145}
+{"size":1,"id":"e-1-3-8","error":"/api/rules/e-1-3-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.4021950000315}
+{"size":1,"id":"e-1-3-9","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90001.40639999998}
+{"size":1,"id":"e-1-3-10","error":"/api/rules/e-1-3-10 HTTP 500 ","timeout":false,"pending":0,"elapsed":5626.375216000015}
+{"size":1,"id":"e-1-3-11","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90001.50080400001}
+{"size":1,"id":"e-1-3-12","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90001.61427099997}
+{"size":1,"id":"e-1-3-13","error":"The operation was aborted due to timeout","timeout":true,"pending":354,"elapsed":90001.74021100003}
+{"size":1,"id":"e-1-3-14","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90003.449173}
+{"size":1,"id":"e-1-3-15","error":"/api/rules/e-1-3-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":5625.786668999994}
+{"size":1,"id":"e-1-3-16","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90003.61198599997}
+{"size":1,"id":"e-1-3-17","error":"/api/rules/e-1-3-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5625.90682199999}
+{"size":1,"id":"e-1-3-18","error":"/api/rules/e-1-3-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5625.564982999989}
+{"size":1,"id":"e-1-3-19","error":"/api/rules/e-1-3-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5625.655823999958}
+{"phase":"preparing wave","size":1,"wave":4,"editors":20}
+{"phase":"starting samples","size":1,"wave":4,"editors":20}
+{"phase":"database","size":1,"wave":4,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":54,"ms":37395},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":11953},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":3395}]}
+{"size":1,"id":"e-1-4-0","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90002.13876300002}
+{"size":1,"id":"e-1-4-1","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90002.02695799997}
+{"size":1,"id":"e-1-4-2","error":"/api/rules/e-1-4-2 HTTP 500 ","timeout":false,"pending":0,"elapsed":6653.125299000007}
+{"size":1,"id":"e-1-4-3","error":"/api/rules/e-1-4-3 HTTP 500 ","timeout":false,"pending":0,"elapsed":6539.359637000016}
+{"size":1,"id":"e-1-4-4","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90002.026702}
+{"size":1,"id":"e-1-4-5","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90002.15273700003}
+{"size":1,"id":"e-1-4-6","error":"The operation was aborted due to timeout","timeout":true,"pending":373,"elapsed":90002.25497800001}
+{"size":1,"id":"e-1-4-7","error":"/api/rules/e-1-4-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":6506.794439000019}
+{"size":1,"id":"e-1-4-8","error":"/api/rules/e-1-4-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":6548.867320000019}
+{"size":1,"id":"e-1-4-9","error":"/api/rules/e-1-4-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":5282.494591000024}
+{"size":1,"id":"e-1-4-10","error":"/api/rules/e-1-4-10 HTTP 500 ","timeout":false,"pending":0,"elapsed":5411.720328999974}
+{"size":1,"id":"e-1-4-11","error":"The operation was aborted due to timeout","timeout":true,"pending":369,"elapsed":90002.20255499997}
+{"size":1,"id":"e-1-4-12","error":"The operation was aborted due to timeout","timeout":true,"pending":350,"elapsed":90002.309342}
+{"size":1,"id":"e-1-4-13","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90002.40664299997}
+{"size":1,"id":"e-1-4-14","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90002.55854900001}
+{"size":1,"id":"e-1-4-15","error":"/api/rules/e-1-4-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":6559.013173000014}
+{"size":1,"id":"e-1-4-16","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90002.63117199996}
+{"size":1,"id":"e-1-4-17","error":"/api/rules/e-1-4-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":6519.5104700000375}
+{"size":1,"id":"e-1-4-18","error":"/api/rules/e-1-4-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5412.672464999952}
+{"size":1,"id":"e-1-4-19","error":"/api/rules/e-1-4-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5596.848257999984}
+{"size":1,"samples":100,"timeouts":50,"p95":"unbounded","errors":100,"passed":false}
+{"phase":"preparing wave","size":200,"wave":0,"editors":20}
+{"phase":"starting samples","size":200,"wave":0,"editors":20}
+{"phase":"database","size":200,"wave":0,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":55,"ms":35799},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":6819},{"query":"select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update","calls":20,"ms":4140}]}
+{"size":200,"id":"e-200-0-0","error":"The operation was aborted due to timeout","timeout":true,"pending":368,"elapsed":90046.96959000005}
+{"size":200,"id":"e-200-0-1","error":"/api/rules/e-200-0-1 HTTP 500 ","timeout":false,"pending":0,"elapsed":6436.565762999991}
+{"size":200,"id":"e-200-0-2","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90000.89321900002}
+{"size":200,"id":"e-200-0-3","error":"/api/rules/e-200-0-3 HTTP 500 ","timeout":false,"pending":0,"elapsed":6627.31064500002}
+{"size":200,"id":"e-200-0-4","error":"/api/rules/e-200-0-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":6627.157950999972}
+{"size":200,"id":"e-200-0-5","error":"/api/rules/e-200-0-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":6325.434209999978}
+{"size":200,"id":"e-200-0-6","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90000.94407999999}
+{"size":200,"id":"e-200-0-7","error":"/api/rules/e-200-0-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":6436.3393410000135}
+{"size":200,"id":"e-200-0-8","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90046.34471200005}
+{"size":200,"id":"e-200-0-9","error":"/api/rules/e-200-0-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":6325.800684000016}
+{"size":200,"id":"e-200-0-10","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90044.18209999998}
+{"size":200,"id":"e-200-0-11","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90001.06376300007}
+{"size":200,"id":"e-200-0-12","error":"The operation was aborted due to timeout","timeout":true,"pending":353,"elapsed":90001.16918600007}
+{"size":200,"id":"e-200-0-13","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90042.93699900003}
+{"size":200,"id":"e-200-0-14","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90042.82523700001}
+{"size":200,"id":"e-200-0-15","error":"The operation was aborted due to timeout","timeout":true,"pending":368,"elapsed":90001.31815000006}
+{"size":200,"id":"e-200-0-16","error":"/api/rules/e-200-0-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":5643.263338999997}
+{"size":200,"id":"e-200-0-17","error":"/api/rules/e-200-0-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5783.177940000023}
+{"size":200,"id":"e-200-0-18","error":"/api/rules/e-200-0-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":6325.551447000005}
+{"size":200,"id":"e-200-0-19","error":"/api/rules/e-200-0-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":6625.480765999993}
+{"phase":"preparing wave","size":200,"wave":1,"editors":20}
+{"phase":"starting samples","size":200,"wave":1,"editors":20}
+{"phase":"database","size":200,"wave":1,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":55,"ms":35867},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":5876},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":4846}]}
+{"size":200,"id":"e-200-1-0","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90033.812959}
+{"size":200,"id":"e-200-1-1","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90000.97573299997}
+{"size":200,"id":"e-200-1-2","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90001.09222800005}
+{"size":200,"id":"e-200-1-3","error":"/api/rules/e-200-1-3 HTTP 500 ","timeout":false,"pending":0,"elapsed":6420.917335000006}
+{"size":200,"id":"e-200-1-4","error":"/api/rules/e-200-1-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":6357.474163000006}
+{"size":200,"id":"e-200-1-5","error":"/api/rules/e-200-1-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":6372.594383999938}
+{"size":200,"id":"e-200-1-6","error":"/api/rules/e-200-1-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":6357.520505000022}
+{"size":200,"id":"e-200-1-7","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90000.881895}
+{"size":200,"id":"e-200-1-8","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90001.02351199999}
+{"size":200,"id":"e-200-1-9","error":"/api/rules/e-200-1-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":6373.418460999965}
+{"size":200,"id":"e-200-1-10","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90001.06563999993}
+{"size":200,"id":"e-200-1-11","error":"The operation was aborted due to timeout","timeout":true,"pending":374,"elapsed":90032.612357}
+{"size":200,"id":"e-200-1-12","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90001.12994899997}
+{"size":200,"id":"e-200-1-13","error":"The operation was aborted due to timeout","timeout":true,"pending":354,"elapsed":90001.18842100003}
+{"size":200,"id":"e-200-1-14","error":"/api/rules/e-200-1-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":5283.421544000041}
+{"size":200,"id":"e-200-1-15","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90049.64544799994}
+{"size":200,"id":"e-200-1-16","error":"/api/rules/e-200-1-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":6357.015293999924}
+{"size":200,"id":"e-200-1-17","error":"/api/rules/e-200-1-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":6263.255621000077}
+{"size":200,"id":"e-200-1-18","error":"/api/rules/e-200-1-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":6372.820932999952}
+{"size":200,"id":"e-200-1-19","error":"/api/rules/e-200-1-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":6372.673020999995}
+{"phase":"preparing wave","size":200,"wave":2,"editors":20}
+{"phase":"starting samples","size":200,"wave":2,"editors":20}
+{"phase":"database","size":200,"wave":2,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":34384},{"query":"select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update","calls":20,"ms":4540},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":3721}]}
+{"size":200,"id":"e-200-2-0","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90000.40821899998}
+{"size":200,"id":"e-200-2-1","error":"The operation was aborted due to timeout","timeout":true,"pending":368,"elapsed":90000.371606}
+{"size":200,"id":"e-200-2-2","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90002.75745100004}
+{"size":200,"id":"e-200-2-3","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90002.929107}
+{"size":200,"id":"e-200-2-4","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90003.07550000004}
+{"size":200,"id":"e-200-2-5","error":"/api/rules/e-200-2-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":6338.501914000022}
+{"size":200,"id":"e-200-2-6","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90003.181431}
+{"size":200,"id":"e-200-2-7","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90003.28815700009}
+{"size":200,"id":"e-200-2-8","error":"/api/rules/e-200-2-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":6338.553808000055}
+{"size":200,"id":"e-200-2-9","error":"/api/rules/e-200-2-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":5973.054372999934}
+{"size":200,"id":"e-200-2-10","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90076.59798399999}
+{"size":200,"id":"e-200-2-11","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90003.371515}
+{"size":200,"id":"e-200-2-12","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90003.53932999994}
+{"size":200,"id":"e-200-2-13","error":"/api/rules/e-200-2-13 HTTP 500 ","timeout":false,"pending":0,"elapsed":6244.434898999985}
+{"size":200,"id":"e-200-2-14","error":"/api/rules/e-200-2-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":5453.616231999942}
+{"size":200,"id":"e-200-2-15","error":"/api/rules/e-200-2-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":6338.006402999978}
+{"size":200,"id":"e-200-2-16","error":"/api/rules/e-200-2-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":6337.884011999937}
+{"size":200,"id":"e-200-2-17","error":"/api/rules/e-200-2-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":6338.089559999993}
+{"size":200,"id":"e-200-2-18","error":"/api/rules/e-200-2-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":6338.096086000092}
+{"size":200,"id":"e-200-2-19","error":"/api/rules/e-200-2-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":6337.948412000085}
+{"phase":"preparing wave","size":200,"wave":3,"editors":20}
+{"phase":"starting samples","size":200,"wave":3,"editors":20}
+{"phase":"database","size":200,"wave":3,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":35202},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":7383},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":5981}]}
+{"size":200,"id":"e-200-3-0","error":"/api/rules/e-200-3-0 HTTP 500 ","timeout":false,"pending":0,"elapsed":6440.84597600007}
+{"size":200,"id":"e-200-3-1","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90001.415469}
+{"size":200,"id":"e-200-3-2","error":"The operation was aborted due to timeout","timeout":true,"pending":366,"elapsed":90002.350217}
+{"size":200,"id":"e-200-3-3","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90003.28182799998}
+{"size":200,"id":"e-200-3-4","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90004.15074499999}
+{"size":200,"id":"e-200-3-5","error":"/api/rules/e-200-3-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":6728.279565000092}
+{"size":200,"id":"e-200-3-6","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90004.95206599997}
+{"size":200,"id":"e-200-3-7","error":"/api/rules/e-200-3-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":6440.157115000067}
+{"size":200,"id":"e-200-3-8","error":"/api/rules/e-200-3-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":6440.250739000039}
+{"size":200,"id":"e-200-3-9","error":"/api/rules/e-200-3-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":6728.079965000041}
+{"size":200,"id":"e-200-3-10","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90005.67039300001}
+{"size":200,"id":"e-200-3-11","error":"The operation was aborted due to timeout","timeout":true,"pending":353,"elapsed":90006.3124370001}
+{"size":200,"id":"e-200-3-12","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90007.58710900007}
+{"size":200,"id":"e-200-3-13","error":"/api/rules/e-200-3-13 HTTP 500 ","timeout":false,"pending":0,"elapsed":5739.528893999988}
+{"size":200,"id":"e-200-3-14","error":"/api/rules/e-200-3-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":5739.445086000022}
+{"size":200,"id":"e-200-3-15","error":"The operation was aborted due to timeout","timeout":true,"pending":366,"elapsed":90009.19921899994}
+{"size":200,"id":"e-200-3-16","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90010.02548900002}
+{"size":200,"id":"e-200-3-17","error":"/api/rules/e-200-3-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":6727.948016999988}
+{"size":200,"id":"e-200-3-18","error":"/api/rules/e-200-3-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5739.463137999992}
+{"size":200,"id":"e-200-3-19","error":"/api/rules/e-200-3-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":6727.7916180000175}
+{"phase":"preparing wave","size":200,"wave":4,"editors":20}
+{"phase":"starting samples","size":200,"wave":4,"editors":20}
+{"phase":"database","size":200,"wave":4,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":55,"ms":40449},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":14345},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":4695}]}
+{"size":200,"id":"e-200-4-0","error":"The operation was aborted due to timeout","timeout":true,"pending":372,"elapsed":90000.03124099993}
+{"size":200,"id":"e-200-4-1","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":89999.78870699997}
+{"size":200,"id":"e-200-4-2","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90013.81889200001}
+{"size":200,"id":"e-200-4-3","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90000.61530599999}
+{"size":200,"id":"e-200-4-4","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90000.73703299998}
+{"size":200,"id":"e-200-4-5","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90000.82609600003}
+{"size":200,"id":"e-200-4-6","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90000.91104300006}
+{"size":200,"id":"e-200-4-7","error":"/api/rules/e-200-4-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":4694.478170000017}
+{"size":200,"id":"e-200-4-8","error":"/api/rules/e-200-4-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":4694.523945999914}
+{"size":200,"id":"e-200-4-9","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90000.84122399997}
+{"size":200,"id":"e-200-4-10","error":"/api/rules/e-200-4-10 HTTP 500 ","timeout":false,"pending":0,"elapsed":4694.567800999968}
+{"size":200,"id":"e-200-4-11","error":"/api/rules/e-200-4-11 HTTP 500 ","timeout":false,"pending":0,"elapsed":4694.301536999992}
+{"size":200,"id":"e-200-4-12","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90008.974927}
+{"size":200,"id":"e-200-4-13","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90013.14828600001}
+{"size":200,"id":"e-200-4-14","error":"/api/rules/e-200-4-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":4694.195318999933}
+{"size":200,"id":"e-200-4-15","error":"/api/rules/e-200-4-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":4691.084295999957}
+{"size":200,"id":"e-200-4-16","error":"/api/rules/e-200-4-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":4690.9626350000035}
+{"size":200,"id":"e-200-4-17","error":"/api/rules/e-200-4-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":4690.564775999985}
+{"size":200,"id":"e-200-4-18","error":"/api/rules/e-200-4-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":4690.86846300005}
+{"size":200,"id":"e-200-4-19","error":"/api/rules/e-200-4-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":4690.7047330000205}
+{"size":200,"samples":100,"timeouts":50,"p95":"unbounded","errors":100,"passed":false}
+{"phase":"preparing wave","size":201,"wave":0,"editors":20}
+{"phase":"starting samples","size":201,"wave":0,"editors":20}
+{"phase":"database","size":201,"wave":0,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":37417},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":8151},{"query":"with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_s","calls":11068,"ms":3030}]}
+{"size":201,"id":"e-201-0-0","error":"The operation was aborted due to timeout","timeout":true,"pending":360,"elapsed":90000.64134600002}
+{"size":201,"id":"e-201-0-1","error":"The operation was aborted due to timeout","timeout":true,"pending":374,"elapsed":90002.64524200012}
+{"size":201,"id":"e-201-0-2","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90003.60056499997}
+{"size":201,"id":"e-201-0-3","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90005.45091000001}
+{"size":201,"id":"e-201-0-4","error":"The operation was aborted due to timeout","timeout":true,"pending":371,"elapsed":90006.431017}
+{"size":201,"id":"e-201-0-5","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90007.30904799991}
+{"size":201,"id":"e-201-0-6","error":"/api/rules/e-201-0-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":5037.129874999984}
+{"size":201,"id":"e-201-0-7","error":"The operation was aborted due to timeout","timeout":true,"pending":370,"elapsed":90008.09820500005}
+{"size":201,"id":"e-201-0-8","error":"/api/rules/e-201-0-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":5205.880526999943}
+{"size":201,"id":"e-201-0-9","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90009.95059799997}
+{"size":201,"id":"e-201-0-10","error":"The operation was aborted due to timeout","timeout":true,"pending":370,"elapsed":90010.82591499994}
+{"size":201,"id":"e-201-0-11","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90011.6446629999}
+{"size":201,"id":"e-201-0-12","error":"/api/rules/e-201-0-12 HTTP 500 ","timeout":false,"pending":0,"elapsed":4780.647929999977}
+{"size":201,"id":"e-201-0-13","error":"/api/rules/e-201-0-13 HTTP 500 ","timeout":false,"pending":0,"elapsed":4780.702198000043}
+{"size":201,"id":"e-201-0-14","error":"/api/rules/e-201-0-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":5036.859090000042}
+{"size":201,"id":"e-201-0-15","error":"/api/rules/e-201-0-15 HTTP 500 ","timeout":false,"pending":0,"elapsed":5207.358355000033}
+{"size":201,"id":"e-201-0-16","error":"/api/rules/e-201-0-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":5206.669906999916}
+{"size":201,"id":"e-201-0-17","error":"/api/rules/e-201-0-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5208.664814000018}
+{"size":201,"id":"e-201-0-18","error":"/api/rules/e-201-0-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5209.59784599999}
+{"size":201,"id":"e-201-0-19","error":"/api/rules/e-201-0-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5209.168538999977}
+{"phase":"preparing wave","size":201,"wave":1,"editors":20}
+{"phase":"starting samples","size":201,"wave":1,"editors":20}
+{"phase":"database","size":201,"wave":1,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":57,"ms":37112},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":15663},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":7060}]}
+{"size":201,"id":"e-201-1-0","error":"/api/rules/e-201-1-0 HTTP 500 ","timeout":false,"pending":0,"elapsed":4325.78414000012}
+{"size":201,"id":"e-201-1-1","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90073.1400090002}
+{"size":201,"id":"e-201-1-2","error":"/api/rules/e-201-1-2 HTTP 500 ","timeout":false,"pending":0,"elapsed":4325.1602330000605}
+{"size":201,"id":"e-201-1-3","error":"The operation was aborted due to timeout","timeout":true,"pending":358,"elapsed":90002.67946800007}
+{"size":201,"id":"e-201-1-4","error":"/api/rules/e-201-1-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":4325.205297000008}
+{"size":201,"id":"e-201-1-5","error":"/api/rules/e-201-1-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":4325.071095000021}
+{"size":201,"id":"e-201-1-6","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90004.54579899996}
+{"size":201,"id":"e-201-1-7","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90005.46005999995}
+{"size":201,"id":"e-201-1-8","error":"The operation was aborted due to timeout","timeout":true,"pending":351,"elapsed":90006.74167299992}
+{"size":201,"id":"e-201-1-9","error":"/api/rules/e-201-1-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":4325.01258999994}
+{"size":201,"id":"e-201-1-10","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90008.20539899985}
+{"size":201,"id":"e-201-1-11","error":"The operation was aborted due to timeout","timeout":true,"pending":355,"elapsed":90065.26698200009}
+{"size":201,"id":"e-201-1-12","error":"The operation was aborted due to timeout","timeout":true,"pending":352,"elapsed":90067.3707320001}
+{"size":201,"id":"e-201-1-13","error":"The operation was aborted due to timeout","timeout":true,"pending":356,"elapsed":90067.310971}
+{"size":201,"id":"e-201-1-14","error":"/api/rules/e-201-1-14 HTTP 500 ","timeout":false,"pending":0,"elapsed":4324.921239000047}
+{"size":201,"id":"e-201-1-15","error":"The operation was aborted due to timeout","timeout":true,"pending":354,"elapsed":90012.1353780001}
+{"size":201,"id":"e-201-1-16","error":"/api/rules/e-201-1-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":4324.744508000091}
+{"size":201,"id":"e-201-1-17","error":"/api/rules/e-201-1-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":4324.764634999912}
+{"size":201,"id":"e-201-1-18","error":"/api/rules/e-201-1-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":4324.69068}
+{"size":201,"id":"e-201-1-19","error":"/api/rules/e-201-1-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":4324.744664999889}
+{"phase":"preparing wave","size":201,"wave":2,"editors":20}
+{"phase":"starting samples","size":201,"wave":2,"editors":20}
+{"phase":"database","size":201,"wave":2,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":37356},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":6472},{"query":"with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_s","calls":11002,"ms":3401}]}
+{"size":201,"id":"e-201-2-0","error":"/api/rules/e-201-2-0 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.68195600016}
+{"size":201,"id":"e-201-2-1","error":"The operation was aborted due to timeout","timeout":true,"pending":368,"elapsed":90002.438754}
+{"size":201,"id":"e-201-2-2","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90077.21526700002}
+{"size":201,"id":"e-201-2-3","error":"/api/rules/e-201-2-3 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.629434999777}
+{"size":201,"id":"e-201-2-4","error":"/api/rules/e-201-2-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.507775000064}
+{"size":201,"id":"e-201-2-5","error":"/api/rules/e-201-2-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.162753000157}
+{"size":201,"id":"e-201-2-6","error":"The operation was aborted due to timeout","timeout":true,"pending":366,"elapsed":90002.59584099986}
+{"size":201,"id":"e-201-2-7","error":"/api/rules/e-201-2-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.419024999952}
+{"size":201,"id":"e-201-2-8","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90002.69960100017}
+{"size":201,"id":"e-201-2-9","error":"/api/rules/e-201-2-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":5472.094262999948}
+{"size":201,"id":"e-201-2-10","error":"The operation was aborted due to timeout","timeout":true,"pending":372,"elapsed":90002.76273299986}
+{"size":201,"id":"e-201-2-11","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90002.80768799991}
+{"size":201,"id":"e-201-2-12","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90002.88840200007}
+{"size":201,"id":"e-201-2-13","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90002.95346300001}
+{"size":201,"id":"e-201-2-14","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90003.0881419999}
+{"size":201,"id":"e-201-2-15","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90003.21395300003}
+{"size":201,"id":"e-201-2-16","error":"/api/rules/e-201-2-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":5471.732970000012}
+{"size":201,"id":"e-201-2-17","error":"/api/rules/e-201-2-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5471.730595999863}
+{"size":201,"id":"e-201-2-18","error":"/api/rules/e-201-2-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5471.563091000076}
+{"size":201,"id":"e-201-2-19","error":"/api/rules/e-201-2-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5471.724450000096}
+{"phase":"preparing wave","size":201,"wave":3,"editors":20}
+{"phase":"starting samples","size":201,"wave":3,"editors":20}
+{"phase":"database","size":201,"wave":3,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":38728},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":10447},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":3657}]}
+{"size":201,"id":"e-201-3-0","error":"The operation was aborted due to timeout","timeout":true,"pending":362,"elapsed":90000.35504500009}
+{"size":201,"id":"e-201-3-1","error":"The operation was aborted due to timeout","timeout":true,"pending":361,"elapsed":90000.41974400007}
+{"size":201,"id":"e-201-3-2","error":"The operation was aborted due to timeout","timeout":true,"pending":357,"elapsed":90000.47736299993}
+{"size":201,"id":"e-201-3-3","error":"/api/rules/e-201-3-3 HTTP 500 ","timeout":false,"pending":0,"elapsed":5024.146503999829}
+{"size":201,"id":"e-201-3-4","error":"/api/rules/e-201-3-4 HTTP 500 ","timeout":false,"pending":0,"elapsed":5023.977989000035}
+{"size":201,"id":"e-201-3-5","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90000.48633799981}
+{"size":201,"id":"e-201-3-6","error":"/api/rules/e-201-3-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":5024.220482999925}
+{"size":201,"id":"e-201-3-7","error":"/api/rules/e-201-3-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":5024.142788999947}
+{"size":201,"id":"e-201-3-8","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90000.50297200005}
+{"size":201,"id":"e-201-3-9","error":"/api/rules/e-201-3-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":4956.006576000014}
+{"size":201,"id":"e-201-3-10","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90000.65610399982}
+{"size":201,"id":"e-201-3-11","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90074.65647200006}
+{"size":201,"id":"e-201-3-12","error":"/api/rules/e-201-3-12 HTTP 500 ","timeout":false,"pending":0,"elapsed":4950.32176099997}
+{"size":201,"id":"e-201-3-13","error":"The operation was aborted due to timeout","timeout":true,"pending":377,"elapsed":90000.74621300003}
+{"size":201,"id":"e-201-3-14","error":"The operation was aborted due to timeout","timeout":true,"pending":359,"elapsed":90000.835556}
+{"size":201,"id":"e-201-3-15","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90000.91691799997}
+{"size":201,"id":"e-201-3-16","error":"/api/rules/e-201-3-16 HTTP 500 ","timeout":false,"pending":0,"elapsed":5023.769556999905}
+{"size":201,"id":"e-201-3-17","error":"/api/rules/e-201-3-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5023.783474999946}
+{"size":201,"id":"e-201-3-18","error":"/api/rules/e-201-3-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5023.882380000083}
+{"size":201,"id":"e-201-3-19","error":"/api/rules/e-201-3-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5023.571718000108}
+{"phase":"preparing wave","size":201,"wave":4,"editors":20}
+{"phase":"starting samples","size":201,"wave":4,"editors":20}
+{"phase":"database","size":201,"wave":4,"top":[{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":56,"ms":34780},{"query":"select \"inventory\", \"internal_address_space\" from \"version_translation\" where \"version\" = $1","calls":10,"ms":7587},{"query":"select s.id as \"setId\",s.description,s.ticket,s.owner_id=$1 as owned,s.revision,c.token,s.base_version as base,p.summary-$8 as summary,s.history_action as \"hist","calls":3649,"ms":3345}]}
+{"size":201,"id":"e-201-4-0","error":"/api/rules/e-201-4-0 HTTP 500 ","timeout":false,"pending":0,"elapsed":5142.522527999943}
+{"size":201,"id":"e-201-4-1","error":"/api/rules/e-201-4-1 HTTP 500 ","timeout":false,"pending":0,"elapsed":4930.573323999997}
+{"size":201,"id":"e-201-4-2","error":"The operation was aborted due to timeout","timeout":true,"pending":373,"elapsed":90056.47296200017}
+{"size":201,"id":"e-201-4-3","error":"The operation was aborted due to timeout","timeout":true,"pending":363,"elapsed":90070.38642899995}
+{"size":201,"id":"e-201-4-4","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90058.53776700003}
+{"size":201,"id":"e-201-4-5","error":"/api/rules/e-201-4-5 HTTP 500 ","timeout":false,"pending":0,"elapsed":5141.635380999884}
+{"size":201,"id":"e-201-4-6","error":"/api/rules/e-201-4-6 HTTP 500 ","timeout":false,"pending":0,"elapsed":5020.118134000106}
+{"size":201,"id":"e-201-4-7","error":"/api/rules/e-201-4-7 HTTP 500 ","timeout":false,"pending":0,"elapsed":5020.202650999883}
+{"size":201,"id":"e-201-4-8","error":"/api/rules/e-201-4-8 HTTP 500 ","timeout":false,"pending":0,"elapsed":5141.5535820000805}
+{"size":201,"id":"e-201-4-9","error":"/api/rules/e-201-4-9 HTTP 500 ","timeout":false,"pending":0,"elapsed":5020.059420000063}
+{"size":201,"id":"e-201-4-10","error":"The operation was aborted due to timeout","timeout":true,"pending":364,"elapsed":90060.36346999998}
+{"size":201,"id":"e-201-4-11","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90061.41732100002}
+{"size":201,"id":"e-201-4-12","error":"The operation was aborted due to timeout","timeout":true,"pending":365,"elapsed":90051.56316899997}
+{"size":201,"id":"e-201-4-13","error":"The operation was aborted due to timeout","timeout":true,"pending":368,"elapsed":90067.60438399995}
+{"size":201,"id":"e-201-4-14","error":"The operation was aborted due to timeout","timeout":true,"pending":366,"elapsed":90065.38841599994}
+{"size":201,"id":"e-201-4-15","error":"The operation was aborted due to timeout","timeout":true,"pending":367,"elapsed":90052.525502}
+{"size":201,"id":"e-201-4-16","error":"The operation was aborted due to timeout","timeout":true,"pending":352,"elapsed":90055.68538400019}
+{"size":201,"id":"e-201-4-17","error":"/api/rules/e-201-4-17 HTTP 500 ","timeout":false,"pending":0,"elapsed":5019.452147000004}
+{"size":201,"id":"e-201-4-18","error":"/api/rules/e-201-4-18 HTTP 500 ","timeout":false,"pending":0,"elapsed":5019.4985409998335}
+{"size":201,"id":"e-201-4-19","error":"/api/rules/e-201-4-19 HTTP 500 ","timeout":false,"pending":0,"elapsed":5019.4869260001}
+{"size":201,"samples":100,"timeouts":50,"p95":"unbounded","errors":100,"passed":false}

@@ -19,7 +19,7 @@ Each native run starts a temporary PostgreSQL cluster with a private Unix socket
 
 For a small concurrency pilot, provision the same checkout and compiled artifacts, with `node:24-bookworm-slim` and `postgres:17-alpine` available locally. Run `apps/server/bench/isolated.sh pilot checkout`. The script mounts the checkout read-only in the Node container. On a shared Mac, schedule the pilot after higher-priority runs. The script claims the common heavy lock and exits if another run owns it. It checks host disk and memory headroom and VM memory availability throughout the run.
 
-For the design target, use an isolated Linux runner with local Docker, cgroup v2, Bash, Python 3, 8 vCPU, 16 GiB RAM and 20 GiB free disk for checkout, image build and logs. This is a proposed experiment budget. The full fixture's resource consumption still needs measurement.
+For the design target, use an isolated Linux runner with local Docker, cgroup v2, Bash, Python 3, 8 vCPU, 16 GiB RAM and 20 GiB free disk for checkout, image build and logs. This is a proposed experiment budget. The dedicated GitHub run below records the full fixture in a different CPU envelope.
 
 ```sh
 docker build -t nsgfw:preview-load .
@@ -75,7 +75,7 @@ The API cgroup peaked at 338,735,104 bytes (323 MiB) and consumed 8.33 CPU secon
 
 **Worker sizing.** The standalone worker runs Commit and Deployment work. Every timed edit here went to the worker-thread pool inside the API. The experiment yielded no standalone worker CPU or memory observation. A production worker size requires a separate Commit/Deployment-plan measurement at the same estate size. No Azure deployment or infrastructure configuration was changed.
 
-The full 300-sample experiment and production sizing remain open. Main allocated the shared Mac slot to the small pilot and reserved the design-target experiment for a larger isolated runner.
+The Mac pilot left the full 300-sample experiment for a dedicated runner. The GitHub results below complete the experiment. Production sizing remains open.
 
 ### GitHub-hosted design-target profile
 
@@ -84,3 +84,28 @@ The opt-in Dedicated Preview load workflow runs a single estate on the public re
 After both image pulls, the runner checks available memory, free disk and CPU count. It reserves 2 GiB for the host, caps the workload budget at 12 GiB, assigns a third to PostgreSQL, and splits the rest between concurrent API and client processes. The seed uses that remaining budget before those two processes start. The full fixture, waves, revision checks and thresholds come from the same full profile. The job's artifact contains phase timestamps/durations, per-role memory observations, cgroup exit diagnostics and the samples reached before termination. A seed or setup failure leaves the affected samples unmeasured.
 
 Run [46216542714](https://github.com/mfgAkilae/nsgfw/actions/runs/46216542714) at `70e19fc` completed 0/300 samples. The host reported 4 vCPU, 14,732 MiB available memory and 89,372 MiB free disk. PostgreSQL did not start because Docker rejected compression with a single local log file. The replacement run disables compression and tests the identical logging options in a disposable container before starting PostgreSQL.
+
+### Full estate on the standard GitHub runner, 29 November 2026
+
+[Run 46216659557](https://github.com/mfgAkilae/nsgfw/actions/runs/46216659557) executed commit `0836b64e72afa054719d967f64379aeddcf808f6` with the #169 application digest. After the pulls, the host reported 4 vCPU, 14,745 MiB available RAM and 89,372 MiB free disk. The logging preflight passed. The seed process completed in 30.78 s. It translated 20,000 Zones, 10,000 Rules and 10,000 effective Objects in 880 ms, persisted 50,000 rule-base rows and 180,001 version-fact rows, and populated deployed state. The client process ran for 1,499.65 s. The harness recorded 1,535 s and the GitHub job took 26 min 1 s.
+
+| Changed NSGs | Samples | Edit PUT HTTP 500 | 90 s client timeouts | Validated artifacts | p95 |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 100 | 50 | 50 | 0 | unbounded |
+| 200 | 100 | 50 | 50 | 0 | unbounded |
+| 201 | 100 | 50 | 50 | 0 | unbounded |
+
+Each case completed five waves of 20 independent editors. All 150 clients that timed out observed the pending summary for their revision. At 201 NSGs those clients read between 351 and 377 pending responses each. Zero samples reached ready within the deadline, so full-scale artifact correctness remains unverified. The separate small boundary run above observed the visible Chromium progress display.
+
+| Container | vCPU limit | Memory limit (MiB) | Lifetime cgroup memory peak (bytes) | OOM kills |
+| --- | ---: | ---: | ---: | ---: |
+| Seed | 3 | 8,192 | 445,259,776 | 0 |
+| PostgreSQL | 1 | 4,096 | 2,054,537,216 | 0 |
+| API including Preview pool | 2 | 6,144 | 1,490,468,864 | 0 |
+| Clients combined | 1 | 2,048 | 336,953,344 | 0 |
+
+PostgreSQL consumed 1,502.98 CPU seconds during the 1,535 s experiment, close to its single-core allocation. The API consumed 386.36 CPU seconds. The captured PostgreSQL log shows repeated statement-timeout cancellations while reading the pinned `version_translation`. In the final 201-NSG wave, 56 rule-base reads accumulated 34.78 s of database execution. The error bodies of the failed PUTs were empty, so their exact causes cannot be assigned from the Artifact.
+
+This configuration fails all three SLOs. It provides evidence to investigate how the Preview reads each pinned Version under concurrent edits and to measure database CPU separately before increasing API capacity. It provides no passing production API size. Standalone worker sizing still requires its own Commit or Deployment-plan measurement.
+
+The [sample records](preview-load-github-46216659557.ndjson) contain the 300 distinct sample IDs, 15 wave profiles and three acceptance summaries. The [GitHub artifact](https://github.com/mfgAkilae/nsgfw/actions/runs/46216659557/artifacts/15292597485) also contains the resource timeline and exit diagnostics. The downloaded log's SHA-256 is `481830279a0b72f64101c2e991b0e126cf37a60fe501c612f301511898f5a028`.
