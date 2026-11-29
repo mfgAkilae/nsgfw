@@ -3,6 +3,12 @@ import {
   deployedBaseline,
   type DeploymentPrecheck,
 } from "./precheck.js";
+import type { ReadWriterEvidence } from "@nsgfw/model";
+import {
+  boundHandover,
+  handoverMatches,
+  handoverState,
+} from "./writer-handover.js";
 import { refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
@@ -563,8 +569,16 @@ export async function commitVersion(
   settings: CommitSettings,
   request: CommitRequest,
   check: DeploymentPrecheck,
+  readWriters?: ReadWriterEvidence,
 ) {
-  return publishReviewedVersion(db, actor, settings, request, check);
+  return publishReviewedVersion(
+    db,
+    actor,
+    settings,
+    request,
+    check,
+    readWriters,
+  );
 }
 async function publishReviewedVersion(
   db: Db,
@@ -572,6 +586,7 @@ async function publishReviewedVersion(
   settings: Omit<PublicationSettings, "approvalLevel">,
   request: CommitRequest,
   check: DeploymentPrecheck,
+  readWriters?: ReadWriterEvidence,
 ) {
   const { tenantId } = settings;
   const prior = await receipt(db, tenantId, actor.id, request);
@@ -860,6 +875,28 @@ async function publishReviewedVersion(
       return {
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
+      } as const;
+    const writerState = await handoverState(
+      trx,
+      tenantId,
+      request.setId,
+      request.revision,
+      grants,
+      "editor",
+      readWriters,
+    );
+    if (writerState.restricted)
+      return { status: 403, body: { reason: "editorRequired" } } as const;
+    if (
+      !handoverMatches(
+        writerState,
+        await boundHandover(trx, request.setId),
+        request.revision,
+      )
+    )
+      return {
+        status: 409,
+        body: { reason: "writerHandoverChanged" },
       } as const;
     if (precheckFailure)
       return {

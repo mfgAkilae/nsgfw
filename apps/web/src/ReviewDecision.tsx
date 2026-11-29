@@ -6,6 +6,11 @@ import {
   type StepUpChallenge,
   type StepUpOutcome,
 } from "./StepUpDialog.js";
+import {
+  useWriterHandover,
+  WriterHandover,
+  writerCheckIds,
+} from "./WriterHandover.js";
 import { draftChanged } from "./draft-events.js";
 
 export interface ReviewEntry {
@@ -87,9 +92,25 @@ export function ReviewDecision({
   const t = useText(),
     { entries, ready } = useReviews(),
     entry = entries.find((e) => e.id === id && e.revision === revision);
+  const {
+    review: handover,
+    loading: loadingHandover,
+    failed: handoverFailed,
+    refresh,
+  } = useWriterHandover(id, revision);
+  const [checks, setChecks] = useState<{ key?: string; ids: Set<string> }>();
+  const checked = checks?.key === handover?.key ? checks?.ids : undefined;
+  const canSubmit = ready && owned && (!entry || handover?.stale);
+  function toggle(id: string) {
+    const ids = new Set(checked);
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    setChecks({ ...(handover?.key && { key: handover.key }), ids });
+  }
   const [description, setDescription] = useState(initialDescription);
   const [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
+    [evidenceChanged, setEvidenceChanged] = useState(false),
     [failed, setFailed] = useState(false),
     [policyDenied, setPolicyDenied] = useState(false),
     [challenge, setChallenge] = useState<StepUpChallenge>();
@@ -102,6 +123,7 @@ export function ReviewDecision({
     decision: "submit" | "approve" | "withdraw" | "reject",
   ) {
     setBusy(true);
+    setEvidenceChanged(false);
     setPolicyDenied(false);
     setFailed(false);
     try {
@@ -117,7 +139,16 @@ export function ReviewDecision({
       const response = await fetch("/api/change-sets/" + id + "/decision", {
         method: "POST",
         headers: { "content-type": "application/json", prefer: "interactive" },
-        body: JSON.stringify({ decision, revision, comment }),
+        body: JSON.stringify({
+          decision,
+          revision,
+          comment,
+          ...(decision === "submit" &&
+            handover?.key &&
+            (handover.required || handover.stale) && {
+              handoverKey: handover.key,
+            }),
+        }),
       });
       if (response.status === 428) {
         const data = (await response.json()) as {
@@ -130,7 +161,11 @@ export function ReviewDecision({
           reason?: string;
         } | null;
         if (error?.reason === "policyDenied") setPolicyDenied(true);
-        else setFailed(true);
+        else if (error?.reason === "writerHandoverChanged") {
+          setEvidenceChanged(true);
+          setChecks(undefined);
+          refresh();
+        } else setFailed(true);
       } else window.dispatchEvent(new Event(draftChanged));
     } catch {
       setFailed(true);
@@ -150,7 +185,25 @@ export function ReviewDecision({
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
       {policyDenied && <p role="alert">{t("submitPolicyDenied")}</p>}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
-      {ready && !entry && owned && (
+      {evidenceChanged && !handover?.stale && (
+        <p role="alert">{t("writerHandoverChanged")}</p>
+      )}
+      {handoverFailed && (
+        <button className="basic-button" onClick={refresh}>
+          {t("writerReload")}
+        </button>
+      )}
+      {handover && (
+        <WriterHandover
+          review={handover}
+          {...(canSubmit &&
+            handover.canConfirm && {
+              ...(checked && { checked }),
+              toggle,
+            })}
+        />
+      )}
+      {canSubmit && (
         <>
           {!initialDescription.trim() && (
             <label>
@@ -179,7 +232,16 @@ export function ReviewDecision({
           <button
             className="primary-button"
             disabled={
-              busy || !description.trim() || (closing && !comment.trim())
+              busy ||
+              loadingHandover ||
+              handoverFailed ||
+              !description.trim() ||
+              (closing && !comment.trim()) ||
+              ((handover?.required || handover?.stale) &&
+                (!handover.canConfirm ||
+                  !writerCheckIds(handover.evidence).every((id) =>
+                    checked?.has(id),
+                  )))
             }
             onClick={() => void decide("submit")}
           >
@@ -260,10 +322,10 @@ export function ReviewDecision({
               </ul>
             </section>
           )}
-          {entry.canApprove && (
+          {entry.canApprove && !handover?.stale && (
             <button
               className="primary-button"
-              disabled={busy}
+              disabled={busy || loadingHandover || handoverFailed}
               onClick={() => void decide("approve")}
             >
               {t("approveReview")}

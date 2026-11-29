@@ -141,6 +141,7 @@ export async function replaceSession(
   > & { auth_time?: Date | null },
   groups?: string[] | null,
   intent?: StepUpIntent,
+  readWriters?: import("@nsgfw/model").ReadWriterEvidence,
 ) {
   const rotation = await auditTransaction(db, async (trx, record) => {
     const {
@@ -251,6 +252,8 @@ export async function replaceSession(
               "approve",
               "",
               intent,
+              undefined,
+              readWriters,
             )
           : "scope" in intent
             ? await applyScopedLevel(

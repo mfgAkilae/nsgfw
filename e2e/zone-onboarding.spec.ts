@@ -390,9 +390,33 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
     review.getByRole("button", { name: "Keep snapshot" }),
   ).toHaveCount(0);
   await expect(review).toContainText("Traffic changes");
+  await expect(
+    review.getByText("Azure Activity Log", { exact: false }),
+  ).toBeVisible();
+  await expect(review).toContainText("network/legacy.tf");
+  await expect(review).toContainText("Unknown or incomplete");
+  await review.getByLabel("Description").fill("Adopt existing NSG");
+  const submit = review.getByRole("button", { name: "Submit", exact: true });
+  const checks = review.getByRole("checkbox");
+  await expect(submit).toBeDisabled();
+  for (const check of await checks.all()) await check.check();
+  await expect(submit).toBeEnabled();
+  expect(
+    (await page.request.post("/fixture/change-writer-evidence")).ok(),
+  ).toBe(true);
+  await submit.click();
+  await expect(review.getByRole("alert")).toContainText(
+    "Writer evidence changed",
+  );
+  await expect(review).toContainText("bicep-pipeline-2");
+  await expect(submit).toBeDisabled();
+  for (const check of await checks.all()) await check.check();
+  await submit.click();
+  await expect(review).toContainText("Handover confirmed by");
   await review.getByRole("button").first().click();
   await page.getByRole("button", { name: "Commit", exact: true }).click();
-  await page.getByLabel("Description").fill("Adopt existing NSG");
+  await expect(page.getByRole("dialog")).toContainText("Handover confirmed by");
+  await expect(page.getByRole("dialog").getByRole("checkbox")).toHaveCount(0);
   await page.getByRole("button", { name: "Create Version" }).click();
   await expect(page).toHaveURL(/#\/versions$/);
 });
@@ -425,9 +449,23 @@ test("resolves a blocking shared-NSG Import in German Review", async ({
     .click();
   await expect(review).toContainText("Legacy-Source-Port");
   await expect(review.locator("time")).toBeVisible();
+  await expect(review).toContainText("Schreibzugriff übergeben");
+  await expect(review).toContainText("Subnetzzuordnung wechseln");
+  await review.getByLabel("Beschreibung").fill("Legacy NSG austauschen");
+  const submit = review.getByRole("button", {
+    name: "Einreichen",
+    exact: true,
+  });
+  await expect(submit).toBeDisabled();
+  for (const check of await review.getByRole("checkbox").all())
+    await check.check();
+  await submit.click();
+  await expect(review).toContainText("Übergabe bestätigt von");
   await review.getByRole("button").first().click();
   await page.getByRole("button", { name: "Commit", exact: true }).click();
-  await page.getByLabel("Beschreibung").fill("Legacy NSG austauschen");
+  await expect(page.getByRole("dialog")).toContainText(
+    "Übergabe bestätigt von",
+  );
   await page.getByRole("button", { name: "Version erstellen" }).click();
   await expect(page).toHaveURL(/#\/versions$/);
 });

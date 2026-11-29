@@ -11,6 +11,7 @@ import {
   setApprovalLevel,
   setScopedLevel,
   reviewInbox,
+  readHandover,
   decideReview,
   type Decision,
   versionList,
@@ -28,6 +29,7 @@ import {
   type CommitSettings,
   type AccessActor,
 } from "@nsgfw/db";
+import type { WriterTarget } from "@nsgfw/model";
 import type { SessionOptions } from "./session-routes.js";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 
@@ -36,6 +38,7 @@ export interface CommitJob {
   actor: AccessActor & { name: string };
   settings: CommitSettings;
   request: CommitRequest;
+  readWriters: boolean;
 }
 type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
 
@@ -214,7 +217,12 @@ export function versionRoutes(
   );
   app.post<{
     Params: { id: string };
-    Body: { decision: Decision; revision: number; comment?: string };
+    Body: {
+      decision: Decision;
+      revision: number;
+      comment?: string;
+      handoverKey?: string;
+    };
   }>(
     "/api/change-sets/:id/decision",
     {
@@ -232,6 +240,7 @@ export function versionRoutes(
             decision: { enum: ["submit", "approve", "reject", "withdraw"] },
             revision: integer,
             comment: { type: "string", maxLength: 2000 },
+            handoverKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
           },
         },
       },
@@ -270,7 +279,10 @@ export function versionRoutes(
         req.body.decision,
         req.body.comment ?? "",
         evidence,
+        options.readWriterEvidence,
+        req.body.handoverKey,
       );
+      if ("body" in result) return reply.code(result.status).send(result.body);
       if (!("sessionHash" in who)) return reply.code(result.status).send();
       return replyToCriticalChange(
         req,
@@ -279,6 +291,35 @@ export function versionRoutes(
         prepareStepUp,
         result,
       );
+    },
+  );
+  app.get<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/handover",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["id", "revision"],
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await readHandover(
+        db,
+        tenantId,
+        actor(req),
+        req.params.id,
+        req.params.revision,
+        options.readWriterEvidence,
+      );
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
     },
   );
   app.get("/api/change-sets/reviews", async (req, reply) => {
@@ -395,6 +436,7 @@ export function versionRoutes(
         url: databaseUrlForWorker(db),
         actor: actor(req),
         request: req.body,
+        readWriters: !!options.readWriterEvidence,
         settings: {
           tenantId,
           accessContact: options.accessContact,
@@ -418,8 +460,20 @@ export function versionRoutes(
           (
             message:
               | CommitResult
+              | { writerTarget: WriterTarget }
               | { resources: PrecheckResource[]; context: PrecheckContext },
           ) => {
+            if ("writerTarget" in message) {
+              void options.readWriterEvidence?.(message.writerTarget).then(
+                (evidence) => {
+                  worker.postMessage(evidence);
+                },
+                () => {
+                  worker.postMessage([]);
+                },
+              );
+              return;
+            }
             if (!("resources" in message)) {
               resolve(message);
               return;

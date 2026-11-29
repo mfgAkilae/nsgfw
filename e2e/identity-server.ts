@@ -31,7 +31,13 @@ import {
   type LayerRule,
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
-import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
+import {
+  importFixture,
+  vnetId,
+  group,
+  writerFixture,
+  repositoryWriterFixture,
+} from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
@@ -756,10 +762,25 @@ const plannedPolicies =
     },
     { get: () => Promise.resolve({ properties: {} }) },
   );
+let writerEvidenceVersion = 1;
 const app = await buildAppServer(undefined, {
+  ...(onboarding && {
+    readWriterEvidence: async (target) => {
+      if (!target.nsgId?.toLowerCase().includes("/legacy-"))
+        return [
+          { source: "markers", status: "complete", findings: [] },
+          { source: "resourceChanges", status: "complete", findings: [] },
+          { source: "activityLog", status: "complete", findings: [] },
+        ];
+      return [
+        ...(await writerFixture(writerEvidenceVersion)(target)),
+        await repositoryWriterFixture(target),
+      ];
+    },
+  }),
   ...(plannedPolicies
     ? { checkPlannedPolicies: plannedPolicies }
-    : versionFixture
+    : versionFixture || onboarding
       ? {
           checkPlannedPolicies: () =>
             Promise.resolve({ blocked: false, findings: [] }),
@@ -925,6 +946,12 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+if (onboarding)
+  app.post("/fixture/change-writer-evidence", () => {
+    writerEvidenceVersion++;
+    return { version: writerEvidenceVersion };
+  });
 
 if (onboarding)
   app.post("/fixture/change-import-source", async () => {

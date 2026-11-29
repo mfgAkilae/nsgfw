@@ -295,6 +295,13 @@ export async function onboardingCandidate(
     )
   )
     return;
+  const instance =
+    subnet.nsgId && !previous && !recoveryImport
+      ? await db
+          .selectFrom("nsgfw_instance")
+          .select("id")
+          .executeTakeFirstOrThrow()
+      : undefined;
   const snapshot = previous
     ? undefined
     : recoveryImport
@@ -303,7 +310,14 @@ export async function onboardingCandidate(
             n.owner === recoveryImport.owner &&
             same(n.snapshot.id, recoveryImport.resourceId),
         )?.snapshot
-      : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
+      : (network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId)) ??
+        network.managedNsgs?.find(
+          (n) =>
+            instance &&
+            !same(n.owner, instance.id) &&
+            subnet.nsgId &&
+            same(n.snapshot.id, subnet.nsgId),
+        )?.snapshot);
   if (
     !previous &&
     subnet.nsgId &&

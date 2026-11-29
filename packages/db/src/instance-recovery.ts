@@ -441,3 +441,11 @@ export async function checkRecovery(db: Db, probe: RecoveryProbe) {
     }
   });
 }
+
+export async function toolWriterObjectId(db: Db) {
+  return (
+    await sql<{ id: string | null }>`
+    select coalesce(observed_object_id,object_id) as id from instance_recovery
+  `.execute(db)
+  ).rows[0]?.id;
+}
