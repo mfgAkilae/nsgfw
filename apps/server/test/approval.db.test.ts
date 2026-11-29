@@ -368,11 +368,21 @@ it.each([false, true])(
       Promise.resolve({ blocked: true, findings: [] }),
     );
     await expect
-      .poll(async () => {
-        await submitPreparedExpiries(db, tenantId, denied, options.paths);
-        return denied.mock.calls.length;
-      })
-      .toBeGreaterThan(0);
+      .poll(
+        async () => {
+          const { rows } = await sql<{ status: string }>`
+          select p.summary->>'status' as status from rule_expiry_action a
+          join change_set s on s.id=a.set_id
+          join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+          where a.tenant_id=${tenantId} and a.rule_id='temporary-deny'
+        `.execute(db);
+          return rows[0]?.status;
+        },
+        { timeout: 10000 },
+      )
+      .toBe("ready");
+    await submitPreparedExpiries(db, tenantId, denied, options.paths);
+    expect(denied).toHaveBeenCalled();
     expect(
       (
         await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
