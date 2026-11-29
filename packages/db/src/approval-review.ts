@@ -351,7 +351,7 @@ export async function applyReview(
     trx,
     tenant,
     actor,
-    decision === "approve",
+    decision === "approve" || decision === "reject",
   );
   if (
     !set ||
