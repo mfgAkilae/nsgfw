@@ -402,6 +402,10 @@ export async function publishVersion(
   await sql`select set_config('nsgfw.reviewed_publication',${request.setId},true)`.execute(
     trx,
   );
+  await sql`select set_config('nsgfw.reviewed_writer_handover',
+    ${request.setId + ":" + String(request.revision) + ":" + (request.handoverConfirmationId ?? "")},true)`.execute(
+    trx,
+  );
   await trx.insertInto("rule_base_version").values({ number }).execute();
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
       values(${number},${request.setId},${request.revision},${request.token},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(

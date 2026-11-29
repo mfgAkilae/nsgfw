@@ -119,6 +119,26 @@ export async function approvalRequirements(
   });
 }
 
+function handoverApprovalArtifacts(
+  requirements: Requirements,
+  revision: number,
+  confirmation: Awaited<ReturnType<typeof boundHandover>>,
+): Requirements {
+  const id = confirmation?.revision === revision ? confirmation.id : undefined;
+  if (!id || !confirmation) return requirements;
+  const scopes = new Set(
+    confirmation.evidence.map(({ zoneId }) => "zone:" + zoneId),
+  );
+  return requirements.map((requirement) =>
+    scopes.has(requirement.scope)
+      ? {
+          ...requirement,
+          artifact: { ...requirement.artifact, handoverConfirmationId: id },
+        }
+      : requirement,
+  );
+}
+
 async function validApprovals(
   db: Db,
   tenant: string,
@@ -126,8 +146,13 @@ async function validApprovals(
   revision: number,
   requirements: Requirements,
 ) {
-  const required = requirements.filter((r) => r.level !== "none");
-  if (!required.length) return [];
+  const scoped = requirements.filter((r) => r.level !== "none");
+  if (!scoped.length) return [];
+  const required = handoverApprovalArtifacts(
+    scoped,
+    revision,
+    await boundHandover(db, setId),
+  );
   const { rows } = await sql<{
     scope: string;
     approver: string;
@@ -355,10 +380,20 @@ export async function applyReview(
     await sql`insert into change_set_submission(set_id,revision,submitted_by,policy_review,handover) values(${setId},${revision},${actor.id},${JSON.stringify(evidence ?? null)}::jsonb,${JSON.stringify(confirmation)}::jsonb) on conflict(set_id) do update set policy_review=excluded.policy_review,handover=excluded.handover,policy_pending=false,revision=excluded.revision,submitted_by=excluded.submitted_by,submitted_at=clock_timestamp()`.execute(
       trx,
     );
-    if (stale)
-      await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and invalidated_at is null`.execute(
+    if (stale) {
+      const scopes = [
+        ...new Set(
+          [
+            ...(previous?.evidence ?? []),
+            ...(confirmation?.evidence ?? []),
+          ].map(({ zoneId }) => "zone:" + zoneId),
+        ),
+      ];
+      await sql`update change_set_approval set invalidated_at=clock_timestamp()
+        where set_id=${setId} and invalidated_at is null and scope=any(${scopes}::text[])`.execute(
         trx,
       );
+    }
     for (const confirmed of confirmation?.evidence ?? []) {
       const zone = draft.candidate.zones.find(
         (zone) => zone.id === confirmed.zoneId,
@@ -456,7 +491,11 @@ export async function applyReview(
           ...(displayedId && { handoverConfirmationId: displayedId }),
         },
       } as const;
-    for (const r of covered) {
+    for (const r of handoverApprovalArtifacts(
+      covered,
+      revision,
+      confirmation,
+    )) {
       await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and scope=${r.scope} and approver_id=${actor.id} and invalidated_at is null and artifact<>${JSON.stringify(r.artifact)}::jsonb`.execute(
         trx,
       );
@@ -639,7 +678,11 @@ export async function invalidateRebasedApprovals(
       );
   }
   const evidence = Object.fromEntries(
-    requirements.map((r) => [r.scope, r.artifact]),
+    handoverApprovalArtifacts(
+      requirements,
+      revision,
+      await boundHandover(db, setId),
+    ).map((r) => [r.scope, r.artifact]),
   );
   await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and invalidated_at is null and artifact is distinct from (${JSON.stringify(evidence)}::jsonb -> scope)`.execute(
     db,

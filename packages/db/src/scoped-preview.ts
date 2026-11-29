@@ -312,7 +312,7 @@ export function personalPreview(
       scope: string;
       revision: number;
       artifact: object;
-    }>`select distinct on(a.scope) a.scope,a.revision,a.artifact from change_set_approval a
+    }>`select distinct on(a.scope) a.scope,a.revision,a.artifact-'handoverConfirmationId' as artifact from change_set_approval a
       join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
       where a.set_id=${setId} and a.revision<${revision} and a.invalidated_at is not null order by a.scope,a.approved_at desc,a.id desc`.execute(
       trx,

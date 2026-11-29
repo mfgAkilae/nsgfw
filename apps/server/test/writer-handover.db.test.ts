@@ -102,8 +102,9 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
       const write = resources.find(
         (entry) => entry.resourceId.toLowerCase() === foreign.id.toLowerCase(),
       );
-      if (write?.target?.kind === "nsg")
-        plannedOwner = write.target.tags["nsgfw-managed-by"];
+      const owner =
+        write?.target?.kind === "nsg" && write.target.tags["nsgfw-managed-by"];
+      if (typeof owner === "string") plannedOwner = owner;
       return Promise.resolve(null);
     },
   });
