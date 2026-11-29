@@ -1,5 +1,5 @@
 import type { ObservedNsg } from "@nsgfw/model/inventory";
-import type { RuleBase } from "@nsgfw/model";
+import type { RuleBase, Zone } from "@nsgfw/model";
 import type { ManagedNsg, PlacementInventory } from "../types.js";
 import { legacyPolicy } from "./legacy.js";
 import { winningWitness } from "./witness.js";
@@ -173,6 +173,37 @@ export function compareImport(
     inventory,
     base.zones,
   );
+  return comparePolicies(old, next);
+}
+
+/** An unattached subnet has no NSG filter in either direction. */
+export function compareSubnetPolicies(
+  zone: Zone,
+  inventory: PlacementInventory,
+  before: ObservedNsg | null,
+  after: ObservedNsg | null,
+) {
+  const policy = (snapshot: ObservedNsg | null) => {
+    return legacyPolicy(
+      {
+        zoneId: zone.id,
+        preserveDefaults: false,
+        nsg: snapshot
+          ? { id: snapshot.id, rules: snapshotPolicyRules(snapshot) }
+          : null,
+      },
+      zone,
+      zone.prefixes,
+      inventory,
+      [zone],
+    );
+  };
+  return comparePolicies(policy(before), policy(after));
+}
+function comparePolicies(
+  old: ReturnType<typeof legacyPolicy>,
+  next: ReturnType<typeof legacyPolicy>,
+) {
   const changes: {
     direction: LegacyRule["direction"];
     access: LegacyRule["access"];

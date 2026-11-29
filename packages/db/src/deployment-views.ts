@@ -37,6 +37,11 @@ export function scopedDeploymentRead<T>(
 
 // Anchor each narrow grant in its current Environment, then match the Scopes
 // recorded with each historical write. A grant alone never opens a sibling.
+const resourceVisible = sql`e.whole or w.scopes ?| e.scopes or exists (
+      select from jsonb_array_elements_text(w.scopes) s(key) where s.key like 'vnet:%'
+        and (lower(s.key)=any(e.scopes) or ('subscription:'||lower(split_part(s.key,'/',3)))=any(e.scopes))
+    ) or ('subscription:'||lower(split_part(w.resource_id,'/',3)))=any(e.scopes)`;
+
 function visibility(tenant: string, grants: AccessGrant[]) {
   const scopes = grants.map((g) => g.scope);
   const envs = hasRole(grants, "viewer", ["instance"])
@@ -56,10 +61,7 @@ function visibility(tenant: string, grants: AccessGrant[]) {
     select w.environment_id,w.version,w.id,w.position,w.resource_id,w.kind,w.status,
       w.error,w.last_error,w.attempts,w.confirmed_at,w.dependencies
     from arm_resource_write w join envs e on e.id=w.environment_id
-    where e.whole or w.scopes ?| e.scopes or exists (
-      select from jsonb_array_elements_text(w.scopes) s(key) where s.key like 'vnet:%'
-        and (lower(s.key)=any(e.scopes) or ('subscription:'||lower(split_part(s.key,'/',3)))=any(e.scopes))
-    ) or ('subscription:'||lower(split_part(w.resource_id,'/',3)))=any(e.scopes)
+    where ${resourceVisible}
   ), jobs as not materialized (
     select d.environment_id,d.version,d.status,case
       when not e.whole then null
@@ -128,7 +130,18 @@ export async function deploymentHistory(
   const visible = visibility(tenant, grants);
   return (
     await sql<DeploymentSummary>`with ${visible}
-    select ${summaryColumns} from jobs j ${writeCounts} order by j.version desc,j.name,j.environment_id`.execute(
+    select * from (
+      select ${summaryColumns},null::text as "overwriteId" from jobs j ${writeCounts}
+      union all
+      select w.environment_id,e.name,w.version,
+        case step.status when 'confirmed' then 'deployed' when 'failed' then 'failed' when 'uncertain' then 'failed'
+          when 'superseded' then 'superseded' when 'inflight' then 'running' when 'pending' then 'queued'
+          else case when w.consumed then 'superseded' else 'queued' end end,
+        step.error,w.actor_name,w.resource_id,w.requested_at,1,case when step.status='confirmed' then 1 else 0 end,'overwrite/'||w.id
+      from drift_overwrite w join envs e on e.id=w.environment_id left join visible_writes step
+        on step.environment_id=w.environment_id and step.version=w.version and step.id='overwrite/'||w.id
+      where ${resourceVisible}
+    ) history order by "committedAt" desc,version desc,"environmentName","environmentId","overwriteId"`.execute(
       db,
     )
   ).rows;

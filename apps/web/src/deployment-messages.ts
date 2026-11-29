@@ -14,6 +14,23 @@ export const deploymentMessages = {
     driftUnavailable:
       "Azure observations for {environment} are incomplete. Findings may be out of date.",
     driftFailure: "Drift data could not be loaded.",
+    driftOverwrite: "Overwrite",
+    driftRecoveryConfirm:
+      "Authorize one Recovery Overwrite as InstanceAdmin for {resource}?",
+    driftFlowLimited:
+      "Flow comparison unavailable with the current scoped evidence.",
+    driftFlowSame: "Subnet NSG traffic is unchanged.",
+    driftFlowExamples: "Representative flows at the subnet NSG",
+    driftFlowOpen: "Opens",
+    driftFlowClose: "Closes",
+    driftOverwriteConfirm:
+      "Restore the Deployed state of {resource}? Review the Azure values and the values that will replace them.",
+    driftQueued: "Overwrite queued",
+    driftAdopt: "Prepare Adopt Change set",
+    driftOverwriteFailure:
+      "Overwrite could not be queued. Refresh the finding and check the Deployment status.",
+    driftAdoptFailure:
+      "Could not prepare this change. Check the current Drift, your open Change set and the Rule placement.",
     driftEmpty: "No confirmed Drift in this view.",
     driftDetected: "Detected",
     driftConfirmed: "Confirmed by GET",
@@ -76,6 +93,23 @@ export const deploymentMessages = {
     driftUnavailable:
       "Die Azure-Beobachtungen für {environment} sind unvollständig. Befunde können veraltet sein.",
     driftFailure: "Drift-Daten konnten nicht geladen werden.",
+    driftOverwrite: "Overwrite",
+    driftRecoveryConfirm:
+      "Als InstanceAdmin einen einzelnen Recovery Overwrite für {resource} autorisieren?",
+    driftFlowLimited:
+      "Die verfügbaren Beobachtungen reichen für den Flow-Vergleich in diesem Scope nicht aus.",
+    driftFlowSame: "Der Verkehr am Subnetz-NSG bleibt unverändert.",
+    driftFlowExamples: "Beispielflows am Subnetz-NSG",
+    driftFlowOpen: "Öffnet",
+    driftFlowClose: "Schließt",
+    driftOverwriteConfirm:
+      "Deployed State von {resource} wiederherstellen? Prüfe die Azure-Werte und die Werte, die sie ersetzen.",
+    driftQueued: "Overwrite in der Queue",
+    driftAdopt: "Adopt Change set vorbereiten",
+    driftOverwriteFailure:
+      "Overwrite konnte nicht gestartet werden. Aktualisiere den Drift und prüfe den Deployment-Status.",
+    driftAdoptFailure:
+      "Change set konnte nicht vorbereitet werden. Prüfe den aktuellen Drift, dein offenes Change set und das Rule Placement.",
     driftEmpty: "Kein bestätigter Drift in dieser Ansicht.",
     driftDetected: "Erkannt",
     driftConfirmed: "Per GET bestätigt",

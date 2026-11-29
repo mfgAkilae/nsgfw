@@ -43,6 +43,9 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await sql`grant select(environment_id,version,id,position,resource_id,kind,status,error,last_error,attempts,confirmed_at,dependencies,scopes,succeeded_at,due_at,retry_started_at,legacy_settle) on arm_resource_write to ${principal}`.execute(
       db,
     );
+    await sql`grant select(id,environment_id,resource_id,actor_name,version,consumed,requested_at,scopes) on drift_overwrite to ${principal}`.execute(
+      db,
+    );
     await sql`grant select,insert on arm_deployment_retry to ${principal}`.execute(
       db,
     );

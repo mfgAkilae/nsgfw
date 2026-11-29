@@ -1,9 +1,11 @@
+import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instanceRecovery from "./migrations/027-instance-recovery.js";
 export * from "./instance-recovery.js";
 import * as instance from "./migrations/001-instance.js";
+import * as driftResolution from "./migrations/030-drift-resolution.js";
 import * as driftDetection from "./migrations/026-drift-detection.js";
 import * as securityLayers from "./migrations/028-security-layers.js";
 export * from "./drift.js";
@@ -79,7 +81,7 @@ export * from "./versions.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
-export { verifiedPrecheckScopes } from "./precheck.js";
+export { verifiedPrecheckScopes, deployedBaseline } from "./precheck.js";
 export type {
   DeploymentPrecheck,
   PrecheckResource,
@@ -188,6 +190,8 @@ const migrations = {
   "027-instance-recovery": instanceRecovery,
   "028-security-layers": securityLayers,
   "029-change-set-approval": approvals,
+  "030-drift-resolution": driftResolution,
+  "031-recovery-resolution": recoveryResolution,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -255,3 +259,5 @@ export * from "./arm-deployments.js";
 export * from "./policy-preview.js";
 export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
+export * from "./adopt-drift.js";
+export * from "./drift-overwrite.js";

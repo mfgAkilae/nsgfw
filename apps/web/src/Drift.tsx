@@ -1,3 +1,6 @@
+import { driftFlowText } from "./drift-flow-preview.js";
+import { draftChanged } from "./draft-events.js";
+import { historyReviewEvent } from "./HistoryDialog.js";
 import { useState } from "react";
 import type { DriftReport } from "@nsgfw/model/deployments";
 import { useText } from "./messages.js";
@@ -21,6 +24,80 @@ export function Drift({
 }) {
   const t = useText();
   const [selected, select] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<
+    "driftAdoptFailure" | "driftOverwriteFailure" | null
+  >(null);
+  const [queued, setQueued] = useState("");
+  function confirmationKey(item: DriftReport["resources"][number]) {
+    return [resourceKey(item), item.checkedAt, report?.recoverySince].join("|");
+  }
+  async function overwrite(item: DriftReport["resources"][number]) {
+    if (
+      !window.confirm(
+        t(
+          report?.overwriteMode === "recovery"
+            ? "driftRecoveryConfirm"
+            : "driftOverwriteConfirm",
+          { resource: item.resourceId },
+        ) +
+          "\n" +
+          driftFlowText(item.flowPreview, t) +
+          "\n" +
+          item.differences
+            .map((d) => d.field + ": " + d.azure + " → " + d.deployed)
+            .join("\n"),
+      )
+    )
+      return;
+    setPending(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/deployments/drift/overwrite", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          environmentId: item.environmentId,
+          resourceId: item.resourceId,
+          checkedAt: item.checkedAt,
+          recoveryConfirmed: report?.overwriteMode === "recovery",
+          recoverySince: report?.recoverySince,
+        }),
+      });
+      if (response.ok) setQueued(confirmationKey(item));
+      else setError("driftOverwriteFailure");
+    } catch {
+      setError("driftOverwriteFailure");
+    } finally {
+      setPending(false);
+    }
+  }
+  async function adopt(item: DriftReport["resources"][number], field: string) {
+    setPending(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/deployments/drift/adopt", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          environmentId: item.environmentId,
+          resourceId: item.resourceId,
+          checkedAt: item.checkedAt,
+          field,
+        }),
+      });
+      if (!response.ok) {
+        setError("driftAdoptFailure");
+        return;
+      }
+      window.dispatchEvent(new Event(draftChanged));
+      window.dispatchEvent(new Event(historyReviewEvent));
+    } catch {
+      setError("driftAdoptFailure");
+    } finally {
+      setPending(false);
+    }
+  }
   const filtered = report?.resources.filter(
     (row) => environment === null || row.environmentId === environment,
   );
@@ -57,6 +134,7 @@ export function Drift({
                   aria-pressed={row === active}
                   onClick={() => {
                     select(resourceKey(row));
+                    setError(null);
                   }}
                 >
                   <strong>{row.resourceId.split("/").at(-1)}</strong>
@@ -81,6 +159,25 @@ export function Drift({
                 {new Date(active.checkedAt).toLocaleString()}
               </time>
             </p>
+            {active.canResolve && report?.overwriteMode !== "held" && (
+              <button
+                type="button"
+                className="basic-button"
+                disabled={
+                  pending ||
+                  (report?.overwriteMode === "recovery" &&
+                    !report.recoverySince) ||
+                  queued === confirmationKey(active)
+                }
+                onClick={() => void overwrite(active)}
+              >
+                {t("driftOverwrite")}
+              </button>
+            )}
+            {queued === confirmationKey(active) && (
+              <p role="status">{t("driftQueued")}</p>
+            )}
+            {error && <p role="alert">{t(error)}</p>}
             <div className="version-table">
               <table>
                 <thead>
@@ -99,6 +196,17 @@ export function Drift({
                       </td>
                       <td>
                         <pre>{valueText(change.azure)}</pre>
+                        {active.canResolve &&
+                          change.field.startsWith("securityRules/") && (
+                            <button
+                              type="button"
+                              className="basic-button"
+                              disabled={pending}
+                              onClick={() => void adopt(active, change.field)}
+                            >
+                              {t("driftAdopt")}
+                            </button>
+                          )}
                       </td>
                     </tr>
                   ))}

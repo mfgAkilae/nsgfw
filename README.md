@@ -238,6 +238,8 @@ Open **Deployments** to filter the history by Environment and follow a Version i
 
 Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` and `GET /api/deployments/:environmentId/:version`. The overview includes visible Environments with no Deployment. A grant below the Environment shows Deployments with a matching write, or a Zone affected by the committed plan or Version changes before writes are recorded. Counts include only visible writes. Prerequisite identities and Environment-wide errors follow the reader’s Scope. Version badges use the Deployment’s confirmed outcome.
 
+In **Deployments > Drift**, an editor can confirm one resource for Overwrite or prepare a private Adopt Change set for a supported NSG rule difference. Overwrite uses the last confirmed checkpoint and checks the current provider values and ETag before dispatch. Deployment history records **Overwrite** with its own actor, timestamp, resource and write status. Adopt uses the regular Review, Preview and Handover. In Recovery mode, an InstanceAdmin can confirm a single Overwrite once the Recovery check has completed.
+
 #### Drift runtime grants
 
 Migration 026 creates the Drift tables and the migrate role provisions their queues. Migration 028 adds Security layer observations. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades.
@@ -245,6 +247,8 @@ Migration 026 creates the Drift tables and the migrate role provisions their que
 The Zone Rules API returns independent AVNM and NIC observations under `securityLayers`. Each Drift poll and Full Reconcile verifies Environment membership and reads effective VNet rules and Subnet topology from ARM. NIC coverage requires an explicit Subnet IP configuration list and matching NIC readbacks, including VM scale set NICs and NICs referenced by Private Endpoints. Where a NIC response contains only IP configuration references, the worker follows the ARM IP configuration pages. This fallback requires `Microsoft.Network/networkInterfaces/ipConfigurations/read` or the corresponding `Microsoft.Compute/virtualMachineScaleSets/virtualMachines/networkInterfaces/ipConfigurations/read` action. A denied layer read leaves the other layer available when its operations succeed. The inventory Reader role still gates ARG Drift.
 
 Each layer reports when it was attempted and when it last completed. Only a complete layer returns rule facts. `avnmApplicability` reports `applies`, `exempt` or `unknown` for the current Subnet, with its own observation time. Platform links and verified Application Gateway isolation determine Subnet exceptions. Mixed Private Endpoint traffic and missing evidence leave applicability unknown.
+
+Migration 030 adds the Overwrite queue. The API can submit a resource-specific Overwrite. Only the ARM worker consumes the request and records provider readback.
 
 ```sh
 psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql

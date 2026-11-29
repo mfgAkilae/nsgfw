@@ -117,7 +117,9 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
   for (const name of markers)
     compare(
       "tags/" + name,
-      target.kind === "nsg" ? target.tags[name] : undefined,
+      target.kind === "nsg"
+        ? target.tags[name]
+        : target.recoveryMarkers?.[name],
       tags[name],
     );
   if (target.kind === "adoptedNsg") return changes;
@@ -149,7 +151,7 @@ export function armMatches(
   if (target.kind === "adoptedNsg")
     return (
       rulesMatch &&
-      markers.every((name) => !Object.hasOwn(tags, name)) &&
+      isDeepStrictEqual(tags, target.recoveryMarkers ?? {}) &&
       associationsMatch(props.subnets, target.subnetIds) &&
       associationsMatch(props.networkInterfaces, target.nicIds)
     );
@@ -279,7 +281,7 @@ export function deploymentArm(
   const read = azureRead(credential, budget, transport);
   function resourceUrl(id: string) {
     if (
-      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:networkSecurityGroups\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
+      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:(?:networkSecurityGroups|applicationSecurityGroups)\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
         id,
       ) ||
       id.split("/").some((p) => p === "." || p === "..")
@@ -289,7 +291,7 @@ export function deploymentArm(
   }
   async function request(
     url: URL,
-    method: "GET" | "PUT" | "DELETE",
+    method: "GET" | "PUT" | "DELETE" | "PATCH",
     body?: object,
     etag?: string,
     create = false,
@@ -448,6 +450,42 @@ export function deploymentArm(
         ...doc,
         etag: response.headers.get("etag") ?? doc.etag,
       } as Document;
+    },
+    async handover(
+      id: string,
+      previous: string,
+      current: string,
+      gate: DispatchGate,
+    ) {
+      if (
+        !/\/(networkSecurityGroups|applicationSecurityGroups)\/[^/]+$/i.test(id)
+      )
+        throw Error("Invalid Handover resource");
+      const live = await this.get(id);
+      if (!live) throw Error("Handover resource disappeared");
+      const tags = record(live.tags);
+      const marker = Object.keys(tags).find(
+        (k) => k.toLowerCase() === "nsgfw-managed-by",
+      );
+      if (
+        !marker ||
+        (tags[marker] !== previous && tags[marker] !== current) ||
+        !usableEtag(live.etag)
+      )
+        throw Error("Handover ownership changed");
+      if (tags[marker] === current) return;
+      await request(
+        resourceUrl(id),
+        "PATCH",
+        { tags: { ...tags, [marker]: current } },
+        live.etag,
+        false,
+        undefined,
+        gate,
+      );
+      const confirmed = await this.get(id);
+      if (!confirmed || record(confirmed.tags)[marker] !== current)
+        throw Error("Handover awaits readback");
     },
     async write(
       id: string,

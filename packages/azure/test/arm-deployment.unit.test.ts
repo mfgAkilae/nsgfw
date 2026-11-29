@@ -1,6 +1,6 @@
 import { createHttpHeaders, type HttpClient } from "@azure/core-rest-pipeline";
 import { expect, it, vi } from "vitest";
-import { deploymentArm } from "../src/arm-deployment.js";
+import { armMatches, deploymentArm } from "../src/arm-deployment.js";
 import { fakeCredential } from "./inventory-fixture.js";
 
 const id =
@@ -13,6 +13,31 @@ const target = {
   flushConnection: false,
 };
 
+it("compares captured ownership markers on a recovered import", () => {
+  const recoveryMarkers = {
+    "nsgfw-managed-by": "instance",
+    "nsgfw-version": "18",
+  };
+  const live = {
+    id,
+    tags: recoveryMarkers,
+    properties: { securityRules: [], subnets: [], networkInterfaces: [] },
+  };
+  const ordinary = {
+    kind: "adoptedNsg" as const,
+    rules: [],
+    subnetIds: [],
+    nicIds: [],
+  };
+  expect(armMatches(live, ordinary)).toBe(false);
+  expect(armMatches(live, { ...ordinary, recoveryMarkers })).toBe(true);
+  expect(
+    armMatches(
+      { ...live, tags: { ...recoveryMarkers, "nsgfw-version": "19" } },
+      { ...ordinary, recoveryMarkers },
+    ),
+  ).toBe(false);
+});
 it("requires a single resource ETag for replacement and deletion and a create-only precondition for creation", async () => {
   const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
     Promise.resolve({
@@ -99,3 +124,48 @@ it("allows at most one wire dispatch per unexpired permit, including credential 
   expect(ready).toHaveBeenCalledTimes(1);
   expect(sendRequest).toHaveBeenCalledTimes(1);
 });
+
+it.each(["networkSecurityGroups", "applicationSecurityGroups"])(
+  "hands over %s through a conditional marker-only write and readback",
+  async (kind) => {
+    const resource = id.replace("networkSecurityGroups", kind);
+    const tags = { "nsgfw-managed-by": "original", other: "preserved" };
+    const writes: string[] = [];
+    const arm = deploymentArm(
+      fakeCredential,
+      { run: async (_scope, send) => (await send()).value },
+      {
+        sendRequest(request) {
+          if (request.method === "PATCH") {
+            expect(request.headers.get("if-match")).toBe('"rev"');
+            if (typeof request.body !== "string")
+              throw Error("Missing marker payload");
+            expect(JSON.parse(request.body)).toEqual({
+              tags: { ...tags, "nsgfw-managed-by": "copy" },
+            });
+            tags["nsgfw-managed-by"] = "copy";
+            writes.push(request.url);
+          }
+          return Promise.resolve({
+            request,
+            status: 200,
+            headers: createHttpHeaders({ etag: '"rev"' }),
+            bodyAsText: JSON.stringify({ id: resource, tags }),
+          });
+        },
+      },
+    );
+    await expect(
+      arm.handover(resource, "other", "copy", (send) => send()),
+    ).rejects.toThrow("ownership");
+    await expect(
+      arm.handover(resource, "original", "copy", () =>
+        Promise.reject(Error("fenced")),
+      ),
+    ).rejects.toThrow("fenced");
+    expect(writes).toHaveLength(0);
+    await arm.handover(resource, "original", "copy", (send) => send());
+    await arm.handover(resource, "original", "copy", (send) => send());
+    expect(writes).toHaveLength(1);
+  },
+);

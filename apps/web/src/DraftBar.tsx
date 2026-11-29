@@ -225,6 +225,9 @@ export function Review({
     dialog.current?.showModal();
   }, []);
   useEffect(() => {
+    // A scoped detail can finish before its summary. The first reviewKey mounts
+    // a new dialog, so wait for that key before exposing actionable evidence.
+    if (set.scoped && !set.reviewKey) return;
     const controller = new AbortController();
     void request(
       "/api/change-sets/" +
@@ -252,7 +255,13 @@ export function Review({
     return () => {
       controller.abort();
     };
-  }, [set.setId, set.revision, Boolean(set.summary)]);
+  }, [
+    set.setId,
+    set.revision,
+    set.scoped,
+    set.reviewKey,
+    Boolean(set.summary),
+  ]);
   return (
     <dialog
       ref={dialog}

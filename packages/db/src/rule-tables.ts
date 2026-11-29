@@ -1,4 +1,4 @@
-import type { Generated, JSONColumnType } from "kysely";
+import type { ColumnType, Generated, JSONColumnType } from "kysely";
 import type { Rule } from "@nsgfw/model";
 
 export interface RuleTables {
@@ -11,6 +11,13 @@ export interface RuleTables {
     value: JSONColumnType<Record<string, unknown>>;
   };
   rule_base_version: { number: number };
+  version_fact: {
+    kind: string;
+    id: string;
+    first_version: number;
+    end_version: number | null;
+    value: ColumnType<unknown, string, string>;
+  };
   change_set: {
     id: Generated<string>;
     tenant_id: string;

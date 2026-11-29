@@ -1,3 +1,4 @@
+import { useRecoveryDifferences } from "./RecoveryDifferences.js";
 import {
   StepUpDialog,
   type StepUpChallenge,
@@ -8,7 +9,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useText } from "./messages.js";
 import { request, type RecoveryStatus, type Session } from "./session.js";
 
-export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
+export function RecoveryPanel({
+  canStart = false,
+  handoversOnly = false,
+}: {
+  canStart?: boolean;
+  handoversOnly?: boolean;
+}) {
   const client = useQueryClient(),
     t = useText();
   const session = client.getQueryData<Session>(["session"]);
@@ -25,6 +32,8 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
       setChallenge(undefined);
       setStepFailed(outcome === "failed" || outcome === "claim");
       if (outcome === "done")
+        void client.invalidateQueries({ queryKey: ["recovery-workspace"] });
+      if (outcome === "done")
         void client.invalidateQueries({ queryKey: ["instance-recovery"] });
     },
     [client],
@@ -37,9 +46,98 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
       ).json() as Promise<RecoveryStatus>,
     refetchInterval: 30000,
   });
+  const differences = useRecoveryDifferences(
+    editing ? status.data?.since : undefined,
+  );
+  const workspace = useQuery({
+    queryKey: [
+      "recovery-workspace",
+      status.data?.since,
+      status.data?.identityDecisionRequired,
+    ],
+    enabled:
+      session?.status === "signed-in" && session.role === "InstanceAdmin",
+    queryFn: async ({ signal }) =>
+      (
+        await request("/api/instance/recovery/workspace", { signal })
+      ).json() as Promise<{
+        summary: {
+          databaseVersion: number;
+          azureVersion: number | null;
+          nextVersion: string;
+          lastEnd: string | null;
+          lastReason: string | null;
+          auditId: string | null;
+          restoredHash: string | null;
+        };
+        identity: null | {
+          objectId: string;
+          clientId: string;
+          recordedObject: string;
+          recordedClient: string;
+        };
+        handovers: {
+          id: string;
+          name: string;
+          previous: string;
+          current: string;
+          zones: string[];
+          resources: string[] | null;
+        }[];
+      }>,
+  });
+  const [shutDown, setShutDown] = useState(false),
+    [noRestart, setNoRestart] = useState(false);
+  const choose = useMutation({
+    mutationFn: async (action: "move" | "copy") => {
+      const identity = workspace.data?.identity;
+      if (!identity) throw Error("Missing identity");
+      const response = await fetch("/api/instance/recovery/identity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", prefer: "interactive" },
+        body: JSON.stringify({
+          action,
+          since: status.data?.since,
+          objectId: identity.objectId,
+          clientId: identity.clientId,
+          shutDown,
+          noRestart,
+        }),
+      });
+      if (response.status !== 428) throw Error("Identity decision failed");
+      const { state, location } = (await response.json()) as StepUpChallenge;
+      setChallenge({
+        state,
+        location,
+        description: t(action === "move" ? "recoveryMove" : "recoveryCopy"),
+      });
+    },
+  });
+  const [confirmed, setConfirmed] = useState<string[]>([]);
+  const handover = useMutation({
+    mutationFn: async (h: { id: string; current: string; name: string }) => {
+      const response = await fetch("/api/instance/recovery/handover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", prefer: "interactive" },
+        body: JSON.stringify({
+          instanceId: h.current,
+          environmentId: h.id,
+          confirmed: confirmed.includes(h.id),
+        }),
+      });
+      if (response.status !== 428) throw Error("Handover challenge failed");
+      const { state, location } = (await response.json()) as StepUpChallenge;
+      setChallenge({
+        state,
+        location,
+        description: t("recoveryHandover") + " · " + h.name,
+      });
+    },
+  });
   const overdue = useQuery({
     queryKey: ["recovery-expired-rules"],
     enabled:
+      !handoversOnly &&
       !canStart &&
       status.data?.mode === "recovery" &&
       session?.status === "signed-in" &&
@@ -53,14 +151,25 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
     refetchInterval: 60000,
     gcTime: 0,
   });
+  const ending = status.data?.mode === "recovery";
+  const actionLabel = ending ? "recoveryEnd" : "recoveryStart";
   const start = useMutation({
     mutationFn: async () => {
       setStepFailed(false);
-      const response = await fetch("/api/instance/recovery", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", prefer: "interactive" },
-        body: JSON.stringify({ reason }),
-      });
+      const response = await fetch(
+        ending ? "/api/instance/recovery/end" : "/api/instance/recovery",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            prefer: "interactive",
+          },
+          body: JSON.stringify({
+            reason,
+            ...(ending && { since: status.data?.since }),
+          }),
+        },
+      );
       if (response.status === 428) {
         const { state, location } = (await response.json()) as {
           state: string;
@@ -79,10 +188,11 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
       await client.invalidateQueries({ queryKey: ["instance-recovery"] });
     },
   });
+  if (handoversOnly && !workspace.data?.handovers.length) return null;
   return (
     <section>
       <h3>{t("recoveryTitle")}</h3>
-      {status.data && (
+      {!handoversOnly && status.data && (
         <p>
           {t(
             status.data.mode === "recovery"
@@ -104,23 +214,153 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
           )}
         </p>
       )}
+      {canStart && workspace.data?.summary && (
+        <dl>
+          {status.data?.since ? (
+            <>
+              <dt>{t("recoveryVersions")}</dt>
+              <dd>
+                {workspace.data.summary.databaseVersion} /{" "}
+                {workspace.data.summary.azureVersion ?? "—"}
+              </dd>
+              <dt>{t("recoveryNextVersion")}</dt>
+              <dd>{workspace.data.summary.nextVersion}</dd>
+              <dt>{t("recoveryAudit")}</dt>
+              <dd>
+                {workspace.data.summary.auditId} ·{" "}
+                <code>{workspace.data.summary.restoredHash}</code>
+              </dd>
+            </>
+          ) : (
+            workspace.data.summary.lastEnd && (
+              <>
+                <dt>{t("recoveryLastEnd")}</dt>
+                <dd>
+                  <time>
+                    {new Date(workspace.data.summary.lastEnd).toLocaleString()}
+                  </time>{" "}
+                  · {workspace.data.summary.lastReason}
+                </dd>
+              </>
+            )
+          )}
+        </dl>
+      )}
+      {canStart && workspace.data?.identity && (
+        <fieldset>
+          <legend>{t("recoveryIdentity")}</legend>
+          <p>
+            {t("recoveryPrevious")} {workspace.data.identity.recordedObject} /{" "}
+            {workspace.data.identity.recordedClient}
+          </p>
+          <p>
+            {t("recoveryRunning")} {workspace.data.identity.objectId} /{" "}
+            {workspace.data.identity.clientId}
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={shutDown}
+              onChange={(e) => {
+                setShutDown(e.target.checked);
+              }}
+            />
+            {t("recoveryShutdown")}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={noRestart}
+              onChange={(e) => {
+                setNoRestart(e.target.checked);
+              }}
+            />
+            {t("recoveryNoRestart")}
+          </label>
+          <button
+            disabled={!shutDown || !noRestart || choose.isPending}
+            onClick={() => {
+              choose.mutate("move");
+            }}
+          >
+            {t("recoveryMove")}
+          </button>
+          <button
+            disabled={choose.isPending}
+            onClick={() => {
+              choose.mutate("copy");
+            }}
+          >
+            {t("recoveryCopy")}
+          </button>
+        </fieldset>
+      )}
+      {(canStart || handoversOnly) && !!workspace.data?.handovers.length && (
+        <section>
+          <h4>{t("recoveryHandovers")}</h4>
+          <ul>
+            {workspace.data.handovers.map((h) => (
+              <li key={h.id}>
+                <strong>{h.name}</strong> · {h.zones.join(", ")}
+                {h.resources ? (
+                  <ul>
+                    {h.resources.map((resource) => (
+                      <li key={resource}>{resource}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p role="status">{t("failure")}</p>
+                )}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmed.includes(h.id)}
+                    onChange={(e) => {
+                      setConfirmed(
+                        e.target.checked
+                          ? [...confirmed, h.id]
+                          : confirmed.filter((id) => id !== h.id),
+                      );
+                    }}
+                  />
+                  {t("handoverStopped")}
+                </label>
+                <button
+                  disabled={
+                    !h.resources ||
+                    !confirmed.includes(h.id) ||
+                    handover.isPending
+                  }
+                  onClick={() => {
+                    handover.mutate(h);
+                  }}
+                >
+                  {t("recoveryHandover")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {canStart &&
         session?.status === "signed-in" &&
         session.role === "InstanceAdmin" &&
         status.data &&
-        status.data.mode !== "recovery" &&
+        (!ending ||
+          (status.data.checkComplete &&
+            !status.data.identityDecisionRequired)) &&
         (!editing ? (
           <button
             onClick={() => {
               setEditing(true);
             }}
           >
-            {t("recoveryStart")}
+            {t(actionLabel)}
           </button>
         ) : (
           <dialog
             ref={confirm}
-            aria-label={t("recoveryStart")}
+            aria-label={t(actionLabel)}
             onCancel={() => {
               setEditing(false);
             }}
@@ -131,9 +371,33 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
                 start.mutate();
               }}
             >
-              <p>{t("recoveryEffect")}</p>
+              <p>{t(ending ? "recoveryEndEffect" : "recoveryEffect")}</p>
+              {ending && (
+                <>
+                  {(differences.isError ||
+                    !differences.data ||
+                    differences.data.incomplete) && (
+                    <p role="status">{t("recoveryUnobserved")}</p>
+                  )}
+                  <ul>
+                    {differences.data?.rows
+                      .filter((d) => d.present)
+                      .map((d) => (
+                        <li key={d.revision}>
+                          {d.environmentName} · {d.resourceId}
+                        </li>
+                      ))}
+                  </ul>
+                  {!!workspace.data?.handovers.length && (
+                    <p>
+                      {t("recoveryHandovers")}:{" "}
+                      {workspace.data.handovers.map((h) => h.name).join(", ")}
+                    </p>
+                  )}
+                </>
+              )}
               <label>
-                {t("recoveryReason")}{" "}
+                {t(ending ? "recoveryExitReason" : "recoveryReason")}{" "}
                 <input
                   required
                   maxLength={500}
@@ -144,7 +408,7 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
                 />
               </label>
               <button disabled={!reason.trim() || start.isPending}>
-                {t("recoveryStart")}
+                {t(actionLabel)}
               </button>
               <button
                 type="button"
@@ -174,9 +438,13 @@ export function RecoveryPanel({ canStart = false }: { canStart?: boolean }) {
           </>
         )}
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
-      {(status.isError || overdue.isError || start.isError || stepFailed) && (
-        <p role="alert">{t("failure")}</p>
-      )}
+      {(handover.isError ||
+        choose.isError ||
+        workspace.isError ||
+        status.isError ||
+        overdue.isError ||
+        start.isError ||
+        stepFailed) && <p role="alert">{t("failure")}</p>}
     </section>
   );
 }

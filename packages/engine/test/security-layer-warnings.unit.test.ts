@@ -21,7 +21,7 @@ const zone: Zone = {
     extraPrefixes: [],
   },
 };
-const nsg: ManagedNsg = {
+const nsg = {
   zoneId: zone.id,
   managedNsgId: zone.managedNsgId,
   inbound: [
@@ -41,7 +41,7 @@ const nsg: ManagedNsg = {
     },
   ],
   outbound: [],
-};
+} satisfies ManagedNsg;
 const nic: LayerRule = {
   direction: "inbound",
   id: "nic-https",
@@ -70,7 +70,7 @@ function check(
   facts: AdminLayerRule[] | null,
   status: "applies" | "exempt" | "unknown" = "applies",
   nicRules = [nic],
-  target = nsg,
+  target: ManagedNsg = nsg,
 ) {
   return securityLayerWarnings(
     target,

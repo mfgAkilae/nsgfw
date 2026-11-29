@@ -1,3 +1,6 @@
+import { driftFlowPreview } from "./drift-flow-preview.js";
+import { recoveryStatus } from "./instance-recovery.js";
+import { requestOverwrite } from "./drift-overwrite.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -268,6 +271,7 @@ async function checkEnvironment(
     }
   }
 
+  const automaticCandidates: { resourceId: string; checkedAt: string }[] = [];
   await auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     await publicationLock.execute(trx);
@@ -324,6 +328,20 @@ async function checkEnvironment(
             checked_at=excluded.checked_at,source=excluded.source`.execute(trx);
       else if (previous)
         await sql`delete from resource_drift where ${key}`.execute(trx);
+      if (
+        entry.environment.automaticOverwrite &&
+        differences.length &&
+        ((kind === "subnet" &&
+          differences.every((d) => d.field === "networkSecurityGroup")) ||
+          (kind === "nsg" &&
+            differences.every(
+              (d) => d.field.startsWith("tags/") && d.azure === "null",
+            )))
+      )
+        automaticCandidates.push({
+          resourceId: id,
+          checkedAt: checkedAt.toISOString(),
+        });
       if ((differences.length && changed) || (!differences.length && previous))
         record({
           tenantId: tenant,
@@ -365,6 +383,11 @@ async function checkEnvironment(
         reconciled_through=coalesce(excluded.reconciled_through,drift_check.reconciled_through),
         unavailable=excluded.unavailable`.execute(trx);
   });
+  for (const selected of automaticCandidates)
+    await requestOverwrite(db, tenant, null, {
+      environmentId: env,
+      ...selected,
+    });
 }
 
 export async function driftReport(
@@ -415,9 +438,71 @@ export async function driftReport(
       (zone) =>
         zone.environmentId === row.environmentId && visibleZones.has(zone.id),
     );
+    const owners = (byResource.get(row.resourceId) ?? []).filter(
+      (z) => z.environmentId === row.environmentId,
+    );
+    const canResolve =
+      owners.length > 0 &&
+      owners.every((z) =>
+        hasRole(grants, "editor", committedZonePath(nodes, z)),
+      );
     return scoped.length || canReadEnvironment(row.environmentId)
-      ? [{ ...row, zones: scoped.map((zone) => zone.name) }]
+      ? [{ ...row, canResolve, zones: scoped.map((zone) => zone.name) }]
       : [];
   });
-  return { unavailable, resources };
+  for (const item of resources) {
+    if (
+      !item.canResolve ||
+      !canReadEnvironment(item.environmentId) ||
+      unavailable.some((e) => e.environmentId === item.environmentId)
+    )
+      continue;
+    const owners = (byResource.get(item.resourceId) ?? []).filter(
+      (z) => z.environmentId === item.environmentId,
+    );
+    const zone = owners[0];
+    if (owners.length !== 1 || !zone) continue;
+    const {
+      rows: [facts],
+    } = await sql<{
+      checkpoint: DeployedArmCheckpoint;
+      network: import("@nsgfw/model/inventory").NetworkObservation | null;
+      binding: { nsgId: string | null; prefixes: string[] } | null;
+    }>`select d.baseline checkpoint,n.snapshot network,s.facts->'binding' binding
+      from resource_drift d
+      join environment e on e.id=d.environment_id
+      join network_observation n on n.environment_id=e.id and n.complete
+        and n.next_read_at>now() and n.observed_at>now()-interval '24 hours'
+      join security_layer_read s on s.environment_id=e.id and s.environment_revision=e.revision
+        and s.layer='nic' and s.resource_id=lower(${zone.subnetId})
+        and s.complete and s.facts->>'evidence'='arm' and s.observed_at>now()-interval '24 hours'
+      where d.environment_id=${item.environmentId} and d.resource_id=${item.resourceId}
+        and d.checked_at=${item.checkedAt}::timestamptz and d.checked_at>now()-interval '24 hours'`.execute(
+      db,
+    );
+    if (facts) {
+      const preview = driftFlowPreview(
+        zone,
+        item.resourceId,
+        facts.network,
+        facts.binding,
+        armBaseline(facts.checkpoint),
+        item.differences,
+      );
+      if (preview) item.flowPreview = preview;
+    }
+  }
+  if (!resources.length) return { unavailable, resources };
+  const recovery = await recoveryStatus(db);
+  return {
+    unavailable,
+    resources,
+    ...(recovery.since && { recoverySince: recovery.since }),
+    overwriteMode:
+      !recovery.checkComplete || recovery.identityDecisionRequired
+        ? "held"
+        : recovery.mode === "recovery"
+          ? "recovery"
+          : "normal",
+  };
 }

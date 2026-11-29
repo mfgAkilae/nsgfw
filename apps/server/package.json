@@ -21,9 +21,7 @@
     "@nsgfw/engine": "workspace:*",
     "@nsgfw/model": "workspace:*",
     "fastify": "5.12.8",
-    "jose": "6.2.18"
-  },
-  "devDependencies": {
+    "jose": "6.2.18",
     "kysely": "0.29.9"
   }
 }

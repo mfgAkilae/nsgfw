@@ -15,6 +15,7 @@ interface RecoveryRow {
   client_id: string | null;
   pending_marker: string | null;
   azure_version: number | null;
+  acknowledged_version: number | null;
   version_floor: string;
 }
 
@@ -22,7 +23,7 @@ async function state(db: Db, lock: "update" | "share" | "none") {
   const row = (
     await sql<
       RecoveryRow & { stale: boolean }
-    >`select checked_at,check_pending,since,reason,identity_pending,object_id,client_id,pending_marker,azure_version,version_floor,checked_at is null or checked_at<=clock_timestamp()-interval '24 hours' as stale
+    >`select checked_at,check_pending,since,reason,identity_pending,object_id,client_id,pending_marker,azure_version,acknowledged_version,version_floor,checked_at is null or checked_at<=clock_timestamp()-interval '24 hours' as stale
     from instance_recovery ${sql.raw(lock === "none" ? "" : "for " + lock)}`.execute(
       db,
     )
@@ -45,6 +46,53 @@ export async function recoveryStatus(db: Db, lock: "none" | "share" = "none") {
     checkedAt: s.checked_at?.toISOString() ?? null,
   };
 }
+export async function recoveryWorkspace(db: Db, tenant: string) {
+  const identity =
+    (
+      await sql<{
+        recordedObject: string | null;
+        recordedClient: string | null;
+        objectId: string | null;
+        clientId: string | null;
+      }>`select object_id as "recordedObject",client_id as "recordedClient",observed_object_id as "objectId",
+    observed_client_id as "clientId" from instance_recovery where identity_pending`.execute(
+        db,
+      )
+    ).rows[0] ?? null;
+  const handovers = (
+    await sql<{
+      id: string;
+      name: string;
+      previous: string;
+      current: string;
+      zones: string[];
+      subscriptions: string[];
+      previousInstances: string[];
+    }>`select e.id,e.name,h.previous_instance as previous,h.new_instance as current,h.previous_instances as "previousInstances",
+      array(select lower(split_part(resource,'/',3)) from environment_member where environment_id=e.id and resource like '/subscriptions/%') subscriptions,
+      array(select z.value->>'name' from rule_base_value z where z.kind='zone' and z.end_version is null and z.value->>'environmentId'=e.id::text order by z.id) zones from recovery_handover h
+    join environment e on e.id=h.environment_id where e.tenant_id=${tenant} and confirmed_at is null order by e.name,e.id`.execute(
+      db,
+    )
+  ).rows;
+  const {
+    rows: [summary],
+  } = await sql<{
+    databaseVersion: number;
+    azureVersion: number | null;
+    nextVersion: string;
+    lastEnd: string | null;
+    lastReason: string | null;
+    auditId: string | null;
+    restoredHash: string | null;
+  }>`select (select max(number) from rule_base_version) as "databaseVersion",r.azure_version as "azureVersion",r.version_floor as "nextVersion",
+      start.id as "auditId",start."previousHash" as "restoredHash",ending.timestamp as "lastEnd",ending.reason as "lastReason"
+      from instance_recovery r left join lateral (select id,"previousHash" from audit_entry where "tenantId"=${tenant} and action='startRecovery' order by id desc limit 1) start on true
+      left join lateral (select timestamp,reason from audit_entry where "tenantId"=${tenant} and action='endRecovery' order by id desc limit 1) ending on true`.execute(
+    db,
+  );
+  return { identity, handovers, summary };
+}
 export async function recoveryCheckDue(db: Db) {
   const {
     rows: [row],
@@ -61,6 +109,7 @@ interface OverwriteIntent {
   kind: "overwrite";
   tenantId: string;
   actor: AccessActor;
+  recoverySince?: string | undefined;
   environmentId: string;
   resourceId: string;
 }
@@ -68,6 +117,7 @@ export async function withRecoveryWrite<T>(
   db: Db,
   intent: "automatic" | OverwriteIntent,
   send: (resourceId?: string) => Promise<T>,
+  automaticEnvironment?: string,
 ) {
   return db.transaction().execute(async (trx) => {
     // Hold a separate dispatch lock so closing admission never waits behind Azure.
@@ -80,6 +130,21 @@ export async function withRecoveryWrite<T>(
       (s.since && intent === "automatic")
     )
       throw new RecoveryWriteHeld("Recovery gate closed");
+    const environment =
+      intent === "automatic" ? automaticEnvironment : intent.environmentId;
+    const pending =
+      await sql`select 1 from recovery_handover where confirmed_at is null
+      and (${environment ?? null}::uuid is null or environment_id=${environment ?? null}::uuid) limit 1`.execute(
+        trx,
+      );
+    if (pending.rows.length)
+      throw new RecoveryWriteHeld("Environment requires Handover");
+    if (
+      intent !== "automatic" &&
+      intent.recoverySince !== undefined &&
+      intent.recoverySince !== s.since?.toISOString()
+    )
+      throw new RecoveryWriteHeld("Recovery selection expired");
     if (intent !== "automatic" && s.since) {
       const { rows } =
         await sql`select 1 from (${activePrincipal(intent.tenantId, intent.actor)}) principal
@@ -134,6 +199,15 @@ async function enter(
 }
 export interface RecoveryIntent {
   recoveryReason: string;
+  requestedAuthTime?: number;
+  endSince?: string;
+  handover?: { environmentId: string; instanceId: string };
+  identityChoice?: {
+    action: "move" | "copy";
+    since: string;
+    objectId: string;
+    clientId: string;
+  };
 }
 export async function applyManualRecovery(
   trx: Transaction<Database>,
@@ -148,7 +222,7 @@ export async function applyManualRecovery(
     .select([
       "object_id",
       "display_name",
-      sql<boolean>`auth_time between statement_timestamp()-interval '15 minutes' and statement_timestamp()`.as(
+      sql<boolean>`auth_time between greatest(statement_timestamp()-interval '15 minutes',to_timestamp(${intent.requestedAuthTime ?? null}::double precision)) and statement_timestamp()`.as(
         "fresh",
       ),
     ])
@@ -160,6 +234,105 @@ export async function applyManualRecovery(
     .executeTakeFirst();
   if (!admin) return { status: 403 } as const;
   if (!admin.fresh) return { status: 428, intent } as const;
+  if (intent.handover) {
+    if (s.check_pending || s.stale || s.identity_pending)
+      return { status: 409 } as const;
+    const h = intent.handover;
+    const changed =
+      await sql`update recovery_handover h set approved_actor=${admin.object_id}::uuid,approved_by=${admin.display_name}
+      from environment e,nsgfw_instance i where e.id=h.environment_id and e.tenant_id=${tenant} and e.id=${h.environmentId}
+      and i.id=h.new_instance and i.id=${h.instanceId} and h.confirmed_at is null returning h.environment_id`.execute(
+        trx,
+      );
+    if (!changed.rows.length) return { status: 409 } as const;
+    record({
+      tenantId: tenant,
+      actorId: admin.object_id,
+      actor: admin.display_name,
+      kind: "settings",
+      action: "approveHandover",
+      reason: intent.recoveryReason,
+      subject: h.environmentId,
+      result: h.instanceId,
+      scopes: ["environment:" + h.environmentId],
+    });
+    return { status: 204 } as const;
+  }
+  if (intent.identityChoice) {
+    const choice = intent.identityChoice;
+    if (
+      s.since?.toISOString() !== choice.since ||
+      !s.identity_pending ||
+      s.check_pending ||
+      s.stale
+    )
+      return { status: 409 } as const;
+    const changed =
+      await sql`update instance_recovery set identity_pending=false,
+      object_id=observed_object_id,client_id=observed_client_id
+      where observed_object_id=${choice.objectId}::uuid and observed_client_id=${choice.clientId}::uuid returning object_id`.execute(
+        trx,
+      );
+    if (!changed.rows.length) return { status: 409 } as const;
+    if (choice.action === "copy") {
+      const {
+        rows: [previous],
+      } = await sql<{
+        id: string;
+      }>`select id from nsgfw_instance for update`.execute(trx);
+      const {
+        rows: [next],
+      } = await sql<{
+        id: string;
+      }>`update nsgfw_instance set id=gen_random_uuid() returning id`.execute(
+        trx,
+      );
+      if (!previous || !next) throw Error("Missing Instance ID");
+      await sql`insert into recovery_handover(environment_id, previous_instance,previous_instances,new_instance,copied_through)
+        select id,${previous.id}::uuid,array[${previous.id}::uuid],${next.id}::uuid,(select max(number) from rule_base_version) from environment where tenant_id=${tenant}
+        on conflict(environment_id) do update set previous_instance=case when recovery_handover.confirmed_at is null then recovery_handover.previous_instance else excluded.previous_instance end,
+        previous_instances=case when recovery_handover.confirmed_at is null then recovery_handover.previous_instances || excluded.previous_instances else excluded.previous_instances end,
+        new_instance=excluded.new_instance,copied_through=excluded.copied_through,approved_actor=null,approved_by=null,confirmed_at=null`.execute(
+        trx,
+      );
+    }
+    record({
+      tenantId: tenant,
+      actorId: admin.object_id,
+      actor: admin.display_name,
+      kind: "settings",
+      action: choice.action,
+      subject: "Instance",
+      reason: intent.recoveryReason,
+      result: choice.objectId + " / " + choice.clientId,
+      scopes: ["instance"],
+    });
+    return { status: 204 } as const;
+  }
+  if (intent.endSince !== undefined) {
+    if (
+      s.since?.toISOString() !== intent.endSince ||
+      s.check_pending ||
+      s.stale ||
+      s.identity_pending
+    )
+      return { status: 409 } as const;
+    await sql`update instance_recovery set since=null,reason=null,acknowledged_version=azure_version`.execute(
+      trx,
+    );
+    record({
+      tenantId: tenant,
+      actorId: admin.object_id,
+      actor: admin.display_name,
+      kind: "settings",
+      action: "endRecovery",
+      reason: intent.recoveryReason,
+      subject: "Instance",
+      result: "Recovery ended",
+      scopes: ["instance"],
+    });
+    return { status: 204 } as const;
+  }
   if (s.since) return { status: 204 } as const;
   await enter(
     trx,
@@ -240,7 +413,7 @@ export async function checkRecovery(db: Db, probe: RecoveryProbe) {
           : s.object_id &&
               (s.object_id !== objectId || s.client_id !== probe.clientId)
             ? "Tool identity changed"
-            : highest > head.number
+            : highest > Math.max(head.number, s.acknowledged_version ?? 0)
               ? "Azure has a newer Version (" + String(highest) + ")"
               : null;
         // A backup can itself contain an active Recovery and valid admin sessions.

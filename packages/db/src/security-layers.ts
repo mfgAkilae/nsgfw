@@ -11,6 +11,7 @@ import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
 export interface SecurityLayerFacts {
+  bindings?: ReadonlyMap<string, { nsgId: string | null; prefixes: string[] }>;
   avnm: ReadonlyMap<string, AdminLayerRule[] | null>;
   applicability: ReadonlyMap<string, AvnmApplicability | null>;
   nic: ReadonlyMap<string, NicLayerFacts | null>;
@@ -58,7 +59,12 @@ export async function saveSecurityLayers(
   ];
   const nic = targets.nic.map((id) => {
     const value = facts?.nic.get(id);
-    return { id, facts: value ? { ...value, evidence: "arm" } : null };
+    return {
+      id,
+      facts: value
+        ? { ...value, binding: facts?.bindings?.get(id), evidence: "arm" }
+        : null,
+    };
   });
   for (const [layer, reads] of [
     ["avnm", avnm],
@@ -119,7 +125,7 @@ export async function securityLayersForZones(
     select z.id as zone_id,s.layer,s.resource_id=z.subnet as applicability,s.attempted_at,
       case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then false else s.complete end as complete,
       case when s.layer='nic' and s.facts->>'evidence' is distinct from 'arm' then null else s.observed_at end as observed_at,
-      case when s.layer='nic' then s.facts-'evidence' else s.facts end as facts
+      case when s.layer='nic' then s.facts-'evidence'-'binding' else s.facts end as facts
     from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb)
       as z(id text, environment_id text, vnet text, subnet text)
     join environment e on e.id::text=z.environment_id and e.tenant_id=${tenant}
