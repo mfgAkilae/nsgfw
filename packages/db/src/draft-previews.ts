@@ -1,3 +1,5 @@
+import { pinnedTranslation } from "./pinned-translation.js";
+export { pinnedTranslation } from "./pinned-translation.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
@@ -180,30 +182,6 @@ export async function readDraftPreview(
     db,
   );
   return rows[0];
-}
-
-/** Legacy translation rows predate version_commit and have no engine stamp. */
-export async function pinnedTranslation(db: Db, version: number) {
-  const engine = sql<
-    string | null
-  >`(select engine_version from version_commit where number=${version})`;
-  const row = await db
-    .selectFrom("version_translation")
-    .selectAll()
-    .select(engine.as("engineVersion"))
-    .where("version", "=", version)
-    .executeTakeFirst();
-  if (!row) return;
-  return {
-    internalAddressSpace: row.internal_address_space,
-    stored: {
-      engineVersion: row.engineVersion,
-      inventory: row.inventory,
-      nsgs: row.nsgs,
-      usage: row.usage,
-      ...(row.placements && { placements: row.placements }),
-    },
-  };
 }
 
 export function loadPreview(
