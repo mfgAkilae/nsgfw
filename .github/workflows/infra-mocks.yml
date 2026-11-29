@@ -41,7 +41,10 @@ jobs:
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/terraform-providers"
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
           "$CLI" fmt -check -recursive infra
-          for module in infra/instance infra/environment-access infra/tests/linked-access; do
+          bash infra/instance/modules/migration/tests/wait.sh
+          bash infra/instance/modules/migration/tests/update.sh "$CLI"
+          bash infra/installation/tests/scripts.sh
+          for module in infra/installation infra/installation/access infra/instance infra/environment-access infra/tests/linked-access; do
             options=(-input=false -backend=false)
             if [[ "$CLI" == terraform ]]; then options+=(-lockfile=readonly); fi
             "$CLI" -chdir="$module" init "${options[@]}"

@@ -2,6 +2,10 @@
 
 nsgfw is a firewall console for Azure Network Security Groups. The [architecture](docs/design/architecture.md) describes the product and its package boundaries. The [implementation backlog](https://github.com/mfgAkilae/nsgfw/issues/48) tracks its delivery.
 
+## Azure installation
+
+Use the [guided Instance installation](infra/installation/README.md) with the release image digest.
+
 ## Local development
 
 Use Node.js 24, pnpm 10.32.1 and PostgreSQL. From the repository root, run:
@@ -126,7 +130,7 @@ Under **Admin → Access**, select the Scope to set its Approval level. A Scope 
 
 Migration 035 links each Approval to its immutable Preview revision. New Approvals also retain the Preview projected for that approver and the reviewed description and ticket. **Review** compares the approved and current NSG rules per visible Zone. A clean Rebase keeps Approval across priority renumbering and generated name changes. Changed rule content resets that Zone. Resolving a Rule conflict or editing policy reopens the Change set. Layout-only Folder edits retain the reviewed state as described in ADR 0021.
 
-The owner or a co-editor can select **Schedule Commit** in the Commit dialog and enter a UTC date and time. The commit bar offers **Move schedule** and **Cancel schedule**. The worker checks due schedules on startup and every minute. It uses the scheduling principal's current participation, Role assignments, fresh group evidence and Approval levels, then runs the normal Stage 1 pre-check. Recovery pauses execution. A Stage 1 denial clears the schedule and posts one Inbox notice per distinct committer and owner. The Change set remains Approved and can be scheduled again. Migration 035 grants existing API writers access to the new tables. For a fresh role installation, use the grants for `approved_preview`, `scheduled_commit` and `scheduled_commit_notice` in `scripts/test-image-roles.sql`.
+The owner or a co-editor can select **Schedule Commit** in the Commit dialog and enter a UTC date and time. The commit bar offers **Move schedule** and **Cancel schedule**. The worker checks due schedules on startup and every minute. It uses the scheduling principal's current participation, Role assignments, fresh group evidence and Approval levels, then runs the normal Stage 1 pre-check. Recovery pauses execution. A Stage 1 denial clears the schedule and posts one Inbox notice per distinct committer and owner. The Change set remains Approved and can be scheduled again. Migration 035 grants existing API writers access to the new tables. For a fresh role installation, use the grants for `approved_preview`, `scheduled_commit` and `scheduled_commit_notice` in `scripts/grant-serving-roles.sql`.
 
 The Preview endpoint returns an `approvalKey` for the current reviewer. Send it with the `approve` decision to bind that request to the displayed Preview, eligible Scopes, description and ticket. A stale key returns HTTP 409.
 
@@ -134,7 +138,7 @@ For REST clients, `POST /api/versions/schedule` accepts the ordinary Commit payl
 
 Migration 036 adds Emergency Commit and post-commit review. In the Commit bar, **Emergency Commit** shows the Policy findings for the current Preview. An Admin for each Scope missing Approval supplies an incident reason, a reason for each blocking finding, and a fresh interactive sign-in. The Commit creates a Version with the reviewed exceptions. Reviewers can approve it afterwards or reject it with a reason. Rejection prepares a Revert Change set that goes through Policy and Approval before publication. The new Version also rebases other open Change sets and rechecks their approved Previews.
 
-Run the migrate role before switching the API and worker to 036. The migration derives access to `emergency_commit` from the existing `version_commit` grants. Use the matching grants in `scripts/test-image-roles.sql` when provisioning new runtime logins. The Emergency Commit endpoint is `POST /api/versions/emergency` and requires a browser session. Scheduling uses its own endpoint and runs the regular Stage 1 pre-check when due.
+Run the migrate role before switching the API and worker to 036. The migration derives access to `emergency_commit` from the existing `version_commit` grants. Use the matching grants in `scripts/grant-serving-roles.sql` when provisioning new runtime logins. The Emergency Commit endpoint is `POST /api/versions/emergency` and requires a browser session. Scheduling uses its own endpoint and runs the regular Stage 1 pre-check when due.
 
 The owner opens **Review** and chooses **Submit**. Approvers find the request on **Change sets**, review the Preview, and approve, withdraw, or reject with a reason. One Approval covers the eligible Affected Zones. Four-eyes excludes everyone who contributed an Edit. Changing a Scope level or approving requires a fresh interactive sign-in.
 

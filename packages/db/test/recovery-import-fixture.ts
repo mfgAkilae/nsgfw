@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import { sql } from "kysely";
 import { openDatabase } from "../dist/index.js";
 type Db = ReturnType<typeof openDatabase>;
@@ -12,17 +12,7 @@ export async function restrictedRecoveryApi(
   const apiRole = "api_" + roleSuffix,
     workerRole = "worker_" + roleSuffix;
 
-  const grants = await readFile(
-    new URL("../../../scripts/test-image-roles.sql", import.meta.url),
-    "utf8",
-  );
-  await sql
-    .raw(
-      grants
-        .replaceAll("nsgfw_api", apiRole)
-        .replaceAll("nsgfw_runtime", workerRole),
-    )
-    .execute(db);
+  await sql.raw(await splitRoleGrants(apiRole, workerRole)).execute(db);
   await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(apiRole)}`.execute(
     db,
   );

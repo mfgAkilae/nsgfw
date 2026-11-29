@@ -52,16 +52,27 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
     const apiRole = "writer_api_" + suffix;
     const workerRole = "writer_worker_" + suffix;
     const password = randomBytes(18).toString("hex");
-    const legacyGrants = await readFile(
+    const driver = await readFile(
       new URL(previous032Module("scripts/test-image-roles.sql")),
       "utf8",
     );
+    // The hosting release of 032 moved the grants into psql includes.
+    // Resolve them with that checkout's fixture helper against its own schema.
+    const legacyGrants = driver.includes("\\ir grant-serving-roles.sql")
+      ? await (
+          (await import(
+            previous032Module("scripts/split-role-grants.ts")
+          )) as typeof import("../../../scripts/split-role-grants.ts")
+        ).splitRoleGrants(apiRole, workerRole)
+      : driver
+          .replaceAll("nsgfw_runtime", workerRole)
+          .replaceAll("nsgfw_api", apiRole);
     await sql
       .raw(
-        legacyGrants
-          .replaceAll("nsgfw_runtime", workerRole)
-          .replaceAll("nsgfw_api", apiRole)
-          .replaceAll(" login;", " login password '" + password + "';"),
+        legacyGrants.replaceAll(
+          " login;",
+          " login password '" + password + "';",
+        ),
       )
       .execute(db);
     const serving = sql.join([sql.id(apiRole), sql.id(workerRole)]);

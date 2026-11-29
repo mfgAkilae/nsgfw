@@ -5,7 +5,7 @@ image=${1:?Usage: bash scripts/test-image.sh IMAGE}
 script_dir=$(cd "$(dirname "$0")" && pwd)
 app=
 peer=
-db=$(docker run --detach --network none --env POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
+db=$(docker run --detach --network none --mount "type=bind,src=$script_dir,dst=/grants,readonly" --env POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
 
 cleanup() {
   if [[ -n "$peer" ]]; then
@@ -67,8 +67,28 @@ sql 'grant create on schema public to nsgfw_migrate'
 options=(--network "container:$db" --env DATABASE_URL=postgresql://nsgfw_migrate@127.0.0.1/postgres)
 docker run --rm "${options[@]}" "$image" --role migrate
 
+# Exercise the combined grants used after an Azure migration against real PostgreSQL.
+sql 'create role nsgfw_tool login'
+for grants in test-image-roles grant-audit-runtime grant-drift-runtime grant-pgboss-runtime verify-hosting-grants; do
+  docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -d postgres -U nsgfw_migrate \
+    -v combined_role=nsgfw_tool -v runtime_role=nsgfw_tool -v audit_worker=true -v drift_worker=true \
+    -f "/grants/$grants.sql"
+done
+sql 'create database hosting_restore template postgres'
+marker='fixture-backup 2026-11-01T10:00:00Z'
+app=$(docker run --detach --network "container:$db" \
+  --env DATABASE_URL=postgresql://nsgfw_tool@127.0.0.1/hosting_restore \
+  --env NSGFW_RESTORE_MARKER="$marker" --env NSGFW_IMAGE_FIXTURE=1 \
+  --mount "type=bind,src=$script_dir/test-recovery-probe.ts,dst=/tmp/test-recovery-probe.ts,readonly" \
+  --entrypoint node "$image" /tmp/test-recovery-probe.ts --role all)
+await_ready "$app" 8081
+[[ $(docker exec "$db" psql -X -At -d hosting_restore -U nsgfw_tool -c "select reason from instance_recovery") == "Database restore: $marker" ]]
+docker stop "$app" >/dev/null
+docker rm "$app" >/dev/null
+app=
+
 # The serving processes run as a non-owner with no schema creation privileges.
-docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < "$script_dir/test-image-roles.sql"
+docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -f /grants/test-image-roles.sql
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 -- Upgrade fixture: earlier installations granted these control privileges.
 grant update on pgboss.version to nsgfw_runtime;
