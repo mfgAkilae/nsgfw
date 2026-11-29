@@ -2,6 +2,7 @@ import * as writerHandover from "./migrations/033-writer-handover.js";
 export { toolWriterObjectId } from "./instance-recovery.js";
 export { readHandover } from "./writer-handover.js";
 import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
+import { connectionOptions } from "./connection-options.js";
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
@@ -216,8 +217,8 @@ export function openDatabase(
   mode: "runtime" | "migrate" = "runtime",
 ) {
   const pool = new pg.Pool({
-    connectionString,
     application_name: "nsgfw-recovery-aware",
+    ...connectionOptions(connectionString),
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });
