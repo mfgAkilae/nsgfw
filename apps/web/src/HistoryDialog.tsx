@@ -11,6 +11,7 @@ interface Proposal {
   head: number;
   edits: number;
   hasEdits?: boolean;
+  folders?: { id: string; name: string; count: number }[];
   zones: {
     id: string;
     name: string;
@@ -40,6 +41,7 @@ export function HistoryDialog({
     dialog = useRef<HTMLDialogElement>(null);
   const [proposal, setProposal] = useState<Proposal>(),
     [zones, setZones] = useState<string[]>([]),
+    [folders, setFolders] = useState<Record<string, "restore" | "leave">>({}),
     [reason, setReason] = useState(""),
     [entity, setEntity] = useState(""),
     [busy, setBusy] = useState(false);
@@ -77,7 +79,7 @@ export function HistoryDialog({
       const response = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ head: proposal.head, zoneIds: zones }),
+        body: JSON.stringify({ head: proposal.head, zoneIds: zones, folders }),
       });
       if (!response.ok) {
         const error = (await response.json()) as {
@@ -154,9 +156,31 @@ export function HistoryDialog({
               </span>
             </label>
           ))}
-          {!(proposal.hasEdits ?? proposal.edits) && !proposal.zones.length && (
-            <p>{t("historyEmpty")}</p>
-          )}
+          {proposal.folders?.map((folder) => (
+            <fieldset key={folder.id}>
+              <legend>{folder.name}</legend>
+              {(["restore", "leave"] as const).map((choice) => (
+                <label key={choice}>
+                  <input
+                    type="radio"
+                    name={"folder-" + folder.id}
+                    disabled={busy}
+                    checked={folders[folder.id] === choice}
+                    onChange={() => {
+                      setReason("");
+                      setFolders({ ...folders, [folder.id]: choice });
+                    }}
+                  />
+                  {choice === "restore"
+                    ? t("historyRestoreFolder", { count: folder.count })
+                    : t("historyLeaveFolder")}
+                </label>
+              ))}
+            </fieldset>
+          ))}
+          {!(proposal.hasEdits ?? proposal.edits) &&
+            !proposal.zones.length &&
+            !proposal.folders?.length && <p>{t("historyEmpty")}</p>}
         </>
       )}
       {reason && (
@@ -174,7 +198,12 @@ export function HistoryDialog({
             busy ||
             !!reason ||
             !proposal ||
-            (!(proposal.hasEdits ?? proposal.edits) && !zones.length)
+            proposal.folders?.some(
+              (folder) => !Object.hasOwn(folders, folder.id),
+            ) ||
+            (!(proposal.hasEdits ?? proposal.edits) &&
+              !zones.length &&
+              !Object.values(folders).includes("restore"))
           }
           onClick={() => void create()}
         >

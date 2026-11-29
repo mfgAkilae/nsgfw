@@ -135,6 +135,13 @@ export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
             {t(editError)}
           </p>
         )}
+        {!!data.folderPlacementNotices?.length && (
+          <p role="status" className="feedback">
+            {t("folderPlacementLost", {
+              count: data.folderPlacementNotices.length,
+            })}
+          </p>
+        )}
         <RuleGrid
           data={data}
           readOnly={readOnly}

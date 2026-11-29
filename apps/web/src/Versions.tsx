@@ -148,6 +148,7 @@ const commitErrors: Partial<Record<string, MessageId>> = {
   unknownToolPath: "unknownToolPath",
   candidateUnavailable: "candidateUnavailable",
   rebaseRequired: "commitRebase",
+  invalidFolder: "invalidFolder",
   busy: "commitBusy",
   unknown: "versionFailure",
 };

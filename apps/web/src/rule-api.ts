@@ -27,6 +27,7 @@ export interface RuleWorkspace {
   folders?: Folder[];
   ruleFolders?: Record<string, string>;
   closedFolders?: string[];
+  folderPlacementNotices?: string[];
   rules: Rule[];
   ruleHits?: Record<string, RuleHit | null>;
   ruleNumbers: Record<string, number>;

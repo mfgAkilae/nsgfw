@@ -63,6 +63,7 @@ import * as coeditors from "./migrations/023-change-set-coeditors.js";
 import * as scheduledCommits from "./migrations/035-scheduled-commits.js";
 import * as folders from "./migrations/034-rule-folders.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
+import * as folderHistory from "./migrations/039-folder-history.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
@@ -212,6 +213,7 @@ const migrations = {
   "034-rule-folders": folders,
   "035-scheduled-commits": scheduledCommits,
   "036-emergency-commit": emergency,
+  "039-folder-history": folderHistory,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

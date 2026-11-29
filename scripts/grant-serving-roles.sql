@@ -71,7 +71,7 @@ grant select,insert,update(invalidated_at) on change_set_approval to :"worker_ro
 select grant_commit_schedule_roles();
 grant select,insert,update(decisions,revert_id) on emergency_commit to :"worker_role",:"api_role";
 grant usage on sequence folder_id_seq to :"worker_role",:"api_role";
-grant select,insert on folder_operation to :"worker_role",:"api_role";
+grant select,insert,delete on folder_operation to :"worker_role",:"api_role";
 grant select,insert,delete on closed_folder to :"worker_role",:"api_role";
 grant select on recovery_handover to :"worker_role",:"api_role";
 grant insert,update on recovery_handover to :"api_role";

@@ -52,6 +52,9 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     await sql`grant select,insert on change_set_coeditor to ${sql.id(role)}`.execute(
       db,
     );
+    await sql`grant select,insert,delete on rule_operation to ${sql.id(role)}`.execute(
+      db,
+    );
     await sql`grant select on change_set,rule_base_value,rule_base_version,zone_operation,internal_space_operation,version_fact to ${sql.id(role)}`.execute(
       db,
     );
@@ -260,6 +263,31 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
           .execute()
       ).map(({ name }) => name),
     ).toEqual(["036-emergency-commit", "035-scheduled-commits"]);
+    const history = await legacy.migrateTo("039-folder-history");
+    if (history.error)
+      throw new Error("Migration to 039 failed", { cause: history.error });
+    expect(
+      (
+        await sql`select ${role}::text as publisher,
+          has_table_privilege(${role}, 'folder_operation', 'DELETE') as publisher_can_archive,
+          has_table_privilege(${reader}, 'folder_operation', 'DELETE') as reader_can_archive`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        publisher: role,
+        publisher_can_archive: true,
+        reader_can_archive: false,
+      },
+    ]);
+    expect(
+      (
+        await sql`select * from scheduled_commit where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(before.rows);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

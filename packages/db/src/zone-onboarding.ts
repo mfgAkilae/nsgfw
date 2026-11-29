@@ -642,6 +642,7 @@ export function planOnboarding(
   zoneId: string,
   inventory: PlacementInventory,
   internalAddressSpace?: readonly string[],
+  folderMembership?: Readonly<Record<string, string>>,
 ) {
   const { subnet, pins, resourceGroup, targetGroup } = candidate;
   if (!targetGroup)
@@ -757,6 +758,7 @@ export function planOnboarding(
           owner: { kind: "user", id: author },
           ruleIds: randomUUID,
           objectIds: randomUUID,
+          folders: new Map(Object.entries(folderMembership ?? {})),
         },
       );
     let mapped = run(mode === "import" ? [] : rows.map((r) => r.id));
@@ -787,5 +789,12 @@ export function planOnboarding(
     addresses: result.addresses.slice(base.addresses.length),
     services: result.services.slice(base.services.length),
     rules: result.rules,
+    importedFolders: new Map(
+      pins.import?.notes.flatMap((note) =>
+        note.code === "insideFolder"
+          ? [[note.ruleId, note.folderId] as const]
+          : [],
+      ),
+    ),
   } as const;
 }

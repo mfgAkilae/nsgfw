@@ -55,6 +55,7 @@ export interface RuleTables {
     verb: "create" | "edit" | "move" | "delete";
     folder_layout: Generated<boolean>;
     placement_folder_id: string | null;
+    placement_folder_lost: boolean | null;
     value: JSONColumnType<Rule>;
     previous_id: string | null;
     next_id: string | null;
