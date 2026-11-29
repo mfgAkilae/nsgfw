@@ -632,6 +632,7 @@ export async function ruleWorkspace(
           plan.operations.map((op) => op.value),
           readWriters,
         );
+        if (review.forbidden) return { status: 403 } as const;
         await appendRuleOperations(trx, active, author, plan.operations, {
           layoutOnly: review.layoutOnly,
         });

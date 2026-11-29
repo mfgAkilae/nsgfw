@@ -52,7 +52,7 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     await sql`grant select,insert on change_set_coeditor to ${sql.id(role)}`.execute(
       db,
     );
-    await sql`grant select on change_set,rule_base_value,rule_base_version to ${sql.id(role)}`.execute(
+    await sql`grant select on change_set,rule_base_value,rule_base_version,zone_operation,internal_space_operation,version_fact to ${sql.id(role)}`.execute(
       db,
     );
     await sql`grant update(revision) on change_set to ${sql.id(role)}`.execute(

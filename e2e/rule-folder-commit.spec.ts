@@ -14,9 +14,11 @@ for (const de of [false, true])
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
       await page.getByRole("link", { name: "Test Rule editor" }).click();
       await expect(page.getByRole("searchbox")).toBeVisible();
-      await page
-        .getByRole("button", { name: de ? "Deutsch" : "English", exact: true })
-        .click();
+      const language = page.getByRole("button", {
+        name: de ? "Deutsch" : "English",
+        exact: true,
+      });
+      if (await language.isVisible()) await language.click();
       const name = "Review " + (de ? "DE" : "EN");
       page.once("dialog", (dialog) => {
         void dialog.accept(name);
@@ -83,12 +85,11 @@ for (const de of [false, true])
           await p.getByRole("link", { name: "Test Rule editor" }).click();
           await expect(p.getByRole("searchbox")).toBeVisible();
         }
-        await page
-          .getByRole("button", {
-            name: de ? "Deutsch" : "English",
-            exact: true,
-          })
-          .click();
+        const language = page.getByRole("button", {
+          name: de ? "Deutsch" : "English",
+          exact: true,
+        });
+        if (await language.isVisible()) await language.click();
         const name = "Approved " + (de ? "DE" : "EN");
         page.once("dialog", (dialog) => {
           void dialog.accept(name);

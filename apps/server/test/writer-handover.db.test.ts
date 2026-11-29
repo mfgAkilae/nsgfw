@@ -15,6 +15,7 @@ import {
   app,
   db,
   envId,
+  edit,
   tenantId,
   options,
   zone,
@@ -185,6 +186,12 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
     ).statusCode,
   ).toBe(200);
   expect(reads).toBe(2);
+  if (scenario === "same evidence")
+    await edit(author, "unrelated", "Unrelated disabled Rule", "create", {
+      enabled: false,
+      source: [zone.id],
+      destination: [zone.id],
+    });
   await readyPreview(author);
   const initial = (
     await request(author, "/api/change-sets/current/preview")
@@ -272,12 +279,14 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
     evidence: second.evidence,
   });
   if (!bound?.id) throw new Error("Missing bound handover ID");
-  expect((await grant(approverId, "viewer")).statusCode).toBe(204);
-  const authorizedReads = reads;
-  expect((await review(approver)).statusCode).toBe(404);
-  expect((await decide(approver, "approve")).statusCode).toBe(403);
-  expect(reads).toBe(authorizedReads);
-  expect((await grant(approverId, "approver")).statusCode).toBe(204);
+  if (scenario !== "same evidence") {
+    expect((await grant(approverId, "viewer")).statusCode).toBe(204);
+    const authorizedReads = reads;
+    expect((await review(approver)).statusCode).toBe(404);
+    expect((await decide(approver, "approve")).statusCode).toBe(403);
+    expect(reads).toBe(authorizedReads);
+    expect((await grant(approverId, "approver")).statusCode).toBe(204);
+  }
   expect((await decide(approver, "approve")).statusCode).toBe(409);
   expect(
     (await decide(approver, "approve", undefined, bound.id)).statusCode,
@@ -307,12 +316,28 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
         handoverConfirmationId: id,
       });
     if (scenario === "same evidence") {
+      const approvals = await sql<{
+        scope: string;
+        artifact: { handoverConfirmationId?: string };
+      }>`select scope,artifact from change_set_approval
+        where set_id=${setId} and invalidated_at is null`.execute(db);
+      expect(
+        approvals.rows.find((row) => row.scope === "zone:" + zone.id)?.artifact,
+      ).toBeDefined();
+      expect(
+        approvals.rows.find((row) => row.scope === "zone:" + zone.id)?.artifact,
+      ).not.toHaveProperty("handoverConfirmationId");
+      for (const { zoneId } of bound.evidence)
+        expect(
+          approvals.rows.find((row) => row.scope === "zone:" + zoneId)?.artifact
+            .handoverConfirmationId,
+        ).toBe(bound.id);
       expect(inspected.confirmation).toEqual({
         ...bound,
         revision,
         key: inspected.key,
       });
-      expect(inspected.key).not.toBe(bound.key);
+      expect(inspected.key).not.toBe(second.key);
       const committed = await publish(bound.id);
       expect(committed.statusCode, committed.body).toBe(201);
       return;

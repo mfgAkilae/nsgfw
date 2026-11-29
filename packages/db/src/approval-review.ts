@@ -678,6 +678,7 @@ export async function reviewFolderEdit(
   layoutOnly: boolean;
   retain: boolean;
   evidence?: HandoverEvidence[];
+  forbidden?: true;
 }> {
   const reset = { layoutOnly: !moved.length, retain: false };
   const submission = (
@@ -752,7 +753,9 @@ export async function reviewFolderEdit(
   const updated = await approvalRequirements(db, tenant, after, next);
   if (!isDeepStrictEqual(requirements, updated)) return layoutOnly;
   const artifacts = Object.fromEntries(
-    updated.map(({ scope, artifact }) => [scope, artifact]),
+    handoverApprovalArtifacts(updated, set.revision, submission.handover).map(
+      ({ scope, artifact }) => [scope, artifact],
+    ),
   );
   const mismatched =
     await sql`select from change_set_approval where set_id=${set.id}
@@ -770,9 +773,9 @@ export async function reviewFolderEdit(
     reader,
   );
   const refreshed = await sessionGrants(db, tenant, actor);
+  if (!hasRole(refreshed, "editor")) return { ...layoutOnly, forbidden: true };
   if (
     state.restricted ||
-    !hasRole(refreshed, "editor") ||
     state.paths.some((path) => !hasRole(refreshed, "editor", path)) ||
     !handoverMatches(state, submission.handover, set.revision)
   )
