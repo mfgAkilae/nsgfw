@@ -22,6 +22,7 @@ import {
 } from "../../../e2e/onboarding-fixture.js";
 import {
   app,
+  attemptIncompleteOnboarding,
   db,
   envId,
   options,
@@ -270,6 +271,14 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
       expect((await decide(old, reviewer, draft, "approve")).statusCode).toBe(
         204,
       );
+
+      // On 032 the older receipt and Zone completeness guards still decide these cases.
+      await expect(attemptIncompleteOnboarding(draft, 2)).rejects.toThrow(
+        "version_requires_tool_path_review",
+      );
+      await expect(
+        attemptIncompleteOnboarding(draft, 2, "0".repeat(64)),
+      ).rejects.toThrow("Version omitted an onboarded Zone");
 
       await migrate(db);
       expect(await oldDb.hasRequiredSchema(previous)).toBe(true);

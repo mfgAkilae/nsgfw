@@ -111,6 +111,7 @@ import {
   allowCommit,
   previousPublisher,
   previous031Module,
+  attemptIncompleteOnboarding,
   options,
   restartServer,
   type Cookies,
@@ -1347,31 +1348,20 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
       .values(legacyArtifact)
       .execute(),
   ).rejects.toThrow("Preview worker skipped Zone operations");
-  const skipped = {
-    number: 1,
-    set_id: active.id,
+  const publication = {
+    setId: active.id,
     revision: active.revision,
-    edit_token: draft.token,
-    actor_name: "Previous replica",
-    engine_version: "1.0.0",
-    description: "Skipped operation",
-    ticket: "",
+    token: draft.token,
   };
-  const attempt = (review?: string) =>
-    db.transaction().execute(async (trx) => {
-      await trx.insertInto("rule_base_version").values({ number: 1 }).execute();
-      await trx
-        .$extendTables<{
-          version_commit: typeof skipped & { tool_path_review?: string };
-        }>()
-        .insertInto("version_commit")
-        .values({ ...skipped, ...(review && { tool_path_review: review }) })
-        .execute();
-    });
-  await expect(attempt()).rejects.toThrow("version_requires_tool_path_review");
+  await expect(attemptIncompleteOnboarding(publication, 1)).rejects.toThrow(
+    "Onboarding requires a writer handover aware publisher",
+  );
   await expect(
-    attempt(JSON.stringify({ reviewKey: "0".repeat(64) })),
-  ).rejects.toThrow("Version omitted an onboarded Zone");
+    attemptIncompleteOnboarding(publication, 1, "0".repeat(64)),
+  ).rejects.toThrow("Onboarding requires a writer handover aware publisher");
+  expect(
+    await db.selectFrom("rule_base_version").select("number").execute(),
+  ).toEqual([{ number: 0 }]);
   expect(
     (
       await db

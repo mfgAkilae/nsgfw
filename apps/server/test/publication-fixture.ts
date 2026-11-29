@@ -40,6 +40,30 @@ export function previous031Module(relative: string) {
   return pathToFileURL(resolve(root, relative)).href;
 }
 
+// Replay a legacy publisher that creates the Version but omits the onboarded Zone.
+export async function attemptIncompleteOnboarding(
+  draft: Pick<CommitRequest, "setId" | "revision" | "token">,
+  version: number,
+  reviewKey?: string,
+) {
+  const toolPathReview = reviewKey ? JSON.stringify({ reviewKey }) : null;
+  await db.transaction().execute(async (trx) => {
+    await trx
+      .insertInto("rule_base_version")
+      .values({ number: version })
+      .execute();
+    await sql`insert into version_commit
+      (number, set_id, revision, edit_token, actor_name, engine_version, description, ticket, tool_path_review)
+      values (${version}, ${draft.setId}, ${draft.revision}, ${draft.token},
+        'Previous replica', '1.0.0', 'Skipped operation', '', ${toolPathReview}::jsonb)`.execute(
+      trx,
+    );
+    await sql`set constraints version_contains_onboarded_zones immediate`.execute(
+      trx,
+    );
+  });
+}
+
 const url = process.env.DATABASE_URL;
 if (!url)
   throw new Error("DATABASE_URL required for the Version integration test");
