@@ -44,6 +44,7 @@ const options = {
   tenantId,
   origin,
   accessContact: "contact-one",
+  checkPlannedPolicies: () => Promise.resolve({ blocked: false, findings: [] }),
   commitPrecheck: () => Promise.resolve(null),
   identityProvider: {
     credential: "fixture-only-identity-credential",
@@ -65,8 +66,11 @@ const zone = zoneSchema.parse({
   name: "Edge",
   environmentId: envId,
   vnetId,
-  subnetId: "subnet-a",
-  managedNsgId: "nsg-a",
+  subnetId: vnetId + "/subnets/subnet-a",
+  managedNsgId: vnetId.replace(
+    "/virtualnetworks/estate",
+    "/networksecuritygroups/nsg-a",
+  ),
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "strict",
@@ -187,20 +191,25 @@ afterAll(async () => {
   await db.destroy();
   await root.destroy();
 });
-async function session(id: string, admin = true) {
+async function session(id: string, admin = true, groups?: string[]) {
   const token = randomBytes(32).toString("base64url");
   // The authorization query compares auth_time to the database clock.
   const { authenticatedAt } = await db
     .selectNoFrom(sql<Date>`clock_timestamp()`.as("authenticatedAt"))
     .executeTakeFirstOrThrow();
-  await replaceSession(db, undefined, {
-    session_hash: createHash("sha256").update(token).digest("base64url"),
-    tenant_id: tenantId,
-    object_id: id,
-    display_name: "Editor " + id,
-    instance_admin: admin,
-    auth_time: authenticatedAt,
-  });
+  await replaceSession(
+    db,
+    undefined,
+    {
+      session_hash: createHash("sha256").update(token).digest("base64url"),
+      tenant_id: tenantId,
+      object_id: id,
+      display_name: "Editor " + id,
+      instance_admin: admin,
+      auth_time: authenticatedAt,
+    },
+    groups,
+  );
   return { "__Host-nsgfw-session": token };
 }
 type Cookies = Awaited<ReturnType<typeof session>>;
@@ -304,14 +313,15 @@ export {
 async function addSecondZone(
   otherId: string,
   posture = zone.settings.egressPosture,
+  armIds = false,
 ) {
   const otherZone = {
     ...zone,
     id: otherId,
     name: "Second",
     settings: { ...zone.settings, egressPosture: posture },
-    subnetId: "subnet-b",
-    managedNsgId: "nsg-b",
+    subnetId: armIds ? zone.subnetId + "-b" : "subnet-b",
+    managedNsgId: armIds ? zone.managedNsgId + "-b" : "nsg-b",
     prefixes: ["10.0.1.0/24"],
   };
   await db

@@ -63,7 +63,8 @@ export function deploymentPrecheck(
         if (currentValue + creates > limit)
           failure ??= "NSG limit exceeded in " + subscription + "/" + region;
       }
-      return failure ?? (policy ? await policy(resources, context) : null);
+      const restriction = policy ? await policy(resources, context) : null;
+      return failure ?? restriction;
     } catch (error) {
       if (
         context.stage === "deployment" &&

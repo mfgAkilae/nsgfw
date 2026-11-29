@@ -22,6 +22,7 @@ cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
 export MSYS_NO_PATHCONV=1
 fixtures=$(node -p "require('node:path').resolve('e2e')")
+probe=$(node -p "require('node:path').resolve('scripts/test-recovery-probe.ts')")
 package_dir() {
   node -p "require('node:path').dirname(require.resolve('$1/package.json', {paths: [require.resolve('@playwright/test'), require.resolve('playwright', {paths: [require.resolve('@playwright/test')]})]}))"
 }
@@ -82,7 +83,7 @@ docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_runtime -v drift_
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
 # The fixture imports the released server, packages and web bundle through the
 # same relative paths as the local E2E. PostgreSQL and the fake IdP use loopback.
-app=$(docker run -d "${network[@]}" --mount "$fixture_mount" \
+app=$(docker run -d "${network[@]}" --mount "$fixture_mount" --mount "type=bind,src=$probe,dst=/tmp/scripts/test-recovery-probe.ts,readonly" \
   -e DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
   -e NSGFW_FIXTURE_API_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
   --entrypoint sh -w /tmp "$image" -ec '

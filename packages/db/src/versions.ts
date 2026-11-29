@@ -42,7 +42,6 @@ import {
   freshAdmin,
   type SessionActor,
   sessionGrants,
-  missingEditorScopes,
   type AccessActor,
 } from "./access.js";
 import type { AuditEvent } from "@nsgfw/model";
@@ -55,6 +54,11 @@ import { participant, selectRemainingDraft } from "./change-sets.js";
 import { scopedRead } from "./coverage-access.js";
 import { versionVisibility } from "./version-visibility.js";
 
+import {
+  approvalRequirements,
+  invalidateRebasedApprovals,
+  missingApprovals,
+} from "./approval-review.js";
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
 type Db = Kysely<Database>;
@@ -200,7 +204,6 @@ export function setApprovalLevel(
   actor: SessionActor & { name: string },
 ) {
   return auditTransaction(db, async (trx, record) => {
-    await lockAccess(trx);
     return applyApprovalLevel(trx, record, tenant, actor, level);
   });
 }
@@ -213,6 +216,9 @@ export async function applyApprovalLevel(
   level: ApprovalLevel,
   expected?: ApprovalIntent,
 ) {
+  if ((await recoveryStatus(trx, "share")).mode !== "normal")
+    return { status: 409 } as const;
+  await lockAccess(trx);
   // Lock first so a blocked request samples the Admin grant and auth_time at the write.
   await trx
     .selectFrom("auth_session")
@@ -371,6 +377,9 @@ export async function publishVersion(
       reason: request.toolPathConfirmation.reason,
     }),
   };
+  await sql`select set_config('nsgfw.reviewed_publication',${request.setId},true)`.execute(
+    trx,
+  );
   await trx.insertInto("rule_base_version").values({ number }).execute();
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
       values(${number},${request.setId},${request.revision},${request.token},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
@@ -386,6 +395,20 @@ export async function publishVersion(
     actor,
     record,
   );
+  // The expiry compatibility trigger already advanced these proposals before
+  // rebaseOpenSets enumerated drafts on older Versions.
+  const toolReviews = await sql<{
+    id: string;
+    revision: number;
+    tenant_id: string;
+  }>`select s.id,s.revision,s.tenant_id from change_set s
+    where s.owner_id='tool:rule-expiry' and s.base_version=${number} and not s.discarded
+    and exists(select from change_set_submission u where u.set_id=s.id and u.policy_pending)
+    and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)`.execute(
+    trx,
+  );
+  for (const set of toolReviews.rows)
+    await invalidateRebasedApprovals(trx, set.tenant_id, set.id, set.revision);
   for (const person of selections)
     await selectRemainingDraft(trx, {
       tenant: person.tenant_id,
@@ -427,10 +450,63 @@ export async function retryPublication<T>(attempt: () => Promise<T>) {
     }
   }
 }
+const expiryPublisher = {
+  automatic: true,
+  id: "tool:rule-expiry",
+  name: "Rule expiry",
+} as const;
+type Publisher = (AccessActor & { name: string }) | typeof expiryPublisher;
+function publisherGrants(db: Db, tenant: string, actor: Publisher) {
+  return "automatic" in actor
+    ? Promise.resolve<AccessGrant[]>([])
+    : sessionGrants(db, tenant, actor, true);
+}
+function openExpiryProposal(tenant: string, setId: string) {
+  return sql`from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
+    join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+    join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+    left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+    where s.id=${setId} and s.tenant_id=${tenant} and s.owner_id=${expiryPublisher.id} and not s.discarded
+    and r.value->>'action'='deny' and r.value->>'enabled'='true'
+    and not exists(select from version_commit c where c.set_id=s.id)`;
+}
+export async function publishApprovedExpiries(
+  db: Db,
+  settings: Omit<PublicationSettings, "approvalLevel">,
+  check: DeploymentPrecheck,
+) {
+  if ((await recoveryStatus(db)).mode !== "normal") return;
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    base: number;
+    description: string;
+  }>`select s.id,s.revision,s.base_version as base,s.description
+    from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+    where s.tenant_id=${settings.tenantId} and s.owner_id=${expiryPublisher.id} and not s.discarded
+    and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)
+    and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
+    db,
+  );
+  for (const row of rows) {
+    await publishReviewedVersion(
+      db,
+      expiryPublisher,
+      settings,
+      {
+        setId: row.id,
+        revision: row.revision,
+        token: JSON.stringify([row.id, row.base]),
+        description: row.description,
+      },
+      check,
+    );
+  }
+}
 async function withPublicationLocks<T>(
   db: Db,
   tenantId: string,
-  actor: AccessActor,
+  actor: Publisher,
   request: CommitRequest,
   publish: (
     trx: Transaction<Database>,
@@ -445,13 +521,25 @@ async function withPublicationLocks<T>(
   try {
     return await retryPublication(() =>
       auditTransaction(db, async (trx, record) => {
+        if ((await recoveryStatus(trx, "share")).mode !== "normal")
+          return {
+            status: 409,
+            body: { reason: "recoveryGateClosed" },
+          } as const;
         await lockAccess(trx);
-        if (!hasRole(await sessionGrants(trx, tenantId, actor), "editor"))
+        if (
+          !("automatic" in actor) &&
+          !hasRole(await sessionGrants(trx, tenantId, actor), "editor")
+        )
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
         await lockPublicationAuthors(trx, tenantId, actor.id);
-        const grants = await sessionGrants(trx, tenantId, actor);
-        if (!hasRole(grants, "editor"))
+        if ("expiresAt" in actor)
+          await sql`select from bearer_membership where tenant_id=${tenantId} and object_id=${actor.id}::uuid for share`.execute(
+            trx,
+          );
+        const grants = await publisherGrants(trx, tenantId, actor);
+        if (!("automatic" in actor) && !hasRole(grants, "editor"))
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const replay = await receipt(trx, tenantId, actor.id, request);
         if (replay) return replay;
@@ -476,10 +564,34 @@ export async function commitVersion(
   request: CommitRequest,
   check: DeploymentPrecheck,
 ) {
+  return publishReviewedVersion(db, actor, settings, request, check);
+}
+async function publishReviewedVersion(
+  db: Db,
+  actor: Publisher,
+  settings: Omit<PublicationSettings, "approvalLevel">,
+  request: CommitRequest,
+  check: DeploymentPrecheck,
+) {
   const { tenantId } = settings;
   const prior = await receipt(db, tenantId, actor.id, request);
   if (prior) return prior;
-  const current = await currentPreview(db, tenantId, actor.id);
+  if ((await recoveryStatus(db)).mode !== "normal")
+    return { status: 409, body: { reason: "recoveryGateClosed" } } as const;
+  const current =
+    "automatic" in actor
+      ? (
+          await sql<{
+            setId: string;
+            revision: number;
+            token: string;
+            conflicts: number;
+            summary: { status: string; reason?: string } | null;
+          }>`select s.id as "setId",s.revision,
+    '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
+    ${openExpiryProposal(tenantId, request.setId)}`.execute(db)
+        ).rows[0]
+      : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
     return (
       (await receipt(db, tenantId, actor.id, request)) ??
@@ -490,6 +602,7 @@ export async function commitVersion(
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (
+    !("automatic" in actor) &&
     (await refreshImport(
       db,
       tenantId,
@@ -500,7 +613,7 @@ export async function commitVersion(
     )) === 200
   )
     return { status: 409, body: { reason: "previewChanged" } } as const;
-  if (current.summary?.reason === "notOrderable") {
+  if (!("automatic" in actor) && current.summary?.reason === "notOrderable") {
     const review = await personalPreview(
       db,
       tenantId,
@@ -519,8 +632,6 @@ export async function commitVersion(
   }
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
-  if ((await approvalLevel(db)) !== "none")
-    return { status: 403, body: { reason: "approvalRequired" } } as const;
   const source = await loadPreview(
     db,
     {
@@ -533,24 +644,34 @@ export async function commitVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
+  const requirements = await approvalRequirements(
+    db,
+    tenantId,
+    reviewedDraft,
+    reviewedTranslation,
+  );
+  if (
+    (
+      await missingApprovals(
+        db,
+        tenantId,
+        request.setId,
+        request.revision,
+        requirements,
+      )
+    ).length
+  )
+    return { status: 403, body: { reason: "approvalRequired" } } as const;
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
+  const plannedVersion = await nextVersionNumber(db, source.baseVersion);
   const checkedIds = new Set<string>();
   const checkedFlush = new Map<string, boolean>();
   let precheckFailure: string | null = null;
   if (reviewed.status === "ready" && reviewed.plan.writes.length) {
-    const grants = await sessionGrants(db, tenantId, actor);
-    const missing = await missingEditorScopes(
-      db,
-      tenantId,
-      grants,
-      [
-        ...new Set([
-          ...reviewedTranslation.preview.affectedZoneIds,
-          ...source.imports.map((entry) => entry.zoneId),
-        ]),
-      ],
-      reviewedDraft.candidate.zones,
-    );
+    const grants = await publisherGrants(db, tenantId, actor);
+    const missing = requirements
+      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+      .map((r) => r.scope);
     if (missing.length)
       return {
         status: 403,
@@ -598,7 +719,6 @@ export async function commitVersion(
       .where("tenant_id", "=", tenantId)
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-    const plannedVersion = await nextVersionNumber(db, source.baseVersion);
     const resources = reviewed.plan.writes.map((w) => {
       const id = w.resourceId.toLowerCase(),
         zone = zones.get(id),
@@ -665,20 +785,30 @@ export async function commitVersion(
     grants: AccessGrant[],
     record: (event: AuditEvent) => void,
   ) => {
-    if (level !== "none")
-      return { status: 403, body: { reason: "approvalRequired" } } as const;
-    const set = (
-      await sql<{
-        base: number;
-        revision: number;
-        token: string;
-        result: DraftPreview | null;
-      }>`
+    const set =
+      "automatic" in actor
+        ? (
+            await sql<{
+              base: number;
+              revision: number;
+              token: string;
+              result: DraftPreview | null;
+            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId)}`.execute(
+              trx,
+            )
+          ).rows[0]
+        : (
+            await sql<{
+              base: number;
+              revision: number;
+              token: string;
+              result: DraftPreview | null;
+            }>`
       select s.base_version as base,s.revision,c.token,p.result from current_change_set c
       join change_set s on s.id=c.set_id left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
       where c.tenant_id=${tenantId} and c.owner_id=${actor.id} and s.id=${request.setId} and not s.discarded
         and ${participant({ tenant: tenantId, id: actor.id })}`.execute(trx)
-    ).rows[0];
+          ).rows[0];
     if (
       !set ||
       set.revision !== request.revision ||
@@ -686,7 +816,7 @@ export async function commitVersion(
     )
       return { status: 409, body: { reason: "staleRevision" } } as const;
     await publicationLock.execute(trx);
-    if ((await recoveryStatus(trx)).mode !== "normal")
+    if ((await recoveryStatus(trx, "share")).mode !== "normal")
       return { status: 409, body: { reason: "recoveryGateClosed" } } as const;
     const head = await trx
       .selectFrom("rule_base_version")
@@ -716,19 +846,16 @@ export async function commitVersion(
       ? materializePreview({ ...source, ...observed })
       : reviewedDraft;
     const translated = changed ? translateDraft(draft) : reviewedTranslation;
-    const actual = computeDraftPreview(draft, translated);
-    const missing = await missingEditorScopes(
+    const requirements = await approvalRequirements(
       trx,
       tenantId,
-      grants,
-      [
-        ...new Set([
-          ...translated.preview.affectedZoneIds,
-          ...source.imports.map((i) => i.zoneId),
-        ]),
-      ],
-      draft.candidate.zones,
+      draft,
+      translated,
     );
+    const actual = computeDraftPreview(draft, translated);
+    const missing = requirements
+      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+      .map((r) => r.scope);
     if (missing.length)
       return {
         status: 403,
@@ -783,11 +910,20 @@ export async function commitVersion(
     ) {
       // The deployed inputs can change after Review. Keep the artifact the
       // editor saw and enqueue a new revision using the same operations.
+      await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
+        trx,
+      );
       await trx
         .updateTable("change_set")
         .set({ revision: request.revision + 1 })
         .where("id", "=", request.setId)
         .execute();
+      await invalidateRebasedApprovals(
+        trx,
+        tenantId,
+        request.setId,
+        request.revision + 1,
+      );
       await trx
         .updateTable("current_change_set")
         .set({ token: sql<string>`gen_random_uuid()` })
@@ -850,8 +986,35 @@ export async function commitVersion(
         body: { reason: "staleToolPathConfirmation" },
       } as const;
     }
+    const currentGrants = await publisherGrants(trx, tenantId, actor);
+    if (!("automatic" in actor) && !hasRole(currentGrants, "editor"))
+      return { status: 403, body: { reason: "editorRequired" } } as const;
+    const missingAtPublication = requirements
+      .filter(
+        (r) => r.level === "none" && !hasRole(currentGrants, "editor", r.path),
+      )
+      .map((r) => r.scope);
+    if (missingAtPublication.length)
+      return {
+        status: 403,
+        body: { reason: "editorRequired", scopes: missingAtPublication },
+      } as const;
+    if (
+      (
+        await missingApprovals(
+          trx,
+          tenantId,
+          request.setId,
+          request.revision,
+          requirements,
+        )
+      ).length
+    )
+      return { status: 403, body: { reason: "approvalRequired" } } as const;
     const baseValues = ruleBaseValues(translated.snapshot.base);
     const number = await nextVersionNumber(trx, head.number);
+    if (checkedIds.size && number !== plannedVersion)
+      return { status: 409, body: { reason: "previewChanged" } } as const;
     await publishVersion(
       trx,
       number,

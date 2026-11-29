@@ -44,6 +44,7 @@ import {
   expiryAccessFixture,
   revokeExpiryAccess,
 } from "../../../packages/db/test/expiry-access-fixture.js";
+import { policyPrecheck, policyGate } from "../src/policy-precheck.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { deploymentArm, type EnvironmentAccess } from "@nsgfw/azure";
 import {
@@ -600,7 +601,9 @@ it("downloads stable historical policy and only the recorded public settings thr
     zones: [zone],
     objects: [addressObject],
     instanceSettings: { internalAddressSpace: ["10.0.0.0/8"] },
-    generatedNsgs: [expect.objectContaining({ managedNsgId: "nsg-a" })],
+    generatedNsgs: [
+      expect.objectContaining({ managedNsgId: zone.managedNsgId }),
+    ],
   });
   expect(
     genesis.json<{ instanceSettings: unknown }>().instanceSettings,
@@ -1122,7 +1125,14 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     expect(
       await db.selectFrom("zone_pin_revision").select("zone_id").execute(),
     ).toEqual([]);
-    expect((await current()).revision).toBe(first.revision);
+    // Current Preview reads the Audit log for the latest Review decision.
+    // Inspect the stored revision directly while the Audit table is unavailable.
+    const stored = await db
+      .selectFrom("change_set")
+      .select("revision")
+      .where("id", "=", first.setId)
+      .executeTakeFirstOrThrow();
+    expect(stored.revision).toBe(first.revision);
   });
   expect((await publish(first)).json()).toEqual({ reason: "previewChanged" });
   const revised = await ready();
@@ -5774,6 +5784,7 @@ it("deploys a disjoint Environment while an older monitor times out and fences i
 }, 20000);
 
 it.each([
+  "Written resource differs from the requested fields.",
   "ETag",
   "412",
   "prefixes",
@@ -5792,7 +5803,8 @@ it.each([
     expect((await post(app, owner, request)).statusCode).toBe(201);
     const live = fake.resources.get(subnet);
     if (!live) throw new Error("Missing fixture subnet.");
-    fake.control.loseResponse = true;
+    fake.control.loseResponse =
+      issue !== "Written resource differs from the requested fields.";
     // First reconcile a lost create acknowledgement. Rebuild the worker on each sweep.
     const run = () =>
       armDeploymentJobs(
@@ -5801,9 +5813,55 @@ it.each([
         deploymentAccess(),
         deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
       ).deploy(tenantId, id);
-    await worker.deploy(tenantId, id);
+    if (issue === "Written resource differs from the requested fields.") {
+      const arm = deploymentArm(
+        fakeCredential,
+        sharedReadBudget(db),
+        fake.transport,
+      );
+      const read = vi.fn<Parameters<typeof policyPrecheck>[0]>((url) => {
+        if (url.pathname.endsWith("/policyExemptions"))
+          return Promise.resolve({ value: [] });
+        if (url.pathname.endsWith("/checkPolicyRestrictions"))
+          return Promise.resolve({
+            fieldRestrictions: [
+              {
+                field: "tags.capacity",
+                restrictions: [
+                  {
+                    policy: {
+                      policyAssignmentId:
+                        "/providers/Microsoft.Authorization/policyAssignments/capacity",
+                    },
+                    policyEffect: "Modify",
+                    reason: "Capacity tag required.",
+                  },
+                ],
+              },
+            ],
+          });
+        return Promise.resolve({ properties: { displayName: "Capacity tag" } });
+      });
+      await armDeploymentJobs(
+        db,
+        tenantId,
+        deploymentAccess(),
+        arm,
+        policyGate(policyPrecheck(read, arm)),
+      ).deploy(tenantId, id);
+      expect(
+        read.mock.calls.filter(([url]) =>
+          url.pathname.endsWith("/checkPolicyRestrictions"),
+        ),
+      ).toHaveLength(2);
+    } else await worker.deploy(tenantId, id);
     const nsg = fake.writes[0];
     if (!nsg) throw new Error("Expected first NSG write.");
+    if (issue === "Written resource differs from the requested fields.") {
+      const policy = fake.resources.get(nsg);
+      if (!policy) throw new Error("Missing written NSG.");
+      policy.properties.securityRules = [];
+    }
     if (issue === "412") fake.control.concurrentRouteChange = true;
     if (issue === "ETag") {
       delete live.etag;
@@ -5883,6 +5941,26 @@ it.each([
             .executeTakeFirstOrThrow()
         ).error,
       ).toContain(issue);
+      if (issue === "Written resource differs from the requested fields.") {
+        const detail = await app.inject({
+          url: "/api/deployments/" + id + "/1",
+          cookies: owner,
+        });
+        expect(detail.statusCode).toBe(200);
+        const failed = detail
+          .json<{
+            writes: {
+              resourceId: string;
+              status: string;
+              error: string | null;
+            }[];
+          }>()
+          .writes.find((w) => w.resourceId === nsg);
+        expect(failed).toMatchObject({
+          status: "failed",
+          error: "Written resource differs from the requested fields.",
+        });
+      }
       if (issue === "ETag" || issue === "412")
         expect(live.properties.routeTable).toEqual({ id: "concurrent-route" });
     }
@@ -5890,6 +5968,188 @@ it.each([
   20000,
 );
 
+it("withholds in-flight Policy evidence when the owner removes the selected co-editor", async () => {
+  await sql`update instance_commit_policy set sharing_enabled=true`.execute(db);
+  const owner = await session(randomUUID()),
+    editorId = randomUUID(),
+    editor = await session(editorId, false);
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, request } = await onboard(owner, "Shared policy");
+  const grant = await app.inject({
+    url: "/api/access/assignments",
+    method: "PUT",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      scope: "environment:" + id,
+      principalId: editorId,
+      kind: "user",
+      role: "editor",
+    },
+  });
+  expect(grant.statusCode).toBe(204);
+  const share = "/api/change-sets/" + request.setId + "/co-editors/" + editorId;
+  async function change(
+    cookies: Cookies,
+    url: string,
+    method: "PUT" | "DELETE",
+  ) {
+    const { token } = (
+      await app.inject({ url: "/api/change-sets", cookies })
+    ).json<{ token: string }>();
+    expect(
+      (
+        await app.inject({
+          url,
+          cookies,
+          headers: { origin },
+          method,
+          payload: { token },
+        })
+      ).statusCode,
+    ).toBe(204);
+  }
+  await change(owner, share, "PUT");
+  await change(editor, "/api/change-sets/" + request.setId + "/current", "PUT");
+  let checked = false;
+  await restartServer("replica", {
+    checkPlannedPolicies: async (writes) => {
+      await change(owner, share, "DELETE");
+      checked = true;
+      return {
+        blocked: true,
+        findings: writes.map((w) => ({
+          resourceId: w.resourceId,
+          effect: "Deny",
+          assignmentId: "private-policy",
+          displayName: "private-name",
+          reason: "private-reason",
+          ruleName: null,
+        })),
+      };
+    },
+  });
+  const res = await replica.inject({
+    url:
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision) +
+      "/policy-check",
+    method: "POST",
+    cookies: editor,
+    headers: { origin },
+  });
+  expect(checked).toBe(true);
+  expect(res.statusCode).toBe(403);
+  expect(res.body).toBe("");
+});
+it("returns only scoped resource and effect to an Environment editor", async () => {
+  const user = randomUUID();
+  const admin = await session(user);
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, request, subnet } = await onboard(
+    admin,
+    "Policy scoped evidence",
+  );
+  const assignment = await app.inject({
+    url: "/api/access/assignments",
+    method: "PUT",
+    cookies: admin,
+    headers: { origin },
+    payload: {
+      scope: "environment:" + id,
+      principalId: user,
+      kind: "user",
+      role: "editor",
+    },
+  });
+  expect(assignment.statusCode, assignment.body).toBe(204);
+  const cookies = await session(user, false);
+  const findings = [
+    {
+      resourceId: subnet,
+      effect: "Deny",
+      ruleName: "private-rule",
+      displayName: "private-name",
+      assignmentId: "private-assignment",
+      reason: "private-reason",
+    },
+  ];
+  await restartServer("replica", {
+    checkPlannedPolicies: () => Promise.resolve({ blocked: true, findings }),
+  });
+  const path =
+    "/api/change-sets/" +
+    request.setId +
+    "/previews/" +
+    String(request.revision) +
+    "/policy-check";
+  const response = await replica.inject({
+    url: path,
+    method: "POST",
+    cookies,
+    headers: { origin },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json()).toEqual({
+    blocked: true,
+    findings: [{ resourceId: subnet, effect: "Deny" }],
+  });
+});
+
+it.each(["environment", "session"])(
+  "discards Policy evidence after %s revocation during the REST pre-check",
+  async (revoked) => {
+    const owner = await armSession();
+    const { id, request } = await onboard(owner, "Policy scope recheck");
+    let reads = 0;
+    await restartServer("replica", {
+      checkPlannedPolicies: async (writes) => {
+        reads += writes.length;
+        if (revoked === "session")
+          await db
+            .deleteFrom("auth_session")
+            .where("tenant_id", "=", tenantId)
+            .where("object_id", "=", "verification")
+            .execute();
+        else
+          await db
+            .updateTable("environment")
+            .set({ inventory: "unreadable" })
+            .where("id", "=", id)
+            .execute();
+        return {
+          blocked: true,
+          findings: writes.map((w) => ({
+            resourceId: w.resourceId,
+            assignmentId: "private-assignment",
+            displayName: "private-name",
+            reason: "private-reason",
+            effect: "Deny",
+            ruleName: null,
+          })),
+        };
+      },
+    });
+    const res = await replica.inject({
+      method: "POST",
+      headers: { origin },
+      cookies: owner,
+      url:
+        "/api/change-sets/" +
+        request.setId +
+        "/previews/" +
+        String(request.revision) +
+        "/policy-check",
+    });
+    expect(reads).toBe(2);
+    expect(res.statusCode).toBe(403);
+    expect(res.body).not.toContain("private");
+  },
+);
 it("exposes independent writes and atomically retries failed writes through loopback REST", async () => {
   const owner = await armSession();
   const { id, subnet, fake, worker } = await onboard(owner, "Blue");
@@ -6039,6 +6299,8 @@ it("exposes independent writes and atomically retries failed writes through loop
   expect(results.map((r) => r.status).sort()).toEqual([202, 409]);
   expect(await (await get()).json()).toMatchObject({ canRetry: false });
   expect((await worker.due()).map((x) => x.id)).toContain(id);
+  // Resolve the external writer before retry, including during the fresh quota check.
+  fake.transport.sendRequest = send;
   fake.resources.delete(added.managedNsgId);
   await finish("deployed");
   expect(fake.writes).toEqual([...confirmed, added.managedNsgId, green]);
@@ -7684,6 +7946,87 @@ it("checks every pinned resource and regional usage through loopback before publ
   }
 }, 30000);
 
+it("blocks publication and the first deployment write on independent Azure Policy evaluations", async () => {
+  const owner = await armSession();
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, subnet, nsg, access, fake, request } = await onboard(
+    owner,
+    "Azure Policy",
+  );
+  const arm = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  const assignment =
+    subnet.slice(0, subnet.toLowerCase().indexOf("/providers/")) +
+    "/providers/Microsoft.Authorization/policyAssignments/guardrail";
+  let deny = true;
+  const names: string[] = [];
+  const policy = policyGate(
+    policyPrecheck((url, body) => {
+      if (url.pathname.endsWith("/policyExemptions"))
+        return Promise.resolve({ value: [] });
+      if (url.pathname === assignment)
+        return Promise.resolve({
+          properties: { displayName: "Private assignment" },
+        });
+      expect(url.pathname).toMatch(/checkPolicyRestrictions$/);
+      const { name } = (
+        body as { resourceDetails: { resourceContent: { name: string } } }
+      ).resourceDetails.resourceContent;
+      names.push(name);
+      return Promise.resolve({
+        fieldRestrictions:
+          name === subnet.split("/").at(-1)
+            ? [
+                {
+                  restrictions: [
+                    {
+                      policy: { policyAssignmentId: assignment },
+                      policyEffect: deny ? "Deny" : "Audit",
+                      result: "Required",
+                      reason: "Private provider evidence",
+                    },
+                  ],
+                },
+              ]
+            : [],
+      });
+    }, arm),
+  );
+  await restartServer("replica", {
+    commitPrecheck: commitPrecheck(db, tenantId, arm, policy),
+  });
+  const reject = await post(replica, owner, request);
+  expect(reject.statusCode, reject.body).toBe(409);
+  expect(reject.json()).toEqual({
+    reason: "precheckFailed",
+    detail: "Azure Policy denies a planned write.",
+  });
+  expect(
+    await db.selectFrom("rule_base_version").select("number").execute(),
+  ).toEqual([{ number: 0 }]);
+  deny = false;
+  const published = await post(replica, owner, request);
+  expect(published.statusCode, published.body).toBe(201);
+  deny = true;
+  await armDeploymentJobs(db, tenantId, access, arm, policy).deploy(
+    tenantId,
+    id,
+  );
+  expect(await jobFor(id)).toMatchObject({
+    status: "failed",
+    error: "Azure Policy denies a planned write.",
+  });
+  expect(fake.writes).toEqual([]);
+  const pair = [nsg.split("/").at(-1), subnet.split("/").at(-1)].sort();
+  expect(names).toHaveLength(6);
+  for (const index of [0, 2, 4])
+    expect(names.slice(index, index + 2).sort()).toEqual(pair);
+}, 30000);
+
 it("passes identical planned NSG, subnet and deletion targets to both policy hooks", async () => {
   const owner = await armSession();
   await db.deleteFrom("rule_base_value").execute();
@@ -7729,7 +8072,37 @@ it("passes identical planned NSG, subnet and deletion targets to both policy hoo
     sharedReadBudget(db),
     fake.transport,
   );
-  const policy = vi.fn<DeploymentPrecheck>().mockResolvedValue(null);
+  const evaluated: string[] = [];
+  const policy = vi.fn<DeploymentPrecheck>(
+    policyGate(
+      policyPrecheck((url, body) => {
+        if (url.pathname.endsWith("/policyExemptions"))
+          return Promise.resolve({ value: [] });
+        const { name } = (
+          body as { resourceDetails: { resourceContent: { name: string } } }
+        ).resourceDetails.resourceContent;
+        evaluated.push(name);
+        return Promise.resolve({
+          fieldRestrictions: name.endsWith("-retired")
+            ? [
+                {
+                  restrictions: [
+                    {
+                      policy: {
+                        policyAssignmentId:
+                          "/providers/Microsoft.Authorization/policyAssignments/create-only",
+                      },
+                      policyEffect: "Deny",
+                      result: "Required",
+                    },
+                  ],
+                },
+              ]
+            : [],
+        });
+      }, arm),
+    ),
+  );
   const api = await buildAppServer(undefined, {
     ...options,
     commitPrecheck: commitPrecheck(db, tenantId, arm, policy),
@@ -7745,6 +8118,9 @@ it("passes identical planned NSG, subnet and deletion targets to both policy hoo
       "commit",
       "deployment",
     ]);
+    expect(evaluated.filter((name) => name.endsWith("-retired"))).toHaveLength(
+      2,
+    );
     const [commit, deployment] = policy.mock.calls;
     if (!commit || !deployment) throw new Error("Missing policy check.");
     const targets = (resources: Parameters<DeploymentPrecheck>[0]) =>
@@ -9084,3 +9460,110 @@ it.each(["keep", "reimport"] as const)(
   },
   25000,
 );
+
+it("rechecks policy before resending a failed write after REST retry", async () => {
+  const owner = await armSession();
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, request, access, fake } = await onboard(owner, "Retry policy");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  let puts = 0;
+  fake.transport.sendRequest = async (req) => {
+    if (req.method !== "PUT") return send(req);
+    puts++;
+    return {
+      request: req,
+      status: 403,
+      headers: req.headers,
+      bodyAsText: JSON.stringify({
+        error: {
+          code: "RequestDisallowedByPolicy",
+          message: "Denied by fixture",
+        },
+      }),
+    };
+  };
+  let checks = 0;
+  let deny = false;
+  const policy = policyGate(() => {
+    checks++;
+    return Promise.resolve({ blocked: deny, findings: [] });
+  });
+  const arm = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  const worker = armDeploymentJobs(db, tenantId, access, arm, policy);
+  await expect
+    .poll(
+      async () => {
+        await worker.deploy(tenantId, id);
+        return (await jobFor(id)).status;
+      },
+      { timeout: 7000 },
+    )
+    .toBe("failed");
+  expect([puts, checks]).toEqual([1, 1]);
+  deny = true;
+  const base = await app.listen({ host: "127.0.0.1", port: 0 });
+  const response = await fetch(base + "/api/deployments/" + id + "/1/retry", {
+    method: "POST",
+    headers: {
+      origin,
+      cookie: "__Host-nsgfw-session=" + owner["__Host-nsgfw-session"],
+    },
+  });
+  expect(response.status).toBe(202);
+  await worker.deploy(tenantId, id);
+  expect([puts, checks]).toEqual([1, 2]);
+}, 20000);
+
+it("rejects stale policy results after a concurrent flush setting change", async () => {
+  const owner = await armSession();
+  const { id, request } = await onboard(owner, "Policy settings race");
+  const base = await app.listen({ host: "127.0.0.1", port: 0 });
+  const headers = {
+    origin,
+    cookie: "__Host-nsgfw-session=" + owner["__Host-nsgfw-session"],
+  };
+  let obsoletePayload = false;
+  await restartServer("replica", {
+    checkPlannedPolicies: async (writes) => {
+      const nsg = writes.find((w) => w.target?.kind === "nsg");
+      obsoletePayload =
+        nsg?.target?.kind === "nsg" && !nsg.target.flushConnection;
+      const settings = await fetch(
+        base + "/api/environments/" + id + "/flush-connection",
+        {
+          method: "PUT",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ flushConnection: true }),
+        },
+      );
+      expect(settings.status).toBe(204);
+      return { blocked: false, findings: [] };
+    },
+  });
+  const replicaUrl = await replica.listen({ host: "127.0.0.1", port: 0 });
+  const result = await fetch(
+    replicaUrl +
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision) +
+      "/policy-check",
+    { method: "POST", headers },
+  );
+  expect(obsoletePayload).toBe(true);
+  expect(result.status).toBe(409);
+  expect(await result.text()).toBe("");
+  expect(
+    await db
+      .selectFrom("environment")
+      .select("flush_connection")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ flush_connection: true });
+}, 20000);

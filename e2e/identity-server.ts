@@ -1,6 +1,10 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
+import {
+  policyGate,
+  policyPrecheck,
+} from "../apps/server/dist/policy-precheck.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -17,7 +21,7 @@ import {
   zoneRules,
   refreshRuleHits,
 } from "../packages/db/dist/index.js";
-import { saveSecurityLayers } from "../packages/db/src/security-layers.ts";
+import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
   ruleBaseSchema,
@@ -32,31 +36,34 @@ const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const layerWarnings = process.argv.includes("--layer-warnings");
 const versionFixture = layerWarnings || process.argv.includes("--versions");
-const onboarding = process.argv.includes("--onboarding");
+const policyFixture = process.argv.includes("--policy");
+const onboarding = policyFixture || process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const appPort = health
-  ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
-  : layerWarnings
-    ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
-    : settings
-      ? Number(process.env.SETTINGS_PORT ?? 18102)
-      : deploymentFixture
-        ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-        : adminSetup
-          ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-          : coverage
-            ? Number(process.env.COVERAGE_PORT ?? 18090)
-            : onboarding
-              ? Number(process.env.ONBOARDING_PORT ?? 18086)
-              : versionFixture
-                ? Number(process.env.VERSIONS_PORT ?? 18084)
-                : Number(
-                    process.env.NSGFW_ACCESS_TEST_PORT ??
-                      process.env.IDENTITY_FIXTURE_PORT ??
-                      18082,
-                  );
+const appPort = policyFixture
+  ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
+  : health
+    ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+    : layerWarnings
+      ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
+      : settings
+        ? Number(process.env.SETTINGS_PORT ?? 18102)
+        : deploymentFixture
+          ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+          : adminSetup
+            ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+            : coverage
+              ? Number(process.env.COVERAGE_PORT ?? 18090)
+              : onboarding
+                ? Number(process.env.ONBOARDING_PORT ?? 18086)
+                : versionFixture
+                  ? Number(process.env.VERSIONS_PORT ?? 18084)
+                  : Number(
+                      process.env.NSGFW_ACCESS_TEST_PORT ??
+                        process.env.IDENTITY_FIXTURE_PORT ??
+                        18082,
+                    );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -147,7 +154,7 @@ if (isolated) {
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
 await migrate(db);
-if (versionFixture)
+if (versionFixture || policyFixture)
   await db
     .updateTable("instance_commit_policy")
     .set({ sharing_enabled: true })
@@ -189,7 +196,7 @@ const zone: Zone = {
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
   vnetId:
-    deploymentFixture || health || layerWarnings
+    deploymentFixture || health || versionFixture
       ? network + "virtualNetworks/fixture"
       : coverage || settings
         ? homeVnet
@@ -197,13 +204,13 @@ const zone: Zone = {
           ? vnetId
           : "vnet-a",
   subnetId:
-    deploymentFixture || health || layerWarnings
+    deploymentFixture || health || versionFixture
       ? network + "virtualNetworks/fixture/subnets/app-subnet"
       : onboarding
         ? vnetId + "/subnets/subnet-a"
         : "subnet-a",
   managedNsgId:
-    deploymentFixture || health || layerWarnings
+    deploymentFixture || health || versionFixture
       ? network + "networkSecurityGroups/app-nsg"
       : onboarding
         ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
@@ -355,6 +362,15 @@ if (!adminSetup) {
         );
     }
   }
+  if (versionFixture)
+    await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: zone.environmentId,
+        resource: "/subscriptions/" + subscription,
+      })
+      .onConflict((c) => c.doNothing())
+      .execute();
   if (
     (versionFixture || onboarding || deploymentFixture) &&
     !coverage &&
@@ -673,7 +689,53 @@ if (coverage) {
   );
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
+const plannedPolicies =
+  policyFixture &&
+  policyPrecheck(
+    (url, body) => {
+      const assignmentId =
+        group +
+        "/providers/Microsoft.Authorization/policyAssignments/subnet-guard";
+      if (url.pathname === assignmentId)
+        return Promise.resolve({
+          properties: { displayName: "Subnet guardrail" },
+        });
+      if (url.pathname.endsWith("/policyExemptions"))
+        return Promise.resolve({ value: [] });
+      if (!url.pathname.endsWith("/checkPolicyRestrictions"))
+        throw new Error("Unexpected mock ARM path.");
+      const content = (
+        body as { resourceDetails: { resourceContent: { name: string } } }
+      ).resourceDetails.resourceContent;
+      return Promise.resolve({
+        fieldRestrictions:
+          content.name === "nsg-blue"
+            ? [
+                {
+                  restrictions: [
+                    {
+                      policy: { policyAssignmentId: assignmentId },
+                      policyEffect: "Deny",
+                      result: "Required",
+                      reason: "Management access requires an exception.",
+                    },
+                  ],
+                },
+              ]
+            : [],
+      });
+    },
+    { get: () => Promise.resolve({ properties: {} }) },
+  );
 const app = await buildAppServer(undefined, {
+  ...(plannedPolicies
+    ? { checkPlannedPolicies: plannedPolicies }
+    : versionFixture
+      ? {
+          checkPlannedPolicies: () =>
+            Promise.resolve({ blocked: false, findings: [] }),
+        }
+      : {}),
   paths: [
     {
       source: { address: "192.0.2.4" },
@@ -682,7 +744,9 @@ const app = await buildAppServer(undefined, {
       port: 53,
     },
   ],
-  commitPrecheck: () => Promise.resolve(null),
+  commitPrecheck: plannedPolicies
+    ? policyGate(plannedPolicies)
+    : () => Promise.resolve(null),
   db: runtime,
   ...(certificatePath && { certificatePath }),
   origin,

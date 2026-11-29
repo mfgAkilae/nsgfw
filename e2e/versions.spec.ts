@@ -32,7 +32,11 @@ test("publishes a described Change set, reopens its Version and compares the sto
   ] as const) {
     const endpoint = page.getByRole("group", { name: side, exact: true });
     await endpoint.getByLabel("IP address").fill(address);
-    await endpoint.getByLabel("Managed NSG ID").fill("nsg-a");
+    await endpoint
+      .getByLabel("Managed NSG ID")
+      .fill(
+        "/subscriptions/aaa00000-0000-4000-8000-000000000002/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/app-nsg",
+      );
   }
   await page.getByRole("button", { name: "Save Tool paths" }).click();
   await expect(
@@ -413,7 +417,7 @@ for (const language of ["en", "de"] as const) {
         ).authorId;
         const level = await page.request.put("/api/instance/approval", {
           headers: { origin: baseURL },
-          data: { level: "none" },
+          data: { level: "four-eyes" },
         });
         expect(level.ok()).toBe(true);
         await page.goto("/#/changes");
@@ -526,6 +530,78 @@ for (const language of ["en", "de"] as const) {
         await dialog
           .getByRole("button", { name: de ? "Rule hinzufügen" : "Add Rule" })
           .click();
+        await page.goto("/#/rules");
+        await page.getByRole("button", { name: "Review", exact: true }).click();
+        const review = page.getByRole("dialog", {
+          name: "Review",
+          exact: true,
+        });
+        await review
+          .getByRole("button", {
+            name: de ? "Einreichen" : "Submit",
+            exact: true,
+          })
+          .click();
+        if (de) {
+          const independent = await browser.newContext({ baseURL });
+          try {
+            const reviewer = await independent.newPage();
+            await reviewer.goto("/auth/login");
+            await reviewer
+              .getByRole("link", { name: "Access administrator" })
+              .click();
+            await reviewer.getByRole("button", { name: "Deutsch" }).click();
+            await reviewer.goto("/#/changes");
+            await reviewer
+              .locator("p")
+              .filter({ hasText: first.slice(0, 8) })
+              .getByRole("button", { name: "Review", exact: true })
+              .click();
+            await reviewer
+              .getByRole("dialog", { name: "Review", exact: true })
+              .getByRole("button", { name: "Freigeben", exact: true })
+              .click();
+            const challenge = reviewer.getByRole("dialog", {
+              name: "Anmeldung bestätigen",
+            });
+            const opening = reviewer.waitForEvent("popup");
+            await challenge
+              .getByRole("button", {
+                name: "Mit Microsoft anmelden",
+                exact: true,
+              })
+              .click();
+            await (
+              await opening
+            )
+              .getByRole("link", { name: "Access administrator" })
+              .click();
+            await expect(challenge).toHaveCount(0);
+            await expect(
+              reviewer.getByRole("heading", {
+                name: "Freigegeben",
+                exact: true,
+              }),
+            ).toBeVisible();
+          } finally {
+            await independent.close();
+          }
+        } else
+          await review
+            .getByRole("button", { name: "Approve", exact: true })
+            .click();
+        await expect(
+          review.getByRole("heading", {
+            name: de ? "Freigegeben" : "Approved",
+            exact: true,
+          }),
+        ).toBeVisible({ timeout: 12000 });
+        await review
+          .getByRole("button", {
+            name: de ? "Review schließen" : "Close Review",
+          })
+          .click();
+        await page.goto("/#/changes");
         await editor
           .getByRole("button", { name: "Commit", exact: true })
           .click();

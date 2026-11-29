@@ -1,4 +1,9 @@
 import { nextVersionNumber, recoveryStatus } from "./instance-recovery.js";
+import {
+  scopeApprovalLevels,
+  effectiveApprovalLevel,
+} from "./scoped-approval.js";
+import { committedZonePath } from "./access.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
@@ -55,6 +60,9 @@ async function prepare(
       owner_id: toolActor,
       base_version: base,
       revision: 1,
+      ...(rule.action === "deny" && {
+        description: "Disable expired deny Rule " + rule.id,
+      }),
     })
     .returning("id")
     .executeTakeFirstOrThrow();
@@ -108,6 +116,62 @@ function denyImpact(
   }).preview.affectedZoneIds;
 }
 
+async function claimScopes(
+  db: Db,
+  tenant: string,
+  zones: RuleBase["zones"],
+  ids: string[],
+) {
+  const nodes = await scopeNodes(db, tenant),
+    levels = await scopeApprovalLevels(db, tenant);
+  const none = ids.filter((id) => {
+    const zone = zones.find((z) => z.id === id);
+    return (
+      effectiveApprovalLevel(
+        levels,
+        zone ? committedZonePath(nodes, zone) : ["instance"],
+      ) === "none"
+    );
+  });
+  // A mixed proposal needs a human committer for its unprotected Zones. For
+  // a manual takeover of an entirely protected proposal, retain #81's gate.
+  return none.length ? none : ids;
+}
+
+async function canClaimExpiry(
+  db: Db,
+  tenant: string,
+  setId: string,
+  grants: Awaited<ReturnType<typeof sessionGrants>>,
+  zones: RuleBase["zones"],
+  affected: string[],
+) {
+  const escalated =
+    await sql`select 1 where exists(select from audit_entry where "tenantId"=${tenant} and "setId"=${setId} and action='reject' and result='success') or exists(select from rebase_conflict where set_id=${setId} and resolved_revision is null)`.execute(
+      db,
+    );
+  if (escalated.rows.length) {
+    const nodes = await scopeNodes(db, tenant);
+    return (
+      hasRole(grants, "admin", ["instance"]) ||
+      zones.some(
+        (zone) =>
+          affected.includes(zone.id) &&
+          hasRole(grants, "admin", committedZonePath(nodes, zone)),
+      )
+    );
+  }
+  return !(
+    await missingEditorScopes(
+      db,
+      tenant,
+      grants,
+      await claimScopes(db, tenant, zones, affected),
+      zones,
+    )
+  ).length;
+}
+
 async function affectedScopes(
   db: Db,
   tenant: string,
@@ -132,8 +196,8 @@ async function processRule(
 ) {
   // Serialize with human Commits and other replicas. Each Rule sees the Version
   // published by its predecessor, including when two Rules protect the same flow.
+  if ((await recoveryStatus(db, "share")).mode !== "normal") return;
   await lockAccess(db);
-  if ((await recoveryStatus(db)).mode !== "normal") return;
   const level = await approvalLevel(db, true);
   const current = (
     await sql<{
@@ -162,10 +226,26 @@ async function processRule(
     return;
   const identity = { tenantId: tenant, actorId: toolActor, actor: "nsgfw" };
   if (rule.expiryDate <= today && rule.action === "deny") {
-    const existing =
-      await sql`select 1 from rule_expiry_action where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}`.execute(
-        db,
-      );
+    // A pre-029 worker can still prepare a Deny after the migration backfill.
+    // Only its open, undescribed tool draft needs the policy check. A rejected
+    // submission retains its description and must stay out of the inbox.
+    const existing = await sql`
+      with action as (
+        select set_id from rule_expiry_action
+        where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}
+      ), legacy as (
+        update change_set s set description=${"Disable expired deny Rule " + id}
+        from action a where s.id=a.set_id and s.tenant_id=${tenant}
+          and s.owner_id=${toolActor} and s.description='' and not s.discarded
+          and not exists(select from version_commit c where c.set_id=s.id)
+          and not exists(select from change_set_submission u where u.set_id=s.id)
+        returning s.id,s.revision,s.owner_id
+      ), submitted as (
+        insert into change_set_submission(set_id,revision,submitted_by,policy_pending)
+        select id,revision,owner_id,true from legacy
+        on conflict(set_id) do nothing
+      )
+      select set_id from action`.execute(db);
     if (!existing.rows.length) {
       const setId = await prepare(
         db,
@@ -173,6 +253,9 @@ async function processRule(
         head.number,
         rule,
         current.first_version,
+      );
+      await sql`insert into change_set_submission(set_id,revision,submitted_by,policy_pending) values(${setId},1,${toolActor},true)`.execute(
+        db,
       );
       const source = await expiryBaseline(db, head.number);
       const affected = denyImpact(source, { ...rule, enabled: false });
@@ -414,20 +497,23 @@ export function expiryProposalsFor(db: Db, tenant: string, actor: AccessActor) {
       .forShare()
       .executeTakeFirstOrThrow();
     const proposals = await liveProposals(trx, tenant);
-    if (!proposals.length || hasRole(grants, "editor", ["instance"]))
+    if (!proposals.length || hasRole(grants, "admin", ["instance"]))
       return proposals;
     const source = await expiryBaseline(trx, (await latestVersion(trx)).number);
     const eligible = [];
     for (const proposal of proposals) {
       const affected = denyImpact(source, proposal.proposedRule);
-      const missing = await missingEditorScopes(
-        trx,
-        tenant,
-        grants,
-        affected,
-        source.base.zones,
-      );
-      if (!missing.length) eligible.push(proposal);
+      if (
+        await canClaimExpiry(
+          trx,
+          tenant,
+          proposal.setId,
+          grants,
+          source.base.zones,
+          affected,
+        )
+      )
+        eligible.push(proposal);
     }
     return eligible;
   });
@@ -469,6 +555,7 @@ export async function claimExpiryProposal(
 ) {
   const user = actor.id;
   return auditTransaction(db, async (trx, record) => {
+    if ((await recoveryStatus(trx, "share")).mode !== "normal") return 409;
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenant, actor);
     if (!hasRole(grants, "editor")) return 403;
@@ -502,14 +589,17 @@ export async function claimExpiryProposal(
     const affected = denyImpact(source, proposal.proposed);
     // Waiting on the workspace or publication lock can outlast the Session or
     // its cached group membership. Recheck after translating the locked head.
-    const missing = await missingEditorScopes(
-      trx,
-      tenant,
-      await sessionGrants(trx, tenant, actor),
-      affected,
-      source.base.zones,
-    );
-    if (missing.length) return 404;
+    if (
+      !(await canClaimExpiry(
+        trx,
+        tenant,
+        setId,
+        await sessionGrants(trx, tenant, actor),
+        source.base.zones,
+        affected,
+      ))
+    )
+      return 404;
     if (own) return 200;
     if (current?.set_id) return 409;
     await trx

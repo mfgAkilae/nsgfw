@@ -21,6 +21,15 @@ export default defineConfig({
       timeout: 60000,
     },
     {
+      command: "node e2e/identity-server.ts --policy",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.POLICY_FIXTURE_PORT ?? "18106") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --admin-setup",
       url:
         "http://127.0.0.1:" +

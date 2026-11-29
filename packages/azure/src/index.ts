@@ -22,3 +22,4 @@ export function managedIdentityAssertion(clientId: string) {
 }
 export type { ServiceTagAccess } from "./service-tag-access.js";
 export * from "./arm-deployment.js";
+export * from "./policy-restrictions.js";

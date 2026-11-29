@@ -22,6 +22,7 @@ export function browserOnly(path: string, method: string) {
     path === "/api/preferences" ||
     (path === "/api/instance/recovery" && method === "POST") ||
     path === "/api/access/assignments" ||
+    path === "/api/access/approval-level" ||
     (path === "/api/instance/approval" && method === "PUT")
   );
 }

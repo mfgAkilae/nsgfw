@@ -95,10 +95,14 @@ beforeEach(async () => {
   await sql`grant select,update on preview_request to ${sql.id(role)}`.execute(
     owner,
   );
-  await sql`grant select,delete on bearer_denial to ${sql.id(role)}`.execute(
+  // This role serves both the API and the verifier. Browser directory refreshes
+  // also write bearer_membership through the auth_session trigger from 029.
+  await sql`grant select,insert,delete,update(attempts) on bearer_denial to ${sql.id(role)}`.execute(
     owner,
   );
-  await requireAuditRuntime(writer, true, false);
+  await sql`grant select,insert(tenant_id,object_id,refresh_until),update(groups,checked_at,refresh_until)
+    on bearer_membership to ${sql.id(role)}`.execute(owner);
+  await requireAuditRuntime(writer, true, true);
   app = await buildAppServer(undefined, {
     db: writer,
     origin,
@@ -398,7 +402,7 @@ it("retries failed publication and preserves a newer request and tail while fini
   await sql`revoke update(checked_at) on audit_verification from ${sql.id(role)}`.execute(
     owner,
   );
-  await expect(requireAuditRuntime(writer, true, false)).rejects.toThrow();
+  await expect(requireAuditRuntime(writer, true, true)).rejects.toThrow();
   await expect(verifyAuditIfDue(writer)).rejects.toMatchObject({
     code: "42501",
   });
