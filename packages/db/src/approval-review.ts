@@ -6,6 +6,7 @@ import { hasRole } from "@nsgfw/model/access";
 import {
   computeDraftPreview,
   translateDraft,
+  isLayoutOnlyDraft,
   type DraftInput,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
@@ -41,6 +42,7 @@ export async function approvalRequirements(
   draft: DraftInput,
   translated: ReturnType<typeof translateDraft>,
 ): Promise<Requirements> {
+  if (isLayoutOnlyDraft(draft.edits, translated.preview)) return [];
   const nodes = await scopeNodes(db, tenant);
   const levels = await scopeApprovalLevels(db, tenant);
   const ids = new Set([
@@ -133,7 +135,7 @@ async function validApprovals(
       on a.scope=r.scope and a.artifact=r.artifact and a.invalidated_at is null
     join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
     where u.set_id=${setId}
-  ), authors as (${contributions(sql`${setId}::uuid`)}),
+  ), authors as (${contributions(sql`${setId}::uuid`, false)}),
   active as materialized (
     select object_id,instance_admin,group_ids,group_checked_at from auth_session
       where tenant_id=${tenant} and object_id in (select approver_id from reviewed)

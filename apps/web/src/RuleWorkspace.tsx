@@ -12,6 +12,8 @@ import {
   readWorkspace,
   writeRule,
   writeTableAction,
+  writeFolderAction,
+  type FolderAction,
   type FieldError,
   type RuleWorkspace as Workspace,
 } from "./rule-api.js";
@@ -51,7 +53,7 @@ export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
     selected.current = rule.id;
     setDraft({ rule, creating: false });
   }, []);
-  async function update(change: Rule | TableAction) {
+  async function update(change: Rule | TableAction | FolderAction) {
     if (!data || writing.current || busy || draft) return;
     if (
       "verb" in change &&
@@ -64,16 +66,20 @@ export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
     setEditError(null);
     try {
       const response =
-        "verb" in change
-          ? await writeTableAction(change, data.token)
-          : await writeRule(change, data.token, "edit", undefined);
+        "action" in change && !("source" in change)
+          ? await writeFolderAction(change, data.token)
+          : "verb" in change
+            ? await writeTableAction(change, data.token)
+            : await writeRule(change, data.token, "edit", undefined);
       if (response.status === 409 || response.status === 404)
         setFailure("stale");
       else if (response.status === 422) {
         const body = (await response.json()) as { errors: FieldError[] };
         const code = body.errors[0]?.code;
         setEditError(
-          code === "pastExpiry" || code === "emptySelection"
+          code === "pastExpiry" ||
+            code === "emptySelection" ||
+            code === "invalidFolder"
             ? code
             : code === "wrongReferenceKind" || code === "unknownReference"
               ? "badReference"
@@ -138,6 +144,7 @@ export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
           open={open}
           edit={(r) => void update(r)}
           action={(a) => void update(a)}
+          folderAction={(a) => void update(a)}
         />
       </div>
       {!readOnly && draft && (

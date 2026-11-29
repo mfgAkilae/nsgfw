@@ -10,6 +10,22 @@ import { versionMessages } from "./version-messages.js";
 import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
+  createFolder: "New folder",
+  renameFolder: "Rename folder",
+  removeFolder: "Remove folder",
+  folderName: "Folder name",
+  closeFolder: "Collapse folder",
+  openFolder: "Expand folder",
+  moveToFolder: "Move to folder",
+  outsideFolders: "Outside folders",
+  folderCounts:
+    "{count, plural, one {# Rule} other {# Rules}} · {allow} allow · {deny} deny · {changed} changed · {flagged} flagged",
+  invalidFolder: "Enter a unique folder name or choose a valid placement.",
+  folderEditsSinceApproval: "Folder edits since approval",
+  folderLayout: "Folder layout",
+  folderNoApproval: "No Approval needed",
+  folderNoAzureChanges: "Nothing changes in Azure",
+
   ...adminMessages.en,
   recoveryAccess:
     "Only InstanceAdmin can sign in. Changes after the backup may be missing. Access contact:",
@@ -256,6 +272,22 @@ const en = {
 };
 
 const de: Record<keyof typeof en, string> = {
+  createFolder: "Neuer Ordner",
+  renameFolder: "Ordner umbenennen",
+  removeFolder: "Ordner entfernen",
+  folderName: "Ordnername",
+  closeFolder: "Ordner einklappen",
+  openFolder: "Ordner ausklappen",
+  moveToFolder: "In Ordner verschieben",
+  outsideFolders: "Außerhalb von Ordnern",
+  folderCounts:
+    "{count, plural, one {# Regel} other {# Regeln}} · {allow} erlaubt · {deny} verweigert · {changed} geändert · {flagged} markiert",
+  invalidFolder:
+    "Gib einen eindeutigen Ordnernamen ein oder wähle eine gültige Position.",
+  folderEditsSinceApproval: "Ordneränderungen seit der Freigabe",
+  folderLayout: "Ordnerlayout",
+  folderNoApproval: "Keine Freigabe nötig",
+  folderNoAzureChanges: "In Azure ändert sich nichts",
   ...adminMessages.de,
   recoveryAccess:
     "Nur InstanceAdmin kann sich anmelden. Änderungen nach dem Backup können fehlen. Zugriffskontakt:",

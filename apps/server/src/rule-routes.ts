@@ -61,6 +61,7 @@ export function ruleRoutes(
       if (!active.grants.length) return reply.code(403).send();
       if (
         !["GET", "HEAD"].includes(req.method) &&
+        req.routeOptions.url !== "/api/folders/view" &&
         !hasRole(active.grants, "editor")
       )
         return reply.code(403).send({ reason: "editorRequired" });
@@ -481,6 +482,91 @@ export function ruleRoutes(
       async (req, reply) => {
         const result = await workspace(req, { ...req.body, verb: "ackImport" });
         return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
+    type FolderCommand = Extract<
+      NonNullable<Parameters<typeof ruleWorkspace>[2]>,
+      { verb: "folder" }
+    >;
+    type FolderBody = FolderCommand extends infer T
+      ? T extends FolderCommand
+        ? Omit<T, "verb">
+        : never
+      : never;
+    const id = { type: "string", minLength: 1 };
+    const name = { type: "string", minLength: 1, maxLength: 256 };
+    const before = {
+      type: "object",
+      required: ["kind", "id"],
+      additionalProperties: false,
+      properties: { kind: { enum: ["folder", "rule"] }, id },
+    };
+    scope.post<{ Body: FolderBody }>(
+      "/api/folders/actions",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["token", "action"],
+            properties: {
+              token: { type: "string" },
+              action: { enum: ["create", "rename", "remove", "move", "place"] },
+              id,
+              name,
+              before,
+              folderId: { anyOf: [id, { type: "null" }] },
+              ids: { type: "array", items: id, minItems: 1, uniqueItems: true },
+            },
+            allOf: [
+              {
+                if: { properties: { action: { const: "create" } } },
+                then: { required: ["name"] },
+              },
+              {
+                if: { properties: { action: { const: "rename" } } },
+                then: { required: ["id", "name"] },
+              },
+              {
+                if: { properties: { action: { enum: ["remove", "move"] } } },
+                then: { required: ["id"] },
+              },
+              {
+                if: { properties: { action: { const: "place" } } },
+                then: { required: ["ids", "folderId"] },
+              },
+            ],
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, { ...req.body, verb: "folder" });
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
+      },
+    );
+    scope.put<{ Body: { id: string; closed: boolean } }>(
+      "/api/folders/view",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id", "closed"],
+            properties: { id, closed: { type: "boolean" } },
+          },
+        },
+      },
+      async (req, reply) => {
+        const result = await workspace(req, {
+          ...req.body,
+          verb: "folderView",
+        });
+        return reply
+          .header("Cache-Control", "no-store")
           .code(result.status)
           .send("body" in result ? result.body : undefined);
       },

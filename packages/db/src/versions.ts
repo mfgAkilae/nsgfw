@@ -6,6 +6,7 @@ import {
 import { refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
+import { materializeFolders } from "./folder-layout.js";
 import { pastExpiry } from "./rule-operations.js";
 import { sql, type Transaction, type Kysely } from "kysely";
 import { auditTransaction, changeSetScopes, zoneScopes } from "./audit-log.js";
@@ -378,6 +379,9 @@ export async function publishVersion(
     }),
   };
   await sql`select set_config('nsgfw.reviewed_publication',${request.setId},true)`.execute(
+    trx,
+  );
+  await sql`select set_config('nsgfw.folder_publication',${request.setId},true)`.execute(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
@@ -1011,7 +1015,13 @@ async function publishReviewedVersion(
       ).length
     )
       return { status: 403, body: { reason: "approvalRequired" } } as const;
-    const baseValues = ruleBaseValues(translated.snapshot.base);
+    const layout = materializeFolders(
+      { rules: source.base.rules, layout: source.folderBase },
+      draft.candidate.rules,
+      source.rules,
+      source.folders.at(-1),
+    );
+    const baseValues = ruleBaseValues(translated.snapshot.base, layout);
     const number = await nextVersionNumber(trx, head.number);
     if (checkedIds.size && number !== plannedVersion)
       return { status: 409, body: { reason: "previewChanged" } } as const;

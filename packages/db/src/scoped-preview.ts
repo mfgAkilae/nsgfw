@@ -1,3 +1,4 @@
+import { folderOperations } from "./folder-layout.js";
 import { isDeepStrictEqual } from "node:util";
 import { approvalRequirements } from "./approval-review.js";
 import {
@@ -431,8 +432,40 @@ export function personalPreviewSummary(
         );
       }
     }
+    const approval = (
+      await sql<{ revision: number | null }>`select min(a.revision) as revision
+      from change_set_approval a join change_set_submission s using(set_id)
+      where a.set_id=${current.setId} and a.invalidated_at is null and s.revision=${current.revision}
+        and a.revision < s.revision`.execute(trx)
+    ).rows[0]?.revision;
+    const folderEdits =
+      approval == null
+        ? []
+        : (await folderOperations(trx, current.setId, current.revision)).filter(
+            (op) => op.revision > approval,
+          );
+    const visible =
+      folderEdits.length && !access.instance
+        ? (
+            await visibleDraftEdits(
+              trx,
+              access,
+              { tenant, id: actor.id },
+              {
+                id: current.setId,
+                base_version: current.base,
+                revision: current.revision,
+              },
+            )
+          ).visible
+        : undefined;
     const result = {
       ...current,
+      ...(folderEdits.length && {
+        folderEditsSinceApproval: folderEdits
+          .filter((op) => !visible || visible.has(op.revision))
+          .map(({ revision, verb, name }) => ({ revision, verb, name })),
+      }),
       ...(missing && { missingEditorScopes: missing }),
     };
     if (access.instance) return result;
