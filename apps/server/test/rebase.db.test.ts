@@ -27,6 +27,7 @@ import {
   post,
   approvalKey,
   type Cookies,
+  addOnboardingMembership,
 } from "./publication-fixture.js";
 
 type Report = NonNullable<Awaited<ReturnType<typeof readConflicts>>>;
@@ -346,6 +347,7 @@ async function prepareOnboarding() {
     })
     .where("id", "=", envId)
     .execute();
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, onboardingFixture());
 }
 async function onboard(c: Cookies, name: string, includeDns = false) {
