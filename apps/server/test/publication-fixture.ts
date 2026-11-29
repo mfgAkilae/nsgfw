@@ -4,7 +4,7 @@ import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeEach, expect } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
 import {
   openDatabase,
   migrate,
@@ -153,6 +153,25 @@ export async function restartServer(
   if (which === "app") app = next;
   else replica = next;
 }
+
+// These scenarios drive workers directly, outside Fastify's onClose hooks.
+// Vitest can time out a test while its awaited PostgreSQL transaction is still running.
+let workerScenario: Promise<void> | undefined;
+export function deploymentWorkerTest(
+  name: string,
+  run: () => Promise<void>,
+  timeout: number,
+) {
+  it(
+    name,
+    () => {
+      workerScenario = run();
+      return workerScenario;
+    },
+    timeout,
+  );
+}
+
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
   if (task.meta.from031 || task.meta.from032) {
@@ -235,6 +254,11 @@ beforeEach(async ({ task }) => {
   await Promise.all([app.ready(), replica.ready()]);
 });
 afterEach(async () => {
+  if (workerScenario) {
+    // The test already reports its own failure. Drain it before closing either server or dropping the schema.
+    await Promise.allSettled([workerScenario]);
+    workerScenario = undefined;
+  }
   await Promise.all([app.close(), replica.close()]);
   await root.schema.dropSchema(schema).cascade().execute();
 });
