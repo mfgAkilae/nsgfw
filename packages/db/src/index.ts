@@ -61,6 +61,7 @@ import * as expiry from "./migrations/015-rule-expiry.js";
 import * as coeditors from "./migrations/023-change-set-coeditors.js";
 import * as scheduledCommits from "./migrations/035-scheduled-commits.js";
 import * as folders from "./migrations/034-rule-folders.js";
+import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
@@ -87,6 +88,7 @@ export { flowTuple } from "./flow-rule.js";
 export { flowImpactInput } from "./flow-impact.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
+export { prepareRetranslation } from "./retranslation.js";
 export {
   scheduleNotices,
   cancelSchedule,
@@ -211,6 +213,7 @@ const migrations = {
   "034-rule-folders": folders,
   "035-scheduled-commits": scheduledCommits,
   "036-emergency-commit": emergency,
+  "038-engine-retranslation": retranslation,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -9,6 +9,7 @@ import type { Flow } from "./evaluate.js";
 import type { RuleBase } from "@nsgfw/model";
 import {
   createTranslationSnapshot,
+  engineVersion,
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
@@ -50,6 +51,9 @@ export interface PreviewEdit {
   };
 }
 export interface DraftInput {
+  engineReview?: "ordinary" | "proposal" | "carry";
+  /** Trusted automatic Adopt classification from its ordinary inventory diff. */
+  carryEnvironmentIds?: readonly string[];
   imports?: ReviewedImport[];
   toolPaths: { reviewKey: string; paths: readonly Flow[] };
   baseline: RuleBase;
@@ -64,12 +68,114 @@ export interface DraftInput {
   edits: PreviewEdit[];
 }
 
-export function translateDraft(
-  input: Pick<
-    DraftInput,
-    "baseline" | "candidate" | "stored" | "candidateInventory" | "edits"
-  >,
-) {
+type DraftTranslationInput = Pick<
+  DraftInput,
+  | "baseline"
+  | "candidate"
+  | "stored"
+  | "candidateInventory"
+  | "edits"
+  | "carryEnvironmentIds"
+  | "engineReview"
+>;
+
+export function retainedTranslation(
+  snapshot: TranslationSnapshot,
+  previous: TranslationSnapshot,
+  held: Set<string>,
+): TranslationSnapshot {
+  if (!held.size) return snapshot;
+  const storedNsgs = new Map(
+    previous.nsgs
+      .filter((n) => held.has(n.zoneId))
+      .map((n) => [n.managedNsgId.toLowerCase(), n]),
+  );
+  const usage = new Map(
+    previous.usage.map((u) => [u.managedNsgId.toLowerCase(), u]),
+  );
+  const placements = new Map(previous.placements?.map((p) => [p.zoneId, p]));
+  return {
+    ...snapshot,
+    nsgs: snapshot.nsgs.map(
+      (n) => storedNsgs.get(n.managedNsgId.toLowerCase()) ?? n,
+    ),
+    usage: snapshot.usage.map((u) =>
+      storedNsgs.has(u.managedNsgId.toLowerCase())
+        ? (usage.get(u.managedNsgId.toLowerCase()) ?? u)
+        : u,
+    ),
+    ...(snapshot.placements && {
+      placements: snapshot.placements.flatMap((p) =>
+        held.has(p.zoneId) ? (placements.get(p.zoneId) ?? []) : p,
+      ),
+    }),
+  };
+}
+
+export function translateDraft(input: DraftTranslationInput): ReturnType<
+  typeof translateCandidate
+> & {
+  waitingForRetranslation?: true;
+  carriedZoneIds?: string[];
+} {
+  const stored = input.stored;
+  if (
+    !stored ||
+    stored.engineVersion === engineVersion ||
+    !input.engineReview ||
+    input.engineReview === "proposal"
+  )
+    return translateCandidate(input);
+  const upgrade = translateCandidate({
+    baseline: input.baseline,
+    candidate: input.baseline,
+    stored,
+    edits: [],
+  });
+  const own = translateCandidate({ ...input, stored: upgrade.snapshot });
+  const affected = new Set(own.preview.affectedZoneIds);
+  const environments = new Set(
+    input.carryEnvironmentIds ??
+      [...input.baseline.zones, ...input.candidate.zones]
+        .filter((z) => affected.has(z.id))
+        .map((z) => z.environmentId),
+  );
+  const pending = new Set(upgrade.preview.affectedZoneIds);
+  const overlap = input.baseline.zones.filter(
+    (z) => pending.has(z.id) && environments.has(z.environmentId),
+  );
+  const carried =
+    input.engineReview === "carry" ? overlap.map((z) => z.id) : [];
+  const held = new Set(
+    [...pending].filter(
+      (id) =>
+        !(input.engineReview === "carry"
+          ? carried.includes(id)
+          : affected.has(id)),
+    ),
+  );
+  const snapshot = retainedTranslation(own.snapshot, upgrade.previous, held);
+  if (carried.length)
+    return {
+      ...own,
+      snapshot,
+      previous: upgrade.previous,
+      preview: {
+        ...own.preview,
+        ...previewResources(upgrade.previous, snapshot),
+        affectedZoneIds: [...new Set([...affected, ...carried])].sort(),
+        usage: snapshot.usage,
+      },
+      carriedZoneIds: carried,
+    };
+  return {
+    ...own,
+    snapshot,
+    ...(overlap.length && { waitingForRetranslation: true as const }),
+  };
+}
+
+function translateCandidate(input: DraftTranslationInput) {
   const { baseline, candidate, edits } = input;
   // Installations predating persisted translations contain the genesis Version.
   const previous = input.stored
@@ -349,6 +455,9 @@ export function computeDraftPreview(
         edits,
         preview,
         plan,
+        ...(translation.waitingForRetranslation && {
+          waitingForRetranslation: true as const,
+        }),
         toolPaths,
       } as const;
     } catch (e) {
@@ -388,6 +497,9 @@ export function previewSummary(artifact: DraftPreview) {
   return {
     status: artifact.status,
     edits: artifact.edits.length,
+    ...("waitingForRetranslation" in artifact && {
+      waitingForRetranslation: true as const,
+    }),
     ...("layoutOnly" in artifact && { layoutOnly: true }),
     nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
     ...(artifact.status === "ready" &&

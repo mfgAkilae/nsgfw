@@ -159,7 +159,7 @@ export function CommitDialog({
 }: {
   emergency: boolean;
   draft: {
-    schedule?: { id: string; at: string };
+    schedule?: { id: string; at: string; afterRetranslation?: boolean };
     folderEditsSinceApproval?: {
       revision: number;
       name: string;
@@ -177,7 +177,9 @@ export function CommitDialog({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
-    [later, setLater] = useState(!emergency && !!draft.schedule),
+    [later, setLater] = useState(
+      !emergency && !!draft.schedule && !draft.schedule.afterRetranslation,
+    ),
     [when, setWhen] = useState(
       draft.schedule
         ? new Date(draft.schedule.at).toISOString().slice(0, 16)
@@ -428,6 +430,11 @@ export function CommitDialog({
             compact
           />
         )}
+        {draft.summary?.waitingForRetranslation && (
+          <p>
+            {t(emergency ? "emergencyRetranslation" : "waitingRetranslation")}
+          </p>
+        )}
         {!emergency && (
           <label>
             <input
@@ -565,7 +572,9 @@ export function CommitDialog({
                   ? "saveSchedule"
                   : emergency
                     ? "emergencyCommit"
-                    : "publishVersion",
+                    : draft.summary?.waitingForRetranslation
+                      ? "afterRetranslation"
+                      : "publishVersion",
             )}
           </button>
         </footer>
@@ -687,7 +696,7 @@ export function Versions({
                   {v.emergencyReview ? (
                     <details>
                       <summary>
-                        {t("emergencyCommit")} ·{" "}
+                        {t(v.emergency ? "emergencyCommit" : "retranslation")} ·{" "}
                         {t(
                           v.emergencyReview.rejected
                             ? "rejectedReview"

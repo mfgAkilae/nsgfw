@@ -45,6 +45,7 @@ interface Review {
   version: number;
   baseVersion: number;
   reason: string;
+  retranslationCarry?: boolean;
   scopes: string[];
   approvable: string[];
   reviewKey: string;
@@ -108,7 +109,8 @@ function EmergencyDecision({ entry }: { entry: Review }) {
     <article>
       {action.dialog}
       <h3>
-        {t("emergencyCommit")} · V{entry.version}
+        {t(entry.retranslationCarry ? "retranslation" : "emergencyCommit")} · V
+        {entry.version}
       </h3>
       <p>{entry.reason}</p>
       {changes && (
@@ -141,22 +143,26 @@ function EmergencyDecision({ entry }: { entry: Review }) {
           {t("approveAfterwards")}
         </button>
       )}
-      <label>
-        {t("reviewComment")}
-        <input
-          value={comment}
-          maxLength={2000}
-          onChange={(e) => {
-            setComment(e.target.value);
-          }}
-        />
-      </label>
-      <button
-        disabled={busy || !changes || !comment.trim()}
-        onClick={() => void decide("reject")}
-      >
-        {t("rejectReview")}
-      </button>
+      {!entry.retranslationCarry && (
+        <>
+          <label>
+            {t("reviewComment")}
+            <input
+              value={comment}
+              maxLength={2000}
+              onChange={(e) => {
+                setComment(e.target.value);
+              }}
+            />
+          </label>
+          <button
+            disabled={busy || !changes || !comment.trim()}
+            onClick={() => void decide("reject")}
+          >
+            {t("rejectReview")}
+          </button>
+        </>
+      )}
       {error && <p role="alert">{t("workspaceFailure")}</p>}
     </article>
   );

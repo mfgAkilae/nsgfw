@@ -260,6 +260,38 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
           .execute()
       ).map(({ name }) => name),
     ).toEqual(["036-emergency-commit", "035-scheduled-commits"]);
+    await sql`grant select(engine_version),insert(engine_version) on version_commit to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select(owner_id) on change_set to ${sql.id(reader)}`.execute(
+      db,
+    );
+    const transition = await legacy.migrateTo("038-engine-retranslation");
+    if (transition.error)
+      throw new Error("Migration to 038 failed", { cause: transition.error });
+    expect(
+      (
+        await sql`select after_retranslation from scheduled_commit where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ after_retranslation: false }]);
+    const acl = () =>
+      sql`select has_column_privilege(${role},'version_commit','translation_pending','INSERT') as publish,
+      has_column_privilege(${reader},'change_set','retranslation_engine','SELECT') as see,
+      has_column_privilege(${reader},'change_set','retranslation_engine','INSERT') as create`.execute(
+        db,
+      );
+    expect((await acl()).rows).toEqual([
+      { publish: true, see: true, create: false },
+    ]);
+    await sql`revoke insert(translation_pending) on version_commit from ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`select grant_retranslation_runtime()`.execute(db);
+    expect((await acl()).rows).toEqual([
+      { publish: true, see: true, create: false },
+    ]);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

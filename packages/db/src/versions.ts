@@ -1,8 +1,18 @@
+import {
+  engineTransition,
+  scopeTranslationPublication,
+  type RetranslationPublicationContext,
+  reconcileRetranslation,
+  prepareRetranslation,
+  retranslationPublisher,
+  preparedRetranslation,
+} from "./retranslation.js";
 import { preparedRevert, revertPublisher } from "./prepared-revert.js";
 import {
   digestEvidence,
   owedScopes,
   emergencyAuthorized,
+  emergencyMissing,
   emergencyScopeKey,
   freshEmergencySession,
   type EmergencyRequest,
@@ -314,7 +324,7 @@ export async function applyApprovalLevel(
 export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    (e.version is not null) as emergency,c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
+    (e.version is not null and not e.request ? 'retranslationCarry') as emergency,c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join emergency_commit e on e.version=v.number
@@ -346,7 +356,7 @@ async function receipt(
       description: string;
       ticket: string;
     }>`
-    select e.request as emergency,c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
+    select case when not e.request ? 'retranslationCarry' then e.request end as emergency,c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
     left join emergency_commit e on e.version=c.number
     join change_set s on s.id=c.set_id
     left join change_set_submission u on u.set_id=c.set_id and u.revision=c.revision and not u.policy_pending
@@ -421,7 +431,22 @@ export async function publishVersion(
   reviewKey: string,
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
+  context?: RetranslationPublicationContext,
 ) {
+  const publication = await scopeTranslationPublication(
+    trx,
+    request.setId,
+    snapshot,
+    facts,
+    context,
+    record,
+  );
+  const { pending, carryOwed } = publication;
+  snapshot = publication.snapshot;
+  facts = publication.facts;
+  await sql`select set_config('nsgfw.retranslation_publication',${request.setId},true)`.execute(
+    trx,
+  );
   const selections = await trx
     .selectFrom("current_change_set")
     .select(["tenant_id", "owner_id"])
@@ -444,10 +469,14 @@ export async function publishVersion(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
-      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending)
+      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending})`.execute(
     trx,
   );
+  if (carryOwed.length && !request.emergency)
+    await sql`insert into emergency_commit(version,request,policy,owed) values(${number},${JSON.stringify({ reason: "Re-translation · " + actor.name, retranslationCarry: true, waivers: {} })}::jsonb,'{}',${JSON.stringify(carryOwed)}::jsonb)`.execute(
+      trx,
+    );
   await replaceValues(trx, "rule_base_value", number, baseValues);
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
@@ -477,6 +506,7 @@ export async function publishVersion(
       tenant: person.tenant_id,
       id: person.owner_id,
     });
+  return carryOwed;
 }
 
 /** Acquire after the policy lock. A previous replica can still hold an author row first. */
@@ -521,6 +551,7 @@ const expiryPublisher = {
 type Publisher =
   | ScheduledActor
   | (AccessActor & { name: string })
+  | typeof retranslationPublisher
   | typeof expiryPublisher
   | typeof revertPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
@@ -531,8 +562,13 @@ function publisherGrants(db: Db, tenant: string, actor: Publisher) {
 function openToolProposal(
   tenant: string,
   setId: string,
-  publisher: typeof expiryPublisher | typeof revertPublisher,
+  publisher:
+    | typeof expiryPublisher
+    | typeof revertPublisher
+    | typeof retranslationPublisher,
 ) {
+  if (publisher === retranslationPublisher)
+    return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and ${preparedRetranslation} and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)`;
   if (publisher === revertPublisher)
     return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
       join change_set_preview p on p.set_id=s.id and p.revision=s.revision
@@ -558,10 +594,11 @@ export async function publishApprovedExpiries(
     revision: number;
     base: number;
     description: string;
+    retranslation: boolean;
     revert: boolean;
-  }>`select s.id,s.revision,s.base_version as base,s.description, (${preparedRevert}) as revert
+  }>`select s.id,s.revision,s.base_version as base,s.description, (${preparedRevert}) as revert,(${preparedRetranslation}) as retranslation
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
-    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert})) and not s.discarded
+    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert}) or (${preparedRetranslation})) and not s.discarded
     and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
@@ -569,7 +606,11 @@ export async function publishApprovedExpiries(
   for (const row of rows) {
     await publishReviewedVersion(
       db,
-      row.revert ? revertPublisher : expiryPublisher,
+      row.retranslation
+        ? retranslationPublisher
+        : row.revert
+          ? revertPublisher
+          : expiryPublisher,
       settings,
       {
         setId: row.id,
@@ -660,12 +701,13 @@ export async function commitVersion(
   );
 }
 
-export function publishScheduledCommits(
+export async function publishScheduledCommits(
   db: Db,
   settings: Omit<PublicationSettings, "approvalLevel">,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
 ) {
+  await prepareRetranslation(db, settings.tenantId);
   return runDueSchedules(db, settings.tenantId, (actor, request) =>
     publishReviewedVersion(db, actor, settings, request, check, readWriters),
   );
@@ -689,13 +731,30 @@ async function publishReviewedVersion(
     "scheduleId" in actor
       ? await scheduledDraft(db, tenantId, actor, request.setId)
       : undefined;
+  const manualProposal =
+    !("automatic" in actor || "scheduleId" in actor) &&
+    !request.emergency &&
+    !schedule &&
+    (
+      await sql`select 1 ${openToolProposal(tenantId, request.setId, retranslationPublisher)}`.execute(
+        db,
+      )
+    ).rows.length > 0;
+  if (manualProposal && "kind" in actor && actor.kind === "servicePrincipal")
+    return { status: 403, body: { reason: "humanEditorRequired" } } as const;
+  const proposalPublisher =
+    "automatic" in actor
+      ? actor
+      : manualProposal
+        ? retranslationPublisher
+        : undefined;
   const current =
     "scheduleId" in actor
       ? scheduled && {
           ...scheduled,
           token: JSON.stringify([scheduled.token, scheduled.base]),
         }
-      : "automatic" in actor
+      : proposalPublisher
         ? (
             await sql<{
               setId: string;
@@ -705,7 +764,7 @@ async function publishReviewedVersion(
               summary: { status: string; reason?: string } | null;
             }>`select s.id as "setId",s.revision,
     '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
-    ${openToolProposal(tenantId, request.setId, actor)}`.execute(db)
+    ${openToolProposal(tenantId, request.setId, proposalPublisher)}`.execute(db)
           ).rows[0]
         : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
@@ -725,6 +784,7 @@ async function publishReviewedVersion(
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (
+    !proposalPublisher &&
     !("automatic" in actor) &&
     !("scheduleId" in actor) &&
     (await refreshImport(
@@ -778,6 +838,7 @@ async function publishReviewedVersion(
   if (!source)
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
+  if (request.emergency) reviewedDraft.engineReview = "carry";
   const reviewedTranslation = translateDraft(reviewedDraft);
   const requirements = await approvalRequirements(
     db,
@@ -785,12 +846,20 @@ async function publishReviewedVersion(
     reviewedDraft,
     reviewedTranslation,
   );
-  const outstanding = await missingApprovals(
-    db,
-    tenantId,
-    request.setId,
-    request.revision,
-    requirements,
+  if (manualProposal && !requirements.some((r) => r.level === "none"))
+    return { status: 403, body: { reason: "toolCommitRequired" } } as const;
+  const waiting =
+    "waitingForRetranslation" in reviewedTranslation &&
+    reviewedTranslation.waitingForRetranslation;
+  const outstanding = emergencyMissing(
+    await missingApprovals(
+      db,
+      tenantId,
+      request.setId,
+      request.revision,
+      requirements,
+    ),
+    request.emergency ? reviewedTranslation.carriedZoneIds : undefined,
   );
   if (request.emergency) {
     if (
@@ -822,7 +891,12 @@ async function publishReviewedVersion(
   let writeKey = digestEvidence([]);
   const writeEnvironments = new Map<string, string>();
   let precheckFailure: string | null = null;
-  if (!schedule && reviewed.status === "ready" && reviewed.plan.writes.length) {
+  if (
+    !waiting &&
+    !schedule &&
+    reviewed.status === "ready" &&
+    reviewed.plan.writes.length
+  ) {
     const grants = await publisherGrants(db, tenantId, actor);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -953,14 +1027,14 @@ async function publishReviewedVersion(
     const set =
       "scheduleId" in actor
         ? await scheduledDraft(trx, tenantId, actor, request.setId, true)
-        : "automatic" in actor
+        : proposalPublisher
           ? (
               await sql<{
                 base: number;
                 revision: number;
                 token: string;
                 result: DraftPreview | null;
-              }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openToolProposal(tenantId, request.setId, actor)}`.execute(
+              }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openToolProposal(tenantId, request.setId, proposalPublisher)}`.execute(
                 trx,
               )
             ).rows[0]
@@ -1012,6 +1086,7 @@ async function publishReviewedVersion(
     const draft = changed
       ? materializePreview({ ...source, ...observed })
       : reviewedDraft;
+    if (request.emergency) draft.engineReview = "carry";
     const translated = changed ? translateDraft(draft) : reviewedTranslation;
     const requirements = await approvalRequirements(
       trx,
@@ -1019,6 +1094,8 @@ async function publishReviewedVersion(
       draft,
       translated,
     );
+    if (manualProposal && !requirements.some((r) => r.level === "none"))
+      return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -1092,7 +1169,13 @@ async function publishReviewedVersion(
       actual.status !== "ready" ||
       !isDeepStrictEqual(
         set.result,
-        JSON.parse(JSON.stringify(actual)) as unknown,
+        JSON.parse(
+          JSON.stringify(
+            request.emergency && "carriedZoneIds" in translated
+              ? computeDraftPreview({ ...draft, engineReview: "ordinary" })
+              : actual,
+          ),
+        ) as unknown,
       )
     ) {
       if ("scheduleId" in actor) {
@@ -1208,12 +1291,15 @@ async function publishReviewedVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missingAtPublication },
       } as const;
-    const outstanding = await missingApprovals(
-      trx,
-      tenantId,
-      request.setId,
-      request.revision,
-      requirements,
+    const outstanding = emergencyMissing(
+      await missingApprovals(
+        trx,
+        tenantId,
+        request.setId,
+        request.revision,
+        requirements,
+      ),
+      request.emergency ? translated.carriedZoneIds : undefined,
     );
     if (request.emergency && emergencyEvidence) {
       if (
@@ -1246,6 +1332,39 @@ async function publishReviewedVersion(
         } as const;
     } else if (outstanding.length)
       return { status: 403, body: { reason: "approvalRequired" } } as const;
+    if (waiting && !schedule) {
+      await reconcileRetranslation(
+        trx,
+        tenantId,
+        head.number,
+        await engineTransition(trx, head.number),
+        record,
+      );
+      if (!("automatic" in actor || "scheduleId" in actor)) {
+        const saved = await saveSchedule(trx, actor, request, {
+          afterRetranslation: true,
+        });
+        if (saved === "stale")
+          return { status: 409, body: { reason: "scheduleChanged" } } as const;
+        if (saved === "changed")
+          record({
+            tenantId,
+            actorId: actor.id,
+            actor: actor.name,
+            kind: "commits",
+            action: "queueAfterRetranslation",
+            setId: request.setId,
+            subject: request.setId,
+            reason: "Re-translation",
+            result: "success",
+            scopes: await changeSetScopes(trx, request.setId),
+          });
+      }
+      return {
+        status: 202,
+        body: { reason: "waitingForRetranslation" },
+      } as const;
+    }
     if (schedule && !("automatic" in actor) && !("scheduleId" in actor)) {
       const result = await saveSchedule(trx, actor, request, schedule);
       if (result === "stale")
@@ -1279,7 +1398,7 @@ async function publishReviewedVersion(
       await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
         trx,
       );
-    await publishVersion(
+    const carryOwed = await publishVersion(
       trx,
       number,
       actor,
@@ -1299,10 +1418,17 @@ async function publishReviewedVersion(
       impact.reviewKey,
       translated.snapshot,
       record,
+      request.emergency
+        ? {
+            carryEnvironmentIds: requirements.flatMap((r) =>
+              r.zone ? [r.zone.environmentId] : [],
+            ),
+          }
+        : undefined,
     );
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)
-        values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify(owedScopes(requirements, outstanding))}::jsonb)`.execute(
+        values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify([...new Map([...owedScopes(requirements, outstanding), ...carryOwed].map((r) => [r.scope, r])).values()])}::jsonb)`.execute(
         trx,
       );
     // Seed the first Deployment with the association and the exact pre-Import policy.

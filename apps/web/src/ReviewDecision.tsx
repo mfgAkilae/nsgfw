@@ -19,6 +19,9 @@ export interface ReviewEntry {
   state: "submitted" | "approved";
   canApprove: boolean;
   canClaim: boolean;
+  retranslation?: boolean;
+  policyPending?: boolean;
+  proposalCommit?: { token: string; description: string };
   canReview: boolean;
   policy?: {
     revision: number;
@@ -122,6 +125,27 @@ export function ReviewDecision({
     setFailed(outcome === "claim" || outcome === "failed");
     window.dispatchEvent(new Event(draftChanged));
   }, []);
+  async function commitProposal(proposal: ReviewEntry["proposalCommit"]) {
+    if (!proposal) return;
+    setBusy(true);
+    try {
+      const response = await request("/api/versions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          setId: id,
+          revision,
+          ...proposal,
+        }),
+      });
+      setFailed(!response.ok);
+      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function decide(
     decision: "submit" | "approve" | "withdraw" | "reject",
   ) {
@@ -334,6 +358,15 @@ export function ReviewDecision({
                 ))}
               </ul>
             </section>
+          )}
+          {entry.proposalCommit && (
+            <button
+              disabled={busy}
+              className="primary-button"
+              onClick={() => void commitProposal(entry.proposalCommit)}
+            >
+              {t("publishVersion")}
+            </button>
           )}
           {entry.canApprove && !handover?.stale && (
             <button

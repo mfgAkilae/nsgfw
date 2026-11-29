@@ -87,6 +87,12 @@ const en = {
   approvedEarlierPreview: "Approved on Preview revision {revision}",
   submitPolicyDenied:
     "Azure Policy denies a planned write. Review the Policy findings before submitting.",
+  retranslationPolicyPending: "Waiting for Policy review",
+  retranslation: "Re-translation",
+  afterRetranslation: "Commit after the Re-translation",
+  waitingRetranslation: "Commit waits for the Re-translation.",
+  emergencyRetranslation:
+    "The Emergency Commit includes the Re-translation in the affected Environments. Those Zones require Approval afterwards.",
   claimExpiryReview: "Take over expiry Change set",
   scopeApproval: "Scope approval level",
   inheritedApproval: "Inherited",
@@ -422,6 +428,12 @@ const de: Record<keyof typeof en, string> = {
   approvedEarlierPreview: "Freigegeben für Vorschau-Revision {revision}",
   submitPolicyDenied:
     "Azure Policy verweigert einen geplanten Schreibvorgang. Prüfen Sie die Policy-Befunde vor dem Einreichen.",
+  retranslationPolicyPending: "Policy-Prüfung ausständig",
+  retranslation: "Neuübersetzung (Re-translation)",
+  afterRetranslation: "Nach der Neuübersetzung committen",
+  waitingRetranslation: "Der Commit wartet auf die Neuübersetzung.",
+  emergencyRetranslation:
+    "Der Emergency Commit nimmt die Neuübersetzung in den betroffenen Environments mit. Diese Zonen brauchen eine nachträgliche Freigabe.",
   claimExpiryReview: "Änderungspaket zum Regelablauf übernehmen",
   scopeApproval: "Freigabestufe des Scopes",
   inheritedApproval: "Geerbt",

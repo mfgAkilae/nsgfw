@@ -100,3 +100,6 @@ grant select,insert,update(verified_at) on recovery_handover_resource to nsgfw_a
 grant select,insert,update on recovery_difference_snapshot to nsgfw_api;
 grant select,insert on recovery_adopted_field to nsgfw_api;
 grant select,insert,update(decisions,revert_id) on emergency_commit to nsgfw_api,nsgfw_runtime;
+
+-- Carry existing column-level serving grants to migration 038.
+select grant_retranslation_runtime();

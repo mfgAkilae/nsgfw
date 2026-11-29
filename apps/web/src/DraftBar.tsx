@@ -20,7 +20,7 @@ import { formatPorts } from "./format-ports.js";
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
-  schedule?: { id: string; at: string };
+  schedule?: { id: string; at: string; afterRetranslation?: boolean };
   folderEditsSinceApproval?: {
     revision: number;
     name: string;
@@ -763,6 +763,9 @@ export function DraftBar({
           <Blocker summary={summary} />
         ) : (
           <div>
+            {summary.waitingForRetranslation && (
+              <p>{t("waitingRetranslation")}</p>
+            )}
             {summary.layoutOnly && (
               <p>
                 {t("folderNoAzureChanges")} · {t("folderNoApproval")}
@@ -778,7 +781,9 @@ export function DraftBar({
       {schedule && (
         <div>
           <time dateTime={schedule.at}>
-            {t("scheduledAt", { at: new Date(schedule.at).toISOString() })}
+            {schedule.afterRetranslation
+              ? t("waitingRetranslation")
+              : t("scheduledAt", { at: new Date(schedule.at).toISOString() })}
           </time>
           <button
             className="basic-button"
