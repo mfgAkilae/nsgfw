@@ -18,6 +18,7 @@ import {
 import "./deployments.css";
 
 const states = {
+  waiting: "depWaiting",
   queued: "depQueued",
   running: "depRunning",
   failed: "depFailed",
@@ -140,10 +141,22 @@ export function WaitReason({ wait }: { wait: DeploymentWait }) {
   return (
     <div role="status">
       <p>
-        {wait.resourceId &&
-          t("depWaitingFor", {
-            resource: `V${String(wait.version)} · ${wait.resourceId}`,
-          })}{" "}
+        {wait.resourceId && (
+          <a
+            href={
+              wait.environmentId && wait.version
+                ? deploymentLink(wait.environmentId, wait.version)
+                : undefined
+            }
+          >
+            {t("depWaitingFor", {
+              resource:
+                wait.version === null
+                  ? wait.resourceId
+                  : `V${String(wait.version)} · ${wait.resourceId}`,
+            })}
+          </a>
+        )}{" "}
         {reason}
         {wait.kind === "privateEndpointSettle" && (
           <> · {t("depPrivateSettle")}</>
@@ -225,6 +238,19 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
               {write.waits?.map((wait, index) => (
                 <WaitReason key={index} wait={wait} />
               ))}
+              {write.waitingWrites?.map((peer) => (
+                <p
+                  key={
+                    peer.environmentId + peer.resourceId + String(peer.version)
+                  }
+                >
+                  <a href={deploymentLink(peer.environmentId, peer.version)}>
+                    {t("depWaitingWrite", {
+                      resource: `V${String(peer.version)} · ${peer.resourceId}`,
+                    })}
+                  </a>
+                </p>
+              ))}
               {write.error && <p className="dep-error">{write.error}</p>}
               {write.lastError && write.lastError !== write.error && (
                 <p>
@@ -294,6 +320,9 @@ function Detail({
               total: job.totalWrites,
             })}
             {job.error && <p className="dep-error">{job.error}</p>}
+            {job.planVersion && job.planVersion > job.version && (
+              <p>{t("depReplanned", { version: job.planVersion })}</p>
+            )}
             {job.canRetry && <Retry job={job} />}
             {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>

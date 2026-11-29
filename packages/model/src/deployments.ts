@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const deploymentStatus = z.enum([
   "queued",
+  "waiting",
   "running",
   "failed",
   "deployed",
@@ -46,6 +47,7 @@ const dependency = z.object({
   seconds: z.int(),
 });
 const wait = z.object({
+  environmentId: z.string().nullish(),
   resourceId: z.string().nullable(),
   version: z.int().nullable(),
   kind: z.enum(["succeeded", "settle", "privateEndpointSettle"]),
@@ -77,10 +79,20 @@ const write = z.object({
   dependencies: z.array(dependency),
   // API replicas before migration 020 omit waits.
   waits: z.array(wait).optional(),
+  waitingWrites: z
+    .array(
+      z.object({
+        environmentId: z.string(),
+        version: z.int(),
+        resourceId: z.string(),
+      }),
+    )
+    .optional(),
 });
 export const deploymentDetailSchema = summary.extend({
   canRetry: z.boolean(),
   retryQueued: z.boolean(),
+  planVersion: z.int().nullish(),
   writes: z.array(write),
 });
 export const deploymentHistorySchema = z.array(summary);

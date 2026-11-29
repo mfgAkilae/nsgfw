@@ -1,8 +1,10 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeEach, expect } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
 import {
   openDatabase,
   migrate,
@@ -19,6 +21,17 @@ import {
 import { createTranslationSnapshot, versionWriteState } from "@nsgfw/engine";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
+
+declare module "vitest" {
+  interface TaskMeta {
+    from031?: boolean;
+  }
+}
+export function previous031Module(relative: string) {
+  const root = process.env.NSGFW_031_ROOT;
+  if (!root) throw Error("Missing built 031 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
+}
 
 const url = process.env.DATABASE_URL;
 if (!url)
@@ -109,9 +122,33 @@ export async function restartServer(
   if (which === "app") app = next;
   else replica = next;
 }
-beforeEach(async () => {
+
+// These scenarios drive workers directly, outside Fastify's onClose hooks.
+// Vitest can time out a test while its awaited PostgreSQL transaction is still running.
+let workerScenario: Promise<void> | undefined;
+export function deploymentWorkerTest(
+  name: string,
+  run: () => Promise<void>,
+  timeout: number,
+) {
+  it(
+    name,
+    () => {
+      workerScenario = run();
+      return workerScenario;
+    },
+    timeout,
+  );
+}
+
+beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  await migrate(db);
+  if (task.meta.from031) {
+    const previous = (await import(
+      previous031Module("packages/db/dist/index.js")
+    )) as { migrate: typeof migrate };
+    await previous.migrate(db);
+  } else await migrate(db);
   await checkRecovery(db, recoveryProbe);
   await db
     .insertInto("environment")
@@ -184,9 +221,14 @@ beforeEach(async () => {
   await Promise.all([app.ready(), replica.ready()]);
 });
 afterEach(async () => {
+  if (workerScenario) {
+    // The test already reports its own failure. Drain it before closing either server or dropping the schema.
+    await Promise.allSettled([workerScenario]);
+    workerScenario = undefined;
+  }
   await Promise.all([app.close(), replica.close()]);
   await root.schema.dropSchema(schema).cascade().execute();
-});
+}, 60000);
 afterAll(async () => {
   await db.destroy();
   await root.destroy();

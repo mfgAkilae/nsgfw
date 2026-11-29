@@ -217,6 +217,8 @@ async function deliver(
       if (!live || state === "succeeded")
         return { status: "confirmed", observed: step.target };
     }
+    if (step.readOnlyProbe)
+      return retry("Previous ARM operation remains unresolved.");
     const matchesReview =
       step.overwrite && step.target
         ? isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)

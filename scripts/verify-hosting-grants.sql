@@ -11,14 +11,15 @@ select audit_runtime_is_safe(:'runtime_role') and
   ) and not exists (
     select from (values ('scope_approval_level','level'),('change_set_submission','policy_review'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
-      ('recovery_handover_resource','verified_at')) as needed(tbl,col)
+      ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
-      ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT')) as needed(tbl,priv)
+      ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
+      ('peer_write_confirmation','SELECT')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok
 \else
-do $$ begin raise exception 'Combined runtime lacks Recovery grants or has unsafe audit privileges'; end $$;
+do $$ begin raise exception 'Combined runtime lacks required serving grants or has unsafe audit privileges'; end $$;
 \endif

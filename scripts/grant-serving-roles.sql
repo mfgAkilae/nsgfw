@@ -9,7 +9,7 @@ grant select, update(complete, next_read_at) on network_observation to :"api_rol
 grant select, insert, update, delete on preview_request to :"worker_role", :"api_role";
 grant select, insert on change_set_preview to :"worker_role", :"api_role";
 grant select, insert, delete on internal_space_operation to :"worker_role", :"api_role";
-grant select on deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
+grant select on peer_write_confirmation, deployed_state, version_translation, rule_base_value, rule_operation, object_operation,
   change_set, current_change_set to :"worker_role", :"api_role";
 grant select on service_tag_catalog to :"api_role",:"worker_role";
 grant select on environment, environment_member, permission_check to :"api_role";
