@@ -1,5 +1,4 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
-import { restrictedRecoveryApi } from "../packages/db/test/recovery-import-fixture.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import {
@@ -714,7 +713,9 @@ if (recoverImport && marked) {
 }
 const restricted =
   marked && isolated
-    ? await restrictedRecoveryApi(db, fixtureUrl, schema)
+    ? await (
+        await import("../packages/db/test/recovery-import-fixture.ts")
+      ).restrictedRecoveryApi(db, fixtureUrl, schema)
     : undefined;
 const runtime = restricted?.db ?? (runtimeUrl ? openDatabase(runtimeUrl) : db);
 
