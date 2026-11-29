@@ -29,6 +29,7 @@ export function useChangeSets(onSwitch: () => void) {
     [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
     let controller: AbortController | undefined;
+    let expectedFirstDraft: string | undefined;
     let previousId: string | null | undefined;
     let localFirstWrite = false;
     async function load() {
@@ -43,13 +44,20 @@ export function useChangeSets(onSwitch: () => void) {
         if (!active.signal.aborted) {
           const currentId = data.sets.find((s) => s.current)?.id ?? null;
           // A co-editor can close the draft from another browser.
-          // A first local edit creates its own draft and already updates the open editor.
+          // A first local write already updates the open editor. Where the server
+          // returned its draft identity, suppress remounting only for that draft.
           if (
             previousId !== undefined &&
             previousId !== currentId &&
-            !(previousId === null && localFirstWrite)
+            !(
+              previousId === null &&
+              (expectedFirstDraft
+                ? currentId === expectedFirstDraft
+                : localFirstWrite)
+            )
           )
             onSwitch();
+          expectedFirstDraft = undefined;
           localFirstWrite = false;
           previousId = currentId;
           setList(data);
@@ -60,8 +68,10 @@ export function useChangeSets(onSwitch: () => void) {
       }
     }
     const refresh = (event?: Event) => {
-      if (event instanceof DraftWriteEvent && previousId === null)
+      if (event instanceof DraftWriteEvent && previousId === null) {
         localFirstWrite = true;
+        expectedFirstDraft = event.changeSetId ?? expectedFirstDraft;
+      }
       void load();
     };
     refresh();
