@@ -7,6 +7,7 @@ import {
   approvalKey,
   db,
   edit,
+  expireWhileBlocked,
   options,
   origin,
   post as regularPost,
@@ -261,25 +262,38 @@ async function rejectEmergency(
       })
     ).json<{ token: string }>();
     const publish = () => regularPost(app, publisher, { ...next, token });
-    const waitingFor = (key: number) =>
-      expect
-        .poll(
-          async () =>
-            (
-              await sql`select from pg_locks where locktype='advisory'
-        and classid=1314080582 and objid=${key} and not granted`.execute(db)
-            ).rows.length,
-        )
-        .toBeGreaterThan(0);
+    const waitingFor = (key: number, blocker: number) =>
+      vi.waitFor(
+        async () => {
+          const {
+            rows: [waiter],
+          } = await sql<{ pid: number }>`
+          select pid from pg_locks where locktype='advisory'
+          and classid=1314080582 and objid=${key} and not granted
+          and ${blocker}::int = any(pg_blocking_pids(pid))`.execute(db);
+          if (!waiter)
+            throw new Error(
+              `Waiting for Lock ${String(key)} held by PID ${String(blocker)}`,
+            );
+          return waiter.pid;
+        },
+        { timeout: 10000 },
+      );
     if (scenario === "parallel") {
       let publication: ReturnType<typeof publish> | undefined;
       let rejection: ReturnType<typeof reject> | undefined;
       await db.transaction().execute(async (trx) => {
-        await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(trx);
+        const {
+          rows: [holder],
+        } = await sql<{ pid: number }>`
+          select pg_backend_pid() as pid, pg_advisory_xact_lock(1314080582,69)`.execute(
+          trx,
+        );
+        if (!holder) throw new Error("Missing Publication Lock holder");
         publication = publish();
-        await waitingFor(69);
+        const publisherPid = await waitingFor(69, holder.pid);
         rejection = reject();
-        await waitingFor(66);
+        await waitingFor(66, publisherPid);
       });
       const response = await publication;
       expect(response?.statusCode, response?.body).toBe(201);
@@ -626,3 +640,123 @@ it("keeps an already approved Zone outside the emergency admin's visible Scope a
     (await sql`select from emergency_commit`.execute(db)).rows,
   ).toHaveLength(0);
 }, 30000);
+
+const expiryCases = (["session", "membership"] as const).flatMap((expiry) =>
+  (["Reject row", "Receipt row", "Revert preparation"] as const).map(
+    (stage) => ({ expiry, stage }),
+  ),
+);
+
+it.each(expiryCases)(
+  "denies Emergency afterwards when $expiry expires during $stage",
+  async ({ expiry, stage }) => {
+    const admin = await session(randomUUID());
+    const id = randomUUID();
+    const group = randomUUID();
+    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+      values(${tenantId},'zone:edge','group',${group},'approver','fixture')`.execute(
+      db,
+    );
+    const reviewer = await session(id, false, [group]);
+    const draft = await edit(admin, "urgent", "Restore access", "create");
+    const render = await app.inject({
+      url: `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}/emergency`,
+      method: "POST",
+      headers: { origin },
+      cookies: admin,
+    });
+    expect(render.statusCode, render.body).toBe(200);
+    const publication = await post(app, admin, {
+      ...draft,
+      emergency: {
+        reason: "Urgent restoration",
+        waivers: {},
+        reviewKey: render.json<{ reviewKey: string }>().reviewKey,
+      },
+    });
+    expect(publication.statusCode, publication.body).toBe(201);
+    const { number } = publication.json<{ number: number }>();
+    const inbox = await app.inject({
+      url: "/api/versions/emergency-reviews",
+      cookies: reviewer,
+    });
+    expect(inbox.statusCode, inbox.body).toBe(200);
+    const [review] =
+      inbox.json<{ version: number; reviewKey: string; scopes: string[] }[]>();
+    expect(review).toMatchObject({ version: number, scopes: ["zone:edge"] });
+    if (!review) throw new Error("Missing Emergency review");
+    const reject = (cookies: Cookies) =>
+      app.inject({
+        url: `/api/versions/${String(number)}/emergency-review`,
+        method: "POST",
+        headers: { origin },
+        cookies,
+        payload: {
+          decision: "reject",
+          comment: "Restore the reviewed policy",
+          reviewKey: review.reviewKey,
+        },
+      });
+    const state = async () => ({
+      decision: (
+        await sql`select decisions,revert_id from emergency_commit where version=${number}`.execute(
+          db,
+        )
+      ).rows,
+      reverts: (
+        await sql`select id from change_set where history_action='revert' and history_version=${number} order by id`.execute(
+          db,
+        )
+      ).rows,
+      audit: (
+        await sql`select action,result from audit_entry where action in ('rejectEmergencyCommit','revertCommit') order by id`.execute(
+          db,
+        )
+      ).rows,
+    });
+
+    const receipt =
+      stage === "Receipt row" ? await reject(reviewer) : undefined;
+    if (receipt) expect(receipt.statusCode, receipt.body).toBe(200);
+    const before = await state();
+    if (!receipt)
+      expect(before).toEqual({
+        decision: [{ decisions: {}, revert_id: null }],
+        reverts: [],
+        audit: [],
+      });
+    const lock =
+      stage === "Revert preparation"
+        ? sql`select pg_advisory_xact_lock(1314080582,69)`
+        : sql`select from emergency_commit where version=${number} for update`;
+    const denied = await expireWhileBlocked(
+      { id, cookies: reviewer },
+      expiry,
+      lock,
+      () => reject(reviewer),
+    );
+    expect(await state()).toEqual(before);
+    expect(denied.statusCode, denied.body).toBe(403);
+
+    const fresh = await session(id, false, [group]);
+    const accepted = await reject(fresh);
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    if (receipt) expect(accepted.json()).toEqual(receipt.json());
+    const acceptedState = await state();
+    expect(acceptedState.reverts).toEqual([
+      { id: accepted.json<{ revertId: string }>().revertId },
+    ]);
+    expect(acceptedState.audit).toEqual([
+      { action: "revertCommit", result: "success" },
+      {
+        action: "rejectEmergencyCommit",
+        result: accepted.json<{ revertId: string }>().revertId,
+      },
+    ]);
+    const replay = await reject(fresh);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted.json());
+    expect(await state()).toEqual(acceptedState);
+  },
+  30000,
+);

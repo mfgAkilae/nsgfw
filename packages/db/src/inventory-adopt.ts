@@ -263,7 +263,6 @@ export function claimInventoryProposal(
     await lockDraftPublication(trx);
     const person = { tenant, id: actor.id };
     await lockSelection(trx, person);
-    const grants = await sessionGrants(trx, tenant, actor, true);
     const {
       rows: [set],
     } = await sql<{
@@ -291,17 +290,18 @@ export function claimInventoryProposal(
     const manual = set.closing_path
       ? requirements
       : requirements.filter((r) => r.level === "none");
-    if (
-      !manual.length ||
-      !manual.every((r) => hasRole(grants, "editor", r.path))
-    )
-      return 404;
+    const coversManualScopes = async () => {
+      const grants = await sessionGrants(trx, tenant, actor, true);
+      return manual.every((r) => hasRole(grants, "editor", r.path));
+    };
+    if (!manual.length || !(await coversManualScopes())) return 404;
     if (
       !(await validInventoryProposal(trx, tenant, id)) ||
       (await missingApprovals(trx, tenant, id, set.revision, requirements))
         .length
     )
       return 409;
+    if (!(await coversManualScopes())) return 404;
     await sql`update change_set set owner_id=${actor.id} where id=${id}`.execute(
       trx,
     );

@@ -314,6 +314,7 @@ export function accessSession(
   sessionHash: string,
   preferences?: Preferences,
   groups?: (id: string) => Promise<string[]>,
+  currentMembership = false,
 ) {
   return auditTransaction(db, async (trx, record) => {
     const session = await trx
@@ -343,10 +344,12 @@ export function accessSession(
         .where("session_hash", "=", sessionHash)
         .execute();
     }
-    const grants = await sessionGrants(trx, tenantId, {
-      id: session.object_id,
-      sessionHash,
-    });
+    const grants = await sessionGrants(
+      trx,
+      tenantId,
+      { id: session.object_id, sessionHash },
+      currentMembership,
+    );
     if (!grants.length)
       return {
         displayName,

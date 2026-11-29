@@ -209,6 +209,19 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect((await post(app, admin, request)).json()).toEqual({
     reason: "approvalRequired",
   });
+  const rejected = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: positive,
+    headers: { origin },
+    payload: {
+      revision: draft.revision,
+      decision: "reject",
+      comment: "Needs another review",
+    },
+  });
+  expect(rejected.statusCode).toBe(403);
+  expect(await state()).toBe("submitted");
   const restored = await session(id, false, [group]);
   expect(await state()).toBe("approved");
   for (const cookies of [reviewer, fresh, positive, restored])
@@ -1048,17 +1061,26 @@ it("blocked rebased preview invalidates Approval", async () => {
     description: "Folder",
   });
   expect(published.statusCode, published.body).toBe(201);
+  const rebased = await db
+    .selectFrom("change_set")
+    .select("revision")
+    .where("id", "=", draft.setId)
+    .executeTakeFirstOrThrow();
+  expect(rebased.revision).toBeGreaterThan(draft.revision);
   const poll = async () =>
     (await call(owner, "/api/change-sets/current/preview")).json<{
+      setId: string;
+      revision: number;
       summary: { status: string; reason?: string } | null;
     }>();
-  await expect
-    .poll(async () => (await poll()).summary?.status, { timeout: 10000 })
-    .toBe("blocked");
+  await expect.poll(poll, { timeout: 10000 }).toMatchObject({
+    setId: draft.setId,
+    revision: rebased.revision,
+    summary: { status: "blocked", reason: "missingDeployedState" },
+  });
   const inbox = (await call(reviewer, "/api/change-sets/reviews")).json<
     { id: string; state: string }[]
   >();
-  expect((await poll()).summary?.reason).toBe("missingDeployedState");
   expect(inbox.find((e) => e.id === draft.setId)?.state).toBe("submitted");
   expect(
     (

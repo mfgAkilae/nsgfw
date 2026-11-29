@@ -25,6 +25,7 @@ interface Scope {
   level: string;
 }
 type Decision = "approve" | "reject";
+class EmergencyReviewExpired extends Error {}
 interface Receipt {
   actor: string;
   decision: Decision;
@@ -160,17 +161,18 @@ export function decideEmergency(
     ).rows[0];
     if (!row) return { status: 404 };
     const nodes = await scopeNodes(trx, tenant);
+    const stillApprover = async (selected: Scope[]) => {
+      const current = await sessionGrants(trx, tenant, actor, true);
+      return selected.every((scope) =>
+        visibleScope(scope, "approver", current, nodes),
+      );
+    };
     const reviewed = row.owed.filter((scope) => {
       const receipt = row.decisions[scope.scope];
       return receipt?.actor === actor.id && receipt.reviewKey === reviewKey;
     });
     if (reviewed.length) {
-      if (
-        !reviewed.every((scope) =>
-          visibleScope(scope, "approver", grants, nodes),
-        )
-      )
-        return { status: 403 };
+      if (!(await stillApprover(reviewed))) return { status: 403 };
       const exact = reviewed.every(({ scope }) => {
         const prior = row.decisions[scope];
         return prior?.comment === comment && prior.decision === decision;
@@ -185,6 +187,8 @@ export function decideEmergency(
     const entry = await project(trx, row, actor, grants, nodes);
     const scopes = decision === "approve" ? entry.approvable : entry.scopes;
     if (!scopes.length) return { status: 403 };
+    const selected = row.owed.filter((scope) => scopes.includes(scope.scope));
+    if (!(await stillApprover(selected))) return { status: 403 };
     if (
       row.revert_id ||
       entry.reviewKey !== reviewKey ||
@@ -209,6 +213,10 @@ export function decideEmergency(
           )
         : null;
     if (decision === "reject" && !revertId) return { status: 409 };
+    // Revert preparation can wait on Publication. Roll back its Draft if
+    // the Session or its directory membership expired while it was running.
+    if (revertId && !(await stillApprover(selected)))
+      throw new EmergencyReviewExpired();
     const receipts = Object.fromEntries(
       scopes.map((scope) => [
         scope,
@@ -234,5 +242,9 @@ export function decideEmergency(
       scopes,
     });
     return { status: 200, body: { revertId } };
+  }).catch((error: unknown) => {
+    if (error instanceof EmergencyReviewExpired)
+      return { status: 403, body: undefined };
+    throw error;
   });
 }

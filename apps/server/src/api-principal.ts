@@ -8,6 +8,7 @@ export interface ApiPrincipal {
 }
 export type ResolvePrincipal = (
   request: FastifyRequest,
+  currentMembership?: boolean,
 ) => Promise<ApiPrincipal | undefined>;
 
 export const bearerPrincipals = new WeakMap<FastifyRequest, ApiPrincipal>();
