@@ -1,0 +1,21 @@
+2026-11-29T21:29:24.566072545Z {"phase":"starting baseline translation","zones":204,"rules":102,"objects":102}
+2026-11-29T21:29:24.580003467Z {"phase":"seed translation","zones":204,"ms":13.777335999999991,"peakKiB":122660}
+2026-11-29T21:29:24.597163942Z {"id":"1","timestamp":"2026-11-29T21:29:24.593Z","tenantId":"fc75f57b-7db8-42cb-8a6e-000000000001","actorId":"publisher","actor":"publisher","kind":"access","action":"signIn","subject":"Session","reason":"Signed in to the console","ticket":null,"setId":null,"result":"success","scopes":["instance"],"previousHash":null,"hash":"fe14b914f6ce6238da26948fe1dc2c859a954efa7fbd84b094245bb893d78b12"}
+2026-11-29T21:29:24.606931844Z {"phase":"seeding version","table":"rule_base_value","rows":510}
+2026-11-29T21:29:24.624167116Z {"phase":"seeding version","table":"version_fact","rows":1837}
+2026-11-29T21:29:24.730035530Z job_exit=0
+2026-11-29T21:29:24.731525581Z 85278720
+2026-11-29T21:29:24.731539031Z low 0
+2026-11-29T21:29:24.731539821Z high 0
+2026-11-29T21:29:24.731540491Z max 0
+2026-11-29T21:29:24.731540991Z oom 0
+2026-11-29T21:29:24.731541451Z oom_kill 0
+2026-11-29T21:29:24.731541971Z oom_group_kill 0
+2026-11-29T21:29:24.731542702Z usage_usec 599685
+2026-11-29T21:29:24.731543932Z user_usec 477214
+2026-11-29T21:29:24.731544372Z system_usec 122470
+2026-11-29T21:29:24.731544782Z nr_periods 9
+2026-11-29T21:29:24.731545182Z nr_throttled 0
+2026-11-29T21:29:24.731545582Z throttled_usec 0
+2026-11-29T21:29:24.731546022Z nr_bursts 0
+2026-11-29T21:29:24.731546442Z burst_usec 0

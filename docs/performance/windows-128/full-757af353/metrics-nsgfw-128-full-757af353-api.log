@@ -1,0 +1,884 @@
+2026-11-29T21:31:27Z
+370548736
+374136832
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 1730404
+user_usec 1427777
+system_usec 302626
+nr_periods 34
+nr_throttled 0
+throttled_usec 0
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:31:33Z
+505442304
+567623680
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 7941046
+user_usec 7161879
+system_usec 779167
+nr_periods 96
+nr_throttled 1
+throttled_usec 17413
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:31:39Z
+1557581824
+1761308672
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 18655635
+user_usec 16238551
+system_usec 2417083
+nr_periods 159
+nr_throttled 37
+throttled_usec 4683475
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:31:45Z
+1740111872
+1899634688
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 30998019
+user_usec 27697538
+system_usec 3300480
+nr_periods 222
+nr_throttled 90
+throttled_usec 10086121
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:31:52Z
+1887895552
+1929109504
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 39688834
+user_usec 35786864
+system_usec 3901970
+nr_periods 284
+nr_throttled 117
+throttled_usec 12049528
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:31:58Z
+2158960640
+2254626816
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 47010369
+user_usec 42426184
+system_usec 4584185
+nr_periods 347
+nr_throttled 120
+throttled_usec 12243023
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:04Z
+2681839616
+2684157952
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 58993172
+user_usec 53350483
+system_usec 5642689
+nr_periods 409
+nr_throttled 173
+throttled_usec 17738368
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:11Z
+2607509504
+2796953600
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 69981159
+user_usec 63694307
+system_usec 6286852
+nr_periods 472
+nr_throttled 213
+throttled_usec 21176194
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:17Z
+2640306176
+2796953600
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 75716462
+user_usec 68960814
+system_usec 6755648
+nr_periods 534
+nr_throttled 213
+throttled_usec 21182256
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:23Z
+2577170432
+2796953600
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 86602085
+user_usec 79033926
+system_usec 7568158
+nr_periods 597
+nr_throttled 253
+throttled_usec 25805604
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:29Z
+2602061824
+2796953600
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 98201604
+user_usec 90049018
+system_usec 8152586
+nr_periods 659
+nr_throttled 298
+throttled_usec 28857320
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:35Z
+2603311104
+2796953600
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 104037299
+user_usec 95405964
+system_usec 8631335
+nr_periods 721
+nr_throttled 299
+throttled_usec 28889268
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:42Z
+2706305024
+2806894592
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 115294284
+user_usec 105808095
+system_usec 9486189
+nr_periods 786
+nr_throttled 339
+throttled_usec 34351180
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:48Z
+2547855360
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 127344928
+user_usec 117033914
+system_usec 10311013
+nr_periods 849
+nr_throttled 390
+throttled_usec 38443172
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:32:55Z
+2421362688
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 134496565
+user_usec 123642443
+system_usec 10854122
+nr_periods 913
+nr_throttled 402
+throttled_usec 39180135
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:01Z
+2459873280
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 142964086
+user_usec 131643913
+system_usec 11320172
+nr_periods 976
+nr_throttled 417
+throttled_usec 42129077
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:07Z
+2565328896
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 155227536
+user_usec 143025734
+system_usec 12201802
+nr_periods 1039
+nr_throttled 468
+throttled_usec 45823184
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:13Z
+2417557504
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 165807708
+user_usec 153070668
+system_usec 12737039
+nr_periods 1101
+nr_throttled 502
+throttled_usec 49404144
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:20Z
+2428219392
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 171756709
+user_usec 158557564
+system_usec 13199145
+nr_periods 1163
+nr_throttled 502
+throttled_usec 49404144
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:26Z
+2416574464
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 183102081
+user_usec 169133428
+system_usec 13968652
+nr_periods 1226
+nr_throttled 546
+throttled_usec 53621940
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:32Z
+2295336960
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 194931727
+user_usec 180265565
+system_usec 14666161
+nr_periods 1289
+nr_throttled 599
+throttled_usec 58550995
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:38Z
+2325880832
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 201837010
+user_usec 186644348
+system_usec 15192661
+nr_periods 1351
+nr_throttled 611
+throttled_usec 59241199
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:45Z
+2434842624
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 210836484
+user_usec 195091125
+system_usec 15745359
+nr_periods 1417
+nr_throttled 630
+throttled_usec 61260503
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:51Z
+2237038592
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 222746046
+user_usec 206242876
+system_usec 16503170
+nr_periods 1480
+nr_throttled 684
+throttled_usec 65600385
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:33:57Z
+2278977536
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 232638832
+user_usec 215454662
+system_usec 17184169
+nr_periods 1542
+nr_throttled 722
+throttled_usec 68975118
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:04Z
+1635180544
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 238819422
+user_usec 221093279
+system_usec 17726143
+nr_periods 1604
+nr_throttled 723
+throttled_usec 69018250
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:10Z
+2128855040
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 250610135
+user_usec 231844378
+system_usec 18765756
+nr_periods 1667
+nr_throttled 773
+throttled_usec 74076156
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:16Z
+2106224640
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 262515770
+user_usec 243039271
+system_usec 19476498
+nr_periods 1730
+nr_throttled 816
+throttled_usec 77993760
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:23Z
+2208849920
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 268148314
+user_usec 248158665
+system_usec 19989649
+nr_periods 1792
+nr_throttled 817
+throttled_usec 78001036
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:29Z
+2138525696
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 277954419
+user_usec 257228550
+system_usec 20725869
+nr_periods 1856
+nr_throttled 846
+throttled_usec 81292114
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:35Z
+2067042304
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 289752307
+user_usec 268239791
+system_usec 21512516
+nr_periods 1919
+nr_throttled 898
+throttled_usec 85874688
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:42Z
+2063204352
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 298540066
+user_usec 276398695
+system_usec 22141370
+nr_periods 1982
+nr_throttled 925
+throttled_usec 88104254
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:48Z
+2210889728
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 305411849
+user_usec 282814759
+system_usec 22597090
+nr_periods 2045
+nr_throttled 928
+throttled_usec 88612947
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:34:54Z
+2803847168
+2842320896
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 317544413
+user_usec 293857717
+system_usec 23686696
+nr_periods 2108
+nr_throttled 984
+throttled_usec 94566158
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:00Z
+2654769152
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 329639146
+user_usec 305144230
+system_usec 24494915
+nr_periods 2171
+nr_throttled 1038
+throttled_usec 99517051
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:07Z
+2271641600
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 335962184
+user_usec 310944428
+system_usec 25017755
+nr_periods 2234
+nr_throttled 1043
+throttled_usec 100068078
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:13Z
+2250326016
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 345956449
+user_usec 320342605
+system_usec 25613843
+nr_periods 2298
+nr_throttled 1072
+throttled_usec 103122330
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:20Z
+2211106816
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 358089552
+user_usec 331664838
+system_usec 26424714
+nr_periods 2363
+nr_throttled 1120
+throttled_usec 107506809
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:26Z
+2314633216
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 366181340
+user_usec 339286269
+system_usec 26895071
+nr_periods 2425
+nr_throttled 1143
+throttled_usec 109334395
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:32Z
+2319450112
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 374158770
+user_usec 346769227
+system_usec 27389542
+nr_periods 2489
+nr_throttled 1156
+throttled_usec 111260490
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:38Z
+2218344448
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 386285255
+user_usec 358050215
+system_usec 28235039
+nr_periods 2551
+nr_throttled 1209
+throttled_usec 115904682
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:45Z
+2265743360
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 395640255
+user_usec 366848929
+system_usec 28791326
+nr_periods 2614
+nr_throttled 1244
+throttled_usec 118413825
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:51Z
+2385588224
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 401932641
+user_usec 372739282
+system_usec 29193359
+nr_periods 2677
+nr_throttled 1245
+throttled_usec 118421861
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:35:57Z
+2184626176
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 414035008
+user_usec 383828651
+system_usec 30206357
+nr_periods 2740
+nr_throttled 1298
+throttled_usec 123050349
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:03Z
+2187300864
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 426104857
+user_usec 395201447
+system_usec 30903409
+nr_periods 2802
+nr_throttled 1352
+throttled_usec 127732795
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:10Z
+2077249536
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 431872541
+user_usec 400537510
+system_usec 31335030
+nr_periods 2865
+nr_throttled 1354
+throttled_usec 128019309
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:16Z
+2077220864
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 442330594
+user_usec 410288834
+system_usec 32041760
+nr_periods 2928
+nr_throttled 1387
+throttled_usec 130926775
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:22Z
+2061938688
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 454565397
+user_usec 421729182
+system_usec 32836215
+nr_periods 2991
+nr_throttled 1438
+throttled_usec 134970638
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:29Z
+2107936768
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 461490141
+user_usec 428119691
+system_usec 33370449
+nr_periods 3055
+nr_throttled 1456
+throttled_usec 136395334
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:35Z
+2036428800
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 470951114
+user_usec 436975797
+system_usec 33975316
+nr_periods 3119
+nr_throttled 1482
+throttled_usec 138746039
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:42Z
+2193620992
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 483183841
+user_usec 448302814
+system_usec 34881026
+nr_periods 3183
+nr_throttled 1532
+throttled_usec 142488670
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:36:48Z
+2055348224
+2877530112
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 491677017
+user_usec 456242486
+system_usec 35434531
+nr_periods 3246
+nr_throttled 1561
+throttled_usec 145423287
+nr_bursts 0
+burst_usec 0

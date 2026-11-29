@@ -1,0 +1,4 @@
+{"role": "db", "oomKilled": false, "exit": 0, "peakBytes": 183435264, "peakCpuCoresSampled": 0.9923396666666666, "cpuUsec": 15088843, "throttledUsec": 66077669, "oom": 0, "oomKill": 0}
+{"role": "seed", "oomKilled": false, "exit": 0, "peakBytes": 85278720, "peakCpuCoresSampled": null, "cpuUsec": 599685, "throttledUsec": 0, "oom": 0, "oomKill": 0}
+{"role": "api", "oomKilled": false, "exit": 0, "peakBytes": 311668736, "peakCpuCoresSampled": 0.7702941666666666, "cpuUsec": 11686091, "throttledUsec": 114042, "oom": 0, "oomKill": 0}
+{"role": "client", "oomKilled": false, "exit": 1, "peakBytes": 112660480, "peakCpuCoresSampled": 0.08271785714285715, "cpuUsec": 1917666, "throttledUsec": 71724, "oom": 0, "oomKill": 0}

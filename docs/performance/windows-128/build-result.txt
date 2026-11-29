@@ -1,0 +1,13 @@
+#18 exporting layers 1.8s done
+#18 exporting manifest sha256:c4258bf4b894c3e852426668b044a7ebc4fc3d0772b67a27989cca77f5aba844 0.0s done
+#18 exporting config sha256:d529bd63b615bb7e966ef4c9f77a9902dff7b3dd71de1ce4f9c239311765fd44 0.0s done
+#18 exporting attestation manifest sha256:052522fc9f18bbbbec279e203429f196fc7a5f06146fe39c542a4866d1ca5ce7
+#18 exporting attestation manifest sha256:052522fc9f18bbbbec279e203429f196fc7a5f06146fe39c542a4866d1ca5ce7 0.1s done
+#18 exporting manifest list sha256:109d10ede510825d390296c7c9acce97a74208b1abfd1444a5b9f1d5349ca160
+#18 exporting manifest list sha256:109d10ede510825d390296c7c9acce97a74208b1abfd1444a5b9f1d5349ca160 0.1s done
+#18 naming to docker.io/library/nsgfw:128-b3da5337 done
+#18 unpacking to docker.io/library/nsgfw:128-b3da5337
+#18 unpacking to docker.io/library/nsgfw:128-b3da5337 2.1s done
+#18 DONE 4.3s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/k97lifos39erh9bgyc2szgnaw

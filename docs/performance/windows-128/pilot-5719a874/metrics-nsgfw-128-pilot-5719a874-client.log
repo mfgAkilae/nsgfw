@@ -1,0 +1,51 @@
+2026-11-29T21:29:28Z
+100724736
+104157184
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 738637
+user_usec 549963
+system_usec 188673
+nr_periods 15
+nr_throttled 3
+throttled_usec 71724
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:29:35Z
+108437504
+110084096
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 1317662
+user_usec 1087468
+system_usec 230194
+nr_periods 79
+nr_throttled 3
+throttled_usec 71724
+nr_bursts 0
+burst_usec 0
+2026-11-29T21:29:41Z
+109936640
+112660480
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 1781804
+user_usec 1486885
+system_usec 294919
+nr_periods 142
+nr_throttled 3
+throttled_usec 71724
+nr_bursts 0
+burst_usec 0

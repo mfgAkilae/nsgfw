@@ -1,0 +1,3 @@
+{"nsgs": 1, "samples": 20, "databaseWaves": 1, "verified": 20, "p50": 3520.4507570000005, "p95": 4468.3182, "pending": 20, "timeouts": 0, "successP50": 3520.4507570000005, "successP95": 4468.3182, "httpStatus": {}, "errors": {}, "acceptance": false}
+{"nsgs": 200, "samples": 20, "databaseWaves": 1, "verified": 20, "p50": 3727.5426210000005, "p95": 4777.246456, "pending": 20, "timeouts": 0, "successP50": 3727.5426210000005, "successP95": 4777.246456, "httpStatus": {}, "errors": {}, "acceptance": false}
+{"nsgs": 201, "samples": 20, "databaseWaves": 1, "verified": 20, "p50": 2892.7452890000004, "p95": 3879.515142, "pending": 20, "timeouts": 0, "successP50": 2892.7452890000004, "successP95": 3879.515142, "httpStatus": {}, "errors": {}, "acceptance": true}

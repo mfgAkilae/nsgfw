@@ -1,0 +1,4 @@
+ca58c1a12b408de04558a46566d702821ff19952fcf2f3dc65d1fc787c228dc3
+docker: Error response from daemon: failed to create task for container: failed to initialize logging driver: compression cannot be enabled when max file count is 1
+
+Run 'docker run --help' for more information

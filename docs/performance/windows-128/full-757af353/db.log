@@ -1,0 +1,73 @@
+2026-11-29T21:30:03.245079357Z ********************************************************************************
+2026-11-29T21:30:03.245109897Z WARNING: POSTGRES_HOST_AUTH_METHOD has been set to "trust". This will allow
+2026-11-29T21:30:03.245110947Z          anyone with access to the Postgres port to access your database without
+2026-11-29T21:30:03.245111527Z          a password, even if POSTGRES_PASSWORD is set. See PostgreSQL
+2026-11-29T21:30:03.245112057Z          documentation about "trust":
+2026-11-29T21:30:03.245113157Z          https://www.postgresql.org/docs/current/auth-trust.html
+2026-11-29T21:30:03.245114477Z          In Docker's default configuration, this is effectively any other
+2026-11-29T21:30:03.245114967Z          container on the same system.
+2026-11-29T21:30:03.245115447Z
+2026-11-29T21:30:03.245115927Z          It is not recommended to use POSTGRES_HOST_AUTH_METHOD=trust. Replace
+2026-11-29T21:30:03.245116437Z          it with "-e POSTGRES_PASSWORD=password" instead to set a password in
+2026-11-29T21:30:03.245116947Z          "docker run".
+2026-11-29T21:30:03.245118307Z ********************************************************************************
+2026-11-29T21:30:03.255226319Z The files belonging to this database system will be owned by user "postgres".
+2026-11-29T21:30:03.255246629Z This user must also own the server process.
+2026-11-29T21:30:03.255247809Z
+2026-11-29T21:30:03.255350368Z The database cluster will be initialized with locale "en_US.utf8".
+2026-11-29T21:30:03.255354608Z The default database encoding has accordingly been set to "UTF8".
+2026-11-29T21:30:03.255355288Z The default text search configuration will be set to "english".
+2026-11-29T21:30:03.255356518Z
+2026-11-29T21:30:03.255357008Z Data page checksums are disabled.
+2026-11-29T21:30:03.255357468Z
+2026-11-29T21:30:03.255357908Z fixing permissions on existing directory /var/lib/postgresql/data ... ok
+2026-11-29T21:30:03.255538123Z creating subdirectories ... ok
+2026-11-29T21:30:03.255543513Z selecting dynamic shared memory implementation ... posix
+2026-11-29T21:30:03.263809655Z selecting default "max_connections" ... 100
+2026-11-29T21:30:03.274639814Z selecting default "shared_buffers" ... 128MB
+2026-11-29T21:30:03.295013458Z selecting default time zone ... UTC
+2026-11-29T21:30:03.295312748Z creating configuration files ... ok
+2026-11-29T21:30:03.359100597Z running bootstrap script ... ok
+2026-11-29T21:30:03.453889391Z sh: locale: not found
+2026-11-29T21:30:03.453917711Z 2026-11-29 21:30:03.453 UTC [39] WARNING:  no usable system locales were found
+2026-11-29T21:30:03.643067018Z performing post-bootstrap initialization ... ok
+2026-11-29T21:30:03.645824077Z syncing data to disk ... ok
+2026-11-29T21:30:03.645871477Z
+2026-11-29T21:30:03.645878777Z
+2026-11-29T21:30:03.645879947Z Success. You can now start the database server using:
+2026-11-29T21:30:03.645881927Z
+2026-11-29T21:30:03.645882817Z     pg_ctl -D /var/lib/postgresql/data -l logfile start
+2026-11-29T21:30:03.645883927Z
+2026-11-29T21:30:03.645823142Z initdb: warning: enabling "trust" authentication for local connections
+2026-11-29T21:30:03.645889887Z initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+2026-11-29T21:30:03.667058889Z waiting for server to start....2026-11-29 21:30:03.666 UTC [63] LOG:  starting PostgreSQL 17.10 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-29T21:30:03.667077779Z 2026-11-29 21:30:03.666 UTC [63] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-29T21:30:03.668358471Z 2026-11-29 21:30:03.668 UTC [66] LOG:  database system was shut down at 2026-11-29 21:30:03 UTC
+2026-11-29T21:30:03.670643736Z 2026-11-29 21:30:03.670 UTC [63] LOG:  database system is ready to accept connections
+2026-11-29T21:30:03.759416463Z  done
+2026-11-29T21:30:03.759445443Z server started
+2026-11-29T21:30:03.782740715Z CREATE DATABASE
+2026-11-29T21:30:03.783189869Z
+2026-11-29T21:30:03.783194309Z
+2026-11-29T21:30:03.783194939Z /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+2026-11-29T21:30:03.783197159Z
+2026-11-29T21:30:03.783731898Z waiting for server to shut down...2026-11-29 21:30:03.783 UTC [63] LOG:  received fast shutdown request
+2026-11-29T21:30:03.783751658Z .2026-11-29 21:30:03.783 UTC [63] LOG:  aborting any active transactions
+2026-11-29T21:30:03.784895955Z 2026-11-29 21:30:03.784 UTC [63] LOG:  background worker "logical replication launcher" (PID 69) exited with exit code 1
+2026-11-29T21:30:03.785277265Z 2026-11-29 21:30:03.785 UTC [64] LOG:  shutting down
+2026-11-29T21:30:03.785281995Z 2026-11-29 21:30:03.785 UTC [64] LOG:  checkpoint starting: shutdown immediate
+2026-11-29T21:30:03.788769677Z 2026-11-29 21:30:03.788 UTC [64] LOG:  checkpoint complete: wrote 926 buffers (22.6%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.003 s, sync=0.001 s, total=0.004 s; sync files=301, longest=0.001 s, average=0.001 s; distance=4266 kB, estimate=4266 kB; lsn=0/191C758, redo lsn=0/191C758
+2026-11-29T21:30:03.791501550Z 2026-11-29 21:30:03.791 UTC [63] LOG:  database system is shut down
+2026-11-29T21:30:03.884016939Z  done
+2026-11-29T21:30:03.884041889Z server stopped
+2026-11-29T21:30:03.884955517Z
+2026-11-29T21:30:03.884960797Z PostgreSQL init process complete; ready for start up.
+2026-11-29T21:30:03.884962537Z
+2026-11-29T21:30:03.893735537Z 2026-11-29 21:30:03.893 UTC [1] LOG:  starting PostgreSQL 17.10 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-29T21:30:03.893815107Z 2026-11-29 21:30:03.893 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-29T21:30:03.893819777Z 2026-11-29 21:30:03.893 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-29T21:30:03.893953526Z 2026-11-29 21:30:03.893 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-29T21:30:03.895128484Z 2026-11-29 21:30:03.895 UTC [79] LOG:  database system was shut down at 2026-11-29 21:30:03 UTC
+2026-11-29T21:30:03.897159119Z 2026-11-29 21:30:03.897 UTC [1] LOG:  database system is ready to accept connections
+2026-11-29T21:35:03.484330080Z 2026-11-29 21:35:03.483 UTC [77] LOG:  checkpoint starting: time
+2026-11-29T21:36:43.831594569Z 2026-11-29 21:36:43.831 UTC [1044] LOG:  could not receive data from client: Connection reset by peer
