@@ -333,7 +333,9 @@ export async function applyReview(
   const eligible = requirements.filter(
     (r) => r.level !== "none" && hasRole(grants, "approver", r.path),
   );
-  let audited = decision === "submit" ? requirements : eligible;
+  let audited = (decision === "submit" ? requirements : eligible).map(
+    (r) => r.scope,
+  );
   if (decision === "submit") {
     if (
       !set.description.trim() ||
@@ -420,7 +422,7 @@ export async function applyReview(
     if (!("sessionHash" in actor)) return { status: 403 } as const;
     const author = await isChangeSetAuthor(trx, setId, actor.id);
     const covered = eligible.filter((r) => r.level !== "four-eyes" || !author);
-    audited = covered;
+    audited = covered.map((r) => r.scope);
     if (!covered.length) return { status: 403 } as const;
     const state = await handoverState(
       trx,
@@ -512,11 +514,13 @@ export async function applyReview(
       trx,
     );
   } else {
-    const withdrawn =
-      await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and approver_id=${actor.id} and invalidated_at is null returning id`.execute(
-        trx,
-      );
+    const withdrawn = await sql<{
+      scope: string;
+    }>`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and approver_id=${actor.id} and invalidated_at is null returning scope`.execute(
+      trx,
+    );
     if (!withdrawn.rows.length) return { status: 403 } as const;
+    audited = withdrawn.rows.map(({ scope }) => scope);
   }
   record({
     tenantId: tenant,
@@ -528,7 +532,7 @@ export async function applyReview(
     setId,
     reason: comment || decision,
     result: "success",
-    scopes: audited.map((r) => r.scope),
+    scopes: audited,
   });
   return { status: 204 } as const;
 }

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
@@ -8,6 +8,7 @@ import {
   migrate,
   openDatabase,
   saveNetworkRead,
+  verifyAuditIfDue,
   type CommitRequest,
 } from "@nsgfw/db";
 import { anyAddress, anyService } from "@nsgfw/model";
@@ -336,17 +337,144 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
         );
       const unaffected = { scope: "zone:" + zone.id, handover: null };
       expect((await approvals()).rows).toEqual([unaffected]);
-      await expect(
-        oldDb.decideReview(
-          previous,
-          tenantId,
-          who(approverId, reviewer),
-          draft.setId,
-          draft.revision,
-          "approve",
-          "",
-        ),
-      ).rejects.toThrow("Approval requires the current writer handover ID");
+      const zoneScope = "zone:" + candidate.id;
+      const auditUrl = (scope: string) =>
+        "/api/audit-log?scope=" + encodeURIComponent(scope);
+      type ReviewAudit = {
+        entries: {
+          action: string;
+          actorId: string;
+          setId: string;
+          scopes: string[];
+          reason: string;
+        }[];
+      };
+      const auditFor = async (scope: string) =>
+        (await request(old, historic, auditUrl(scope)))
+          .json<ReviewAudit>()
+          .entries.filter(
+            (entry) =>
+              entry.actorId === approverId && entry.setId === draft.setId,
+          );
+      const oldRemark = '032 review · Überprüfung "Scope"';
+      expect(
+        (
+          await request(
+            old,
+            reviewer,
+            "/api/change-sets/" + draft.setId + "/decision",
+            "POST",
+            {
+              decision: "withdraw",
+              revision: draft.revision,
+            },
+          )
+        ).statusCode,
+      ).toBe(204);
+      expect((await approvals()).rows).toEqual([]);
+      expect(
+        (await auditFor(unaffected.scope)).find(
+          (entry) => entry.action === "withdraw",
+        )?.scopes,
+      ).toEqual([unaffected.scope]);
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(
+          (
+            await decide(old, reviewer, draft, "approve", {
+              comment: oldRemark,
+            })
+          ).statusCode,
+        ).toBe(204);
+        expect((await approvals()).rows).toEqual([unaffected]);
+      }
+      const partialAudit = async (scope: string) =>
+        (await auditFor(scope)).filter(
+          (entry) => entry.action === "approve" && entry.reason === oldRemark,
+        );
+      expect(
+        (await partialAudit(unaffected.scope)).map(({ scopes }) => scopes),
+      ).toEqual([[unaffected.scope], [unaffected.scope]]);
+      expect(await partialAudit(zoneScope)).toEqual([]);
+
+      const edgeViewerId = randomUUID();
+      const edgeViewer = await session(edgeViewerId, false);
+      expect(
+        (
+          await request(old, historic, "/api/access/assignments", "PUT", {
+            kind: "user",
+            principalId: edgeViewerId,
+            scope: unaffected.scope,
+            role: "viewer",
+          })
+        ).statusCode,
+      ).toBe(204);
+      const scopedAudit = (
+        await request(old, edgeViewer, auditUrl(unaffected.scope))
+      ).json<ReviewAudit>();
+      expect(
+        scopedAudit.entries
+          .filter((entry) => entry.reason === oldRemark)
+          .map(({ scopes }) => scopes),
+      ).toEqual([[unaffected.scope], [unaffected.scope]]);
+      const boundOnlyId = randomUUID();
+      const boundOnly = await session(boundOnlyId, false);
+      expect(
+        (
+          await request(old, historic, "/api/access/assignments", "PUT", {
+            kind: "user",
+            principalId: boundOnlyId,
+            scope: "vnet:" + vnetId,
+            role: "approver",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect((await decide(old, boundOnly, draft, "approve")).statusCode).toBe(
+        500,
+      );
+      expect((await approvals()).rows).toEqual([unaffected]);
+      const boundOnlyAudit = (
+        await sql`select from audit_entry
+        where "actorId"=${boundOnlyId} and "setId"=${draft.setId} and action='approve' and result='success'`.execute(
+          db,
+        )
+      ).rows;
+      expect(boundOnlyAudit).toEqual([]);
+      expect(
+        (
+          await decide(app, boundOnly, draft, "approve", {
+            handoverConfirmationId: id,
+          })
+        ).statusCode,
+      ).toBe(204);
+      const boundRow = () =>
+        sql<{ id: string; invalidated_at: Date | null }>`
+        select id,invalidated_at from change_set_approval
+        where set_id=${draft.setId} and approver_id=${boundOnlyId} order by id`.execute(
+          db,
+        );
+      const approvedBound = (await boundRow()).rows;
+      expect(approvedBound).toHaveLength(1);
+      expect(approvedBound[0]?.invalidated_at).toBeNull();
+      expect((await decide(old, boundOnly, draft, "approve")).statusCode).toBe(
+        500,
+      );
+      expect((await boundRow()).rows).toEqual(approvedBound);
+      expect(
+        (
+          await request(
+            old,
+            boundOnly,
+            "/api/change-sets/" + draft.setId + "/decision",
+            "POST",
+            {
+              decision: "withdraw",
+              revision: draft.revision,
+            },
+          )
+        ).statusCode,
+      ).toBe(204);
+      expect((await boundRow()).rows[0]?.invalidated_at).toBeTruthy();
       expect((await approvals()).rows).toEqual([unaffected]);
       expect(
         (
@@ -366,6 +494,16 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
           { scope: "zone:" + candidate.id, handover: id },
         ]),
       );
+      const approvedRows = (await approvals()).rows;
+      expect(
+        (await decide(old, reviewer, draft, "approve", { comment: oldRemark }))
+          .statusCode,
+      ).toBe(204);
+      expect((await approvals()).rows).toEqual(approvedRows);
+      expect(
+        (await partialAudit(unaffected.scope)).map(({ scopes }) => scopes),
+      ).toEqual([[unaffected.scope], [unaffected.scope], [unaffected.scope]]);
+      expect(await partialAudit(zoneScope)).toEqual([]);
       // Model an active row from the pre-fix 033 implementation. Commit independently
       // checks the artifact even though current inserts also carry a database fence.
       await sql`update change_set_approval set artifact=artifact-'handoverConfirmationId'
@@ -423,6 +561,22 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
           ]),
       });
       expect((await post(app, author, cleanDraft)).statusCode).toBe(201);
+      await verifyAuditIfDue(db);
+      const verification = await db
+        .selectFrom("audit_verification")
+        .selectAll()
+        .executeTakeFirstOrThrow();
+      const tail = await db
+        .selectFrom("audit_entry")
+        .select("id")
+        .orderBy("id", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect(verification).toMatchObject({
+        broken_id: null,
+        checked: tail.id,
+        through_id: tail.id,
+      });
     } finally {
       await old.close();
       await restartServer("app", {});
