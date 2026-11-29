@@ -1,3 +1,4 @@
+import { connectionOptions } from "./connection-options.js";
 import { PgBoss } from "pg-boss";
 
 import {
@@ -17,7 +18,7 @@ const recoveryQueue = "instance-recovery-check";
 const auditQueue = "audit-verification-due";
 function queue(connectionString: string, migrate: boolean, schema: string) {
   const boss = new PgBoss({
-    connectionString,
+    ...connectionOptions(connectionString),
     schema,
     migrate,
     createSchema: migrate,

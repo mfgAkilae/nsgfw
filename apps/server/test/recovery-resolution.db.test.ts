@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
@@ -23,15 +23,7 @@ it.each(["move", "copy"] as const)(
     const suffix = randomUUID().replaceAll("-", "");
     const api = "api_" + suffix,
       runtime = "runtime_" + suffix;
-    const grants = (
-      await readFile(
-        new URL("../../../scripts/test-image-roles.sql", import.meta.url),
-        "utf8",
-      )
-    )
-      .replaceAll("nsgfw_runtime", runtime)
-      .replaceAll("nsgfw_api", api);
-    await sql.raw(grants).execute(db);
+    await sql.raw(await splitRoleGrants(api, runtime)).execute(db);
     const url = new URL(address.href);
     url.searchParams.set(
       "options",
