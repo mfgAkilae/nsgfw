@@ -5,7 +5,7 @@ import { sharedReadBudget } from "@nsgfw/db";
 import { addSecondZone, subscriptionId } from "./publication-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { sql } from "kysely";
+import { sql, type KyselyPlugin } from "kysely";
 import { readFile } from "node:fs/promises";
 import {
   migrate,
@@ -645,6 +645,32 @@ it("keeps the queued NSG write skipped across worker restarts when its Zone subn
   ).toEqual([]);
 });
 
+function pauseQuery(fragment: string) {
+  let notify = () => {};
+  let release = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queries = new Set<object>();
+  const plugin: KyselyPlugin = {
+    transformQuery({ node, queryId }) {
+      if (JSON.stringify(node).includes(fragment)) queries.add(queryId);
+      return node;
+    },
+    async transformResult({ result, queryId }) {
+      if (queries.delete(queryId)) {
+        notify();
+        await released;
+      }
+      return result;
+    },
+  };
+  return { plugin, arrived, release };
+}
+
 it.runIf(!!process.env.NSGFW_036_ROOT)(
   "upgrades a serving 036 database and fences its resident worker and ordinary publisher",
   { meta: { from036: true }, timeout: 60000 },
@@ -689,6 +715,7 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
     const legacyWorker = old.openDatabase(grantRole(worker));
     const currentApi = openDatabase(grantRole(api));
     const currentWorker = openDatabase(grantRole(worker));
+    const combinedWorker = openDatabase(grantRole(combined));
     try {
       await sql`grant usage on schema ${sql.id(schema)} to ${roles};
         grant select,insert on audit_entry to ${roles};
@@ -732,7 +759,8 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
             writes.push(step.resource_id);
           return { status: "retry", delay: 60000 };
         },
-        () => Promise.resolve(null),
+        () =>
+          Promise.reject(new Error("The 036 worker must not verify a write")),
         async () => {
           expect(
             (
@@ -838,6 +866,161 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
       expect(persisted.inventory.subnets?.map((subnet) => subnet.id)).toContain(
         zone.subnetId + "-idle",
       );
+
+      const candidate = observed();
+      changePrefix(candidate, "10.0.0.0/25");
+      const newer = observed();
+      changePrefix(newer, "10.0.0.0/26");
+      const prepare = async () => {
+        await saveNetworkRead(currentWorker, envId, revision, candidate);
+        const [proposal] = (await proposals()).rows;
+        if (!proposal) throw new Error("Missing closing Adopt");
+        await expect
+          .poll(
+            async () => {
+              await submitPreparedExpiries(
+                currentWorker,
+                tenantId,
+                options.checkPlannedPolicies,
+                options.paths,
+              );
+              return (
+                await sql<{ ready: boolean }>`select not policy_pending as ready
+            from change_set_submission where set_id=${proposal.id}`.execute(db)
+              ).rows[0]?.ready;
+            },
+            { timeout: 10000 },
+          )
+          .toBe(true);
+        return proposal.id;
+      };
+      const published = async (id: string) =>
+        (await sql`select from version_commit where set_id=${id}`.execute(db))
+          .rows;
+      const publish = (worker: typeof currentWorker) =>
+        publishApprovedExpiries(worker, options, options.commitPrecheck);
+      const backendPid = async (connection: typeof currentWorker) => {
+        const pid = (
+          await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(
+            connection,
+          )
+        ).rows[0]?.pid;
+        if (!pid) throw new Error("Missing PostgreSQL backend PID");
+        return pid;
+      };
+      const waitForBlockedBackend = (pid: number, blocker: number) =>
+        expect
+          .poll(
+            async () =>
+              (
+                await sql<{
+                  waiting: boolean;
+                }>`select ${blocker} = any(pg_blocking_pids(${pid})) as waiting`.execute(
+                  db,
+                )
+              ).rows[0]?.waiting,
+            { timeout: 1200 },
+          )
+          .toBe(true);
+
+      const readerFirst = await prepare();
+      await currentWorker.connection().execute(async (publisher) => {
+        await legacyWorker.connection().execute(async (reader) => {
+          const pid = await backendPid(publisher);
+          const blocker = await backendPid(reader);
+          const updated = pauseQuery("attempted_at");
+          const reading = old.saveNetworkRead(
+            reader.withPlugin(updated.plugin),
+            envId,
+            revision,
+            newer,
+          );
+          let publishing: Promise<void> | undefined;
+          try {
+            await Promise.race([
+              updated.arrived,
+              reading.then(() => {
+                throw new Error("Reader did not write an observation");
+              }),
+            ]);
+            publishing = publish(publisher);
+            await waitForBlockedBackend(pid, blocker);
+          } finally {
+            updated.release();
+            await Promise.all([reading, publishing]);
+          }
+        });
+      });
+      expect(await published(readerFirst)).toHaveLength(0);
+      await restartServer("app", { db: currentApi });
+      await publish(combinedWorker);
+      expect(await published(readerFirst)).toHaveLength(0);
+
+      const publisherFirst = await prepare();
+      await combinedWorker.connection().execute(async (publisher) => {
+        await legacyWorker.connection().execute(async (reader) => {
+          const pid = await backendPid(reader);
+          const blocker = await backendPid(publisher);
+          const checked = pauseQuery("p.current_adopt=s.id");
+          const publishing = publish(publisher.withPlugin(checked.plugin));
+          let reading: Promise<void> | undefined;
+          try {
+            await Promise.race([
+              checked.arrived,
+              publishing.then(() => {
+                throw new Error("Publisher did not reach the inventory check");
+              }),
+            ]);
+            reading = old.saveNetworkRead(reader, envId, revision, newer);
+            await waitForBlockedBackend(pid, blocker);
+          } finally {
+            checked.release();
+            await Promise.all([publishing, reading]);
+          }
+        });
+      });
+      expect(await published(publisherFirst)).toHaveLength(1);
+      const committedInventory = await db
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", 3)
+        .executeTakeFirstOrThrow();
+      expect(
+        committedInventory.inventory.subnets?.find(
+          ({ id }) => id === zone.subnetId,
+        )?.prefixes,
+      ).toEqual(["10.0.0.0/25"]);
+      const restarted = openDatabase(grantRole(worker));
+      try {
+        await publish(restarted);
+        expect(await published(publisherFirst)).toHaveLength(1);
+      } finally {
+        await restarted.destroy();
+      }
+
+      changePrefix(candidate, "10.0.0.0/24");
+      const human = await prepare();
+      const claimed = await app.inject({
+        url: "/api/instance/inventory-adopt/" + human + "/claim",
+        method: "POST",
+        headers: { origin },
+        cookies: admin,
+      });
+      expect(claimed.statusCode, claimed.body).toBe(200);
+      const state = (
+        await app.inject({
+          url: "/api/change-sets/current/preview",
+          cookies: admin,
+        })
+      ).json<{ setId: string; revision: number; token: string }>();
+      expect(state.setId).toBe(human);
+      const result = await post(app, admin, {
+        setId: human,
+        revision: state.revision,
+        token: state.token,
+        description: "Human Adopt through the restricted API",
+      });
+      expect(result.statusCode, result.body).toBe(201);
     } finally {
       await restartServer("app", {});
       await restartServer("replica", {});
@@ -846,6 +1029,7 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
         legacyWorker.destroy(),
         currentApi.destroy(),
         currentWorker.destroy(),
+        combinedWorker.destroy(),
       ]);
       await sql`drop schema if exists ${sql.id(queue)} cascade; drop owned by ${roles}; drop role ${roles}`.execute(
         db,

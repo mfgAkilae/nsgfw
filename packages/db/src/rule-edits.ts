@@ -1,4 +1,8 @@
-import { flagOptions, type FlagResolution } from "./inventory-flags.js";
+import {
+  flagOptions,
+  uncoveredForgottenZones,
+  type FlagResolution,
+} from "./inventory-flags.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   planRuleOperations,
@@ -889,6 +893,8 @@ export async function ruleWorkspace(
           )
         )
           return { status: 409, body: { reason: "alreadyOnboarded" } } as const;
+        if ((await uncoveredForgottenZones(trx, author.tenant, edit)).length)
+          return { status: 404 } as const;
         const inventory = await draftInventory();
         const retired = await retiredZones(
           trx,

@@ -1,5 +1,6 @@
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 import { publicationLock } from "./deployment-plan.js";
+import { uncoveredForgottenZones } from "./inventory-flags.js";
 import { pollFacts } from "./inventory-delta.js";
 import { reconcileInventory } from "./inventory-adopt.js";
 import { lockAccess, scopeNodes, committedZonePath } from "./access.js";
@@ -196,9 +197,16 @@ export async function observedNetwork(
   if (!row.snapshot || access.instance)
     return { ...state(row), snapshot: row.snapshot };
   const zones = await inventoryZones(db, tenantId, access);
+  const forgotten = await uncoveredForgottenZones(db, tenantId);
   return {
     ...state(row),
-    snapshot: readableObservation(row.snapshot, zones, environmentId, access),
+    snapshot: readableObservation(
+      row.snapshot,
+      zones,
+      environmentId,
+      access,
+      forgotten,
+    ),
   };
 }
 
@@ -207,15 +215,17 @@ function readableObservation(
   zones: Awaited<ReturnType<typeof inventoryZones>>,
   environmentId: string,
   access: CoverageAccess,
+  forgotten: Awaited<ReturnType<typeof uncoveredForgottenZones>>,
 ): NetworkObservation {
-  const restricted = zones.filter((z) => !z.readable);
-  const hidden = new Set(restricted.map((z) => z.value.subnetId.toLowerCase()));
+  const restricted = [
+    ...zones.filter((z) => !z.readable).map(({ value }) => value),
+    ...forgotten.filter((zone) => zone.environmentId === environmentId),
+  ];
+  const hidden = new Set(restricted.map((z) => z.subnetId.toLowerCase()));
   const hiddenNsgs = new Set(
-    restricted.map((z) => z.value.managedNsgId.toLowerCase()),
+    restricted.map((z) => z.managedNsgId.toLowerCase()),
   );
-  const hiddenVnets = new Set(
-    restricted.map((z) => z.value.vnetId.toLowerCase()),
-  );
+  const hiddenVnets = new Set(restricted.map((z) => z.vnetId.toLowerCase()));
   for (const subnet of snapshot.subnets)
     if (hidden.has(subnet.id.toLowerCase()) && subnet.nsgId)
       hiddenNsgs.add(subnet.nsgId.toLowerCase());
@@ -319,9 +329,11 @@ function overviewSubnets(
   access: CoverageAccess,
   canSeeCandidates: boolean,
   ownSubnets: ReadonlySet<string>,
+  forgotten: Awaited<ReturnType<typeof uncoveredForgottenZones>>,
 ): ZoneOverview["subnets"] {
   const visible = snapshot
-    ? readableObservation(snapshot, zones, environmentId, access).subnets
+    ? readableObservation(snapshot, zones, environmentId, access, forgotten)
+        .subnets
     : [];
   const annotated = visible.map((subnet) =>
     ownSubnets.has(subnet.id.toLowerCase()) &&
@@ -393,6 +405,7 @@ export async function zoneOverview(
 ): Promise<ZoneOverview[]> {
   const rows = await inventoryRows(db, tenantId).execute();
   const zones = await inventoryZones(db, tenantId, access);
+  const forgotten = await uncoveredForgottenZones(db, tenantId);
   const excluded = new Set(ownSubnets.map((id) => id.toLowerCase()));
   const flags = (
     await sql<{
@@ -411,6 +424,7 @@ export async function zoneOverview(
       access,
       candidates,
       excluded,
+      forgotten,
     );
     for (const subnet of subnets)
       if (subnet.classification === "zone") {
