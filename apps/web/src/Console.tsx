@@ -363,6 +363,7 @@ export function ConsoleShell({
         </main>
         {canEdit && (
           <DraftBar
+            canEmergency={hasRole(session.grants, "admin")}
             management={management}
             onDiscard={() => {
               setReset((n) => n + 1);

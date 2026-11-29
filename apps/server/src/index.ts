@@ -1,3 +1,4 @@
+import { waivedPolicyKeys } from "@nsgfw/db";
 import {
   checkRecovery,
   toolWriterObjectId,
@@ -89,7 +90,10 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         deploymentArm(credential, budget),
       );
     const policyGate =
-      policies && (await import("./policy-precheck.js")).policyGate(policies);
+      policies &&
+      (await import("./policy-precheck.js")).policyGate(policies, (version) =>
+        waivedPolicyKeys(db, version),
+      );
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));

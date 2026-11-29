@@ -60,6 +60,7 @@ import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 import * as coeditors from "./migrations/023-change-set-coeditors.js";
 import * as folders from "./migrations/034-rule-folders.js";
+import * as emergency from "./migrations/036-emergency-commit.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
@@ -202,6 +203,7 @@ const migrations = {
   "032-peer-write-order": peerOrder,
   "033-writer-handover": writerHandover,
   "034-rule-folders": folders,
+  "036-emergency-commit": emergency,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -271,3 +273,10 @@ export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";
+export {
+  findingKey,
+  blockingEffect,
+  waivedPolicyKeys,
+  freshEmergencySession,
+} from "./emergency.js";
+export * from "./emergency-reviews.js";

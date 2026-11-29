@@ -14,10 +14,12 @@ function valueText(value: string) {
 }
 
 export function Drift({
+  overwriteOnly = false,
   report,
   failed,
   environment,
 }: {
+  overwriteOnly?: boolean;
   report: DriftReport | null | undefined;
   failed: boolean | undefined;
   environment: string | null;
@@ -196,7 +198,8 @@ export function Drift({
                       </td>
                       <td>
                         <pre>{valueText(change.azure)}</pre>
-                        {active.canResolve &&
+                        {!overwriteOnly &&
+                          active.canResolve &&
                           change.field.startsWith("securityRules/") && (
                             <button
                               type="button"

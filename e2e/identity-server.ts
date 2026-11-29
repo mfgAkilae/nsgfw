@@ -41,13 +41,18 @@ import {
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const layerWarnings = process.argv.includes("--layer-warnings");
-const versionFixture = layerWarnings || process.argv.includes("--versions");
+const emergencyFixture = process.argv.includes("--emergency");
+const versionFixture =
+  emergencyFixture || layerWarnings || process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
 const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
+const versionPort = emergencyFixture
+  ? (process.env.EMERGENCY_PORT ?? 18120)
+  : (process.env.VERSIONS_PORT ?? 18084);
 const appPort = policyFixture
   ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
   : health
@@ -65,7 +70,7 @@ const appPort = policyFixture
               : onboarding
                 ? Number(process.env.ONBOARDING_PORT ?? 18086)
                 : versionFixture
-                  ? Number(process.env.VERSIONS_PORT ?? 18084)
+                  ? Number(versionPort)
                   : Number(
                       process.env.NSGFW_ACCESS_TEST_PORT ??
                         process.env.IDENTITY_FIXTURE_PORT ??
@@ -797,8 +802,24 @@ const app = await buildAppServer(undefined, {
     ? { checkPlannedPolicies: plannedPolicies }
     : versionFixture || onboarding
       ? {
-          checkPlannedPolicies: () =>
-            Promise.resolve({ blocked: false, findings: [] }),
+          checkPlannedPolicies: (writes) =>
+            Promise.resolve(
+              emergencyFixture && writes[0]
+                ? {
+                    blocked: true,
+                    findings: [
+                      {
+                        resourceId: writes[0].resourceId,
+                        assignmentId: "fixture-policy",
+                        displayName: "Local NSG policy",
+                        effect: "deny",
+                        reason: "Fixture restriction",
+                        ruleName: null,
+                      },
+                    ],
+                  }
+                : { blocked: false, findings: [] },
+            ),
         }
       : {}),
   recoveryResources: (subscriptions) =>

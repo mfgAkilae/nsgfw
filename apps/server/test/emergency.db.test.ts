@@ -1,0 +1,466 @@
+import { randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { sql } from "kysely";
+import {
+  app,
+  addSecondZone,
+  db,
+  edit,
+  options,
+  origin,
+  post as regularPost,
+  restartServer,
+  session,
+  tenantId,
+  zone,
+  type Cookies,
+} from "./publication-fixture.js";
+import { policyGate } from "../src/policy-precheck.js";
+import {
+  waivedPolicyKeys,
+  runArmDeployment,
+  submitPreparedExpiries,
+  publishApprovedExpiries,
+} from "@nsgfw/db";
+
+const post: typeof regularPost = (server, cookies, payload) =>
+  payload.emergency
+    ? server.inject({
+        url: "/api/versions/emergency",
+        method: "POST",
+        headers: { origin },
+        cookies,
+        payload,
+      })
+    : regularPost(server, cookies, payload);
+it("publishes the reviewed emergency once, binds each waiver, and prepares one regular Revert on rejection", async () => {
+  const owner = randomUUID(),
+    admin = await session(owner),
+    reviewer = await session(randomUUID());
+  const draft = await edit(admin, "emergency", "Stop outage", "create");
+  const finding = {
+    resourceId: zone.managedNsgId,
+    assignmentId: "local-test",
+    displayName: "Restricted NSG",
+    effect: "deny",
+    ruleName: null,
+    reason: "Local policy",
+  };
+  let findings = [finding];
+  const stage1 = vi.fn(() => Promise.resolve("Live quota exceeded"));
+  await restartServer("app", {
+    commitPrecheck: stage1,
+    checkPlannedPolicies: () => Promise.resolve({ blocked: true, findings }),
+  });
+  const preview = () =>
+    app.inject({
+      method: "POST",
+      url: `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}/emergency`,
+      headers: { origin },
+      cookies: admin,
+    });
+  const before = await preview();
+  expect(before.statusCode, before.body).toBe(200);
+  const {
+    reviewKey,
+    blockingKeys: [key],
+  } = before.json<{ reviewKey: string; blockingKeys: [string] }>();
+  const request = {
+    ...draft,
+    emergency: {
+      reason: "Restore access",
+      reviewKey,
+      waivers: { [key]: "Allow this NSG write" },
+    },
+  };
+  expect(
+    (
+      await post(app, admin, {
+        ...request,
+        emergency: { ...request.emergency, reason: " " },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await post(app, admin, {
+        ...request,
+        emergency: { ...request.emergency, waivers: {} },
+      })
+    ).statusCode,
+  ).toBe(409);
+  findings = [{ ...finding, assignmentId: "changed" }];
+  expect((await post(app, admin, request)).statusCode).toBe(409);
+  findings = [finding];
+  expect((await post(app, admin, draft)).statusCode).toBe(403);
+  await sql`update auth_session set auth_time=clock_timestamp()-interval '16 minutes' where object_id=${owner}`.execute(
+    db,
+  );
+  expect((await post(app, admin, request)).statusCode).toBe(428);
+  const fresh = await session(owner);
+  const publication = await post(app, fresh, request);
+  expect(publication.statusCode, publication.body).toBe(201);
+  expect(stage1).not.toHaveBeenCalled();
+  const { number } = publication.json<{ number: number }>();
+  const gate = policyGate(
+    () => Promise.resolve({ blocked: true, findings }),
+    (v) => waivedPolicyKeys(db, v),
+  );
+  const context = {
+    stage: "deployment",
+    version: number,
+    environmentId: zone.environmentId,
+  } as const;
+  expect(await gate([], context)).toBeNull();
+  findings = [{ ...finding, assignmentId: "changed" }];
+  expect(await gate([], context)).toBeTruthy();
+  const stage2 = vi.fn(gate);
+  const write = vi.fn(() =>
+    Promise.reject(new Error("Stage 2 allowed a denied write")),
+  );
+  const sweep = () =>
+    runArmDeployment(
+      db,
+      tenantId,
+      zone.environmentId,
+      write,
+      () => Promise.resolve({ status: "confirmed" }),
+      stage2,
+    );
+  await sweep();
+  expect(stage2).toHaveBeenCalledOnce();
+  expect(write).not.toHaveBeenCalled();
+  expect(
+    (
+      await sql<{
+        status: string;
+        error: string;
+      }>`select status,error from arm_deployment where environment_id=${zone.environmentId} and version=${number}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { status: "failed", error: "Azure Policy denies a planned write." },
+  ]);
+  const retry = await app.inject({
+    url: `/api/deployments/${zone.environmentId}/${String(number)}/retry`,
+    method: "POST",
+    headers: { origin },
+    cookies: fresh,
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+  await sweep();
+  expect(stage2).toHaveBeenCalledTimes(2);
+  expect(write).not.toHaveBeenCalled();
+  expect((await post(app, fresh, request)).statusCode).toBe(200);
+  expect((await post(app, fresh, draft)).statusCode).toBe(409);
+  const inbox = async (cookies: Cookies) =>
+    (
+      await app.inject({ url: "/api/versions/emergency-reviews", cookies })
+    ).json<{ reviewKey: string; approvable: string[]; version: number }[]>();
+  const [author] = await inbox(fresh);
+  const [row] = await inbox(reviewer);
+  if (!author || !row) throw new Error("Expected two post-commit reviews");
+  expect(author.approvable).toEqual([]);
+  const decide = (
+    cookies: Cookies,
+    decision: string,
+    comment: string,
+    key: string,
+  ) =>
+    app.inject({
+      url: `/api/versions/${String(number)}/emergency-review`,
+      method: "POST",
+      headers: { origin },
+      cookies,
+      payload: { decision, comment, reviewKey: key },
+    });
+  expect(
+    (await decide(fresh, "approve", "", author.reviewKey)).statusCode,
+  ).toBe(403);
+  expect((await decide(reviewer, "reject", "", row.reviewKey)).statusCode).toBe(
+    409,
+  );
+  const rejected = await decide(
+    reviewer,
+    "reject",
+    "Undo this exception",
+    row.reviewKey,
+  );
+  expect(rejected.statusCode, rejected.body).toBe(200);
+  expect(
+    (
+      await decide(reviewer, "reject", "Undo this exception", row.reviewKey)
+    ).json(),
+  ).toEqual(rejected.json());
+  expect(
+    (await decide(reviewer, "approve", "", row.reviewKey)).statusCode,
+  ).toBe(409);
+  const id = rejected.json<{ revertId: string }>().revertId;
+  expect(
+    await db
+      .selectFrom("change_set")
+      .select(["history_action", "history_version", "owner_id"])
+      .where("id", "=", id)
+      .executeTakeFirst(),
+  ).toEqual({
+    history_action: "revert",
+    history_version: number,
+    owner_id: owner,
+  });
+  await expect
+    .poll(
+      async () =>
+        (
+          await sql<{
+            status: string;
+          }>`select summary->>'status' as status from change_set_preview where set_id=${id} order by revision desc limit 1`.execute(
+            db,
+          )
+        ).rows[0]?.status,
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+  expect(await inbox(reviewer)).toEqual([]);
+  expect(
+    (
+      await sql`select from audit_entry where kind in ('changeSets','commits','approvals','emergencyCommits') and action in ('emergencyCommit','waivePolicyFinding','rejectEmergencyCommit','revertCommit')`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(4);
+  const review = () =>
+    app.inject({ url: "/api/change-sets/reviews", cookies: reviewer });
+  await submitPreparedExpiries(db, tenantId, () =>
+    Promise.resolve({ blocked: true, findings: [finding] }),
+  );
+  expect((await review()).json()).toEqual([]);
+  await submitPreparedExpiries(db, tenantId, () =>
+    Promise.resolve({ blocked: false, findings: [] }),
+  );
+  const [waiting] = (await review()).json<{ id: string; revision: number }[]>();
+  expect(waiting?.id).toBe(id);
+  const approve = await app.inject({
+    url: `/api/change-sets/${id}/decision`,
+    method: "POST",
+    headers: { origin },
+    cookies: reviewer,
+    payload: { decision: "approve", revision: waiting?.revision },
+  });
+  expect(approve.statusCode, approve.body).toBe(204);
+  await publishApprovedExpiries(db, options, () => Promise.resolve(null));
+  expect(
+    (
+      await sql<{
+        actor: string;
+      }>`select actor_id as actor from version_commit where set_id=${id}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ actor: "tool:emergency-revert" }]);
+}, 30000);
+
+it("checks every missing Zone at render and submit, fences recovery, and accepts scoped post-Approval only once", async () => {
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  const owner = randomUUID(),
+    id = randomUUID(),
+    otherId = randomUUID();
+  const admin = await session(randomUUID()),
+    author = await session(owner, false),
+    reviewer = await session(id, false),
+    second = await session(otherId, false);
+  const grant = async (principalId: string, scope: string, role: string) => {
+    const r = await app.inject({
+      url: "/api/access/assignments",
+      method: "PUT",
+      headers: { origin },
+      cookies: admin,
+      payload: { principalId, scope, role, kind: "user" },
+    });
+    expect(r.statusCode, r.body).toBe(204);
+  };
+  await grant(owner, "zone:edge", "admin");
+  await grant(id, "zone:edge", "approver");
+  await grant(otherId, "zone:other", "approver");
+  const draft = await edit(author, "both", "Repair both", "create");
+  const preview = () =>
+    app.inject({
+      url: `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}/emergency`,
+      method: "POST",
+      headers: { origin },
+      cookies: author,
+    });
+  expect((await preview()).statusCode).toBe(403);
+  await grant(owner, "zone:other", "admin");
+  const rendered = await preview();
+  expect(rendered.statusCode, rendered.body).toBe(200);
+  const req = {
+    ...draft,
+    emergency: {
+      reason: "Urgent",
+      waivers: {},
+      reviewKey: rendered.json<{ reviewKey: string }>().reviewKey,
+    },
+  };
+  await grant(owner, "zone:other", "approver");
+  expect((await post(app, author, req)).statusCode).toBe(403);
+  await grant(owner, "zone:other", "admin");
+  await sql`update instance_recovery set check_pending=true`.execute(db);
+  expect((await post(app, admin, req)).statusCode).toBe(409);
+  await sql`update instance_recovery set check_pending=false,checked_at=clock_timestamp()`.execute(
+    db,
+  );
+  const r = await post(app, author, req);
+  expect(r.statusCode, r.body).toBe(201);
+  const version = r.json<{ number: number }>().number;
+  const inbox = async (cookies: Cookies) =>
+    (
+      await app.inject({ url: "/api/versions/emergency-reviews", cookies })
+    ).json<{ scopes: string[]; reviewKey: string }[]>();
+  const [row] = await inbox(reviewer);
+  if (!row) throw new Error("Expected an open review for edge");
+  expect(row.scopes).toEqual(["zone:edge"]);
+  const approve = (cookies: Cookies, key: string) =>
+    app.inject({
+      method: "POST",
+      url: `/api/versions/${String(version)}/emergency-review`,
+      headers: { origin },
+      cookies,
+      payload: { decision: "approve", reviewKey: key, comment: "" },
+    });
+  expect((await approve(second, row.reviewKey)).statusCode).toBe(409);
+  await sql`update auth_session set auth_time=null where object_id=${id}`.execute(
+    db,
+  );
+  expect((await approve(reviewer, row.reviewKey)).statusCode).toBe(428);
+  const fresh = await session(id, false);
+  expect((await approve(fresh, row.reviewKey)).statusCode).toBe(200);
+  expect((await approve(fresh, row.reviewKey)).statusCode).toBe(200);
+  expect(await inbox(fresh)).toEqual([]);
+  const [remaining] = await inbox(second);
+  if (!remaining) throw new Error("Expected an open review for other");
+  expect(remaining.scopes).toEqual(["zone:other"]);
+  expect((await approve(second, remaining.reviewKey)).statusCode).toBe(200);
+  const history = (
+    await app.inject({ url: "/api/versions", cookies: fresh })
+  ).json<{ emergencyReview?: { scopes: unknown[] } }[]>();
+  expect(history[0]?.emergencyReview?.scopes).toEqual([
+    { scope: "zone:edge", decision: "approve", actor: id },
+  ]);
+  await grant(id, "zone:other", "approver");
+  await grant(id, "zone:edge", "viewer");
+  expect((await approve(fresh, row.reviewKey)).statusCode).toBe(403);
+  expect(
+    (
+      await sql`select from audit_entry where action='approveEmergencyCommit'`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(2);
+}, 30000);
+
+it("keeps an already approved Zone outside the emergency admin's visible Scope and fences a concurrent withdrawal", async () => {
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  const root = await session(randomUUID());
+  const ownerId = randomUUID(),
+    otherId = randomUUID();
+  const author = await session(ownerId, false),
+    other = await session(otherId, false);
+  for (const [id, scope, role] of [
+    [ownerId, "zone:edge", "admin"],
+    [otherId, "zone:other", "approver"],
+  ]) {
+    const grant = await app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      cookies: root,
+      headers: { origin },
+      payload: { principalId: id, scope, role, kind: "user" },
+    });
+    expect(grant.statusCode, grant.body).toBe(204);
+  }
+  const draft = await edit(
+    author,
+    "mixed-emergency",
+    "Mixed emergency",
+    "create",
+  );
+  const path = "/api/change-sets/" + draft.setId;
+  const list = (
+    await app.inject({ url: "/api/change-sets", cookies: author })
+  ).json<{ token: string }>();
+  expect(
+    (
+      await app.inject({
+        url: path + "/details",
+        method: "PUT",
+        cookies: author,
+        headers: { origin },
+        payload: {
+          token: list.token,
+          description: "Mixed emergency",
+          ticket: "",
+        },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const decide = (cookies: Cookies, decision: string) =>
+    app.inject({
+      url: path + "/decision",
+      method: "POST",
+      cookies,
+      headers: { origin },
+      payload: { revision: draft.revision, decision },
+    });
+  expect((await decide(author, "submit")).statusCode).toBe(204);
+  expect((await decide(other, "approve")).statusCode).toBe(204);
+  let withdraw = false;
+  await restartServer("app", {
+    checkPlannedPolicies: async (writes) => {
+      if (withdraw) {
+        withdraw = false;
+        expect((await decide(other, "withdraw")).statusCode).toBe(204);
+      }
+      return {
+        blocked: false,
+        findings: writes.map((w) => ({
+          resourceId: w.resourceId,
+          effect: "audit",
+          assignmentId: "private-assignment",
+          displayName: "private name",
+          reason: "private details",
+          ruleName: null,
+        })),
+      };
+    },
+  });
+  const rendered = await app.inject({
+    method: "POST",
+    url: path + `/previews/${String(draft.revision)}/emergency`,
+    cookies: author,
+    headers: { origin },
+  });
+  expect(rendered.statusCode, rendered.body).toBe(200);
+  expect(rendered.body).not.toContain(zone.managedNsgId + "-b");
+  expect(rendered.body).not.toContain("private-assignment");
+  const current = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: author,
+    })
+  ).json<{ token: string }>();
+  const req = {
+    ...draft,
+    ...{ token: current.token },
+    emergency: {
+      reason: "Urgent",
+      waivers: {},
+      reviewKey: rendered.json<{ reviewKey: string }>().reviewKey,
+    },
+  };
+  withdraw = true;
+  expect((await post(app, author, req)).statusCode).toBe(403);
+  expect(
+    (await sql`select from emergency_commit`.execute(db)).rows,
+  ).toHaveLength(0);
+}, 30000);

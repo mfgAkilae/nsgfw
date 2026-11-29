@@ -24,6 +24,7 @@ try {
             port.postMessage({ writerTarget });
           })
       : undefined,
+    job.emergencyEvidence,
   );
   port.postMessage(result);
 } finally {

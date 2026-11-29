@@ -1,3 +1,18 @@
+import { preparedRevert, revertPublisher } from "./prepared-revert.js";
+import {
+  digestEvidence,
+  owedScopes,
+  emergencyAuthorized,
+  emergencyScopeKey,
+  freshEmergencySession,
+  type EmergencyRequest,
+  findingKey,
+} from "./emergency.js";
+import { verifiedPrecheckScopes } from "./precheck.js";
+import type { draftPolicyCheck } from "./policy-preview.js";
+type EmergencyEvidence = NonNullable<
+  Awaited<ReturnType<typeof draftPolicyCheck>>["emergency"]
+>;
 import {
   importedBaseline,
   deployedBaseline,
@@ -108,6 +123,7 @@ export function compareVisibleVersions(
   });
 }
 export interface CommitRequest {
+  emergency?: EmergencyRequest;
   setId: string;
   token: string;
   revision: number;
@@ -186,6 +202,7 @@ export async function publicationFacts(
   return facts;
 }
 export interface VersionHeader {
+  emergency: boolean;
   number: number;
   committedAt: Date | null;
   historyAction: "restore" | "revert" | null;
@@ -289,9 +306,10 @@ export async function applyApprovalLevel(
 export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
+    (e.version is not null) as emergency,c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
+    left join emergency_commit e on e.version=v.number
     left join change_set s on s.id=c.set_id
     where (c.set_id is null or s.tenant_id=${tenant})
     ${number === undefined ? sql`` : sql`and v.number=${number}`}
@@ -299,6 +317,10 @@ export async function versionList(db: Db, tenant: string, number?: number) {
   return result.rows;
 }
 
+// A 034 replica must never acknowledge an Emergency Commit as a regular Commit.
+function receiptToken(request: CommitRequest) {
+  return request.emergency ? "emergency:" + request.token : request.token;
+}
 async function receipt(
   db: Db,
   tenant: string,
@@ -310,12 +332,14 @@ async function receipt(
       number: number;
       revision: number;
       edit_token: string;
+      emergency: EmergencyRequest | null;
       handoverId: string | null;
       confirmation: CommitRequest["toolPathConfirmation"] | null;
       description: string;
       ticket: string;
     }>`
-    select c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
+    select e.request as emergency,c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
+    left join emergency_commit e on e.version=c.number
     join change_set s on s.id=c.set_id
     left join change_set_submission u on u.set_id=c.set_id and u.revision=c.revision and not u.policy_pending
     where c.set_id=${request.setId} and s.tenant_id=${tenant} and coalesce(c.actor_id,s.owner_id)=${actor}
@@ -323,9 +347,10 @@ async function receipt(
   ).rows[0];
   if (!row) return;
   if (
+    isDeepStrictEqual(row.emergency, request.emergency ?? null) &&
     row.handoverId === (request.handoverConfirmationId ?? null) &&
     row.revision === request.revision &&
-    row.edit_token === request.token &&
+    row.edit_token === receiptToken(request) &&
     row.description === request.description.trim() &&
     row.ticket === (request.ticket?.trim() ?? "") &&
     isDeepStrictEqual(row.confirmation, request.toolPathConfirmation ?? null)
@@ -334,7 +359,7 @@ async function receipt(
   return { status: 409, body: { reason: "alreadyCommitted" } } as const;
 }
 
-function lockedReceipt(
+export function lockedReceipt(
   db: Db,
   tenant: string,
   actor: string,
@@ -412,7 +437,7 @@ export async function publishVersion(
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
-      values(${number},${request.setId},${request.revision},${request.token},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
+      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
     trx,
   );
   await replaceValues(trx, "rule_base_value", number, baseValues);
@@ -485,13 +510,26 @@ const expiryPublisher = {
   id: "tool:rule-expiry",
   name: "Rule expiry",
 } as const;
-type Publisher = (AccessActor & { name: string }) | typeof expiryPublisher;
+type Publisher =
+  | (AccessActor & { name: string })
+  | typeof expiryPublisher
+  | typeof revertPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
   return "automatic" in actor
     ? Promise.resolve<AccessGrant[]>([])
     : sessionGrants(db, tenant, actor, true);
 }
-function openExpiryProposal(tenant: string, setId: string) {
+function openToolProposal(
+  tenant: string,
+  setId: string,
+  publisher: typeof expiryPublisher | typeof revertPublisher,
+) {
+  if (publisher === revertPublisher)
+    return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+      join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+      where s.id=${setId} and s.tenant_id=${tenant} and ${preparedRevert} and not s.discarded
+        and not exists(select from version_commit c where c.set_id=s.id)`;
+
   return sql`from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
     join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
@@ -511,9 +549,10 @@ export async function publishApprovedExpiries(
     revision: number;
     base: number;
     description: string;
-  }>`select s.id,s.revision,s.base_version as base,s.description
+    revert: boolean;
+  }>`select s.id,s.revision,s.base_version as base,s.description, (${preparedRevert}) as revert
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
-    where s.tenant_id=${settings.tenantId} and s.owner_id=${expiryPublisher.id} and not s.discarded
+    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert})) and not s.discarded
     and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
@@ -521,7 +560,7 @@ export async function publishApprovedExpiries(
   for (const row of rows) {
     await publishReviewedVersion(
       db,
-      expiryPublisher,
+      row.revert ? revertPublisher : expiryPublisher,
       settings,
       {
         setId: row.id,
@@ -594,6 +633,7 @@ export async function commitVersion(
   request: CommitRequest,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
+  emergencyEvidence?: EmergencyEvidence,
 ) {
   return publishReviewedVersion(
     db,
@@ -602,6 +642,7 @@ export async function commitVersion(
     request,
     check,
     readWriters,
+    emergencyEvidence,
   );
 }
 async function publishReviewedVersion(
@@ -611,6 +652,7 @@ async function publishReviewedVersion(
   request: CommitRequest,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
+  emergencyEvidence?: EmergencyEvidence,
 ) {
   const { tenantId } = settings;
   const prior = await lockedReceipt(db, tenantId, actor.id, request);
@@ -628,7 +670,7 @@ async function publishReviewedVersion(
             summary: { status: string; reason?: string } | null;
           }>`select s.id as "setId",s.revision,
     '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
-    ${openExpiryProposal(tenantId, request.setId)}`.execute(db)
+    ${openToolProposal(tenantId, request.setId, actor)}`.execute(db)
         ).rows[0]
       : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
@@ -689,22 +731,42 @@ async function publishReviewedVersion(
     reviewedDraft,
     reviewedTranslation,
   );
-  if (
-    (
-      await missingApprovals(
-        db,
-        tenantId,
-        request.setId,
-        request.revision,
+  const outstanding = await missingApprovals(
+    db,
+    tenantId,
+    request.setId,
+    request.revision,
+    requirements,
+  );
+  if (request.emergency) {
+    if (
+      !("sessionHash" in actor) ||
+      !emergencyEvidence ||
+      !emergencyAuthorized(
+        await publisherGrants(db, tenantId, actor),
         requirements,
+        outstanding,
       )
-    ).length
-  )
+    )
+      return { status: 403, body: { reason: "adminRequired" } } as const;
+    if (
+      !request.emergency.reason.trim() ||
+      request.emergency.reviewKey !== emergencyEvidence.reviewKey ||
+      !isDeepStrictEqual(
+        Object.keys(request.emergency.waivers).sort(),
+        emergencyEvidence.blockingKeys,
+      ) ||
+      Object.values(request.emergency.waivers).some((reason) => !reason.trim())
+    )
+      return { status: 409, body: { reason: "policyReviewChanged" } } as const;
+  } else if (outstanding.length)
     return { status: 403, body: { reason: "approvalRequired" } } as const;
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
   const plannedVersion = await nextVersionNumber(db, source.baseVersion);
   const checkedIds = new Set<string>();
   const checkedFlush = new Map<string, boolean>();
+  let writeKey = digestEvidence([]);
+  const writeEnvironments = new Map<string, string>();
   let precheckFailure: string | null = null;
   if (reviewed.status === "ready" && reviewed.plan.writes.length) {
     const grants = await publisherGrants(db, tenantId, actor);
@@ -811,12 +873,22 @@ async function publishReviewedVersion(
             : null),
       };
     });
-    precheckFailure = await check(resources, {
-      stage: "commit",
-      setId: request.setId,
-      revision: request.revision,
-      baseVersion: source.baseVersion,
-    });
+    if (request.emergency) {
+      writeKey = digestEvidence(
+        resources.map((w) => [w.resourceId, w.kind, w.target]),
+      );
+      for (const w of resources)
+        writeEnvironments.set(
+          w.resourceId.split("/")[2]?.toLowerCase() ?? "",
+          w.environmentId,
+        );
+    } else
+      precheckFailure = await check(resources, {
+        stage: "commit",
+        setId: request.setId,
+        revision: request.revision,
+        baseVersion: source.baseVersion,
+      });
   }
   const publish = async (
     trx: Transaction<Database>,
@@ -832,7 +904,7 @@ async function publishReviewedVersion(
               revision: number;
               token: string;
               result: DraftPreview | null;
-            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId)}`.execute(
+            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openToolProposal(tenantId, request.setId, actor)}`.execute(
               trx,
             )
           ).rows[0]
@@ -1064,17 +1136,43 @@ async function publishReviewedVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missingAtPublication },
       } as const;
-    if (
-      (
-        await missingApprovals(
+    const outstanding = await missingApprovals(
+      trx,
+      tenantId,
+      request.setId,
+      request.revision,
+      requirements,
+    );
+    if (request.emergency && emergencyEvidence) {
+      if (
+        !("sessionHash" in actor) ||
+        !emergencyAuthorized(currentGrants, requirements, outstanding)
+      )
+        return { status: 403, body: { reason: "adminRequired" } } as const;
+      const verified = await verifiedPrecheckScopes(trx, tenantId);
+      if (
+        writeKey !== emergencyEvidence.writeKey ||
+        plannedVersion !== emergencyEvidence.version ||
+        [...writeEnvironments].some(
+          ([sub, env]) => verified.get(sub) !== env,
+        ) ||
+        (await emergencyScopeKey(
           trx,
-          tenantId,
           request.setId,
-          request.revision,
           requirements,
-        )
-      ).length
-    )
+          outstanding,
+        )) !== emergencyEvidence.scopeKey
+      )
+        return {
+          status: 409,
+          body: { reason: "policyReviewChanged" },
+        } as const;
+      if (!(await freshEmergencySession(trx, tenantId, actor)))
+        return {
+          status: 428,
+          body: { reason: "freshSignInRequired" },
+        } as const;
+    } else if (outstanding.length)
       return { status: 403, body: { reason: "approvalRequired" } } as const;
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
@@ -1084,7 +1182,7 @@ async function publishReviewedVersion(
     );
     const baseValues = ruleBaseValues(translated.snapshot.base, layout);
     const number = await nextVersionNumber(trx, head.number);
-    if (checkedIds.size && number !== plannedVersion)
+    if ((request.emergency || checkedIds.size) && number !== plannedVersion)
       return { status: 409, body: { reason: "previewChanged" } } as const;
     if ("layoutOnly" in actual)
       await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
@@ -1111,6 +1209,11 @@ async function publishReviewedVersion(
       translated.snapshot,
       record,
     );
+    if (request.emergency && emergencyEvidence)
+      await sql`insert into emergency_commit(version,request,policy,owed)
+        values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify(owedScopes(requirements, outstanding))}::jsonb)`.execute(
+        trx,
+      );
     // Seed the first Deployment with the association and the exact pre-Import policy.
     // The API may insert original observations, while only the worker writes arm_state.
     for (const entry of source.imports) {
@@ -1192,15 +1295,44 @@ async function publishReviewedVersion(
         scopes: affectedScopes,
       });
     }
+    for (const [key, reason] of Object.entries(
+      request.emergency?.waivers ?? {},
+    )) {
+      const finding = emergencyEvidence?.policy.find(
+        (f) => findingKey(f) === key,
+      );
+      record({
+        tenantId,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "commits",
+        action: "waivePolicyFinding",
+        setId: request.setId,
+        subject: "V" + String(number) + " · " + (finding?.resourceId ?? key),
+        reason,
+        result: JSON.stringify({
+          key,
+          assignmentId: finding?.assignmentId,
+          effect: finding?.effect,
+        }),
+        scopes: zoneScopes(
+          [...draft.baseline.zones, ...draft.candidate.zones].filter((z) =>
+            [z.managedNsgId, z.subnetId].some(
+              (id) => id.toLowerCase() === finding?.resourceId.toLowerCase(),
+            ),
+          ),
+        ),
+      });
+    }
     record({
       tenantId,
       actorId: actor.id,
       actor: actor.name,
-      kind: "commits",
-      action: "commit",
+      kind: request.emergency ? "emergencyCommits" : "commits",
+      action: request.emergency ? "emergencyCommit" : "commit",
       setId: request.setId,
       subject: "V" + String(number) + " · " + request.setId,
-      reason: request.description.trim(),
+      reason: request.emergency?.reason.trim() ?? request.description.trim(),
       ticket: request.ticket?.trim() || null,
       result: "success",
       scopes: affectedScopes,

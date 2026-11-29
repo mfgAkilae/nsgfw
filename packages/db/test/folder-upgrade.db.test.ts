@@ -84,6 +84,7 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
         await db
           .selectFrom("kysely_migration")
           .select("name")
+          .where("name", "in", ["034-rule-folders", "033-writer-handover"])
           .orderBy("name", "desc")
           .limit(2)
           .execute()

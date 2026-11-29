@@ -9,6 +9,12 @@ import type {
 import { request } from "./session.js";
 
 interface VersionRow {
+  emergency?: boolean;
+  emergencyReview?: {
+    reason: string;
+    rejected: boolean;
+    scopes: { scope: string; decision: string; actor?: string }[];
+  };
   deployments?: DeploymentBadge[];
   number: number;
   committedAt: string | null;

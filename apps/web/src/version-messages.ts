@@ -1,5 +1,15 @@
 export const versionMessages = {
   en: {
+    emergencyReviewChanged:
+      "The findings or required Approvals changed. Review the current Policy check.",
+    rejectedReview: "Rejected",
+    emergencyCommit: "Emergency Commit",
+    emergencyReason: "Emergency reason",
+    waiveFinding: "Waive this finding",
+    waiverReason: "Waiver reason",
+    approveAfterwards: "Approve afterwards",
+    emergencyUnavailable:
+      "Emergency Commit requires Admin in every Scope missing Approval and a current Policy check.",
     historyHandover:
       "The subnet is associated with a different NSG. A Handover is required.",
     historyRemoveGateway:
@@ -57,6 +67,16 @@ export const versionMessages = {
     versionCompareLoading: "Loading comparison…",
   },
   de: {
+    emergencyReviewChanged:
+      "Die Findings oder erforderlichen Approvals haben sich geändert. Prüfe den aktuellen Policy-Check.",
+    rejectedReview: "Abgelehnt",
+    emergencyCommit: "Emergency Commit",
+    emergencyReason: "Begründung für den Emergency Commit",
+    waiveFinding: "Waiver für dieses Finding erteilen",
+    waiverReason: "Begründung für den Waiver",
+    approveAfterwards: "Nachträglich freigeben",
+    emergencyUnavailable:
+      "Der Emergency Commit erfordert Admin in jedem Scope mit fehlender Approval und einen aktuellen Policy-Check.",
     historyHandover:
       "Das Subnet ist mit einer anderen NSG verbunden. Ein Handover ist erforderlich.",
     historyRemoveGateway:

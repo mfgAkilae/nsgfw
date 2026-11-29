@@ -1,3 +1,7 @@
+import { revertPublisher } from "./prepared-revert.js";
+import { rebaseOpenSets } from "./rebase.js";
+import { publicationLock } from "./deployment-plan.js";
+import type { AuditEvent } from "./audit-log.js";
 import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
@@ -449,64 +453,17 @@ export async function historyDraft(
       }
       if (!rules.length && !objects.length && !zoneOps.length && !internalSpace)
         return { status: 409, body: { reason: "noChanges" } } as const;
-      const set = await trx
-        .insertInto("change_set")
-        .values({
-          ...owner,
-          base_version: head,
-          history_action: action,
-          history_version: version,
-        })
-        .returning(["id", "revision"])
-        .executeTakeFirstOrThrow();
-      const common = {
-        set_id: set.id,
-        author_tenant: tenant,
-        author_id: author,
-      };
-
-      if (internalSpace)
-        await trx
-          .insertInto("internal_space_operation")
-          .values({
-            ...common,
-            revision: ++set.revision,
-            prefixes: internalSpace,
-          })
-          .execute();
-      for (let i = 0; i < objects.length; i += 500) {
-        await trx
-          .insertInto("object_operation")
-          .values(
-            objects.slice(i, i + 500).map(({ id, kind, before, value }) => ({
-              ...common,
-              revision: ++set.revision,
-              object_id: id,
-              kind,
-              verb: !value
-                ? ("delete" as const)
-                : before
-                  ? ("edit" as const)
-                  : ("create" as const),
-              value: value ? JSON.stringify(value) : null,
-            })),
-          )
-          .execute();
-      }
-      await appendRuleOperations(trx, set, { tenant, ...actor }, rules);
-      for (const c of zoneOps) {
-        await trx
-          .insertInto("zone_operation")
-          .values({
-            ...common,
-            zone_id: c.id,
-            revision: ++set.revision,
-            verb: c.value ? (c.before ? "edit" : "reinstate") : "remove",
-            value: JSON.stringify(c.value ?? c.before),
-            pins: "{}",
-          })
-          .execute();
-      }
+      const set = await writeHistoryDraft(
+        trx,
+        tenant,
+        author,
+        author,
+        action,
+        version,
+        head,
+        plan,
+        zoneOps,
+      );
       await setCurrentRevision(trx, owner, set);
       record({
         tenantId: tenant,
@@ -536,4 +493,174 @@ export async function historyDraft(
       } as const;
     throw error;
   }
+}
+
+async function writeHistoryDraft(
+  trx: Kysely<Database>,
+  tenant: string,
+  ownerId: string,
+  author: string,
+  action: HistoryAction,
+  version: number,
+  head: number,
+  plan: Plan,
+  zoneOps: Plan["zoneChanges"],
+  description?: string,
+) {
+  const owner = { tenant_id: tenant, owner_id: ownerId };
+  const { rules, objects, internalSpace } = plan;
+  const set = await trx
+    .insertInto("change_set")
+    .values({
+      ...owner,
+      ...(description && { description }),
+      base_version: head,
+      history_action: action,
+      history_version: version,
+    })
+    .returning(["id", "revision"])
+    .executeTakeFirstOrThrow();
+  const common = {
+    set_id: set.id,
+    author_tenant: tenant,
+    author_id: author,
+  };
+
+  if (internalSpace)
+    await trx
+      .insertInto("internal_space_operation")
+      .values({
+        ...common,
+        revision: ++set.revision,
+        prefixes: internalSpace,
+      })
+      .execute();
+  for (let i = 0; i < objects.length; i += 500) {
+    await trx
+      .insertInto("object_operation")
+      .values(
+        objects.slice(i, i + 500).map(({ id, kind, before, value }) => ({
+          ...common,
+          revision: ++set.revision,
+          object_id: id,
+          kind,
+          verb: !value
+            ? ("delete" as const)
+            : before
+              ? ("edit" as const)
+              : ("create" as const),
+          value: value ? JSON.stringify(value) : null,
+        })),
+      )
+      .execute();
+  }
+  await appendRuleOperations(trx, set, { tenant, id: author }, rules);
+  for (const c of zoneOps) {
+    await trx
+      .insertInto("zone_operation")
+      .values({
+        ...common,
+        zone_id: c.id,
+        revision: ++set.revision,
+        verb: c.value ? (c.before ? "edit" : "reinstate") : "remove",
+        value: JSON.stringify(c.value ?? c.before),
+        pins: "{}",
+      })
+      .execute();
+  }
+  return set;
+}
+
+// Build the inverse against its own Version. Normal Rebase preserves conflicts
+// with later publications and queues the same Preview as a manual Revert.
+export async function prepareEmergencyRevert(
+  trx: Kysely<Database>,
+  tenant: string,
+  source: CommitSource,
+  owner: string,
+  version: number,
+  record: (event: AuditEvent) => void,
+  ownSubnets: readonly string[],
+) {
+  await publicationLock.execute(trx);
+  const plan = await historyPlan(trx, version, version, source);
+  const reinstated = plan.zoneChanges.flatMap((c) =>
+    c.value && !c.before ? [c.value] : [],
+  );
+  {
+    const excluded = await excludedToolSubnets(
+      trx,
+      tenant,
+      reinstated,
+      ownSubnets,
+    );
+    if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase()))) return;
+  }
+  const actor = revertPublisher;
+  await trx
+    .insertInto("user_preferences")
+    .values({ tenant_id: tenant, object_id: actor.id })
+    .onConflict((c) => c.columns(["tenant_id", "object_id"]).doNothing())
+    .execute();
+  const set = await writeHistoryDraft(
+    trx,
+    tenant,
+    owner,
+    actor.id,
+    "revert",
+    version,
+    version,
+    plan,
+    plan.zoneChanges,
+    "Revert V" + String(version),
+  );
+  await trx
+    .updateTable("change_set")
+    .set({ revision: set.revision })
+    .where("id", "=", set.id)
+    .execute();
+  const head = await trx
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirstOrThrow();
+  if (head.number > version) {
+    const latest = await baseline(trx, head.number);
+    const { inventory, internal_address_space } = await trx
+      .selectFrom("version_translation")
+      .select(["inventory", "internal_address_space"])
+      .where("version", "=", head.number)
+      .executeTakeFirstOrThrow();
+    await rebaseOpenSets(
+      trx,
+      head.number,
+      {
+        ...latest,
+        internalAddressSpace: [
+          ...(internal_address_space ?? defaultInternalAddressSpace),
+        ],
+      },
+      inventory,
+      actor,
+      record,
+      set.id,
+    );
+  }
+  await sql`insert into change_set_submission(set_id,revision,policy_pending,submitted_by)
+    select id,revision,true,${actor.id} from change_set where id=${set.id}`.execute(
+    trx,
+  );
+  record({
+    tenantId: tenant,
+    actorId: actor.id,
+    actor: actor.name,
+    kind: "changeSets",
+    action: "revertCommit",
+    setId: set.id,
+    subject: "V" + String(version),
+    reason: "Emergency Commit rejected",
+    result: "success",
+    scopes: await historyScopes(trx, version, "revert", plan, plan.zoneChanges),
+  });
+  return set.id;
 }

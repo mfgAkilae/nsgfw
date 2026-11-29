@@ -1,3 +1,4 @@
+import { blockingEffect, findingKey } from "@nsgfw/db";
 import { checkPolicyRestrictions, type PolicyFinding } from "@nsgfw/azure";
 import type { ArmTarget } from "@nsgfw/model/environments";
 
@@ -49,9 +50,21 @@ export function policyPrecheck(
 
 export function policyGate(
   check: ReturnType<typeof policyPrecheck>,
+  waivers?: (version: number) => Promise<Set<string>>,
 ): import("@nsgfw/db").DeploymentPrecheck {
-  return async (writes) =>
-    (await check(writes)).blocked
-      ? "Azure Policy denies a planned write."
-      : null;
+  return async (writes, context) => {
+    const result = await check(writes);
+    if (!result.blocked) return null;
+    if (
+      context.stage === "deployment" &&
+      waivers &&
+      !writes.some((w) => w.reviewedDrift)
+    ) {
+      const denied = result.findings.filter((f) => blockingEffect(f.effect));
+      const keys = await waivers(context.version);
+      if (denied.length && denied.every((f) => keys.has(findingKey(f))))
+        return null;
+    }
+    return "Azure Policy denies a planned write.";
+  };
 }

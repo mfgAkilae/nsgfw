@@ -3,6 +3,10 @@ import { Worker } from "node:worker_threads";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   draftPolicyCheck,
+  lockedReceipt,
+  decideEmergency,
+  emergencyReviews,
+  emergencyHistory,
   historyDraft,
   type HistoryAction,
   type HistorySelection,
@@ -38,6 +42,9 @@ export interface CommitJob {
   actor: AccessActor & { name: string };
   settings: CommitSettings;
   request: CommitRequest;
+  emergencyEvidence?: NonNullable<
+    Awaited<ReturnType<typeof draftPolicyCheck>>["emergency"]
+  >;
   readWriters: boolean;
 }
 type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
@@ -86,6 +93,54 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
+  app.post<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/emergency",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+          required: ["id", "revision"],
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const who = actor(req);
+      if (!("sessionHash" in who) || !hasRole(who.grants, "admin"))
+        return reply.code(403).send();
+      const result = await emergencyPolicy(
+        who,
+        req.params.id,
+        req.params.revision,
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
+  function emergencyPolicy(
+    who: CommitJob["actor"],
+    id: string,
+    revision: number,
+  ) {
+    return draftPolicyCheck(
+      db,
+      tenantId,
+      who,
+      id,
+      revision,
+      options?.checkPlannedPolicies ??
+        ((writes) => {
+          return writes.length
+            ? Promise.reject(new Error("Policy provider unavailable"))
+            : Promise.resolve({ blocked: false, findings: [] });
+        }),
+      options?.paths,
+      "emergency",
+    );
+  }
   app.get("/api/versions", async (req, reply) => {
     const result = await scopedDeploymentRead(
       db,
@@ -94,8 +149,12 @@ export function versionRoutes(
       async (trx, grants) => {
         const versions = await versionList(trx, tenantId);
         const badges = await deploymentBadges(trx, tenantId, grants);
+        const history = await emergencyHistory(trx, tenantId, grants);
         return versions.map((v) => ({
           ...v,
+          ...(history.has(v.number) && {
+            emergencyReview: history.get(v.number),
+          }),
           deployments: badges.get(v.number) ?? [],
         }));
       },
@@ -325,6 +384,65 @@ export function versionRoutes(
         .send("body" in result ? result.body : undefined);
     },
   );
+  app.get("/api/versions/emergency-reviews", async (req, reply) => {
+    const result = await emergencyReviews(db, tenantId, actor(req));
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
+  app.post<{
+    Params: { version: number };
+    Body: {
+      decision: "approve" | "reject";
+      comment: string;
+      reviewKey: string;
+    };
+  }>(
+    "/api/versions/:version/emergency-review",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["version"],
+          properties: { version: integer },
+        },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["decision", "reviewKey", "comment"],
+          properties: {
+            decision: { enum: ["approve", "reject"] },
+            reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            comment: { type: "string", maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await decideEmergency(
+        db,
+        tenantId,
+        who,
+        req.params.version,
+        req.body.decision,
+        req.body.comment,
+        req.body.reviewKey,
+        options.toolSubnetIds ?? [],
+      );
+      if (result.status === 428)
+        return replyToCriticalChange(
+          req,
+          reply,
+          who.sessionHash,
+          prepareStepUp,
+          { status: 428, intent: { refreshForEmergency: true } },
+        );
+      return reply.code(result.status).send(result.body);
+    },
+  );
   app.get("/api/change-sets/reviews", async (req, reply) => {
     const result = await reviewInbox(db, tenantId, actor(req));
     return reply
@@ -395,117 +513,175 @@ export function versionRoutes(
       );
     },
   );
-  app.post<{ Body: CommitRequest }>(
-    "/api/versions",
-    {
-      schema: {
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["setId", "token", "revision", "description"],
-          properties: {
-            setId: { type: "string", format: "uuid" },
-            token: { type: "string", minLength: 1, maxLength: 512 },
-            revision: { ...integer, minimum: 1 },
-            description: {
-              type: "string",
-              minLength: 1,
-              maxLength: 2000,
-              pattern: "\\S",
-            },
-            ticket: { type: "string", maxLength: 256 },
-            handoverConfirmationId: { type: "string", format: "uuid" },
-            toolPathConfirmation: {
-              type: "object",
-              additionalProperties: false,
-              required: ["reviewKey", "reason"],
-              properties: {
-                reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
-                reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+  for (const emergency of [false, true])
+    app.post<{ Body: CommitRequest }>(
+      emergency ? "/api/versions/emergency" : "/api/versions",
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "setId",
+              "token",
+              "revision",
+              "description",
+              ...(emergency ? ["emergency"] : []),
+            ],
+            properties: {
+              setId: { type: "string", format: "uuid" },
+              token: { type: "string", minLength: 1, maxLength: 512 },
+              revision: { ...integer, minimum: 1 },
+              description: {
+                type: "string",
+                minLength: 1,
+                maxLength: 2000,
+                pattern: "\\S",
+              },
+              ticket: { type: "string", maxLength: 256 },
+              handoverConfirmationId: { type: "string", format: "uuid" },
+              emergency: {
+                type: "object",
+                required: ["reason", "reviewKey", "waivers"],
+                additionalProperties: false,
+                properties: {
+                  reason: { type: "string", pattern: "\\S", maxLength: 2000 },
+                  reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+                  waivers: {
+                    type: "object",
+                    propertyNames: { pattern: "^[0-9a-f]{64}$" },
+                    additionalProperties: {
+                      type: "string",
+                      pattern: "\\S",
+                      maxLength: 2000,
+                    },
+                  },
+                },
+              },
+              toolPathConfirmation: {
+                type: "object",
+                additionalProperties: false,
+                required: ["reviewKey", "reason"],
+                properties: {
+                  reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+                  reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+                },
               },
             },
           },
         },
       },
-    },
-    async (req, reply) => {
-      if ((await recoveryStatus(db)).mode !== "normal")
-        return reply.code(409).send({ reason: "recoveryGateClosed" });
-      if (running.size >= 2)
-        return reply
-          .header("Retry-After", "1")
-          .code(503)
-          .send({ reason: "busy" });
-      const job: CommitJob = {
-        url: databaseUrlForWorker(db),
-        actor: actor(req),
-        request: req.body,
-        readWriters: !!options.readWriterEvidence,
-        settings: {
-          tenantId,
-          accessContact: options.accessContact,
-          publicOrigin: options.origin,
-          ...(options.paths && { paths: options.paths }),
-          ...(options.toolClientId && { toolClientId: options.toolClientId }),
-          ...(options.toolSubnetIds && {
-            toolSubnetIds: options.toolSubnetIds,
-          }),
-        },
-      };
-      const worker = new Worker(
-        new URL("../dist/commit-worker.js", import.meta.url),
-        { execArgv: [], workerData: job },
-      );
-      running.add(worker);
-      worker.once("exit", () => running.delete(worker));
-      const result = await new Promise<CommitResult>((resolve, reject) => {
-        worker.on(
-          "message",
-          (
-            message:
-              | CommitResult
-              | { writerTarget: WriterTarget }
-              | { resources: PrecheckResource[]; context: PrecheckContext },
-          ) => {
-            if ("writerTarget" in message) {
-              void options.readWriterEvidence?.(message.writerTarget).then(
-                (evidence) => {
-                  worker.postMessage(evidence);
+      async (req, reply) => {
+        if ((await recoveryStatus(db)).mode !== "normal")
+          return reply.code(409).send({ reason: "recoveryGateClosed" });
+        if (Boolean(req.body.emergency) !== emergency)
+          return reply.code(400).send();
+        let emergencyEvidence;
+        if (req.body.emergency) {
+          const who = actor(req);
+          if (!("sessionHash" in who)) return reply.code(403).send();
+          const replay = await lockedReceipt(db, tenantId, who.id, req.body);
+          if (replay) return reply.code(replay.status).send(replay.body);
+          if (!hasRole(who.grants, "admin")) return reply.code(403).send();
+          const policy = await emergencyPolicy(
+            who,
+            req.body.setId,
+            req.body.revision,
+          );
+          if (!policy.emergency || policy.token !== req.body.token) {
+            const raced = await lockedReceipt(db, tenantId, who.id, req.body);
+            if (raced) return reply.code(raced.status).send(raced.body);
+            return reply
+              .code(policy.status === 200 ? 409 : policy.status)
+              .send();
+          }
+          emergencyEvidence = policy.emergency;
+        }
+        if (running.size >= 2)
+          return reply
+            .header("Retry-After", "1")
+            .code(503)
+            .send({ reason: "busy" });
+        const job: CommitJob = {
+          ...(emergencyEvidence && { emergencyEvidence }),
+          url: databaseUrlForWorker(db),
+          actor: actor(req),
+          request: req.body,
+          readWriters: !!options.readWriterEvidence,
+          settings: {
+            tenantId,
+            accessContact: options.accessContact,
+            publicOrigin: options.origin,
+            ...(options.paths && { paths: options.paths }),
+            ...(options.toolClientId && { toolClientId: options.toolClientId }),
+            ...(options.toolSubnetIds && {
+              toolSubnetIds: options.toolSubnetIds,
+            }),
+          },
+        };
+        const worker = new Worker(
+          new URL("../dist/commit-worker.js", import.meta.url),
+          { execArgv: [], workerData: job },
+        );
+        running.add(worker);
+        worker.once("exit", () => running.delete(worker));
+        const result = await new Promise<CommitResult>((resolve, reject) => {
+          worker.on(
+            "message",
+            (
+              message:
+                | CommitResult
+                | { writerTarget: WriterTarget }
+                | { resources: PrecheckResource[]; context: PrecheckContext },
+            ) => {
+              if ("writerTarget" in message) {
+                void options.readWriterEvidence?.(message.writerTarget).then(
+                  (evidence) => {
+                    worker.postMessage(evidence);
+                  },
+                  () => {
+                    worker.postMessage([]);
+                  },
+                );
+                return;
+              }
+              if (!("resources" in message)) {
+                resolve(message);
+                return;
+              }
+              const check = options.commitPrecheck;
+              if (!check) {
+                worker.postMessage("Deployment read transport unavailable.");
+                return;
+              }
+              void check(message.resources, message.context).then(
+                (failure) => {
+                  worker.postMessage(failure);
                 },
                 () => {
-                  worker.postMessage([]);
+                  worker.postMessage("Deployment pre-check unavailable.");
                 },
               );
-              return;
-            }
-            if (!("resources" in message)) {
-              resolve(message);
-              return;
-            }
-            const check = options.commitPrecheck;
-            if (!check) {
-              worker.postMessage("Deployment read transport unavailable.");
-              return;
-            }
-            void check(message.resources, message.context).then(
-              (failure) => {
-                worker.postMessage(failure);
-              },
-              () => {
-                worker.postMessage("Deployment pre-check unavailable.");
-              },
-            );
-          },
-        );
-        worker.once("error", reject);
-        worker.once("exit", () => {
-          reject(
-            new Error("Commit worker stopped before returning a Version."),
+            },
           );
+          worker.once("error", reject);
+          worker.once("exit", () => {
+            reject(
+              new Error("Commit worker stopped before returning a Version."),
+            );
+          });
         });
-      });
-      if (result.status === 503) reply.header("Retry-After", "1");
-      return reply.code(result.status).send(result.body);
-    },
-  );
+        const who = job.actor;
+        if (result.status === 428 && "sessionHash" in who)
+          return replyToCriticalChange(
+            req,
+            reply,
+            who.sessionHash,
+            prepareStepUp,
+            { status: 428, intent: { refreshForEmergency: true } },
+          );
+        if (result.status === 503) reply.header("Retry-After", "1");
+        return reply.code(result.status).send(result.body);
+      },
+    );
 }
