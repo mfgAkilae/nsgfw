@@ -7185,6 +7185,15 @@ it("resumes from a resource checkpoint without a peer ARM receipt only after the
   await sql`update deployed_state set confirmed_at=clock_timestamp() where ${checkpoint}`.execute(
     db,
   );
+  // A differently named intent on this NSG can still change that readback.
+  await sql`update arm_resource_write set id='other-dispatch-id',status='inflight'
+    where environment_id=${envId} and version=1 and resource_id=${closingId}`.execute(
+    db,
+  );
+  expect((await worker.due()).map((row) => row.id)).not.toContain(peer);
+  await sql`update arm_resource_write set status='superseded' where environment_id=${envId} and version=1 and id='other-dispatch-id'`.execute(
+    db,
+  );
   expect((await worker.due()).map((row) => row.id)).toContain(peer);
   await worker.deploy(tenantId, peer);
   expect((await jobFor(peer)).status).toBe("running");

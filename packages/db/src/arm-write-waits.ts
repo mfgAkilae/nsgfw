@@ -108,7 +108,7 @@ export function writeWaitQuery(
     left join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment"
       and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))
       and not exists(select from arm_resource_write active where active.environment_id=proof.environment_id
-        and active.id=dep.id and active.status in ('inflight','uncertain'))
+        and lower(active.resource_id)=proof.resource and active.status in ('inflight','uncertain'))
     cross join lateral (select coalesce(dep."legacyConfirmedAt",case when dep."peerEnvironment" is not null then proof.confirmed_at when p.status='confirmed' and p.confirmed_at is not null
       then coalesce(p.succeeded_at,p.confirmed_at) end) as at) success
     cross join lateral (select case when success.at is not null then
