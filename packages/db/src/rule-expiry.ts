@@ -233,10 +233,26 @@ async function processRule(
     return;
   const identity = { tenantId: tenant, actorId: toolActor, actor: "nsgfw" };
   if (rule.expiryDate <= today && rule.action === "deny") {
-    const existing =
-      await sql`select 1 from rule_expiry_action where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}`.execute(
-        db,
-      );
+    // A pre-029 worker can still prepare a Deny after the migration backfill.
+    // Only its open, undescribed tool draft needs the policy check. A rejected
+    // submission retains its description and must not be submitted again.
+    const existing = await sql`
+      with action as (
+        select set_id from rule_expiry_action
+        where tenant_id=${tenant} and rule_id=${id} and rule_version=${current.first_version}
+      ), legacy as (
+        update change_set s set description=${"Disable expired deny Rule " + id}
+        from action a where s.id=a.set_id and s.tenant_id=${tenant}
+          and s.owner_id=${toolActor} and s.description='' and not s.discarded
+          and not exists(select from version_commit c where c.set_id=s.id)
+          and not exists(select from change_set_submission u where u.set_id=s.id)
+        returning s.id,s.revision,s.owner_id
+      ), submitted as (
+        insert into change_set_submission(set_id,revision,submitted_by,policy_pending)
+        select id,revision,owner_id,true from legacy
+        on conflict(set_id) do nothing
+      )
+      select set_id from action`.execute(db);
     if (!existing.rows.length) {
       const setId = await prepare(
         db,

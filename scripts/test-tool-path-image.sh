@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup|inbox]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup|inbox|selected-flow]}
 previous=${2:-}
+fixture_args=()
 case "${3:-versions}" in
   versions)
     fixture=--versions
@@ -22,7 +23,14 @@ case "${3:-versions}" in
     spec=inbox.spec.ts
     title='.*'
     ;;
-  *) echo "Expected versions, setup or inbox" >&2; exit 1 ;;
+  selected-flow)
+    fixture=--settings
+    fixture_args=(--flow-helpers)
+    port=18102
+    spec=selected-flow.spec.ts
+    title='.*'
+    ;;
+  *) echo "Expected versions, setup, inbox or selected-flow" >&2; exit 1 ;;
 esac
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
@@ -96,13 +104,28 @@ if [[ "$fixture" == --inbox ]]; then
 fi
 # The fixture imports the released server, packages and web bundle through the
 # same relative paths as the local E2E. PostgreSQL and the fake IdP use loopback.
-app=$(docker run -d "${network[@]}" --mount "$fixture_mount" --mount "type=bind,src=$probe,dst=/tmp/scripts/test-recovery-probe.ts,readonly" \
+traffic_mount=()
+if [[ "$spec" == selected-flow.spec.ts ]]; then
+  traffic=$(node -p "require('node:path').resolve('packages/azure/test/traffic-fixture.ts')")
+  traffic_mount=(--mount "type=bind,src=$traffic,dst=/tmp/traffic-fixture.ts,readonly")
+fi
+app=$(docker run -d "${network[@]}" --mount "$fixture_mount" ${traffic_mount[@]+"${traffic_mount[@]}"} --mount "type=bind,src=$probe,dst=/tmp/scripts/test-recovery-probe.ts,readonly" \
   -e DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
   -e NSGFW_FIXTURE_API_URL=postgresql://nsgfw_api@127.0.0.1/postgres \
   --entrypoint sh -w /tmp "$image" -ec '
     ln -s /app/apps apps
-    ln -s /app/apps/server/node_modules/@nsgfw packages
-    exec node e2e/identity-server.ts "$1"' sh "$fixture")
+    if [ "${2:-}" = --flow-helpers ]; then
+      mkdir -p packages/azure/test
+      cp /tmp/traffic-fixture.ts packages/azure/test/traffic-fixture.ts
+      for provider in /app/apps/server/node_modules/@nsgfw/*; do
+        name=${provider##*/}
+        [ "$name" = azure ] || ln -s "$provider" "packages/$name"
+      done
+      ln -s /app/apps/server/node_modules/@nsgfw/azure/dist packages/azure/dist
+    else
+      ln -s /app/apps/server/node_modules/@nsgfw packages
+    fi
+    exec node e2e/identity-server.ts "$@"' sh "$fixture" ${fixture_args[@]+"${fixture_args[@]}"})
 await_fixture() {
   for _ in {1..60}; do
     if docker exec "$app" node -e 'fetch(process.argv[1]).then(r=>process.exitCode=Number(!r.ok))' "http://127.0.0.1:$port/api/session" 2>/dev/null; then return 0; fi

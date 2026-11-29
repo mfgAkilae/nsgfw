@@ -1,3 +1,4 @@
+import { FlowRuleAction } from "./FlowRuleAction.js";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIntl } from "react-intl";
@@ -325,6 +326,17 @@ export function ZoneFlowsPanel({
                             {r.aclRule || "—"}{" "}
                             {r.decider.kind !== "default" && r.aclGroup}{" "}
                             {r.interfaces.join(", ")}
+                            {r.decider.kind === "layer" && (
+                              <p>{t("flowOutside")}</p>
+                            )}
+                            {r.ruleKey && (
+                              <FlowRuleAction
+                                path={"/api/zones/" + encodedId}
+                                ruleKey={r.ruleKey}
+                                days={days === "1" ? 1 : days === "7" ? 7 : 30}
+                                direction={direction}
+                              />
+                            )}
                           </>
                         )}
                       </td>

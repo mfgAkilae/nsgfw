@@ -13,6 +13,7 @@ import {
   type Rule,
   type RuleBase,
   type TableAction,
+  type TrafficFlow,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import { versionEntities } from "./version-values.js";
@@ -69,6 +70,7 @@ import {
   readEditorWarningInputs,
   editorRuleWarnings,
 } from "./editor-rule-warnings.js";
+import { ruleFromFlow } from "./flow-rule.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | PolicySettingsRequest
@@ -77,6 +79,11 @@ type Edit =
       | { verb: "ackImport"; zoneId: string; index: number }
       | { verb: "removeZone"; id: string; removeReferences: boolean }
       | ObjectEdit
+      | {
+          verb: "ruleFromFlow";
+          zone: RuleBase["zones"][number];
+          flow: TrafficFlow;
+        }
       | RuleEdit
       | TableAction
       | ({ verb: "onboard" } & ZoneOnboardingInput)
@@ -940,21 +947,53 @@ export async function ruleWorkspace(
         });
         return workspace();
       }
-      if (!access.instance && edit.verb !== "object") {
+      let fromFlow: ReturnType<typeof ruleFromFlow>;
+      if (edit.verb === "ruleFromFlow") {
+        const observed = edit.zone;
+        const zone = base.zones.find((z) => z.id === observed.id);
+        if (!zone || !access.canReadZone(zone)) return { status: 404 } as const;
+        const nodes = await scopeNodes(trx, author.tenant);
+        if (!hasRole(access.grants, "editor", committedZonePath(nodes, zone)))
+          return { status: 403 } as const;
+        if (
+          zone.subnetId !== observed.subnetId ||
+          zone.managedNsgId !== observed.managedNsgId ||
+          zone.environmentId !== observed.environmentId
+        )
+          return { status: 409 } as const;
+        fromFlow = ruleFromFlow(base, zone, edit.flow, author.id);
+        if (!fromFlow) return { status: 422 } as const;
+        base.addresses.push(...fromFlow.addresses);
+        base.services.push(...fromFlow.services);
+      }
+      const ruleEdit = fromFlow
+        ? {
+            verb: "create" as const,
+            id: fromFlow.rule.id,
+            value: fromFlow.rule,
+          }
+        : edit.verb === "ruleFromFlow"
+          ? undefined
+          : edit;
+      if (!ruleEdit) return { status: 422 } as const;
+      if (!access.instance && ruleEdit.verb !== "object") {
         const { visible } = await visibility();
         const targets =
-          "ids" in edit
-            ? [...edit.ids, ...(edit.verb === "move" ? [edit.target] : [])]
+          "ids" in ruleEdit
+            ? [
+                ...ruleEdit.ids,
+                ...(ruleEdit.verb === "move" ? [ruleEdit.target] : []),
+              ]
             : [
-                ...(edit.verb === "edit" ? [edit.id] : []),
-                ...(edit.after !== undefined ? [edit.after] : []),
+                ...(ruleEdit.verb === "edit" ? [ruleEdit.id] : []),
+                ...("after" in ruleEdit ? [ruleEdit.after] : []),
               ];
         if (targets.some((id) => !visible.has(id)))
           return { status: 404 } as const;
       }
       if (set) {
-        const ids = "ids" in edit ? edit.ids : [edit.id];
-        const kind = edit.verb === "object" ? "object" : "rule";
+        const ids = "ids" in ruleEdit ? ruleEdit.ids : [ruleEdit.id];
+        const kind = ruleEdit.verb === "object" ? "object" : "rule";
         const open =
           await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
 and ((kind=${kind} and entity_id=any(${ids}::text[])) or
@@ -967,8 +1006,8 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             body: { reason: "unresolvedConflicts" },
           } as const;
       }
-      if (edit.verb === "object") {
-        const result = prepareObject({ ...base, rules }, edit, serviceTags);
+      if (ruleEdit.verb === "object") {
+        const result = prepareObject({ ...base, rules }, ruleEdit, serviceTags);
         if (result.status === 422 && result.body.usedBy && !access.instance) {
           const { visible } = await visibility();
           return {
@@ -988,41 +1027,73 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           .values({
             set_id: active.id,
             revision: ++active.revision,
-            object_id: edit.id,
+            object_id: ruleEdit.id,
             author_tenant: author.tenant,
             author_id: author.id,
-            kind: edit.collection,
-            verb: edit.action,
+            kind: ruleEdit.collection,
+            verb: ruleEdit.action,
             value: result.value === null ? null : JSON.stringify(result.value),
           })
           .execute();
-        const usedBy = usersOfObjects(base, rules, [edit.id]);
-        const previous = base[edit.collection].find((o) => o.id === edit.id);
+        const usedBy = usersOfObjects(base, rules, [ruleEdit.id]);
+        const previous = base[ruleEdit.collection].find(
+          (o) => o.id === ruleEdit.id,
+        );
         const inventory = usedBy.length ? await draftInventory() : undefined;
         const scopes = editScopes(base, usedBy, inventory);
-        applyObject(base, edit.collection, edit.id, result.value);
+        applyObject(base, ruleEdit.collection, ruleEdit.id, result.value);
         record({
           ...identity,
-          action: edit.action + "Object",
+          action: ruleEdit.action + "Object",
           setId: active.id,
           subject:
-            (result.value?.name ?? previous?.name ?? edit.id) +
+            (result.value?.name ?? previous?.name ?? ruleEdit.id) +
             " [" +
-            edit.id +
+            ruleEdit.id +
             "]",
-          reason: "Changed " + edit.collection + " in the current Change set",
+          reason:
+            "Changed " + ruleEdit.collection + " in the current Change set",
           scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
         });
-        changedObjects.add(edit.id);
+        changedObjects.add(ruleEdit.id);
         await updatePointer(active);
         return workspace();
       }
-      const plan = planRuleOperations(rules, base, changed, edit);
+      const plan = planRuleOperations(rules, base, changed, ruleEdit);
       if ("status" in plan) return plan;
       const pending = plan.operations;
       const first = pending[0]?.value;
       if (!first) return workspace();
       const active = await ensureChangeSet();
+      const inventory = await draftInventory();
+      if (fromFlow) {
+        for (const kind of ["addresses", "services"] as const) {
+          for (const value of fromFlow[kind]) {
+            await trx
+              .insertInto("object_operation")
+              .values({
+                set_id: active.id,
+                revision: ++active.revision,
+                object_id: value.id,
+                author_tenant: author.tenant,
+                author_id: author.id,
+                kind,
+                verb: "create",
+                value: JSON.stringify(value),
+              })
+              .execute();
+            changedObjects.add(value.id);
+            record({
+              ...identity,
+              action: "createObject",
+              setId: active.id,
+              subject: value.name + " [" + value.id + "]",
+              reason: first.comment,
+              scopes: editScopes(base, [first], inventory),
+            });
+          }
+        }
+      }
       await appendRuleOperations(trx, active, author, pending);
       await updatePointer(active);
       const touched = new Set(pending.map((op) => op.value.id));
@@ -1035,14 +1106,14 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         .join(", ");
       record({
         ...identity,
-        action: edit.verb + "Rule",
+        action: ruleEdit.verb + "Rule",
         setId: active.id,
         subject,
         reason:
           (pending.length === 1 && first.comment.trim()) ||
           "Changed Rules in the current Change set",
         ticket: pending.length === 1 ? first.ticketReference : null,
-        scopes: editScopes(base, scopeRules, await draftInventory()),
+        scopes: editScopes(base, scopeRules, inventory),
       });
       for (const op of pending) {
         changed.add(op.value.id);
@@ -1051,7 +1122,13 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         if (op.verb === "delete") ownEdits.delete(op.value.id);
       }
       rules = replayRules(rules, pending);
-      return workspace();
+      const result = await workspace();
+      return fromFlow
+        ? {
+            ...result,
+            body: { ...result.body, createdRuleId: fromFlow.rule.id },
+          }
+        : result;
     },
   );
   // Compile the read snapshot after releasing the author's edit and access locks.

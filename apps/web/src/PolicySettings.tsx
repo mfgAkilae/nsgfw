@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+import { SettingsFlowImpact } from "./SettingsFlowImpact.js";
 import { useEffect, useState, type SubmitEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ZoneSettings } from "@nsgfw/model";
@@ -37,7 +39,7 @@ export function PolicySettings({
   const path = encodedId
     ? "/api/zones/" + encodedId + "/settings"
     : "/api/instance/internal-address-space";
-  const [editingToken, setEditingToken] = useState<string>();
+  const [editing, setEditing] = useState<{ initial: string; token: string }>();
   const [viewKey] = useState(() => crypto.randomUUID());
   const key = ["policy-settings", path, viewKey];
   const query = useQuery({
@@ -65,10 +67,23 @@ export function PolicySettings({
         <EditWarning kind="zone" id={decodeURIComponent(encodedId)} />
       )}
       <SettingsForm
-        key={editingToken ?? query.data.token}
-        token={editingToken ?? query.data.token}
+        key={editing?.initial ?? query.data.token}
+        token={editing?.token ?? query.data.token}
+        evidencePath={encodedId ? "/api/zones/" + encodedId : undefined}
+        onFlowWrite={(token) => {
+          void client.cancelQueries({ queryKey: key });
+          client.setQueryData<Detail>(key, (current) =>
+            current && current.token === query.data.token
+              ? { ...current, token }
+              : current,
+          );
+          setEditing((current) => current && { ...current, token });
+        }}
         startEditing={() => {
-          setEditingToken((current) => current ?? query.data.token);
+          setEditing(
+            (current) =>
+              current ?? { initial: query.data.token, token: query.data.token },
+          );
         }}
         path={path}
         detail={query.data}
@@ -76,11 +91,11 @@ export function PolicySettings({
         saved={async (data) => {
           await client.cancelQueries({ queryKey: key });
           client.setQueryData(key, data);
-          setEditingToken(undefined);
+          setEditing(undefined);
         }}
         refresh={async () => {
           await query.refetch();
-          setEditingToken(undefined);
+          setEditing(undefined);
         }}
         refreshSession={() =>
           void client.invalidateQueries({ queryKey: ["session"] })
@@ -99,6 +114,8 @@ function SettingsForm({
   refreshSession,
   startEditing,
   token,
+  evidencePath,
+  onFlowWrite,
 }: {
   path: string;
   detail: Detail;
@@ -108,6 +125,8 @@ function SettingsForm({
   refreshSession: () => void;
   startEditing: () => void;
   token: string;
+  evidencePath: string | undefined;
+  onFlowWrite: (token: string) => void;
 }) {
   const t = useText();
   const zone = Array.isArray(detail.value) ? undefined : detail.value;
@@ -147,8 +166,30 @@ function SettingsForm({
     (zone &&
       (posture !== zone.egressPosture ||
         defaults.some((key) => flags?.[key] !== zone.inheritedDefaults[key])));
+  const outboundTightens =
+    zone &&
+    flags &&
+    ((posture === "strict" && zone.egressPosture !== "strict") ||
+      (zone.inheritedDefaults.outboundToVirtualNetwork &&
+        !flags.outboundToVirtualNetwork) ||
+      (zone.inheritedDefaults.outboundToInternet && !flags.outboundToInternet));
+  const inboundTightens =
+    zone?.inheritedDefaults.inboundFromVirtualNetwork &&
+    flags &&
+    !flags.inboundFromVirtualNetwork;
+  const selected =
+    posture && flags && (outboundTightens || inboundTightens)
+      ? {
+          egressPosture: posture,
+          inheritedDefaults: flags,
+          extraPrefixes: prefixes,
+        }
+      : undefined;
+  const prefixChange =
+    zone && JSON.stringify(zone.extraPrefixes) !== JSON.stringify(prefixes);
   const stale = token !== detail.token || error === "settingsStale";
   async function submit(e: SubmitEvent) {
+    if (e.target !== e.currentTarget) return;
     e.preventDefault();
     setBusy(true);
     setError(undefined);
@@ -228,23 +269,32 @@ function SettingsForm({
             <fieldset>
               <legend>{t("zoneInherited")}</legend>
               {defaults.map((key) => (
-                <label key={key}>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={flags[key]}
-                    onChange={(e) => {
-                      setFlags({ ...flags, [key]: e.target.checked });
-                    }}
-                  />
-                  {t(key)}
-                </label>
+                <Fragment key={key}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={flags[key]}
+                      onChange={(e) => {
+                        setFlags({ ...flags, [key]: e.target.checked });
+                      }}
+                    />
+                    {t(key)}
+                  </label>
+                  {canEdit &&
+                    evidencePath &&
+                    !stale &&
+                    !selected &&
+                    zone.inheritedDefaults[key] && (
+                      <SettingsFlowImpact
+                        path={evidencePath}
+                        token={token}
+                        change={key}
+                        onWrite={onFlowWrite}
+                      />
+                    )}
+                </Fragment>
               ))}
-              {((posture === "strict" &&
-                committedZone.egressPosture !== "strict") ||
-                defaults.some(
-                  (k) => committedZone.inheritedDefaults[k] && !flags[k],
-                )) && <p>{t("settingsFlowCountsUnavailable")}</p>}
               {committedZone.inheritedDefaults.outboundToInternet &&
                 !flags.outboundToInternet && <p>{t("outboundWarning")}</p>}
             </fieldset>
@@ -263,6 +313,29 @@ function SettingsForm({
         </label>
         <small id="prefix-format">{t("prefixFormat")}</small>
       </fieldset>
+      {canEdit && evidencePath && selected && !stale && (
+        <fieldset disabled={busy}>
+          <legend>{t("flowImpactSelection")}</legend>
+          {(inboundTightens || prefixChange) && (
+            <SettingsFlowImpact
+              path={evidencePath}
+              token={token}
+              change="inbound"
+              settings={selected}
+              onWrite={onFlowWrite}
+            />
+          )}
+          {(outboundTightens || prefixChange) && (
+            <SettingsFlowImpact
+              path={evidencePath}
+              token={token}
+              change="outbound"
+              settings={selected}
+              onWrite={onFlowWrite}
+            />
+          )}
+        </fieldset>
+      )}
       {detail.warnings
         ?.filter((w) => prefixes.includes(w.prefix))
         .map((w) => (
