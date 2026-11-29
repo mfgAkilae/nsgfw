@@ -16,13 +16,30 @@ The baseline NSG test uses only the nightly principal. The [linked-resource perm
 
 ### Hosting fixture and protected runner routes
 
-Install two Instances with distinct names and managed environments in the fixture
-resource group. The nightly principal needs read access to both apps, their
+Install each profile in its own pre-existing resource group, VNet, delegated
+Container Apps subnet and endpoint subnet. Keep separate installer directories
+and states (including access state). Both profiles own private DNS zones with
+the same PostgreSQL and vault zone names. Link each copy only to its own VNet.
+Use different globally available Instance names for the vaults and PostgreSQL
+servers, including distinct names for every retained restore. Confirm name
+availability in the target cloud before applying. A mock plan cannot reserve a
+name or verify runner routing.
+
+Install the private owner first. Keep its four custom roles in that state at a
+scope covering both profiles' target environments. Export its accepted
+`output -json role_definition_ids` map as `shared_role_definition_ids` in
+the public installer's instance tfvars. Keep that owner for the lifetime of the
+consumers. A pre-existing standalone role owner may instead supply both maps.
+Before applying, check that exactly one state owns each definition and each
+zone ARM ID. Do not switch an existing role-owning state to consumer mode.
+The public plan should create zero role definitions and output the same four
+IDs. Once the roles exist the installations can be maintained independently. The nightly principal needs read access to both apps, their
 revisions, environments and named job executions. Record the accepted
 installation outputs in the protected Environment.
 
 | Protected setting | Private Instance | Filtered public Instance |
 | --- | --- | --- |
+| Resource group | `NSGFW_TEST_RESOURCE_GROUP` | `NSGFW_HOSTING_PUBLIC_RESOURCE_GROUP` |
 | App name | `NSGFW_HOSTING_PRIVATE_NAME` and `NSGFW_HOSTING_NAME` (same value) | `NSGFW_HOSTING_PUBLIC_NAME` |
 | App origin | `NSGFW_HOSTING_PRIVATE_ORIGIN` | `NSGFW_HOSTING_PUBLIC_ORIGIN` |
 | Database host and generation | `NSGFW_HOSTING_DATABASE_HOST`, `NSGFW_HOSTING_DATABASE_GENERATION` | `NSGFW_HOSTING_PUBLIC_DATABASE_HOST`, `NSGFW_HOSTING_PUBLIC_DATABASE_GENERATION` |

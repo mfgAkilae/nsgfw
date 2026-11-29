@@ -1,3 +1,4 @@
+import { hostingArmBases } from "./hosting-profiles.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -24,11 +25,16 @@ it.skipIf(process.env.NSGFW_AZURE_NIGHTLY !== "1")(
   "verifies both hosting profiles from their protected network perspectives",
   async () => {
     const { tenant, subscription } = nightlyContext(process.env);
-    const group = required("NSGFW_TEST_RESOURCE_GROUP");
+    const bases = hostingArmBases(
+      subscription,
+      required("NSGFW_TEST_RESOURCE_GROUP"),
+      required("NSGFW_HOSTING_PUBLIC_RESOURCE_GROUP"),
+    );
     const privateName = required("NSGFW_HOSTING_PRIVATE_NAME");
     const publicName = required("NSGFW_HOSTING_PUBLIC_NAME");
     if (
-      !/^nsgfw-nightly-[a-z0-9-]+$/.test(group) ||
+      required("NSGFW_HOSTING_DATABASE_HOST") ===
+        required("NSGFW_HOSTING_PUBLIC_DATABASE_HOST") ||
       privateName !== required("NSGFW_HOSTING_NAME") ||
       privateName === publicName
     )
@@ -39,7 +45,6 @@ it.skipIf(process.env.NSGFW_AZURE_NIGHTLY !== "1")(
       attempt: required("GITHUB_RUN_ATTEMPT"),
       sha: required("GITHUB_SHA"),
     };
-    const base = `https://management.azure.com/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App`;
     const api = "?api-version=2025-01-01";
     const credential = nightlyCredential(tenant, required("ARM_CLIENT_ID"));
     const token = await credential.getToken(
@@ -59,6 +64,7 @@ it.skipIf(process.env.NSGFW_AZURE_NIGHTLY !== "1")(
     }
     const runnerNames = new Set<string>();
     for (const internal of [true, false]) {
+      const base = internal ? bases.private : bases.public;
       const name = internal ? privateName : publicName;
       const prefix = internal ? "NSGFW_HOSTING_" : "NSGFW_HOSTING_PUBLIC_";
       const images = required(prefix + "IMAGE").split(",");

@@ -59,6 +59,10 @@ variables {
 }
 run "private_install" {
   assert {
+    condition     = length(module.roles) == 1 && length(output.role_definition_ids) == 4 && alltrue([for zone in azurerm_private_dns_zone.service : zone.resource_group_name == "fixture"])
+    error_message = "Fresh owner must define all four roles and own its private DNS zones."
+  }
+  assert {
     condition     = azurerm_container_app.instance.ingress[0].external_enabled && azurerm_container_app.instance.ingress[0].target_port == 8080 && !azurerm_container_app.instance.ingress[0].allow_insecure_connections && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].path == "/readyz" && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].port == 8081 && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].path == "/livez" && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].port == 8081
     error_message = "Both profiles route HTTPS to 8080 and reserve 8081 for health probes."
   }
@@ -138,4 +142,30 @@ run "second_restore_retains_first_server" {
     condition     = azurerm_postgresql_flexible_server.restored[0].name == "restore-one" && azurerm_postgresql_flexible_server.restored[1].name == "restore-two" && local.database_server.name == "restore-two" && one([for env in azurerm_container_app.instance.template[0].container[0].env : env.value if env.name == "NSGFW_RESTORE_MARKER"]) == "${var.restore.source_server_id} ${var.restore.time_utc}"
     error_message = "A second restore must retain the prior server and point the workload at the new restore and marker."
   }
+}
+
+
+run "public_peer_reuses_owner_roles" {
+  command = plan
+  variables {
+    name                       = "nsgfw-peer"
+    resource_group_name        = "fixture-peer"
+    vnet_id                    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture-peer/providers/Microsoft.Network/virtualNetworks/peer"
+    container_subnet_id        = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture-peer/providers/Microsoft.Network/virtualNetworks/peer/subnets/aca"
+    endpoint_subnet_id         = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture-peer/providers/Microsoft.Network/virtualNetworks/peer/subnets/endpoints"
+    public_ingress_cidrs       = ["192.0.2.0/24"]
+    shared_role_definition_ids = { for i, role in ["Reader", "Writer", "ASG Writer", "Flow Reader"] : role => "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-00000000000${i}" }
+  }
+  assert {
+    condition     = length(module.roles) == 0 && output.role_definition_ids == tomap(var.shared_role_definition_ids) && azurerm_key_vault.instance.name == "nsgfw-peer" && azurerm_postgresql_flexible_server.instance.name == "nsgfw-peer" && alltrue([for zone in azurerm_private_dns_zone.service : zone.resource_group_name == "fixture-peer"]) && alltrue([for link in azurerm_private_dns_zone_virtual_network_link.service : link.virtual_network_id == var.vnet_id]) && length(azurerm_private_dns_zone.ingress) == 0
+    error_message = "The peer must own only its zones and use the owner's role IDs."
+  }
+}
+
+run "reject_duplicate_role_ids" {
+  command = plan
+  variables {
+    shared_role_definition_ids = { for role in ["Reader", "Writer", "ASG Writer", "Flow Reader"] : role => "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000002" }
+  }
+  expect_failures = [var.shared_role_definition_ids]
 }

@@ -32,13 +32,33 @@ variable "additional_flow_subscription_ids" {
   default = []
 }
 
+variable "shared_role_definition_ids" {
+  description = "Existing definitions from the single role-owning state. Omit to own the definitions."
+  type        = map(string)
+  default     = null
+  validation {
+    condition = var.shared_role_definition_ids == null ? true : (
+      toset(keys(var.shared_role_definition_ids)) == toset(["Reader", "Writer", "ASG Writer", "Flow Reader"]) &&
+      length(distinct([for id in values(var.shared_role_definition_ids) : lower(id)])) == 4 &&
+      alltrue([for id in values(var.shared_role_definition_ids) : can(regex("(?i)^(/subscriptions/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|/providers/Microsoft[.]Management/managementGroups/[A-Za-z0-9_().-]+)/providers/Microsoft[.]Authorization/roleDefinitions/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", id))])
+    )
+    error_message = "Supply the four distinct ARM role definition IDs from the owning installation."
+  }
+}
+
+moved {
+  from = module.roles
+  to   = module.roles[0]
+}
+
 module "roles" {
+  count                            = var.shared_role_definition_ids == null ? 1 : 0
   source                           = "../instance"
   role_definition_scope            = var.role_definition_scope
   additional_flow_subscription_ids = var.additional_flow_subscription_ids
 }
 
-output "role_definition_ids" { value = module.roles.role_definition_ids }
+output "role_definition_ids" { value = var.shared_role_definition_ids != null ? var.shared_role_definition_ids : module.roles[0].role_definition_ids }
 output "tool_principal_id" { value = azurerm_user_assigned_identity.instance["tool"].principal_id }
 
 data "azurerm_client_config" "current" {}
