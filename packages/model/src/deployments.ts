@@ -103,6 +103,7 @@ const driftDifference = z.object({
 });
 export const driftReportSchema = z.object({
   overwriteMode: z.enum(["held", "normal", "recovery"]).optional(),
+  recoverySince: z.string().optional(),
   unavailable: z.array(
     z.object({ environmentId: z.string(), environmentName: z.string() }),
   ),

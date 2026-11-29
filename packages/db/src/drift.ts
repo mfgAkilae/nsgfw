@@ -480,6 +480,7 @@ export async function driftReport(
   return {
     unavailable,
     resources,
+    ...(recovery.since && { recoverySince: recovery.since }),
     overwriteMode:
       !recovery.checkComplete || recovery.identityDecisionRequired
         ? "held"

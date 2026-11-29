@@ -38,8 +38,7 @@ export async function requestOverwrite(
       !recovery.checkComplete ||
       recovery.identityDecisionRequired ||
       (recovery.mode === "recovery") !== !!selection.recoveryConfirmed ||
-      (selection.recoverySince !== undefined &&
-        selection.recoverySince !== recovery.since)
+      selection.recoverySince !== (recovery.since ?? undefined)
     )
       return 409;
     const zones = (

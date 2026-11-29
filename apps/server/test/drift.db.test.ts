@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { sql } from "kysely";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
 import {
+  checkRecovery,
   dispatchOverwrites,
   sharedReadBudget,
   openDatabase,
@@ -13,6 +14,7 @@ import {
   migrateJobQueue,
 } from "@nsgfw/db";
 import type { DriftReport } from "@nsgfw/model/deployments";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
 import {
   driftFixture,
@@ -881,7 +883,8 @@ it.each([
     await sql`update environment set automatic_overwrite=${mode !== "recovery"} where id=${envId}`.execute(
       db,
     );
-    const cookies = await session(randomUUID());
+    const admin = randomUUID();
+    let cookies = await session(admin);
     const id = mode !== "recovery" && mode !== "recreate" ? subnet : nsg;
     const resource = live(id);
     resource.location = "eastus";
@@ -901,7 +904,7 @@ it.each([
           .json<DriftReport>()
           .resources.find((r) => r.resourceId === id);
         if (!finding) throw Error("Missing Drift finding");
-        const send = (confirmed: boolean) =>
+        const send = (confirmed: boolean, recoverySince?: string) =>
           runtime.inject({
             url: endpoint + "/overwrite",
             method: "POST",
@@ -912,6 +915,7 @@ it.each([
               resourceId: id,
               checkedAt: finding.checkedAt,
               recoveryConfirmed: confirmed,
+              recoverySince,
             },
           });
         const credential = {
@@ -943,22 +947,47 @@ it.each([
         );
         if (mode !== "automatic") {
           expect((await send(false)).statusCode).toBe(409);
+          const episode = async () => {
+            const latest = await runtime.inject({ url: endpoint, cookies });
+            expect(latest.statusCode).toBe(200);
+            const { recoverySince, resources } = latest.json<DriftReport>();
+            expect(
+              resources.find((row) => row.resourceId === id)?.checkedAt,
+            ).toBe(finding.checkedAt);
+            if (!recoverySince) throw Error("Missing Recovery episode");
+            return recoverySince;
+          };
+          let since = await episode();
+          if (mode === "recovery") {
+            await checkRecovery(db, { ...recoveryProbe, marker: randomUUID() });
+            cookies = await session(admin);
+            expect((await send(true, since)).statusCode).toBe(409);
+            expect((await send(true)).statusCode).toBe(409);
+            await deployment.deploy(tenantId, envId);
+            expect(fake.writes).toEqual([]);
+            const current = await episode();
+            expect(current).not.toBe(since);
+            since = current;
+          }
           if (mode === "materialized") {
             for (const status of ["inflight", "uncertain", "pending"]) {
               await sql`update arm_resource_write set status=${status},attempts=1 where environment_id=${envId} and id like 'overwrite/%'`.execute(
                 db,
               );
-              expect((await send(true)).statusCode).toBe(409);
+              expect((await send(true, since)).statusCode).toBe(409);
             }
             await sql`update arm_resource_write set status='pending',attempts=0 where environment_id=${envId} and id like 'overwrite/%'`.execute(
               db,
             );
           }
-          const admissions = await Promise.all([send(true), send(true)]);
+          const admissions = await Promise.all([
+            send(true, since),
+            send(true, since),
+          ]);
           expect(admissions.map((r) => r.statusCode).sort()).toEqual([
             202, 409,
           ]);
-          expect((await send(true)).statusCode).toBe(409);
+          expect((await send(true, since)).statusCode).toBe(409);
         }
         if (mode === "automatic") {
           await deployment.deploy(tenantId, envId);

@@ -29,6 +29,9 @@ export function Drift({
     "driftAdoptFailure" | "driftOverwriteFailure" | null
   >(null);
   const [queued, setQueued] = useState("");
+  function confirmationKey(item: DriftReport["resources"][number]) {
+    return [resourceKey(item), item.checkedAt, report?.recoverySince].join("|");
+  }
   async function overwrite(item: DriftReport["resources"][number]) {
     if (
       !window.confirm(
@@ -58,9 +61,10 @@ export function Drift({
           resourceId: item.resourceId,
           checkedAt: item.checkedAt,
           recoveryConfirmed: report?.overwriteMode === "recovery",
+          recoverySince: report?.recoverySince,
         }),
       });
-      if (response.ok) setQueued(resourceKey(item) + item.checkedAt);
+      if (response.ok) setQueued(confirmationKey(item));
       else setError("driftOverwriteFailure");
     } catch {
       setError("driftOverwriteFailure");
@@ -160,14 +164,17 @@ export function Drift({
                 type="button"
                 className="basic-button"
                 disabled={
-                  pending || queued === resourceKey(active) + active.checkedAt
+                  pending ||
+                  (report?.overwriteMode === "recovery" &&
+                    !report.recoverySince) ||
+                  queued === confirmationKey(active)
                 }
                 onClick={() => void overwrite(active)}
               >
                 {t("driftOverwrite")}
               </button>
             )}
-            {queued === resourceKey(active) + active.checkedAt && (
+            {queued === confirmationKey(active) && (
               <p role="status">{t("driftQueued")}</p>
             )}
             {error && <p role="alert">{t(error)}</p>}
