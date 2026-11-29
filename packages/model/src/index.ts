@@ -124,3 +124,14 @@ export {
   networkAddress,
   sameIpFamily,
 } from "./ip-literal.js";
+export type {
+  WriterSource,
+  WriterTarget,
+  WriterFinding,
+  WriterObservation,
+  ReadWriterEvidence,
+  ReadRepositoryWriters,
+  HandoverEvidence,
+  HandoverConfirmation,
+  HandoverReview,
+} from "./handover.js";

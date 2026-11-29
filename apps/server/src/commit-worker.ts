@@ -17,6 +17,13 @@ try {
         port.once("message", resolve);
         port.postMessage({ resources, context });
       }),
+    job.readWriters
+      ? (writerTarget) =>
+          new Promise((resolve) => {
+            port.once("message", resolve);
+            port.postMessage({ writerTarget });
+          })
+      : undefined,
   );
   port.postMessage(result);
 } finally {

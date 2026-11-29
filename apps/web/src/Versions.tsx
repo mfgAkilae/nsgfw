@@ -1,3 +1,4 @@
+import { useWriterHandover, WriterHandover } from "./WriterHandover.js";
 import {
   StepUpDialog,
   type StepUpChallenge,
@@ -166,10 +167,16 @@ export function CommitDialog({
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  const handover = useWriterHandover(draft.setId, draft.revision);
   const review = draft.summary?.toolPaths;
   const closing = review?.hold === "closingToolPath";
   const incomplete =
-    !description.trim() || (closing && (!confirmed || !pathReason.trim()));
+    !description.trim() ||
+    (closing && (!confirmed || !pathReason.trim())) ||
+    handover.loading ||
+    handover.failed ||
+    handover.review?.stale ||
+    (handover.review?.required && !handover.review.confirmation);
   async function commit() {
     if (busy || incomplete) return;
     setBusy(true);
@@ -185,6 +192,9 @@ export function CommitDialog({
           revision: draft.revision,
           description,
           ticket,
+          ...(handover.review?.confirmation?.id && {
+            handoverConfirmationId: handover.review.confirmation.id,
+          }),
           ...(closing && {
             toolPathConfirmation: {
               reviewKey: review.reviewKey,
@@ -200,6 +210,7 @@ export function CommitDialog({
         };
         setScopes(result.scopes ?? []);
         setReason(result.reason ?? "unknown");
+        if (result.reason === "writerHandoverChanged") handover.refresh();
         return;
       }
       published();
@@ -248,6 +259,19 @@ export function CommitDialog({
           />
         </label>
         {review?.hold && <PathImpact review={review} />}
+        {handover.failed && (
+          <button
+            type="button"
+            className="basic-button"
+            onClick={handover.refresh}
+          >
+            {t("writerReload")}
+          </button>
+        )}
+        {handover.review && <WriterHandover review={handover.review} />}
+        {handover.review?.required && !handover.review.confirmation && (
+          <p role="alert">{t("writerSubmitRequired")}</p>
+        )}
         {closing && (
           <>
             <label>
@@ -277,7 +301,11 @@ export function CommitDialog({
           <p role="alert">
             {reason === "editorRequired"
               ? t("accessEditorMissing", { scopes: scopes.join(", ") })
-              : t(commitErrors[reason] ?? "commitStale")}
+              : t(
+                  reason === "writerHandoverChanged"
+                    ? "writerHandoverChanged"
+                    : (commitErrors[reason] ?? "commitStale"),
+                )}
           </p>
         )}
         <footer>

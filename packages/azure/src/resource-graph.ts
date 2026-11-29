@@ -226,25 +226,16 @@ export async function readNetworkInventory(
       const owner = Object.entries(tags).find(
         ([k]) => k.toLowerCase() === "nsgfw-managed-by",
       )?.[1];
-      const managed = Object.keys(tags).some((tag) =>
+      const markers = Object.entries(tags).filter(([key]) =>
         ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
-          tag.toLowerCase(),
+          key.toLowerCase(),
         ),
       );
-      if (
-        Array.isArray(properties.securityRules) &&
-        (!managed || typeof owner === "string")
-      ) {
+      if (Array.isArray(properties.securityRules)) {
         const snapshot = {
-          ...(typeof owner === "string" && {
+          ...(markers.length && {
             recoveryMarkers: Object.fromEntries(
-              Object.entries(tags)
-                .filter(([key]) =>
-                  ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
-                    key.toLowerCase(),
-                  ),
-                )
-                .map(([key, value]) => [key.toLowerCase(), str(value)]),
+              markers.map(([key, value]) => [key.toLowerCase(), str(value)]),
             ),
           }),
           id: str(row.id),

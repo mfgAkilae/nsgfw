@@ -3,6 +3,12 @@ import {
   deployedBaseline,
   type DeploymentPrecheck,
 } from "./precheck.js";
+import type { ReadWriterEvidence } from "@nsgfw/model";
+import {
+  boundHandover,
+  handoverMatches,
+  handoverState,
+} from "./writer-handover.js";
 import { refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
@@ -106,6 +112,7 @@ export interface CommitRequest {
   revision: number;
   description: string;
   ticket?: string;
+  handoverConfirmationId?: string;
   toolPathConfirmation?: { reviewKey: string; reason: string };
 }
 interface PublicationSettings {
@@ -302,18 +309,20 @@ async function receipt(
       number: number;
       revision: number;
       edit_token: string;
+      handoverId: string | null;
       confirmation: CommitRequest["toolPathConfirmation"] | null;
       description: string;
       ticket: string;
     }>`
-    select c.number,c.revision,c.edit_token,c.description,c.ticket,case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
+    select c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
     join change_set s on s.id=c.set_id
-    where c.set_id=${request.setId} and s.tenant_id=${tenant} and coalesce(c.actor_id,s.owner_id)=${actor}`.execute(
-      db,
-    )
+    left join change_set_submission u on u.set_id=c.set_id and u.revision=c.revision and not u.policy_pending
+    where c.set_id=${request.setId} and s.tenant_id=${tenant} and coalesce(c.actor_id,s.owner_id)=${actor}
+    for share of s`.execute(db)
   ).rows[0];
   if (!row) return;
   if (
+    row.handoverId === (request.handoverConfirmationId ?? null) &&
     row.revision === request.revision &&
     row.edit_token === request.token &&
     row.description === request.description.trim() &&
@@ -322,6 +331,19 @@ async function receipt(
   )
     return { status: 200, body: { number: row.number } } as const;
   return { status: 409, body: { reason: "alreadyCommitted" } } as const;
+}
+
+function lockedReceipt(
+  db: Db,
+  tenant: string,
+  actor: string,
+  request: CommitRequest,
+) {
+  // Review mutations lock this Change set before changing its submission.
+  // Committed sets retain the submission that the Version published.
+  return db
+    .transaction()
+    .execute((trx) => receipt(trx, tenant, actor, request));
 }
 
 async function replaceValues(
@@ -378,6 +400,10 @@ export async function publishVersion(
     }),
   };
   await sql`select set_config('nsgfw.reviewed_publication',${request.setId},true)`.execute(
+    trx,
+  );
+  await sql`select set_config('nsgfw.reviewed_writer_handover',
+    ${request.setId + ":" + String(request.revision) + ":" + (request.handoverConfirmationId ?? "")},true)`.execute(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
@@ -549,7 +575,7 @@ async function withPublicationLocks<T>(
   } catch (error) {
     if (!publicationBusy(error)) throw error;
     return (
-      (await receipt(db, tenantId, actor.id, request)) ??
+      (await lockedReceipt(db, tenantId, actor.id, request)) ??
       ({ status: 503, body: { reason: "busy" } } as const)
     );
   }
@@ -563,8 +589,16 @@ export async function commitVersion(
   settings: CommitSettings,
   request: CommitRequest,
   check: DeploymentPrecheck,
+  readWriters?: ReadWriterEvidence,
 ) {
-  return publishReviewedVersion(db, actor, settings, request, check);
+  return publishReviewedVersion(
+    db,
+    actor,
+    settings,
+    request,
+    check,
+    readWriters,
+  );
 }
 async function publishReviewedVersion(
   db: Db,
@@ -572,9 +606,10 @@ async function publishReviewedVersion(
   settings: Omit<PublicationSettings, "approvalLevel">,
   request: CommitRequest,
   check: DeploymentPrecheck,
+  readWriters?: ReadWriterEvidence,
 ) {
   const { tenantId } = settings;
-  const prior = await receipt(db, tenantId, actor.id, request);
+  const prior = await lockedReceipt(db, tenantId, actor.id, request);
   if (prior) return prior;
   if ((await recoveryStatus(db)).mode !== "normal")
     return { status: 409, body: { reason: "recoveryGateClosed" } } as const;
@@ -594,7 +629,7 @@ async function publishReviewedVersion(
       : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
     return (
-      (await receipt(db, tenantId, actor.id, request)) ??
+      (await lockedReceipt(db, tenantId, actor.id, request)) ??
       ({ status: 404, body: { reason: "missingChangeSet" } } as const)
     );
   if (current.revision !== request.revision || current.token !== request.token)
@@ -861,6 +896,26 @@ async function publishReviewedVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
       } as const;
+    const writerState = await handoverState(
+      trx,
+      tenantId,
+      request.setId,
+      request.revision,
+      grants,
+      "editor",
+      readWriters,
+    );
+    if (writerState.restricted)
+      return { status: 403, body: { reason: "editorRequired" } } as const;
+    const confirmation = await boundHandover(trx, request.setId);
+    if (
+      confirmation?.id !== request.handoverConfirmationId ||
+      !handoverMatches(writerState, confirmation, request.revision)
+    )
+      return {
+        status: 409,
+        body: { reason: "writerHandoverChanged" },
+      } as const;
     if (precheckFailure)
       return {
         status: 409,
@@ -987,7 +1042,13 @@ async function publishReviewedVersion(
       } as const;
     }
     const currentGrants = await publisherGrants(trx, tenantId, actor);
-    if (!("automatic" in actor) && !hasRole(currentGrants, "editor"))
+    if (
+      !("automatic" in actor) &&
+      (!hasRole(currentGrants, "editor") ||
+        writerState.paths.some(
+          (path) => !hasRole(currentGrants, "editor", path),
+        ))
+    )
       return { status: 403, body: { reason: "editorRequired" } } as const;
     const missingAtPublication = requirements
       .filter(

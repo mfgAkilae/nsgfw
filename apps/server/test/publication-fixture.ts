@@ -25,8 +25,15 @@ import type { RuleWorkspace } from "../../web/src/rule-api.js";
 declare module "vitest" {
   interface TaskMeta {
     from031?: boolean;
+    from032?: boolean;
   }
 }
+export function previous032Module(relative: string) {
+  const root = process.env.NSGFW_032_ROOT;
+  if (!root) throw Error("Missing built 032 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
+}
+
 export function previous031Module(relative: string) {
   const root = process.env.NSGFW_031_ROOT;
   if (!root) throw Error("Missing built 031 checkout");
@@ -124,9 +131,11 @@ export async function restartServer(
 }
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  if (task.meta.from031) {
+  if (task.meta.from031 || task.meta.from032) {
     const previous = (await import(
-      previous031Module("packages/db/dist/index.js")
+      (task.meta.from032 ? previous032Module : previous031Module)(
+        "packages/db/dist/index.js",
+      )
     )) as { migrate: typeof migrate };
     await previous.migrate(db);
   } else await migrate(db);
