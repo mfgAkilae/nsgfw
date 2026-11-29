@@ -591,7 +591,15 @@ it("detects only verified checkpoint differences and applies current REST scope 
     await sql`update drift_check set reconciled_through=now()-interval '25 hours'`.execute(
       db,
     );
+    const beforeClear = new Date();
     await resumed.observe(tenantId, envId);
+    const confirmations = await sql<{
+      resource_id: string;
+    }>`select resource_id from deployed_state where environment_id=${envId}
+      and confirmed_at>=${beforeClear} order by resource_id`.execute(db);
+    expect(confirmations.rows.map((row) => row.resource_id)).toEqual(
+      [nsg, subnet].sort(),
+    );
     expect(await report()).toEqual({ unavailable: [], resources: [] });
     expect((await report(admin)).resources).toEqual([
       expect.objectContaining({

@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
@@ -19,6 +21,17 @@ import {
 import { createTranslationSnapshot, versionWriteState } from "@nsgfw/engine";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
+
+declare module "vitest" {
+  interface TaskMeta {
+    from031?: boolean;
+  }
+}
+export function previous031Module(relative: string) {
+  const root = process.env.NSGFW_031_ROOT;
+  if (!root) throw Error("Missing built 031 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
+}
 
 const url = process.env.DATABASE_URL;
 if (!url)
@@ -109,9 +122,14 @@ export async function restartServer(
   if (which === "app") app = next;
   else replica = next;
 }
-beforeEach(async () => {
+beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  await migrate(db);
+  if (task.meta.from031) {
+    const previous = (await import(
+      previous031Module("packages/db/dist/index.js")
+    )) as { migrate: typeof migrate };
+    await previous.migrate(db);
+  } else await migrate(db);
   await checkRecovery(db, recoveryProbe);
   await db
     .insertInto("environment")

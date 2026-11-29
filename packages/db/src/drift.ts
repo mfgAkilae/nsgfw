@@ -326,8 +326,15 @@ async function checkEnvironment(
             baseline=excluded.baseline,differences=excluded.differences,
             detected_at=case when resource_drift.baseline=excluded.baseline then resource_drift.detected_at else excluded.detected_at end,
             checked_at=excluded.checked_at,source=excluded.source`.execute(trx);
-      else if (previous)
-        await sql`delete from resource_drift where ${key}`.execute(trx);
+      else if (previous) {
+        // Start peer Settle at the matching GET, including repairs outside the Overwrite queue.
+        await sql`with cleared as (delete from resource_drift where ${key} returning environment_id,kind,resource_id)
+          update deployed_state s set confirmed_at=clock_timestamp() from cleared c where
+          (s.environment_id,s.kind,lower(s.resource_id))=(c.environment_id,c.kind,c.resource_id)
+          and ${deployedArmCheckpoint}=${JSON.stringify(expected)}::jsonb`.execute(
+          trx,
+        );
+      }
       if (
         entry.environment.automaticOverwrite &&
         differences.length &&

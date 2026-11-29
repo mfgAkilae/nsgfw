@@ -96,7 +96,7 @@ export async function requestOverwrite(
       left join drift_overwrite pending on pending.environment_id=e.id and pending.resource_id=d.resource_id and (not pending.consumed or (pending.automatic and exists(select from arm_resource_write waiting where waiting.environment_id=e.id and waiting.id='overwrite/'||pending.id and waiting.status='pending' and waiting.attempts=0)))
       where (pending.id is null or (pending.automatic and ${!!actor && selection.recoveryConfirmed === true})) and e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
       and not exists(select from recovery_handover h where h.environment_id=e.id and h.confirmed_at is null)
-      and j.status in ('deployed','failed') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
+      and j.status in ('deployed','failed','waiting') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
       and ${deployedArmCheckpoint}=d.baseline and d.baseline->>'kind' in ('subnet','nsg')
       and (d.kind<>'subnet' or d.differences->0->>'field'='networkSecurityGroup')
       and (${!!actor} or (e.automatic_overwrite and (d.kind='subnet' or not exists(select from jsonb_array_elements(d.differences) diff where diff->>'field' not like 'tags/%' or diff->>'azure'<>'null')) and not exists(select from drift_overwrite old
@@ -154,7 +154,7 @@ export async function dispatchOverwrites(
         join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=q.resource_id
         join arm_deployment j on j.environment_id=e.id and j.version=q.version
         where q.id=${id} and d.baseline=q.baseline and d.differences=q.differences and ${deployedArmCheckpoint}=q.baseline
-        and j.status in ('deployed','failed') and (not q.automatic or e.automatic_overwrite) and not exists(select from arm_deployment where environment_id=e.id and version>j.version)
+        and j.status in ('deployed','failed','waiting') and (not q.automatic or e.automatic_overwrite) and not exists(select from arm_resource_write active where active.environment_id=e.id and lower(active.resource_id)=q.resource_id and active.status in ('pending','inflight','uncertain')) and not exists(select from arm_deployment where environment_id=e.id and version>j.version)
         returning id`.execute(trx);
       if (!result.rows.length)
         record({

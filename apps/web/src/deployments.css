@@ -68,6 +68,7 @@
 .deployment-dot.failed {
   background: #d35755;
 }
+.dep-badge[data-state="waiting"]::before,
 .dep-badge[data-state="running"]::before,
 .dep-badge[data-state="queued"]::before,
 .dep-badge[data-state="inflight"]::before,

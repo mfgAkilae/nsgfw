@@ -20,6 +20,10 @@ select has_column_privilege(:'runtime_role','arm_resource_write','confirmed_at',
 grant select, update(consumed) on drift_overwrite to :"runtime_role";
 grant insert, update on drift_check to :"runtime_role";
 grant insert, update, delete on resource_drift to :"runtime_role";
+select to_regclass('peer_write_confirmation') is not null as peer_order \gset
+\if :peer_order
+grant update(confirmed_at) on deployed_state to :"runtime_role";
+\endif
 \if :security_layers
 grant insert, update, delete on security_layer_read to :"runtime_role";
 \endif

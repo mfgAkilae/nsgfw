@@ -8,6 +8,7 @@ export async function withDriftRoles(
     api: ReturnType<typeof openDatabase>,
     worker: ReturnType<typeof openDatabase>,
   ) => Promise<void>,
+  beforePeerUpgrade = false,
 ) {
   const roles = ["api", "worker"].map(
     (kind) => "drift_" + kind + "_" + randomUUID().replaceAll("-", ""),
@@ -34,6 +35,10 @@ export async function withDriftRoles(
       change_set,user_preferences,audit_entry,audit_stdout,bearer_membership to ${role}`.execute(
         db,
       );
+      if (!beforePeerUpgrade)
+        await sql`grant select on peer_write_confirmation to ${role}`.execute(
+          db,
+        );
       await sql`grant update(idle_until) on auth_session to ${role}`.execute(
         db,
       );
@@ -43,7 +48,10 @@ export async function withDriftRoles(
         db,
       );
     }
-    await sql`grant select(environment_id,id,version,status,resource_id,confirmed_at,retry_started_at,position,kind,error,last_error,attempts,dependencies,scopes) on arm_resource_write to ${api}`.execute(
+    await sql`grant select(environment_id,id,version,status,resource_id,confirmed_at,retry_started_at,position,kind,error,last_error,attempts,dependencies,scopes,succeeded_at,due_at,legacy_settle) on arm_resource_write to ${api}`.execute(
+      db,
+    );
+    await sql`grant select,insert on arm_deployment_retry to ${api}`.execute(
       db,
     );
     await sql`grant select on change_set_preview to ${api}`.execute(db);
@@ -53,7 +61,10 @@ export async function withDriftRoles(
     await sql`grant select,insert,update on arm_environment_lease,arm_write_budget,arm_resource_write,azure_read_budget,drift_check to ${worker}`.execute(
       db,
     );
-    await sql`grant select,update on arm_deployment to ${worker}`.execute(db);
+    await sql`grant select,update,insert(environment_id,version) on arm_deployment to ${worker}`.execute(
+      db,
+    );
+    await sql`grant select on nsgfw_instance to ${worker}`.execute(db);
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(
       db,
     );
