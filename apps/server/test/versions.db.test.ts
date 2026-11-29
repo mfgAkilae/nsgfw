@@ -2490,7 +2490,6 @@ it("discovers and claims an expired deny using every currently affected Zone", a
   const changed = await saveAddress("edit", "10.0.1.5");
   await readyPreview(editor);
   if (!changed.changeSet) throw Error("Missing address edit");
-  expect((await claim(editor)).status).toBe(409);
   expect((await workspace(editor)).changeSet?.id).toBe(changed.changeSet.id);
   expect(
     (
@@ -2618,6 +2617,10 @@ it("allows only one editor to claim a prepared deny across replicas", async () =
     session("claimant-a"),
     session("claimant-b"),
   ]);
+  const [firstParked, secondParked] = await Promise.all([
+    edit(editors[0], "private-first", "Private first", "create"),
+    edit(editors[1], "private-second", "Private second", "create"),
+  ]);
   const claim = (replica: typeof app, cookies: Cookies) =>
     replica.inject({
       method: "POST",
@@ -2633,7 +2636,19 @@ it("allows only one editor to claim a prepared deny across replicas", async () =
   const [winner, other] =
     responses[0].statusCode === 200 ? editors : [editors[1], editors[0]];
   expect((await workspace(winner)).changeSet?.id).toBe(proposal.setId);
-  expect((await workspace(other)).changeSet).toBeNull();
+  const [winnerParked, otherParked] =
+    responses[0].statusCode === 200
+      ? [firstParked, secondParked]
+      : [secondParked, firstParked];
+  expect((await workspace(other)).changeSet?.id).toBe(otherParked.setId);
+  expect(
+    (await app.inject({ url: "/api/change-sets", cookies: winner })).json(),
+  ).toMatchObject({
+    sets: [
+      { id: proposal.setId, current: true },
+      { id: winnerParked.setId, current: false, editCount: 1 },
+    ],
+  });
   expect((await claim(app, winner)).statusCode).toBe(200);
   const entries = await db
     .selectFrom("audit_entry")

@@ -7,6 +7,7 @@ import { request } from "./session.js";
 
 type InboxRow =
   | { id: string; kind: "approval" | "commit"; revision: number }
+  | { id: string; kind: "rejection"; revision: number; reason: string }
   | {
       id: string;
       kind: "expiryCommit" | "expiryEscalated";
@@ -16,6 +17,7 @@ type InboxRow =
 const labels = {
   approval: "inboxApproval",
   commit: "inboxCommit",
+  rejection: "inboxRejection",
   expiryCommit: "inboxExpiryCommit",
   expiryEscalated: "inboxExpiryEscalated",
 } as const;
@@ -110,13 +112,24 @@ export function Inbox({
   }
   async function open(row: InboxRow) {
     if (
-      row.kind === "commit" &&
+      (row.kind === "commit" || row.kind === "rejection") &&
       !management.list?.sets.some((set) => set.id === row.id && set.current)
     ) {
       if (!(await management.select(row.id))) return;
     }
     setOpened(row);
   }
+  const openedRejection =
+    opened?.kind === "rejection"
+      ? rows?.find(
+          (row): row is Extract<InboxRow, { kind: "rejection" }> =>
+            row.kind === "rejection" && row.id === opened.id,
+        )
+      : undefined;
+  const draft =
+    opened?.kind === "rejection"
+      ? management.list?.sets.find((set) => set.id === opened.id)
+      : undefined;
   return (
     <section aria-labelledby="inbox-heading">
       <h2 id="inbox-heading">{t("inboxWaiting")}</h2>
@@ -155,9 +168,8 @@ export function Inbox({
                   <button
                     className="basic-button"
                     disabled={
-                      "canTakeOver" in row
-                        ? !row.canTakeOver
-                        : row.kind === "commit" && management.busy
+                      (row.kind === "commit" || row.kind === "rejection") &&
+                      management.busy
                     }
                     onClick={() => void open(row)}
                   >
@@ -167,18 +179,28 @@ export function Inbox({
                         : "reviewDraft",
                     )}
                   </button>
-                  {"canTakeOver" in row && !row.canTakeOver && (
-                    <p>{t("inboxDraftInUse")}</p>
-                  )}
+                  {row.kind === "rejection" && <p>{row.reason}</p>}
                 </li>
               ))}
           </ul>
         </>
       )}
       {opened &&
+        (opened.kind !== "rejection" || openedRejection) &&
         ("revision" in opened ? (
           <Review
-            set={{ setId: opened.id, revision: opened.revision, owned: false }}
+            set={{
+              setId: opened.id,
+              revision: openedRejection?.revision ?? opened.revision,
+              owned: draft?.owned ?? false,
+              ...(draft && {
+                description: draft.description,
+                ticket: draft.ticket,
+              }),
+              ...(openedRejection && {
+                rejection: openedRejection.reason,
+              }),
+            }}
             close={close}
           />
         ) : (

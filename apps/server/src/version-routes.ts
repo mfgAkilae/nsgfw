@@ -240,6 +240,8 @@ export function versionRoutes(
       const who = actor(req);
       if (req.body.decision === "approve" && !("sessionHash" in who))
         return reply.code(403).send();
+      if (req.body.decision !== "approve" && !hasRole(who.grants, "editor"))
+        return reply.code(403).send({ reason: "editorRequired" });
       let evidence;
       if (req.body.decision === "submit") {
         const policy = await draftPolicyCheck(

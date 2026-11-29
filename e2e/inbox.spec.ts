@@ -1,8 +1,20 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108"),
 });
+
+async function addDraftRule(page: Page, name: string) {
+  await page.goto("/#/rules");
+  await page.getByRole("button", { name: "New Rule" }).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByLabel("Name", { exact: true }).fill(name);
+  await editor
+    .getByLabel("Source", { exact: true })
+    .selectOption("fixture-zone");
+  await editor.getByRole("button", { name: "Add Rule" }).click();
+  await expect(editor).toHaveCount(0);
+}
 
 test("opens the personal inbox in EN and DE, takes over and publishes an expired deny Rule", async ({
   page,
@@ -10,6 +22,13 @@ test("opens the personal inbox in EN and DE, takes over and publishes an expired
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
   await page.getByRole("link", { name: "Test administrator" }).click();
+  await addDraftRule(page, "Parked private Rule");
+  const current = async () =>
+    (
+      await page.request.get("/api/change-sets/current/preview")
+    ).json() as Promise<{ setId: string; editCount: number; token: string }>;
+  const parked = await current();
+  expect(parked.editCount).toBe(1);
 
   await page
     .getByRole("link", { name: "Inbox (1 waiting)", exact: true })
@@ -26,7 +45,7 @@ test("opens the personal inbox in EN and DE, takes over and publishes an expired
     name: "Take over expiry Change set",
   });
   await expect(confirmation).toContainText(
-    "You become the owner and an Author.",
+    "Your current Change set stays available",
   );
   await confirmation.getByRole("button", { name: "Close" }).click();
 
@@ -49,6 +68,11 @@ test("opens the personal inbox in EN and DE, takes over and publishes an expired
 
   await page.getByRole("button", { name: "English" }).click();
   const bar = page.getByRole("complementary", { name: "Current Change set" });
+  await expect.poll(async () => (await current()).setId).not.toBe(parked.setId);
+  await expect(bar.getByRole("combobox")).toBeVisible();
+  await expect(
+    bar.getByRole("option").filter({ hasText: parked.setId.slice(0, 8) }),
+  ).toHaveCount(1);
   const commitButton = bar.getByRole("button", { name: "Commit", exact: true });
   await expect(commitButton).toBeEnabled();
   await inbox.getByRole("button", { name: "Review", exact: true }).click();
@@ -68,4 +92,98 @@ test("opens the personal inbox in EN and DE, takes over and publishes an expired
   await expect(
     page.getByRole("row").filter({ hasText: "Publish the expired deny Rule" }),
   ).toContainText("V1");
+  const v0 = await page.request.get("/api/versions/0/export");
+  const v1 = await page.request.get("/api/versions/1/export");
+  expect(v0.ok()).toBe(true);
+  expect(v1.ok()).toBe(true);
+  const prior = (
+    (await v0.json()) as { rules: { id: string; enabled: boolean }[] }
+  ).rules;
+  expect(prior).toHaveLength(1);
+  expect(prior[0]).toMatchObject({ id: "expired-test-deny", enabled: true });
+  expect(((await v1.json()) as { rules: unknown[] }).rules).toEqual([
+    { ...prior[0], enabled: false },
+  ]);
+  await expect
+    .poll(current)
+    .toMatchObject({ setId: parked.setId, editCount: 1 });
+  await page.goto("/#/rules");
+  await expect(
+    page.getByRole("grid").getByText("Parked private Rule", { exact: true }),
+  ).toBeVisible();
+});
+
+test("opens the rejected draft and clears the Inbox entry after resubmission", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.goto("/#/admin/instance");
+  await page.getByLabel("Instance Approval level").selectOption("four-eyes");
+  await page.getByRole("button", { name: "Save Approval level" }).click();
+  await expect(
+    page.getByText("Approval level saved.", { exact: true }),
+  ).toBeVisible();
+  await addDraftRule(page, "Rule requiring review");
+  const bar = page.getByRole("complementary", { name: "Current Change set" });
+  await bar.getByRole("button", { name: "Review", exact: true }).click();
+  const draft = page.getByRole("dialog", { name: "Review", exact: true });
+  await draft.getByLabel("Description").fill("Review the private Rule");
+  await draft.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(
+    draft.getByRole("heading", { name: "Submitted", exact: true }),
+  ).toBeVisible();
+  await draft.getByRole("button", { name: "Close Review" }).click();
+  await page.goto("/#/changes");
+  await page
+    .getByRole("button", { name: "New Change set", exact: true })
+    .click();
+
+  const context = await browser.newContext({
+    baseURL: "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108"),
+  });
+  const reviewer = await context.newPage();
+  try {
+    await reviewer.goto("/auth/login");
+    await reviewer.getByRole("link", { name: "Access administrator" }).click();
+    await reviewer
+      .getByRole("link", { name: "Inbox (1 waiting)", exact: true })
+      .click();
+    await reviewer
+      .getByRole("region", { name: "Waiting for you" })
+      .getByRole("button", { name: "Review", exact: true })
+      .click();
+    const review = reviewer.getByRole("dialog", {
+      name: "Review",
+      exact: true,
+    });
+    await review
+      .getByRole("textbox", { name: /Rejection reason/ })
+      .fill("Confirm the affected Zone.");
+    const [decision] = await Promise.all([
+      reviewer.waitForResponse((response) =>
+        response.url().endsWith("/decision"),
+      ),
+      review.getByRole("button", { name: "Reject", exact: true }).click(),
+    ]);
+    expect(decision.status()).toBe(204);
+  } finally {
+    await context.close();
+  }
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page
+    .getByRole("link", { name: "Inbox (1 offen)", exact: true })
+    .click();
+  const rejected = page.getByRole("region", { name: "Wartet auf dich" });
+  await expect(
+    rejected.getByText("Confirm the affected Zone.", { exact: true }),
+  ).toBeVisible();
+  await rejected.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(draft).toContainText("Confirm the affected Zone.");
+  await expect(draft).toContainText("Rule requiring review");
+  await draft.getByRole("button", { name: "Einreichen", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Inbox (0 offen)", exact: true }),
+  ).toBeVisible();
 });

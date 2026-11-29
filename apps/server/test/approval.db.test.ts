@@ -198,6 +198,12 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect(await state()).toBe("submitted");
   expect(await inbox(admin)).toEqual([]);
   expect(await inbox(fresh)).toEqual([]);
+  expect(await inbox(positive)).toEqual([]);
+  expect((await decision(positive, "approve")).statusCode).toBe(403);
+  expect((await grant("approver")).statusCode).toBe(204);
+  expect(await inbox(positive)).toEqual([]);
+  expect(await state()).toBe("approved");
+  expect((await grant("viewer")).statusCode).toBe(204);
   expect((await post(app, admin, request)).json()).toEqual({
     reason: "approvalRequired",
   });
@@ -347,6 +353,40 @@ it.each(["protected", "mixed", "rejected"] as const)(
     expect(await inbox(owner)).toEqual([
       { id: row.id, revision: row.revision, kind: "approval" },
     ]);
+    const groupOnlyId = randomUUID();
+    const old = await session(groupOnlyId, false);
+    await session(groupOnlyId, false, [group]);
+    expect(await inbox(old)).toEqual([
+      { id: row.id, revision: row.revision, kind: "approval" },
+    ]);
+    expect(
+      (
+        await app.inject({
+          url:
+            "/api/change-sets/" + row.id + "/previews/" + String(row.revision),
+          cookies: old,
+        })
+      ).statusCode,
+    ).toBe(200);
+    await session(groupOnlyId, false, []);
+    const withoutMembership = await app.inject({
+      url: "/api/me/inbox",
+      cookies: old,
+    });
+    expect(withoutMembership.statusCode).toBe(403);
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          scope: "instance",
+          kind: "user",
+          role: "approver",
+          principalId: groupOnlyId,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(await inbox(old)).toEqual([
+      { id: row.id, revision: row.revision, kind: "approval" },
+    ]);
     if (scenario === "rejected") {
       const editorId = randomUUID();
       const editor = await session(editorId, false);
@@ -446,33 +486,46 @@ it.each(["protected", "mixed", "rejected"] as const)(
           headers: { origin },
           cookies: editor,
         });
-      const busyEditor = await session(randomUUID());
-      const ownDraft = await edit(
-        busyEditor,
+      // An editor can later lose edit access to a protected Zone while keeping
+      // the draft and the rights necessary to publish this approved proposal.
+      const role = (level: string) =>
+        put(owner, "/api/access/assignments", {
+          scope: "instance",
+          principalId: editorId,
+          kind: "user",
+          role: level,
+        });
+      expect((await role("editor")).statusCode).toBe(204);
+      const ownDraft = await edit(editor, "own-draft", "Own draft", "create");
+      await edit(editor, "own-second-edit", "Own second edit", "create");
+      const savedOps = () =>
+        db
+          .selectFrom("rule_operation")
+          .select(["rule_id", "author_id", "value"])
+          .where("set_id", "=", ownDraft.setId)
+          .orderBy("revision")
+          .execute();
+      const beforePark = await savedOps();
+      expect(beforePark.map((op) => op.rule_id)).toEqual([
         "own-draft",
-        "Own draft",
-        "create",
-      );
-      expect(await inbox(busyEditor)).toEqual([
-        { id: row.id, kind: "expiryCommit", canTakeOver: false },
+        "own-second-edit",
       ]);
-      const refused = await app.inject({
-        method: "POST",
-        url: "/api/instance/rule-expiry/" + row.id + "/claim",
-        headers: { origin },
-        cookies: busyEditor,
-      });
-      expect(refused.statusCode).toBe(409);
-      expect(
-        (
-          await app.inject({
-            url: "/api/change-sets/current/preview",
-            cookies: busyEditor,
-          })
-        ).json<{ setId: string }>().setId,
-      ).toBe(ownDraft.setId);
+      expect((await role("viewer")).statusCode).toBe(204);
+      expect(await inbox(editor)).toEqual([
+        { id: row.id, kind: "expiryCommit", canTakeOver: true },
+      ]);
       const claim = await takeOver();
       expect(claim.statusCode, claim.body).toBe(200);
+      expect((await takeOver()).statusCode).toBe(200);
+      const list = async () =>
+        (await app.inject({ url: "/api/change-sets", cookies: editor })).json<{
+          sets: { id: string; ownerId: string; current: boolean }[];
+        }>();
+      expect((await list()).sets).toMatchObject([
+        { id: row.id, ownerId: editorId, current: true },
+        { id: ownDraft.setId, ownerId: editorId, current: false },
+      ]);
+      expect(await savedOps()).toEqual(beforePark);
       expect(await inbox(owner)).toEqual([]);
       await readyPreview(editor);
       const preview = (
@@ -481,6 +534,14 @@ it.each(["protected", "mixed", "rejected"] as const)(
           cookies: editor,
         })
       ).json<{ token: string; revision: number }>();
+      expect(await inbox(editor)).toEqual([
+        { id: row.id, revision: preview.revision, kind: "commit" },
+      ]);
+      const expected = await db
+        .selectFrom("rule_operation")
+        .select("value")
+        .where("set_id", "=", row.id)
+        .executeTakeFirstOrThrow();
       const commit = await post(app, editor, {
         setId: row.id,
         token: preview.token,
@@ -488,6 +549,27 @@ it.each(["protected", "mixed", "rejected"] as const)(
         description: "Publish approved expiry",
       });
       expect(commit.statusCode, commit.body).toBe(201);
+      expect(await inbox(editor)).toEqual([]);
+      const exported = await app.inject({
+        url: "/api/versions/2/export",
+        cookies: owner,
+      });
+      expect(exported.statusCode, exported.body).toBe(200);
+      expect(exported.json<{ rules: unknown[] }>().rules).toEqual([
+        expected.value,
+      ]);
+      expect((await list()).sets).toMatchObject([
+        { id: ownDraft.setId, ownerId: editorId, current: true },
+      ]);
+      expect(await savedOps()).toEqual(beforePark);
+      expect((await role("editor")).statusCode).toBe(204);
+      const followUp = await edit(
+        editor,
+        "own-draft",
+        "Updated after parking",
+        "edit",
+      );
+      expect(followUp.setId).toBe(ownDraft.setId);
       return;
     }
     expect(checked).toHaveBeenCalledOnce();
@@ -515,7 +597,8 @@ it.each(["protected", "mixed", "rejected"] as const)(
 );
 
 it("invalidates an approval on a clean rebase that changes reviewed traffic and reopens on an authored edit", async () => {
-  const owner = await session(randomUUID()),
+  const ownerId = randomUUID();
+  const owner = await session(ownerId),
     other = await session(randomUUID());
   const draft = await edit(owner, "pending", "Pending rule", "create");
   const path = "/api/change-sets/" + draft.setId;
@@ -603,6 +686,45 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
     },
   });
   expect(rejected.statusCode, rejected.body).toBe(204);
+  const rejectedInbox = async (cookies: Cookies) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode).toBe(200);
+    return response.json<unknown[]>();
+  };
+  expect(await rejectedInbox(owner)).toEqual([
+    {
+      id: draft.setId,
+      revision: rebased.revision,
+      kind: "rejection",
+      reason: "Verify the destination before release.",
+    },
+  ]);
+  expect(await rejectedInbox(other)).toEqual([]);
+  const group = randomUUID();
+  for (const [kind, principalId, role] of [
+    ["group", group, "editor"],
+    ["user", ownerId, "viewer"],
+  ] as const) {
+    expect(
+      (
+        await put(other, "/api/access/assignments", {
+          kind,
+          principalId,
+          scope: "instance",
+          role,
+        })
+      ).statusCode,
+    ).toBe(204);
+  }
+  const narrowAuthor = await session(ownerId, false, [group]);
+  expect(await rejectedInbox(narrowAuthor)).toEqual(await rejectedInbox(owner));
+  await session(ownerId, false, []);
+  expect(await rejectedInbox(narrowAuthor)).toEqual([]);
+  const narrowPreview = await app.inject({
+    url: "/api/change-sets/current/preview",
+    cookies: narrowAuthor,
+  });
+  expect(narrowPreview.json()).not.toHaveProperty("rejection");
   expect(await inbox()).toEqual([]);
   expect(
     (
@@ -615,6 +737,7 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
   expect((await decision(owner, "submit", rebased.revision)).statusCode).toBe(
     204,
   );
+  expect(await rejectedInbox(owner)).toEqual([]);
   expect(await inbox()).toMatchObject([{ state: "submitted" }]);
   expect((await decision(other, "approve", rebased.revision)).statusCode).toBe(
     204,

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { type Transaction, type Kysely, sql } from "kysely";
-import { hasRole } from "@nsgfw/model/access";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import {
   computeDraftPreview,
   translateDraft,
@@ -109,6 +109,17 @@ export async function approvalRequirements(
       artifact: { inbound: content("inbound"), outbound: content("outbound") },
     };
   });
+}
+
+// Protected Zones use Review evidence. The human committer needs Editor
+// authority in the remaining Zones.
+export function missingCommitEditorScopes(
+  requirements: Requirements,
+  grants: AccessGrant[],
+) {
+  return requirements
+    .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+    .map((r) => r.scope);
 }
 
 async function validApprovals(
@@ -361,8 +372,13 @@ export async function applyReview(
 }
 
 export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
-  return scopedRead(db, tenant, actor, "viewer", (trx, access) =>
-    submittedReviews(trx, tenant, actor, access),
+  return scopedRead(
+    db,
+    tenant,
+    actor,
+    "viewer",
+    (trx, access) => submittedReviews(trx, tenant, actor, access),
+    { currentMembership: true },
   );
 }
 
@@ -372,10 +388,12 @@ export async function submittedReviews(
   actor: AccessActor,
   access: CoverageAccess,
 ) {
+  const publicationGrants = await sessionGrants(trx, tenant, actor);
   const { rows } = await sql<{
     id: string;
     revision: number;
     owner_id: string;
+    ready: boolean | null;
     participant: boolean;
     policy_review: {
       revision: number;
@@ -386,8 +404,10 @@ export async function submittedReviews(
       unverifiedDeletes: string[];
     } | null;
   }>`select s.id,s.revision,s.owner_id,u.policy_review,
+      p.summary->>'status'='ready' and not exists(select from rebase_conflict c where c.set_id=s.id and c.resolved_revision is null) as ready,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+      left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
       where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
     trx,
   );
@@ -412,7 +432,7 @@ export async function submittedReviews(
     const canClaim =
       row.owner_id === "tool:rule-expiry" &&
       manual.length > 0 &&
-      manual.every((r) => hasRole(access.grants, "editor", r.path));
+      missingCommitEditorScopes(requirements, publicationGrants).length === 0;
     if (!row.participant && !eligible.length && !canClaim) continue;
     const valid = await validApprovals(
       trx,
@@ -438,14 +458,19 @@ export async function submittedReviews(
       access.instance || visibleResources.has(id.toLowerCase());
     result.push({
       id: row.id,
-      waitingForApproval: eligible.some(
-        (r) =>
-          missing.includes(r.scope) && (r.level !== "four-eyes" || !author),
-      ),
+      waitingForApproval:
+        row.ready === true &&
+        "sessionHash" in actor &&
+        eligible.some(
+          (r) =>
+            missing.includes(r.scope) && (r.level !== "four-eyes" || !author),
+        ),
       waitingForCommit:
+        row.ready === true &&
         row.participant &&
         !missing.length &&
-        requirements.every((r) => hasRole(access.grants, "editor", r.path)),
+        hasRole(publicationGrants, "editor") &&
+        missingCommitEditorScopes(requirements, publicationGrants).length === 0,
       revision: row.revision,
       ...(row.policy_review && {
         policy: {
@@ -464,8 +489,12 @@ export async function submittedReviews(
       canClaim,
       canReview: row.participant || eligible.length > 0,
       state: missing.length ? "submitted" : "approved",
-      canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
-      canReject: eligible.length > 0,
+      canApprove:
+        "sessionHash" in actor &&
+        eligible.some((r) => r.level !== "four-eyes" || !author),
+      canReject: eligible.some((r) =>
+        hasRole(publicationGrants, "approver", r.path),
+      ),
       canWithdraw:
         (
           await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(

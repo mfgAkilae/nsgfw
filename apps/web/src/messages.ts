@@ -211,12 +211,11 @@ const en = {
   inboxUnavailable: "The inbox could not be loaded.",
   inboxApproval: "Approval requested",
   inboxCommit: "Ready to commit",
+  inboxRejection: "Changes requested",
   inboxExpiryCommit: "Expired deny Rule · prepared by the tool",
   inboxExpiryEscalated: "Expired deny Rule · needs an administrator",
   inboxTakeoverDetails:
-    "You become the owner and an Author. Under four-eyes you cannot approve it. The tool stops regenerating it, and the normal Commit checks still apply.",
-  inboxDraftInUse:
-    "Finish or discard your current Change set before taking over this one.",
+    "You become the owner and an Author. Under four-eyes you cannot approve it. Your current Change set stays available in the switcher. The tool stops regenerating this one, and the normal Commit checks still apply.",
   inboxClaimFailed:
     "The Change set could not be taken over. Check whether it is still available.",
   source: "Source",
@@ -448,12 +447,11 @@ const de: Record<keyof typeof en, string> = {
   inboxUnavailable: "Die Inbox konnte nicht geladen werden.",
   inboxApproval: "Freigabe angefragt",
   inboxCommit: "Bereit zum Commit",
+  inboxRejection: "Änderungen angefordert",
   inboxExpiryCommit: "Abgelaufene Deny-Regel · vom Tool vorbereitet",
   inboxExpiryEscalated: "Abgelaufene Deny-Regel · Admin erforderlich",
   inboxTakeoverDetails:
-    "Du wirst Eigentümer und Autor. Bei Vier-Augen-Freigabe kannst du das Paket nicht freigeben. Das Tool erstellt es nicht erneut. Die üblichen Prüfungen beim Commit gelten weiterhin.",
-  inboxDraftInUse:
-    "Schließe oder verwirf dein aktuelles Änderungspaket, bevor du dieses übernimmst.",
+    "Du wirst Eigentümer und Autor. Bei Vier-Augen-Freigabe kannst du das Paket nicht freigeben. Dein aktuelles Änderungspaket bleibt im Wechselmenü verfügbar. Das Tool erstellt dieses Paket nicht erneut. Die üblichen Prüfungen beim Commit gelten weiterhin.",
   inboxClaimFailed:
     "Das Änderungspaket konnte nicht übernommen werden. Prüfe, ob es noch verfügbar ist.",
   source: "Source",

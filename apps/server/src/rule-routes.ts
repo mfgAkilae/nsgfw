@@ -57,8 +57,16 @@ export function ruleRoutes(
         return reply.code(403).send();
       const active = await session(req);
       if (!options || !active) return reply.code(401).send();
-      if (!active.grants.length) return reply.code(403).send();
+      // These routes enforce the current Principal grants in the database.
+      const reviewRoute = [
+        "/api/me/inbox",
+        "/api/change-sets/reviews",
+        "/api/change-sets/:id/previews/:revision",
+        "/api/change-sets/:id/decision",
+      ].includes(req.routeOptions.url ?? "");
+      if (!reviewRoute && !active.grants.length) return reply.code(403).send();
       if (
+        !reviewRoute &&
         !["GET", "HEAD"].includes(req.method) &&
         !hasRole(active.grants, "editor")
       )

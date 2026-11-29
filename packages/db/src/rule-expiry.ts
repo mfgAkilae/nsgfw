@@ -11,6 +11,7 @@ import {
   resolveCoverage,
   translateDraft,
 } from "@nsgfw/engine";
+import { lockSelection, selectDraft } from "./change-sets.js";
 import { lockDraftAuthor } from "./draft-author.js";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { lockDraftPublication } from "./effective-operations.js";
@@ -504,12 +505,6 @@ export async function waitingExpiryProposals(
   if (!proposals.length) return [];
   const source = await expiryBaseline(db, (await latestVersion(db)).number);
   const grants = await sessionGrants(db, tenant, actor);
-  const current = await db
-    .selectFrom("current_change_set")
-    .select("set_id")
-    .where("tenant_id", "=", tenant)
-    .where("owner_id", "=", actor.id)
-    .executeTakeFirst();
   const waiting = [];
   for (const proposal of proposals) {
     const id = proposal.setId;
@@ -532,7 +527,7 @@ export async function waitingExpiryProposals(
         kind: escalated
           ? ("expiryEscalated" as const)
           : ("expiryCommit" as const),
-        canTakeOver: !current?.set_id,
+        canTakeOver: true,
       });
   }
   return waiting;
@@ -565,7 +560,7 @@ export async function expiryNoticesFor(
 }
 
 /** Take the tool's proposed deny edit into the human's ordinary private
- * workspace. Preserve the operation author and never overwrite an open draft. */
+ * workspace. Park the previous selection by rotating its pointer. */
 export async function claimExpiryProposal(
   db: Db,
   tenant: string,
@@ -579,6 +574,8 @@ export async function claimExpiryProposal(
     if (!hasRole(grants, "editor")) return 403;
     await lockDraftAuthor(trx, tenant, actor);
     await lockDraftPublication(trx);
+    const person = { tenant, id: user };
+    await lockSelection(trx, person);
     const current = await trx
       .selectFrom("current_change_set")
       .select("set_id")
@@ -619,7 +616,6 @@ export async function claimExpiryProposal(
     )
       return 404;
     if (own) return 200;
-    if (current?.set_id) return 409;
     await trx
       .updateTable("change_set")
       .set({
@@ -631,16 +627,7 @@ export async function claimExpiryProposal(
       })
       .where("id", "=", setId)
       .execute();
-    await trx
-      .insertInto("current_change_set")
-      .values({ tenant_id: tenant, owner_id: user, set_id: setId })
-      .onConflict((c) =>
-        c.columns(["tenant_id", "owner_id"]).doUpdateSet({
-          set_id: setId,
-          token: sql<string>`gen_random_uuid()`,
-        }),
-      )
-      .execute();
+    await selectDraft(trx, person, setId);
     record({
       tenantId: tenant,
       actorId: user,

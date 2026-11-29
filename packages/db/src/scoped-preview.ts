@@ -17,7 +17,12 @@ import { createHash } from "node:crypto";
 import { isChangeSetAuthor } from "./change-sets.js";
 import { visibleDraftEdits } from "./draft-visibility.js";
 import { readConflicts } from "./conflict-resolution.js";
-import { missingEditorScopes, type AccessActor } from "./access.js";
+import { visibleRejections } from "./review-rejections.js";
+import {
+  missingEditorScopes,
+  sessionGrants,
+  type AccessActor,
+} from "./access.js";
 import { scopedRead, type CoverageAccess } from "./coverage-access.js";
 import {
   currentPreview,
@@ -244,126 +249,136 @@ export function personalPreview(
   setId: string,
   revision: number,
 ) {
-  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    let row = await readDraftPreview(
-      trx,
-      tenant,
-      actor.id,
-      setId,
-      revision,
-      hasRole(access.grants, "editor"),
-    );
-    if (!row && hasRole(access.grants, "approver")) {
-      const submission = await sql<{
-        id: string;
-        revision: number;
-        result: DraftPreview;
-      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+  return scopedRead(
+    db,
+    tenant,
+    actor,
+    "viewer",
+    async (trx, access) => {
+      let row = await readDraftPreview(
+        trx,
+        tenant,
+        actor.id,
+        setId,
+        revision,
+        hasRole(access.grants, "editor"),
+      );
+      if (!row && hasRole(access.grants, "approver")) {
+        const submission = await sql<{
+          id: string;
+          revision: number;
+          result: DraftPreview;
+        }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
         join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded and s.revision=${revision} and p.result is not null and not exists(select from version_commit where set_id=s.id)`.execute(
+          trx,
+        );
+        const submitted = submission.rows[0];
+        if (submitted) {
+          const source = await loadPreviewSource(trx, {
+            set_id: setId,
+            revision,
+          });
+          if (source) {
+            const draft = materializePreview(source);
+            const requirements = await approvalRequirements(
+              trx,
+              tenant,
+              draft,
+              translateDraft(draft),
+            );
+            if (
+              requirements.some(
+                (r) =>
+                  r.level !== "none" &&
+                  hasRole(access.grants, "approver", r.path),
+              )
+            )
+              row = submitted;
+          }
+        }
+      }
+      if (!row) return;
+      let projection = access;
+      if (
+        !access.instance &&
+        row.result &&
+        "preview" in row.result &&
+        (await isChangeSetAuthor(trx, setId, actor.id))
+      ) {
+        const submitted =
+          await sql`select from change_set_submission where set_id=${setId} and revision=${revision} and not policy_pending`.execute(
+            trx,
+          );
+        if (submitted.rows.length) {
+          const affected = new Set(row.result.preview.affectedZoneIds);
+          projection = {
+            ...access,
+            canReadZone: (zone) =>
+              access.canReadZone(zone) || affected.has(zone.id),
+          };
+        }
+      }
+      const prior = await sql<{
+        scope: string;
+        revision: number;
+        artifact: object;
+      }>`select distinct on(a.scope) a.scope,a.revision,a.artifact from change_set_approval a
+      join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
+      where a.set_id=${setId} and a.revision<${revision} and a.invalidated_at is not null order by a.scope,a.approved_at desc,a.id desc`.execute(
         trx,
       );
-      const submitted = submission.rows[0];
-      if (submitted) {
+      const changes = [];
+      if (prior.rows.length) {
         const source = await loadPreviewSource(trx, {
           set_id: setId,
           revision,
         });
         if (source) {
-          const draft = materializePreview(source);
-          const requirements = await approvalRequirements(
-            trx,
-            tenant,
-            draft,
-            translateDraft(draft),
-          );
-          if (
-            requirements.some(
-              (r) =>
-                r.level !== "none" &&
-                hasRole(access.grants, "approver", r.path),
+          const draft = materializePreview(source),
+            requirements = await approvalRequirements(
+              trx,
+              tenant,
+              draft,
+              translateDraft(draft),
+            );
+          for (const r of requirements) {
+            const previous = prior.rows.find((a) => a.scope === r.scope);
+            if (
+              !previous ||
+              !hasRole(access.grants, "viewer", r.path) ||
+              isDeepStrictEqual(
+                previous.artifact,
+                JSON.parse(JSON.stringify(r.artifact)),
+              )
             )
-          )
-            row = submitted;
+              continue;
+            changes.push({
+              scope: r.scope,
+              revision: previous.revision,
+              before: previous.artifact,
+              after: r.artifact,
+            });
+          }
         }
       }
-    }
-    if (!row) return;
-    let projection = access;
-    if (
-      !access.instance &&
-      row.result &&
-      "preview" in row.result &&
-      (await isChangeSetAuthor(trx, setId, actor.id))
-    ) {
-      const submitted =
-        await sql`select from change_set_submission where set_id=${setId} and revision=${revision} and not policy_pending`.execute(
-          trx,
-        );
-      if (submitted.rows.length) {
-        const affected = new Set(row.result.preview.affectedZoneIds);
-        projection = {
-          ...access,
-          canReadZone: (zone) =>
-            access.canReadZone(zone) || affected.has(zone.id),
-        };
-      }
-    }
-    const prior = await sql<{
-      scope: string;
-      revision: number;
-      artifact: object;
-    }>`select distinct on(a.scope) a.scope,a.revision,a.artifact from change_set_approval a
-      join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
-      where a.set_id=${setId} and a.revision<${revision} and a.invalidated_at is not null order by a.scope,a.approved_at desc,a.id desc`.execute(
-      trx,
-    );
-    const changes = [];
-    if (prior.rows.length) {
-      const source = await loadPreviewSource(trx, { set_id: setId, revision });
-      if (source) {
-        const draft = materializePreview(source),
-          requirements = await approvalRequirements(
+      return {
+        ...(changes.length && { approvalChanges: changes }),
+        setId,
+        revision,
+        artifact:
+          row.result &&
+          (await projectPreview(
             trx,
-            tenant,
-            draft,
-            translateDraft(draft),
-          );
-        for (const r of requirements) {
-          const previous = prior.rows.find((a) => a.scope === r.scope);
-          if (
-            !previous ||
-            !hasRole(access.grants, "viewer", r.path) ||
-            isDeepStrictEqual(
-              previous.artifact,
-              JSON.parse(JSON.stringify(r.artifact)),
-            )
-          )
-            continue;
-          changes.push({
-            scope: r.scope,
-            revision: previous.revision,
-            before: previous.artifact,
-            after: r.artifact,
-          });
-        }
-      }
-    }
-    return {
-      ...(changes.length && { approvalChanges: changes }),
-      setId,
-      revision,
-      artifact:
-        row.result &&
-        (await projectPreview(
-          trx,
-          projection,
-          { tenant, id: actor.id },
-          setId,
-          revision,
-          row.result,
-        )),
-    };
-  });
+            projection,
+            { tenant, id: actor.id },
+            setId,
+            revision,
+            row.result,
+          )),
+      };
+    },
+    { currentMembership: true },
+  );
 }
 
 export function personalPreviewSummary(
@@ -431,8 +446,15 @@ export function personalPreviewSummary(
         );
       }
     }
+    const [rejection] = await visibleRejections(
+      trx,
+      { tenant, id: actor.id },
+      await sessionGrants(trx, tenant, actor, true),
+      current.setId,
+    );
     const result = {
       ...current,
+      ...(rejection && { rejection: rejection.reason }),
       ...(missing && { missingEditorScopes: missing }),
     };
     if (access.instance) return result;
