@@ -967,6 +967,7 @@ if (onboarding)
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });
+process.send?.(schema);
 
 async function stop() {
   provider.close();
