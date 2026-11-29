@@ -3,6 +3,7 @@ import {
   uncoveredForgottenZones,
   type FlagResolution,
 } from "./inventory-flags.js";
+import { pinnedWorkspaceFacts } from "./pinned-translation.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   planRuleOperations,
@@ -359,11 +360,7 @@ export async function ruleWorkspace(
             }
           : committed;
       const readFacts = () =>
-        trx
-          .selectFrom("version_translation")
-          .select(["inventory", "internal_address_space"])
-          .where("version", "=", set?.base_version ?? head)
-          .executeTakeFirst();
+        pinnedWorkspaceFacts(trx, set?.base_version ?? head);
       const spaceEdit =
         (!access.instance || edit?.verb === "warnings") &&
         set &&
