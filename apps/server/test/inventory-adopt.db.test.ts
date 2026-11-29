@@ -33,6 +33,7 @@ import {
   allowCommit,
   approvalKey,
   readyPreview,
+  expireWhileBlocked,
   post,
   edit,
   options,
@@ -253,6 +254,101 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
     after.inventory.subnets?.find((s) => s.id === zone.subnetId)?.prefixes,
   ).toEqual(["10.0.4.0/24"]);
 }, 30000);
+
+it.each(["session", "membership"] as const)(
+  "leaves Adopt ownership and selection unchanged when %s expires during Claim",
+  async (expiry) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    const id = randomUUID();
+    const group = randomUUID();
+    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+      values(${tenantId},'instance','group',${group},'editor','fixture')`.execute(
+      db,
+    );
+    const editor = await session(id, false, [group]);
+    const draft = await edit(
+      editor,
+      "parked",
+      "Keep this draft selected",
+      "create",
+    );
+    await poll(observed());
+    const [proposal] = (await proposals()).rows;
+    if (!proposal) throw new Error("Missing Adopt proposal");
+    await expect
+      .poll(
+        async () => {
+          await submitPreparedExpiries(
+            db,
+            tenantId,
+            options.checkPlannedPolicies,
+            options.paths,
+          );
+          const response = await app.inject({
+            url: "/api/me/inbox",
+            cookies: editor,
+          });
+          expect(response.statusCode, response.body).toBe(200);
+          return response
+            .json<{ id: string }[]>()
+            .some((entry) => entry.id === proposal.id);
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true);
+    const state = async () => ({
+      owner: (
+        await db
+          .selectFrom("change_set")
+          .select("owner_id")
+          .where("id", "=", proposal.id)
+          .executeTakeFirstOrThrow()
+      ).owner_id,
+      selection: (
+        await sql`select set_id,token from current_change_set where tenant_id=${tenantId} and owner_id=${id}`.execute(
+          db,
+        )
+      ).rows,
+      audit: (
+        await sql`select id from audit_entry where action='claimInventoryAdopt' and result='success' and subject=${proposal.id}`.execute(
+          db,
+        )
+      ).rows,
+    });
+    const before = await state();
+    expect(before).toMatchObject({
+      owner: "tool:inventory-adopt",
+      selection: [{ set_id: draft.setId }],
+      audit: [],
+    });
+    const claim = (cookies: typeof editor) =>
+      app.inject({
+        url: "/api/instance/inventory-adopt/" + proposal.id + "/claim",
+        method: "POST",
+        headers: { origin },
+        cookies,
+      });
+    const response = await expireWhileBlocked(
+      { id, cookies: editor },
+      expiry,
+      sql`select from change_set where id=${proposal.id} for update`,
+      () => claim(editor),
+    );
+    expect(await state()).toEqual(before);
+    expect(response.statusCode, response.body).toBe(404);
+
+    const fresh = await session(id, false, [group]);
+    const claimed = await claim(fresh);
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    expect(await state()).toMatchObject({
+      owner: id,
+      selection: [{ set_id: proposal.id }],
+      audit: [expect.anything()],
+    });
+  },
+  30000,
+);
 
 it.each(["remove", "forget", "rehome"] as const)(
   "resolves a verified inventory flag through a reviewed %s",
