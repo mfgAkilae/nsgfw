@@ -89,7 +89,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/installation"
           git archive "$GITHUB_SHA" infra scripts packages/azure/src/roles.json \
             docs/runbooks/backup-recovery-exit.md docs/runbooks/nightly-azure.md \
-            .github/workflows/azure-nightly.yml packages/contract/test/nightly/README.md \
+            .github/workflows/azure-nightly.yml .github/workflows/contract-nightly.yml \
+            packages/contract/test/nightly/README.md \
             docs/version-export.md docs/adr | tar -x -C "$RUNNER_TEMP/installation"
           jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
           tar -C "$RUNNER_TEMP/installation" -czf "$RUNNER_TEMP/nsgfw-installation.tar.gz" .
