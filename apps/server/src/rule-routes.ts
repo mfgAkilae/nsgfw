@@ -41,6 +41,12 @@ export function ruleRoutes(
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
     const warningWorkers = new Set<Worker>();
+    // Rule writes hold a connection while assembling the workspace.
+    // Leave pool capacity for authentication and Preview polling.
+    const ruleWriteLimit = 4;
+    const ruleWriteQueueLimit = 20;
+    let activeRuleWrites = 0;
+    const waitingRuleWrites: (() => void)[] = [];
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
@@ -696,14 +702,27 @@ export function ruleRoutes(
         },
       },
       async (req, reply) => {
-        const result = await workspace(req, {
-          ...req.body,
-          id: req.params.id,
-          value: req.body.rule,
-        });
-        return reply
-          .code(result.status)
-          .send("body" in result ? result.body : undefined);
+        if (activeRuleWrites >= ruleWriteLimit) {
+          if (waitingRuleWrites.length >= ruleWriteQueueLimit)
+            return reply.header("Retry-After", "1").code(503).send();
+          await new Promise<void>((resolve) => waitingRuleWrites.push(resolve));
+        } else activeRuleWrites++;
+
+        try {
+          if (reply.raw.destroyed) return;
+          const result = await workspace(req, {
+            ...req.body,
+            id: req.params.id,
+            value: req.body.rule,
+          });
+          return reply
+            .code(result.status)
+            .send("body" in result ? result.body : undefined);
+        } finally {
+          const next = waitingRuleWrites.shift();
+          if (next) next();
+          else activeRuleWrites--;
+        }
       },
     );
     for (const method of ["PUT", "DELETE"] as const) {
