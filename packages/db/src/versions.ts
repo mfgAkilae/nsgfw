@@ -28,12 +28,9 @@ import {
   heldResourceIds,
   lockInventoryObservations,
   resolutionAllowed,
-} from "./inventory-flags.js";
-import {
-  inventoryActor,
-  neutralSnapshot,
   validInventoryProposal,
-} from "./inventory-adopt.js";
+} from "./inventory-flags.js";
+import { inventoryActor, neutralSnapshot } from "./inventory-adopt.js";
 import {
   importedBaseline,
   deployedBaseline,
@@ -711,7 +708,7 @@ async function withPublicationLocks<T>(
         await lockAccess(trx);
         if (
           !("automatic" in actor) &&
-          !hasRole(await sessionGrants(trx, tenantId, actor), "editor")
+          !hasRole(await publisherGrants(trx, tenantId, actor), "editor")
         )
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);

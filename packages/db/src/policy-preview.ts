@@ -87,7 +87,10 @@ export async function draftPolicyCheck(
   const read = async <T>(
     fn: (trx: Kysely<Database>, access?: CoverageAccess) => Promise<T>,
   ) => {
-    if (actor) return scopedRead(db, tenant, actor, "editor", fn);
+    if (actor)
+      return scopedRead(db, tenant, actor, "editor", fn, {
+        currentMembership: purpose === "submit",
+      });
     const body = await db
       .transaction()
       .setIsolationLevel("repeatable read")

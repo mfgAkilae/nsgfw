@@ -30,6 +30,7 @@ import {
 } from "./scoped-approval.js";
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
+import { validInventoryProposal } from "./inventory-flags.js";
 import { reviewedProjection } from "./preview-projection.js";
 import {
   scopedRead,
@@ -363,12 +364,7 @@ export async function applyReview(
     and not exists(select from version_commit c where c.set_id=s.id) for update of s`.execute(
     trx,
   );
-  const grants = await sessionGrants(
-    trx,
-    tenant,
-    actor,
-    decision === "approve",
-  );
+  const grants = await sessionGrants(trx, tenant, actor, true);
   if (
     !set ||
     !hasRole(
@@ -439,7 +435,7 @@ export async function applyReview(
       "editor",
       readWriters,
     );
-    const currentGrants = await sessionGrants(trx, tenant, actor);
+    const currentGrants = await sessionGrants(trx, tenant, actor, true);
     if (
       state.restricted ||
       !hasRole(currentGrants, "editor") ||
@@ -742,11 +738,12 @@ export async function submittedReviews(
         ? requirements
         : requirements.filter((r) => r.level === "none");
     const canClaim =
+      manual.length > 0 &&
+      manual.every((r) => hasRole(access.grants, "editor", r.path)) &&
       (row.owner_id === "tool:rule-expiry" ||
         (row.owner_id === "tool:inventory-adopt" &&
-          !("kind" in actor && actor.kind === "servicePrincipal"))) &&
-      manual.length > 0 &&
-      manual.every((r) => hasRole(access.grants, "editor", r.path));
+          !("kind" in actor && actor.kind === "servicePrincipal") &&
+          (await validInventoryProposal(trx, tenant, row.id))));
     const retranslation = row.owner_id === "tool:retranslation";
     const manualCommit =
       retranslation &&

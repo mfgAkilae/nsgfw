@@ -58,15 +58,20 @@ export function ruleRoutes(
         (!options || !acceptsOrigin(req, options.origin))
       )
         return reply.code(403).send();
-      const active = await session(req);
-      if (!options || !active) return reply.code(401).send();
-      // These routes enforce the current Principal grants in the database.
+      const route = req.routeOptions.url ?? "";
       const reviewRoute = [
         "/api/me/inbox",
         "/api/change-sets/reviews",
         "/api/change-sets/:id/previews/:revision",
         "/api/change-sets/:id/decision",
-      ].includes(req.routeOptions.url ?? "");
+      ].includes(route);
+      const currentMembership =
+        reviewRoute ||
+        route === "/api/change-sets/:id/previews/:revision/handover" ||
+        route === "/api/versions/:version/emergency-review" ||
+        (req.method === "POST" && route === "/api/versions");
+      const active = await session(req, currentMembership);
+      if (!options || !active) return reply.code(401).send();
       if (!reviewRoute && !active.grants.length) return reply.code(403).send();
       if (
         !reviewRoute &&
