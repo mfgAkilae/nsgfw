@@ -155,9 +155,19 @@ for (const de of [false, true])
           [page, "submit"],
           [reviewer, "approve"],
         ] as const) {
+          const approvalKey =
+            decision === "approve"
+              ? (
+                  (await (
+                    await actor.request.get(
+                      path + "/previews/" + String(fresh.changeSet.revision),
+                    )
+                  ).json()) as { approvalKey: string }
+                ).approvalKey
+              : undefined;
           const res = await actor.request.post(path + "/decision", {
             headers: { origin: base },
-            data: { revision: fresh.changeSet.revision, decision },
+            data: { revision: fresh.changeSet.revision, decision, approvalKey },
           });
           expect(res.status(), await res.text()).toBe(204);
         }

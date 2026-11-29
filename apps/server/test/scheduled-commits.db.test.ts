@@ -17,6 +17,7 @@ import {
   tenantId,
   options,
   readyPreview,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -93,6 +94,13 @@ it("keeps a reviewed Change set Approved on scheduled Stage 1 failure and delive
         await call(cookies, "POST", "/api/change-sets" + path + "/decision", {
           revision: draft.revision,
           decision,
+          ...(decision === "approve" && {
+            approvalKey: await approvalKey(
+              cookies,
+              "/api/change-sets" + path,
+              draft.revision,
+            ),
+          }),
         })
       ).statusCode,
     ).toBe(204);
@@ -294,7 +302,17 @@ it("preserves schedules for reviewed Folder layout and clears them on an ordinar
           cookies,
           "POST",
           "/api/change-sets/" + draft.setId + "/decision",
-          { revision: draft.revision, decision },
+          {
+            revision: draft.revision,
+            decision,
+            ...(decision === "approve" && {
+              approvalKey: await approvalKey(
+                cookies,
+                "/api/change-sets/" + draft.setId,
+                draft.revision,
+              ),
+            }),
+          },
         )
       ).statusCode,
     ).toBe(204);

@@ -12,8 +12,18 @@ do $$ begin
     or not has_column_privilege('nsgfw_runtime','change_set_submission','handover','UPDATE')
     or exists (
       select from (values ('nsgfw_api'),('nsgfw_runtime')) as roles(login)
-      where not has_sequence_privilege(login,'folder_id_seq','USAGE')
+      where (login='nsgfw_api' and not has_table_privilege(login,'change_set_coeditor','INSERT'))
+        or not has_sequence_privilege(login,'folder_id_seq','USAGE')
         or has_table_privilege(login,'folder_operation','DELETE')
+        or exists (
+          select from (values ('approved_preview','INSERT'),('scheduled_commit','INSERT'),('scheduled_commit','UPDATE')) as editor(tbl,priv)
+          where has_table_privilege(login,tbl,priv) <> has_table_privilege(login,'change_set_coeditor','INSERT')
+        )
+        or exists (
+          select from pg_attribute col where col.attrelid='scheduled_commit'::regclass and col.attnum>0 and not col.attisdropped
+            and has_column_privilege(login,col.attrelid,col.attname,'UPDATE') <>
+              (has_table_privilege(login,'change_set_coeditor','INSERT') or col.attname in ('id','description','ticket'))
+        )
         or has_table_privilege(login,'scheduled_commit','TRUNCATE')
         or exists (
           select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
@@ -22,10 +32,9 @@ do $$ begin
         or exists (
           select from (values ('folder_operation','SELECT'),('folder_operation','INSERT'),
             ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
-            ('approved_preview','SELECT'),('approved_preview','INSERT'),
+            ('approved_preview','SELECT'),
             ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
-            ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),
-            ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE')) as needed(tbl,priv)
+            ('scheduled_commit','SELECT'),('scheduled_commit','DELETE')) as needed(tbl,priv)
           where not has_table_privilege(login,tbl,priv)
         )
     )

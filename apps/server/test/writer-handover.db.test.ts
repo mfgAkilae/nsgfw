@@ -24,6 +24,7 @@ import {
   readyPreview,
   restartServer,
   post,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -216,7 +217,7 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
       who,
       `/api/change-sets/${setId}/previews/${String(revision)}/handover`,
     );
-  const decide = (
+  const decide = async (
     who: Cookies,
     decision: "submit" | "approve",
     handoverKey?: string,
@@ -225,6 +226,13 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
     request(who, "/api/change-sets/" + setId + "/decision", "POST", {
       revision,
       decision,
+      ...(decision === "approve" && {
+        approvalKey: await approvalKey(
+          who,
+          "/api/change-sets/" + setId,
+          revision,
+        ),
+      }),
       ...(handoverKey && { handoverKey }),
       ...(handoverConfirmationId && { handoverConfirmationId }),
     });
@@ -381,6 +389,11 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
     payload: {
       revision,
       decision: "approve",
+      approvalKey: await approvalKey(
+        approver,
+        "/api/change-sets/" + setId,
+        revision,
+      ),
       handoverConfirmationId: bound.id,
     },
   });
