@@ -3,6 +3,7 @@ import {
   folderOperations,
   materializeFolders,
   planFolderEdit,
+  restoreFolderHeaders,
   versionFolders,
   type FolderEdit,
 } from "./folder-layout.js";
@@ -326,19 +327,17 @@ async function resolveFolder(
   conflict: Conflict,
   choice: Resolution["choice"],
 ) {
-  if (choice === "ours") return 200;
+  if (choice !== "ours" && choice !== "theirs") return 422;
   const remote = conflict.theirs;
   const own = conflict.ours;
-  if (
-    choice !== "theirs" ||
-    !remote ||
-    typeof remote !== "object" ||
-    !("moved" in remote) ||
-    !own ||
-    typeof own !== "object" ||
-    !("moved" in own)
-  )
-    return 422;
+  const deletion = !conflict.peer && (own === null || remote === null);
+  if (deletion && conflict[choice] !== null) {
+    await sql`select set_config('nsgfw.folder_layout_edit',${set.id},true)`.execute(
+      trx,
+    );
+    return 200;
+  }
+  if (!deletion && choice === "ours") return 200;
   const id = conflict.entity_id;
   const [head, ops, prior, view, current] = await Promise.all([
     baseline(trx, set.base_version),
@@ -353,6 +352,58 @@ async function resolveFolder(
     ops,
     prior.at(-1),
   );
+  if (deletion) {
+    const plan = await planFolderEdit(
+      trx,
+      state,
+      view.rules,
+      { token: "", verb: "folder", action: "remove", id },
+      view.visible,
+    );
+    if (plan.status !== undefined) return plan.status;
+
+    let layout = plan.next;
+    if (
+      remote === null &&
+      own &&
+      typeof own === "object" &&
+      "moved" in own &&
+      own.moved
+    ) {
+      const moves = ops.filter(
+        (op) => op.verb === "move" && op.placement_folder_id === id,
+      );
+      if (moves.some((op) => !view.visible.has(op.rule_id))) return 403;
+      if (moves.length) {
+        const removing = new Set(moves);
+        const retained = ops.filter((op) => !removing.has(op));
+        const rules = replayRules(head.rules, retained);
+        await replaceRuleOperations(trx, set, retained);
+        layout = restoreFolderHeaders(
+          plan.next,
+          view.rules,
+          rules,
+          new Map(plan.next.folders.map((folder) => [folder.id, folder])),
+          new Map(Object.entries(plan.next.membership)),
+          new Map(),
+        );
+      }
+    }
+    await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+      values(${set.id},${++set.revision},${id},${plan.name},'delete',${JSON.stringify(layout)}::jsonb,${plan.members},${owner.id})`.execute(
+      trx,
+    );
+    return 200;
+  }
+  if (
+    !remote ||
+    typeof remote !== "object" ||
+    !("moved" in remote) ||
+    !own ||
+    typeof own !== "object" ||
+    !("moved" in own)
+  )
+    return 422;
   let rules = view.rules;
   let layout = state;
   const edits: FolderEdit[] = conflict.peer
@@ -485,11 +536,12 @@ export function resolveConflict(
       );
       if (status !== 200) return status;
       if (
-        conflict.ours &&
-        typeof conflict.ours === "object" &&
-        "moved" in conflict.ours &&
-        !conflict.ours.moved &&
-        !conflict.peer
+        !conflict.peer &&
+        (conflict.ours === null ||
+          (conflict.ours &&
+            typeof conflict.ours === "object" &&
+            "moved" in conflict.ours &&
+            !conflict.ours.moved))
       )
         await sql`select set_config('nsgfw.folder_layout_edit',${set.id},true)`.execute(
           trx,
