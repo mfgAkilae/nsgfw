@@ -193,7 +193,11 @@ export async function sessionRoutes(
     }
     return payload;
   });
-  async function session(request: FastifyRequest, preferences?: Preferences) {
+  async function session(
+    request: FastifyRequest,
+    preferences?: Preferences,
+    currentMembership = false,
+  ) {
     const hash = cookieHash(request, sessionCookie);
     if (!options || !hash) return undefined;
     const active = await accessSession(
@@ -202,6 +206,7 @@ export async function sessionRoutes(
       hash,
       preferences,
       options.identityProvider.directory?.groups,
+      currentMembership,
     );
     if (
       active &&
@@ -251,10 +256,10 @@ export async function sessionRoutes(
     if (browserOnly(req.routeOptions.url ?? "", req.method))
       return reply.code(403).send();
   });
-  const principal: ResolvePrincipal = async (request) => {
+  const principal: ResolvePrincipal = async (request, currentMembership) => {
     const bearer = bearerPrincipals.get(request);
     if (bearer) return bearer;
-    const active = await session(request);
+    const active = await session(request, undefined, currentMembership);
     if (!active) return undefined;
     return {
       actor: {
@@ -401,7 +406,7 @@ export async function sessionRoutes(
     async (request, reply) => {
       if (!options || !acceptsOrigin(request, options.origin))
         return reply.code(403).send();
-      const active = await principal(request);
+      const active = await principal(request, true);
       if (!active) return reply.code(401).send();
       if (!hasRole(active.grants, "editor")) return reply.code(403).send();
       const status = await claimInventoryProposal(
