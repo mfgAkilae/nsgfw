@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
+  recoveryStatus,
+  startRecovery,
   instanceSettings,
   accessSession,
   resolveBearer,
@@ -44,7 +46,7 @@ import {
   type ResolvePrincipal,
 } from "./api-principal.js";
 
-import type { PrepareStepUp } from "./step-up.js";
+import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   certificatePath?: string;
@@ -61,6 +63,15 @@ export interface SessionOptions {
   tenantId: string;
   accessContact: string;
   identityProvider: IdentityProvider;
+}
+
+function publicRecovery({
+  mode,
+  since,
+  reason,
+  checkedAt,
+}: Awaited<ReturnType<typeof recoveryStatus>>) {
+  return { mode, since, reason, checkedAt };
 }
 
 const loginCookie = "__Host-nsgfw-login";
@@ -181,6 +192,12 @@ export async function sessionRoutes(
       preferences,
       options.identityProvider.directory?.groups,
     );
+    if (
+      active &&
+      !active.instanceAdmin &&
+      (await recoveryStatus(options.db)).mode !== "normal"
+    )
+      return undefined;
     if (active?.objectId)
       auditActors.set(request, {
         id: active.objectId,
@@ -199,6 +216,11 @@ export async function sessionRoutes(
       (await options?.verifyBearer?.(match[1]).catch(() => undefined));
     if (!options || !actor || actor.tenantId !== options.tenantId)
       return reply.header("WWW-Authenticate", "Bearer").code(401).send();
+    if (
+      !actor.instanceAdmin &&
+      (await recoveryStatus(options.db)).mode !== "normal"
+    )
+      return reply.code(403).send();
     const { grants, retryAfter } = await resolveBearer(
       options.db,
       actor,
@@ -274,6 +296,49 @@ export async function sessionRoutes(
   auditCollectionRoutes(app, options, principal);
   inventoryRoutes(app, options, principal);
 
+  app.get("/api/instance/recovery", async (request, reply) => {
+    if (!options) return reply.code(503).send();
+    const status = await recoveryStatus(options.db);
+    return (await session(request))?.instanceAdmin
+      ? status
+      : publicRecovery(status);
+  });
+  app.post<{ Body: { reason: string } }>(
+    "/api/instance/recovery",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["reason"],
+          properties: {
+            reason: { type: "string", minLength: 1, maxLength: 500 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!options || !acceptsOrigin(request, options.origin))
+        return reply.code(403).send();
+      const browser = await session(request);
+      if (!browser) return reply.code(401).send();
+      if (!browser.instanceAdmin) return reply.code(403).send();
+      const reason = request.body.reason.trim();
+      if (!reason) return reply.code(400).send();
+      return replyToCriticalChange(
+        request,
+        reply,
+        browser.sessionHash,
+        stepUp,
+        await startRecovery(
+          options.db,
+          options.tenantId,
+          browser.sessionHash,
+          reason,
+        ),
+      );
+    },
+  );
   app.get("/api/instance/tool-paths", async (request, reply) => {
     const active = await principal(request);
     if (!options || !active) return reply.code(401).send();
@@ -371,8 +436,25 @@ export async function sessionRoutes(
 
   app.get("/api/session", async (request) => {
     const active = await session(request);
-    if (!options || !active)
-      return { status: "signed-out", signInAvailable: Boolean(options) };
+    if (!options || !active) {
+      const recovery = options && (await recoveryStatus(options.db));
+      return {
+        status: "signed-out",
+        signInAvailable: Boolean(options),
+        ...(options &&
+          recovery &&
+          recovery.mode !== "normal" && {
+            recovery: publicRecovery(recovery),
+            accessContact: (
+              await instanceSettings(
+                options.db,
+                options.tenantId,
+                options.accessContact,
+              )
+            ).accessContact,
+          }),
+      };
+    }
     const { displayName, preferences } = active;
     if (!preferences)
       return {
@@ -386,8 +468,10 @@ export async function sessionRoutes(
           )
         ).accessContact,
       };
+    const recovery = active.instanceAdmin && (await recoveryStatus(options.db));
     return {
       status: "signed-in",
+      ...(recovery && recovery.mode === "recovery" && { recovery }),
       displayName,
       role: active.instanceAdmin
         ? "InstanceAdmin"
@@ -473,7 +557,8 @@ export async function sessionRoutes(
         .catch(() => null),
       attempt.step_up_intent ?? undefined,
     );
-    if (!result.rotated) return fail(403);
+    if (!result.rotated)
+      return "recovery" in result && !stepUp ? reply.redirect("/") : fail(403);
     reply.setCookie(sessionCookie, token, {
       ...cookieOptions,
       maxAge: 8 * 60 * 60,

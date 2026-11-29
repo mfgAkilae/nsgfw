@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
+import { RecoveryPanel } from "./RecoveryPanel.js";
 import { Access } from "./Access.js";
 import { Health } from "./Health.js";
 import { AuditLog } from "./AuditLog.js";
@@ -193,6 +194,7 @@ export function Admin({
         <InstancePanel key="alert" fresh={fresh} alert />
       ) : (
         <InstancePanel key="instance" fresh={fresh}>
+          <RecoveryPanel canStart />
           <h3>{t("paths")}</h3>
           <a href={url("tool-paths")}>{t("managePaths")}</a>
           {" · "}

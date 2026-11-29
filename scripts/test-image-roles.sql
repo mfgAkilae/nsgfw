@@ -1,5 +1,6 @@
 create role nsgfw_runtime login;
 create role nsgfw_api login;
+grant select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor) on instance_recovery to nsgfw_runtime,nsgfw_api;
 grant select on kysely_migration to nsgfw_runtime, nsgfw_api;
 grant select, insert, update, delete on environment, environment_member, permission_check to nsgfw_runtime;
 grant select, insert, update on azure_read_budget to nsgfw_runtime, nsgfw_api;

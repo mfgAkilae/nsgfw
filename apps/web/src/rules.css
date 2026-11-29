@@ -241,3 +241,10 @@ dialog.grid-picker {
   max-height: 100dvh;
   overflow: auto;
 }
+
+.rule-warnings .layer-severity-high {
+  color: light-dark(#a12822, #ff9b92);
+}
+.rule-warnings .layer-severity-medium {
+  color: light-dark(#825400, #ffcc79);
+}

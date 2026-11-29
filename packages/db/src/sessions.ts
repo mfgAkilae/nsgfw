@@ -16,7 +16,12 @@ import {
 } from "./access.js";
 
 import { applyApprovalLevel, type ApprovalIntent } from "./versions.js";
-export type StepUpIntent = AssignmentIntent | ApprovalIntent;
+import {
+  applyManualRecovery,
+  drainRecoveryWrites,
+  type RecoveryIntent,
+} from "./instance-recovery.js";
+export type StepUpIntent = AssignmentIntent | ApprovalIntent | RecoveryIntent;
 
 export interface Preferences {
   language: "en" | "de";
@@ -130,7 +135,28 @@ export async function replaceSession(
   groups?: string[] | null,
   intent?: StepUpIntent,
 ) {
-  return auditTransaction(db, async (trx, record) => {
+  const rotation = await auditTransaction(db, async (trx, record) => {
+    const {
+      rows: [gate],
+    } = await sql<{
+      blocked: boolean;
+    }>`select since is not null or check_pending or checked_at is null or checked_at<=clock_timestamp()-interval '24 hours' as blocked from instance_recovery ${intent && "recoveryReason" in intent ? sql`for update` : sql`for share`}`.execute(
+      trx,
+    );
+    if (gate?.blocked && !session.instance_admin) {
+      record({
+        tenantId: session.tenant_id,
+        actorId: session.object_id,
+        actor: session.display_name,
+        kind: "denied",
+        action: "signIn",
+        subject: "Session",
+        reason: "Recovery requires InstanceAdmin",
+        result: "denied",
+        scopes: ["instance"],
+      });
+      return { rotated: false, recovery: true } as const;
+    }
     if (intent) {
       if (!previousHash) return { rotated: false } as const;
       // Lock order matches the assignment transaction. A concurrent logout,
@@ -199,25 +225,42 @@ export async function replaceSession(
     };
     const result =
       intent &&
-      ("level" in intent
-        ? await applyApprovalLevel(
+      ("recoveryReason" in intent
+        ? await applyManualRecovery(
             trx,
             record,
             session.tenant_id,
-            actor,
-            intent.level,
+            session.session_hash,
             intent,
           )
-        : await applyAssignment(
-            trx,
-            record,
-            session.tenant_id,
-            actor,
-            intent.change,
-            intent,
-          ));
+        : "level" in intent
+          ? await applyApprovalLevel(
+              trx,
+              record,
+              session.tenant_id,
+              actor,
+              intent.level,
+              intent,
+            )
+          : await applyAssignment(
+              trx,
+              record,
+              session.tenant_id,
+              actor,
+              intent.change,
+              intent,
+            ));
     return { rotated: true, status: result?.status ?? 204 } as const;
   });
+  // Admission must already be closed and the activation locks released before waiting.
+  if (
+    intent &&
+    "recoveryReason" in intent &&
+    rotation.rotated &&
+    rotation.status === 204
+  )
+    await drainRecoveryWrites(db);
+  return rotation;
 }
 
 // Keep authorization, activity and preference writes in the same transaction as

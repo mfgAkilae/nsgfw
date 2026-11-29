@@ -1,3 +1,5 @@
+import { checkRecovery } from "../src/index.js";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sql } from "kysely";
@@ -66,6 +68,7 @@ beforeEach(async () => {
   writer = openDatabase(runtimeUrl.href);
   await root.schema.createSchema(schema).execute();
   await migrate(owner);
+  await checkRecovery(owner, recoveryProbe);
   await sql`create role ${sql.id(role)}`.execute(root);
   await sql`grant ${sql.id(role)} to current_user`.execute(root);
   await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(role)}`.execute(
@@ -78,6 +81,9 @@ beforeEach(async () => {
     owner,
   );
   await sql`grant select,update(request_id, checked_at, through_id, checked, broken_id, recovery_id, anchor_id, anchor_hash) on audit_verification to ${sql.id(role)}`.execute(
+    owner,
+  );
+  await sql`grant select,update(check_pending) on instance_recovery to ${sql.id(role)}`.execute(
     owner,
   );
   await sql`grant select,update on auth_session,user_preferences to ${sql.id(role)}`.execute(

@@ -11,11 +11,33 @@ import { deploymentMessages } from "./deployment-messages.js";
 import { environmentMessages } from "./environment-messages.js";
 const en = {
   ...adminMessages.en,
+  recoveryAccess:
+    "Only InstanceAdmin can sign in. Changes after the backup may be missing. Access contact:",
+  recoveryBand: "Commits and Deployments are paused.",
+  recoveryEffect:
+    "Starting Recovery ends sessions, pauses Commits, Deployments and automatic Overwrite, reserves new Version numbers and records the audit fork.",
+  recoveryIdentity: "Move or Copy decision required",
+  recoveryExpired: "Allow Rules past expiry",
+  recoveryTitle: "Recovery mode",
+  recoveryChecking: "Recovery check pending",
+  recoveryStart: "Start Recovery mode",
+  recoveryReason: "Reason for recovery",
+  recoveryNormal: "Recovery check passed",
   beforeSubmit: "Before you submit",
   saveAndCheckWarnings: "Save and check warnings",
   warningsAfterSave:
     "Warnings are available once this Rule edit is saved to the Change set.",
   loadingRuleWarnings: "Checking Rule warnings…",
+  layerWarningHigh: "High",
+  layerWarningMedium: "Medium",
+  layerWarningInbound: "inbound",
+  layerWarningOutbound: "outbound",
+  blockedByAvnm:
+    "{zoneName} ({direction}): AVNM rule {layerRuleName} can block matching traffic where admin rules apply.",
+  bypassedByAvnm:
+    "{zoneName} ({direction}): AVNM rule {layerRuleName} can bypass this deny for matching traffic where admin rules apply.",
+  blockedByNic:
+    "{zoneName} ({direction}): rule {layerRuleName} in NIC NSG {group} can block matching traffic that reaches that NSG.",
   ruleWarningsUnavailable: "Rule warnings are unavailable.",
   noRuleWarnings: "No Rule warnings.",
   ruleCost:
@@ -216,11 +238,33 @@ const en = {
 
 const de: Record<keyof typeof en, string> = {
   ...adminMessages.de,
+  recoveryAccess:
+    "Nur InstanceAdmin kann sich anmelden. Änderungen nach dem Backup können fehlen. Zugriffskontakt:",
+  recoveryBand: "Commits und Deployments sind angehalten.",
+  recoveryEffect:
+    "Recovery beendet Sitzungen, pausiert Commits, Deployments und automatisches Overwrite, reserviert neue Versionsnummern und protokolliert die Audit-Verzweigung.",
+  recoveryIdentity: "Entscheidung über Move oder Copy erforderlich",
+  recoveryExpired: "Abgelaufene Allow-Regeln",
+  recoveryTitle: "Recovery-Modus",
+  recoveryChecking: "Recovery-Prüfung ausstehend",
+  recoveryStart: "Recovery-Modus starten",
+  recoveryReason: "Grund für Recovery",
+  recoveryNormal: "Recovery-Prüfung bestanden",
   beforeSubmit: "Vor dem Einreichen",
   saveAndCheckWarnings: "Speichern und Warnungen prüfen",
   warningsAfterSave:
     "Die Warnungen erscheinen, sobald die Rule-Änderung im Change set gespeichert ist.",
   loadingRuleWarnings: "Rule-Warnungen werden geprüft…",
+  layerWarningHigh: "Hoch",
+  layerWarningMedium: "Mittel",
+  layerWarningInbound: "eingehend",
+  layerWarningOutbound: "ausgehend",
+  blockedByAvnm:
+    "{zoneName} ({direction}): Die AVNM-Regel {layerRuleName} kann passenden Verkehr blockieren, wo Admin-Regeln gelten.",
+  bypassedByAvnm:
+    "{zoneName} ({direction}): Die AVNM-Regel {layerRuleName} kann diese Sperre für passenden Verkehr umgehen, wo Admin-Regeln gelten.",
+  blockedByNic:
+    "{zoneName} ({direction}): Die Regel {layerRuleName} in der NIC-NSG {group} kann passenden Verkehr blockieren, der diese NSG erreicht.",
   ruleWarningsUnavailable: "Rule-Warnungen sind nicht verfügbar.",
   noRuleWarnings: "Keine Rule-Warnungen.",
   ruleCost:

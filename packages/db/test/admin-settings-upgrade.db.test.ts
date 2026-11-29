@@ -1,3 +1,4 @@
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import {
+  checkRecovery,
   auditTransaction,
   endSession,
   migrate,
@@ -122,6 +124,7 @@ it.each(["delegated", "signed-out", "denied", "new", "expiry-worker"] as const)(
         });
       }
       await migrate(db);
+      await checkRecovery(db, recoveryProbe);
       if (state === "expiry-worker") {
         await db.transaction().execute(async (trx) => {
           await sql`set local role ${sql.id(role)}`.execute(trx);

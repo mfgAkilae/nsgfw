@@ -8,11 +8,25 @@ export interface Preferences {
   theme: "light" | "dark";
 }
 
+export interface RecoveryStatus {
+  mode: "checking" | "recovery" | "normal";
+  since: string | null;
+  reason: string | null;
+  checkedAt: string | null;
+  checkComplete?: boolean;
+  identityDecisionRequired?: boolean;
+}
 export type Session =
-  | { status: "signed-out"; signInAvailable: boolean }
+  | {
+      status: "signed-out";
+      signInAvailable: boolean;
+      recovery?: RecoveryStatus;
+      accessContact?: string;
+    }
   | { status: "no-access"; displayName: string; accessContact: string }
   | {
       status: "signed-in";
+      recovery?: RecoveryStatus;
       displayName: string;
       role: "InstanceAdmin" | AccessRole;
       grants: AccessGrant[];
@@ -46,6 +60,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isRecoveryStatus(value: unknown): value is RecoveryStatus {
+  return (
+    isRecord(value) &&
+    (value.mode === "normal" ||
+      value.mode === "checking" ||
+      value.mode === "recovery") &&
+    (value.checkComplete === undefined ||
+      typeof value.checkComplete === "boolean") &&
+    (value.identityDecisionRequired === undefined ||
+      typeof value.identityDecisionRequired === "boolean") &&
+    (value.since === null || typeof value.since === "string") &&
+    (value.reason === null || typeof value.reason === "string") &&
+    (value.checkedAt === null || typeof value.checkedAt === "string")
+  );
+}
+
 function isPreferences(value: unknown): value is Preferences {
   return (
     isRecord(value) &&
@@ -62,7 +92,16 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
       data.status === "signed-out" &&
       typeof data.signInAvailable === "boolean"
     )
-      return { status: data.status, signInAvailable: data.signInAvailable };
+      return {
+        status: data.status,
+        signInAvailable: data.signInAvailable,
+        ...(typeof data.accessContact === "string" && {
+          accessContact: data.accessContact,
+        }),
+        ...(isRecoveryStatus(data.recovery) && {
+          recovery: data.recovery,
+        }),
+      };
     if (typeof data.displayName === "string") {
       if (data.status === "no-access" && typeof data.accessContact === "string")
         return {
@@ -79,6 +118,9 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
         return {
           status: data.status,
           displayName: data.displayName,
+          ...(isRecoveryStatus(data.recovery) && {
+            recovery: data.recovery,
+          }),
           freshUntil:
             typeof data.freshUntil === "number" ? data.freshUntil : null,
           role: data.role as AccessRole | "InstanceAdmin",

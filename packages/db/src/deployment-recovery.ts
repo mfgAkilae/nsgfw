@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { auditTransaction } from "./audit-log.js";
+import { recoveryStatus } from "./instance-recovery.js";
 import { publicationLock } from "./deployment-plan.js";
 import {
   canReadDeployment,
@@ -28,6 +29,7 @@ export async function retryArmDeployment(
     if (!state) return 404;
     const result = retrySelection(state, writeId);
     if (!result.authorized) return 403;
+    if ((await recoveryStatus(trx)).mode !== "normal") return 409;
     if (!result.eligible) return 409;
     await sql`insert into arm_deployment_retry(environment_id,version,write_ids) values(${env},${version},${result.selected.map((w) => w.id)}::text[])`.execute(
       trx,

@@ -252,6 +252,14 @@ export function ConsoleShell({
         </header>
         <main className="page" id="content" tabIndex={-1}>
           <h1>{t(section.title)}</h1>
+          {session.recovery && (
+            <p role="status">
+              {t("recoveryTitle")} · {session.recovery.reason} ·{" "}
+              {session.recovery.since &&
+                new Date(session.recovery.since).toLocaleString()}{" "}
+              · {t("recoveryBand")}
+            </p>
+          )}
           {feedback}
           {management.error && <p role="alert">{t("setFailure")}</p>}
           {section.id === "changes" ? (

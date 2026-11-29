@@ -1,8 +1,11 @@
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
+import * as instanceRecovery from "./migrations/027-instance-recovery.js";
+export * from "./instance-recovery.js";
 import * as instance from "./migrations/001-instance.js";
 import * as driftDetection from "./migrations/026-drift-detection.js";
+import * as securityLayers from "./migrations/028-security-layers.js";
 export * from "./drift.js";
 import * as adminSettings from "./migrations/018-admin-settings.js";
 export * from "./admin-settings.js";
@@ -179,6 +182,8 @@ const migrations = {
   "024-zone-flows": zoneFlows,
   "025-rule-hits": ruleHits,
   "026-drift-detection": driftDetection,
+  "027-instance-recovery": instanceRecovery,
+  "028-security-layers": securityLayers,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -194,6 +199,7 @@ export function openDatabase(
 ) {
   const pool = new pg.Pool({
     connectionString,
+    application_name: "nsgfw-recovery-aware",
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });

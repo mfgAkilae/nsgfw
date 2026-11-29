@@ -10,7 +10,11 @@ import {
 } from "@nsgfw/db";
 import type { DriftReport } from "@nsgfw/model/deployments";
 import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
-import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import {
+  driftFixture,
+  seedSecurityLayers,
+} from "../../../packages/azure/test/drift-fixture.js";
+import type { ZoneSecurityLayers } from "@nsgfw/model";
 import { driftJobs } from "../src/drift-worker.js";
 import {
   address,
@@ -133,6 +137,322 @@ async function advance(minutes = 6) {
     db,
   );
 }
+
+it("refreshes independently scoped Security layers on empty polls and full reconcile", async () => {
+  const { fake, jobs, live } = await setup();
+  const nicNsg = nsg + "-nic";
+  seedSecurityLayers(fake, subnet, nicNsg);
+  const actor = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${actor},'viewer','fixture')`.execute(
+    db,
+  );
+  const cookies = await session(actor, false);
+  const read = (id = zone.id) =>
+    app.inject({
+      url: "/api/zones/" + encodeURIComponent(id) + "/rules",
+      cookies,
+    });
+  const layers = async () => {
+    const response = await read();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    return response.json<{ securityLayers: ZoneSecurityLayers }>()
+      .securityLayers;
+  };
+  expect((await layers()).avnm.status).toBe("pending");
+  const worker = jobs();
+  await worker.observe(tenantId, envId);
+  const first = await layers();
+  expect(fake.avnmCalls).toEqual([{}, { skipToken: "1" }]);
+  expect(first.avnmApplicability.status).toBe("applies");
+  expect(first.avnmApplicability.observedAt).toBeTypeOf("string");
+  expect(first.avnm).toMatchObject({
+    status: "complete",
+    facts: [
+      {
+        name: "always-allow-dns",
+        action: "AlwaysAllow",
+        direction: "outbound",
+      },
+      { name: "block-admin-ssh", action: "Deny", direction: "inbound" },
+    ],
+  });
+  expect(first.nic).toMatchObject({
+    status: "complete",
+    facts: {
+      interfaceCount: 2,
+      groups: [
+        {
+          id: nicNsg,
+          interfaceIds: [
+            nicNsg.replace(
+              /\/networksecuritygroups\/[^/]+$/,
+              "/networkinterfaces/edge-nic",
+            ),
+          ],
+          rules: [
+            { name: "deny-nic-inbound", defaultRule: false },
+            { defaultRule: true },
+          ],
+        },
+      ],
+    },
+  });
+  expect((await read("sibling")).statusCode).toBe(404);
+  const member = await db
+    .deleteFrom("environment_member")
+    .where("environment_id", "=", envId)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  expect((await read()).statusCode).toBe(403);
+  const adminView = await app.inject({
+    url: "/api/zones/" + encodeURIComponent(zone.id) + "/rules",
+    cookies: await session(randomUUID()),
+  });
+  expect(adminView.statusCode).toBe(200);
+  const removed = adminView.json<{ securityLayers: ZoneSecurityLayers }>()
+    .securityLayers;
+  expect(removed.avnm).toEqual({
+    status: "pending",
+    observedAt: null,
+    attemptedAt: null,
+  });
+  expect(removed.nic).toEqual(removed.avnm);
+  await db.insertInto("environment_member").values(member).execute();
+  expect(
+    fake.armReads.some((path) =>
+      path.endsWith("/edge-nic/ipconfigurations?page=1"),
+    ),
+  ).toBe(true);
+  expect(
+    fake.armReads.some((path) =>
+      path.includes(
+        "/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/edge-open-nic",
+      ),
+    ),
+  ).toBe(true);
+
+  // ARM still references the NIC even when ARG returns no rows.
+  await advance();
+  const previousChanges = fake.batches.length;
+  await worker.observe(tenantId, envId);
+  expect(fake.batches).toHaveLength(previousChanges + 1);
+  const lastSuccess = await layers();
+  expect(lastSuccess.nic).toMatchObject({
+    status: "complete",
+    facts: { interfaceCount: 2 },
+  });
+
+  await advance();
+  fake.flags.avnm = false;
+  await worker.observe(tenantId, envId);
+  const polled = await layers();
+  expect(polled.avnm).toMatchObject({
+    status: "unavailable",
+    observedAt: lastSuccess.avnm.observedAt,
+  });
+  expect(polled.avnm.attemptedAt).toBeTypeOf("string");
+  expect(polled.avnm.attemptedAt).not.toBe(first.avnm.attemptedAt);
+  expect(polled.avnm).not.toHaveProperty("facts");
+  expect(polled.nic).toMatchObject({
+    status: "complete",
+    facts: { interfaceCount: 2 },
+  });
+  expect(polled.nic.observedAt).not.toBe(first.nic.observedAt);
+
+  await advance();
+  fake.flags.avnm = true;
+  fake.flags.nics = false;
+  await worker.observe(tenantId, envId);
+  const blockedNic = await layers();
+  expect(blockedNic.avnm).toMatchObject({
+    status: "complete",
+    facts: first.avnm.status === "complete" ? first.avnm.facts : [],
+  });
+  expect(blockedNic.nic).toMatchObject({
+    status: "unavailable",
+    observedAt: polled.nic.observedAt,
+  });
+  expect(blockedNic.nic).not.toHaveProperty("facts");
+  expect(blockedNic.avnmApplicability.status).toBe("applies");
+
+  await sql`update drift_check set polled_through=now(),reconciled_through=now()-interval '25 hours'`.execute(
+    db,
+  );
+  fake.flags.nics = true;
+  fake.adminRules.length = 0;
+  live(subnet).properties.ipConfigurations = [];
+  const previousPolls = fake.batches.length;
+  await worker.observe(tenantId, envId);
+  const reconciled = await layers();
+  expect(fake.batches).toHaveLength(previousPolls);
+  expect(reconciled.avnm).toMatchObject({ status: "complete", facts: [] });
+  expect(reconciled.nic).toMatchObject({
+    status: "complete",
+    facts: { interfaceCount: 0, groups: [] },
+  });
+
+  await advance();
+  fake.layers.onAvnmRead = async () => {
+    await sql`update environment set revision=revision+1 where id=${envId}`.execute(
+      db,
+    );
+  };
+  await worker.observe(tenantId, envId);
+  expect((await layers()).avnm.status).toBe("pending");
+  const stored = await sql<{ count: number }>`select count(*)::int as count
+    from security_layer_read s join environment e on e.id=s.environment_id and e.revision=s.environment_revision
+    where e.id=${envId}`.execute(db);
+  expect(stored.rows[0]?.count).toBe(0);
+
+  await sql`update environment set inventory='unreadable' where id=${envId}`.execute(
+    db,
+  );
+  const calls = fake.avnmCalls.length;
+  await worker.observe(tenantId, envId);
+  expect(fake.avnmCalls).toHaveLength(calls);
+  expect((await layers()).avnm).toMatchObject({
+    status: "unavailable",
+    observedAt: null,
+  });
+  await sql`delete from scope_assignment where principal_id=${actor}`.execute(
+    db,
+  );
+  expect((await read()).statusCode).toBe(403);
+}, 20000);
+
+it("withholds unverified NIC facts and reports substantiated AVNM subnet exceptions", async () => {
+  const { fake, jobs, live } = await setup();
+  seedSecurityLayers(fake, subnet, nsg + "-nic");
+  const worker = jobs();
+  const cookies = await session(randomUUID());
+  async function layers() {
+    const response = await app.inject({
+      url: "/api/zones/" + zone.id + "/rules",
+      cookies,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json<{ securityLayers: ZoneSecurityLayers }>()
+      .securityLayers;
+  }
+  async function refresh() {
+    await advance();
+    await worker.observe(tenantId, envId);
+    return layers();
+  }
+
+  // A successful pre-fix observation had only a Resource Graph witness.
+  await sql`insert into security_layer_read(environment_id,environment_revision,layer,resource_id,attempted_at,observed_at,complete,facts)
+    select id,revision,'nic',${subnet},now(),now(),true,'{"interfaceCount":0,"groups":[]}'::jsonb from environment where id=${envId}`.execute(
+    db,
+  );
+  expect((await layers()).nic).toMatchObject({
+    status: "unavailable",
+    observedAt: null,
+  });
+  expect((await layers()).nic).not.toHaveProperty("facts");
+
+  const props = live(subnet).properties;
+  const original = props.ipConfigurations;
+  expect((await refresh()).nic.status).toBe("complete");
+  const collection = nsg.replace(
+    /\/networksecuritygroups\/[^/]+$/,
+    "/networkinterfaces/edge-nic/ipconfigurations",
+  );
+  const pages = fake.ipConfigPages.get(collection);
+  if (!pages?.[0]) throw new Error("Missing first IP configuration page.");
+  fake.ipConfigPages.set(collection, [pages[0], pages[0]]);
+  const incompleteNic = await refresh();
+  expect(incompleteNic.nic.status).toBe("unavailable");
+  expect(incompleteNic.nic).not.toHaveProperty("facts");
+  expect(incompleteNic.avnm.status).toBe("complete");
+  fake.ipConfigPages.set(collection, pages);
+
+  delete props.ipConfigurations;
+  const incompleteSubnet = await refresh();
+  expect(incompleteSubnet.nic.status).toBe("unavailable");
+  expect(incompleteSubnet.avnmApplicability.status).toBe("unknown");
+  props.ipConfigurations = original;
+  props.ipConfigurationProfiles = [
+    { id: subnet + "/ipconfigurationprofiles/delegated" },
+  ];
+  const delegated = await refresh();
+  expect(delegated.nic.status).toBe("unavailable");
+  expect(delegated.avnmApplicability.status).toBe("unknown");
+  delete props.ipConfigurationProfiles;
+
+  props.resourceNavigationLinks = [
+    { properties: { linkedResourceType: "Microsoft.Network/bastionHosts" } },
+  ];
+  expect((await refresh()).avnmApplicability.status).toBe("exempt");
+  delete props.resourceNavigationLinks;
+  const gateway = nsg.replace(
+    /\/networksecuritygroups\/[^/]+$/,
+    "/applicationgateways/app",
+  );
+  const gatewayConfig = {
+    id: gateway + "/gatewayipconfigurations/ip",
+    properties: { subnet: { id: subnet } },
+  };
+  props.applicationGatewayIPConfigurations = [{ id: gatewayConfig.id }];
+  fake.resources.set(gateway, {
+    id: gateway,
+    properties: {
+      provisioningState: "Succeeded",
+      networkIsolationEnabled: false,
+      gatewayIPConfigurations: [gatewayConfig],
+    },
+  });
+  expect((await refresh()).avnmApplicability.status).toBe("exempt");
+  live(gateway).properties.networkIsolationEnabled = true;
+  expect((await refresh()).avnmApplicability.status).toBe("applies");
+  delete live(gateway).properties.networkIsolationEnabled;
+  expect((await refresh()).avnmApplicability.status).toBe("unknown");
+  delete props.applicationGatewayIPConfigurations;
+
+  const endpoint = nsg.replace(
+    /\/networksecuritygroups\/[^/]+$/,
+    "/privateendpoints/pe",
+  );
+  const peNic = nsg.replace(
+    /\/networksecuritygroups\/[^/]+$/,
+    "/networkinterfaces/pe-nic",
+  );
+  props.privateEndpoints = [{ id: endpoint }];
+  fake.resources.set(endpoint, {
+    id: endpoint,
+    properties: {
+      provisioningState: "Succeeded",
+      subnet: { id: subnet },
+      networkInterfaces: [{ id: peNic }],
+    },
+  });
+  fake.resources.set(peNic, {
+    id: peNic,
+    properties: {
+      provisioningState: "Succeeded",
+      privateEndpoint: { id: endpoint },
+      ipConfigurations: [
+        {
+          id: peNic + "/ipconfigurations/pe",
+          properties: {
+            provisioningState: "Succeeded",
+            subnet: { id: subnet },
+          },
+        },
+      ],
+    },
+  });
+  const mixed = await refresh();
+  expect(mixed.nic).toMatchObject({
+    status: "complete",
+    facts: { interfaceCount: 3 },
+  });
+  expect(mixed.avnmApplicability.status).toBe("unknown");
+  live(peNic).properties.privateEndpoint = { id: endpoint + "-different" };
+  expect((await refresh()).nic.status).toBe("unavailable");
+}, 20000);
 
 it("detects only verified checkpoint differences and applies current REST scope on every read", async () => {
   const { fake, jobs, live } = await setup();
@@ -376,8 +696,12 @@ it("reconciles legacy confirmed checkpoints and excludes initial Import and pend
   expect(fake.writes).toEqual([]);
 }, 30_000);
 
-it("dispatches a due poll and reconcile on pg-boss worker startup", async () => {
+it("dispatches a read-only poll and reconcile on pg-boss startup during Recovery", async () => {
   const { fake, jobs } = await setup();
+  seedSecurityLayers(fake, subnet, nsg + "-nic");
+  await sql`update instance_recovery set since=now(), reason='restore drill'`.execute(
+    db,
+  );
   const queue = schema + "_boss";
   await migrateJobQueue(address.href, queue);
   const stop = await startInstanceWorker(
@@ -391,6 +715,11 @@ it("dispatches a due poll and reconcile on pg-boss worker startup", async () => 
       .toBe(0);
     expect(fake.batches).toHaveLength(1);
     expect(fake.reads).toContain(subnet);
+    expect(fake.avnmCalls.length).toBeGreaterThan(0);
+    expect(fake.armReads.some((path) => path.includes("/edge-nic/"))).toBe(
+      true,
+    );
+    expect(fake.writes).toEqual([]);
   } finally {
     await stop();
     await root.schema.dropSchema(queue).cascade().execute();

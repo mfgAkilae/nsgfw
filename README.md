@@ -36,6 +36,8 @@ Configure the following environment settings on the API process. Register the ex
 | `ENTRA_CERTIFICATE_PATH`                | For certificate authentication, the path to the read-only mounted PEM containing the certificate and private key. Register its public certificate with Entra.            |
 | `ENTRA_MANAGED_IDENTITY_CLIENT_ID`      | For managed identity authentication in Azure, the client ID of the user-assigned managed identity configured as a federated identity credential of the app registration. |
 
+A configured serving replica checks the Tool identity and the tenant's managed resource Version tags before serving. A worker requires the Tool credential to complete this check. After database recovery, pass the restore source and UTC time in `NSGFW_RESTORE_MARKER` on every replica. An upgrade carries existing serving-role grants forward. For fresh databases, grant SELECT and the listed UPDATE columns on `instance_recovery` to both serving roles, as shown in the [runtime grants](scripts/test-image-roles.sql). See the [recovery runbook](docs/runbooks/backup-recovery-exit.md).
+
 Choose one credential method. With sign-in unconfigured, the console shows its signed-out screen. After sign-in, the browser holds an HTTP-only Session cookie. Theme and language preferences are stored per user in PostgreSQL. See the [identity decision](docs/adr/0013-backend-sign-in-and-separate-directory-and-azure-principals.md) for the identity setup.
 
 ### Scoped access
@@ -234,7 +236,11 @@ Authenticated reads use `GET /api/deployments/overview`, `GET /api/deployments` 
 
 #### Drift runtime grants
 
-Migration 026 creates the Drift tables and the migrate role provisions their queues. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades, including databases where 026 is already recorded.
+Migration 026 creates the Drift tables and the migrate role provisions their queues. Migration 028 adds Security layer observations. After migration, apply [the Drift runtime grants](scripts/grant-drift-runtime.sql) as the schema owner to each effective serving role before restarting. Use the actual database login or the role selected by the connection as `runtime_role`. An API-only role gets SELECT. A worker or combined role needs the existing Deployment checkpoint privileges and Drift write grants. Apply the script on fresh installs and upgrades.
+
+The Zone Rules API returns independent AVNM and NIC observations under `securityLayers`. Each Drift poll and Full Reconcile verifies Environment membership and reads effective VNet rules and Subnet topology from ARM. NIC coverage requires an explicit Subnet IP configuration list and matching NIC readbacks, including VM scale set NICs and NICs referenced by Private Endpoints. Where a NIC response contains only IP configuration references, the worker follows the ARM IP configuration pages. This fallback requires `Microsoft.Network/networkInterfaces/ipConfigurations/read` or the corresponding `Microsoft.Compute/virtualMachineScaleSets/virtualMachines/networkInterfaces/ipConfigurations/read` action. A denied layer read leaves the other layer available when its operations succeed. The inventory Reader role still gates ARG Drift.
+
+Each layer reports when it was attempted and when it last completed. Only a complete layer returns rule facts. `avnmApplicability` reports `applies`, `exempt` or `unknown` for the current Subnet, with its own observation time. Platform links and verified Application Gateway isolation determine Subnet exceptions. Mixed Private Endpoint traffic and missing evidence leave applicability unknown.
 
 ```sh
 psql -v runtime_role=nsgfw_api -f scripts/grant-drift-runtime.sql

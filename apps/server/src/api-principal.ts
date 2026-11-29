@@ -20,6 +20,7 @@ export function browserOnly(path: string, method: string) {
     path.startsWith("/auth/") ||
     path === "/api/session" ||
     path === "/api/preferences" ||
+    (path === "/api/instance/recovery" && method === "POST") ||
     path === "/api/access/assignments" ||
     (path === "/api/instance/approval" && method === "PUT")
   );

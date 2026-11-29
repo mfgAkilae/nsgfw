@@ -1,3 +1,4 @@
+import { RecoveryPanel } from "./RecoveryPanel.js";
 import { useQuery } from "@tanstack/react-query";
 import { useIntl } from "react-intl";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -171,6 +172,7 @@ export function Health({
   return (
     <section className="sheet">
       <h2>{t("stepUpHealth")}</h2>
+      <RecoveryPanel />
       {readiness.isError && <p role="alert">{t("failure")}</p>}
       <dl className="health-strip">
         {checks.map(([check, result, cadence]) => (

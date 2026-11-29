@@ -36,7 +36,7 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await sql`grant usage on schema ${sql.id(schema)} to ${principal}`.execute(
       db,
     );
-    await sql`grant select on audit_entry,audit_stdout,auth_session,user_preferences,scope_assignment,access_scope,
+    await sql`grant select on instance_recovery,audit_entry,audit_stdout,auth_session,user_preferences,scope_assignment,access_scope,
        environment,arm_deployment,version_commit,change_set,rule_base_value,version_fact,change_set_preview,preview_request to ${principal}`.execute(
       db,
     );

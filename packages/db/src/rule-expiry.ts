@@ -1,3 +1,4 @@
+import { nextVersionNumber, recoveryStatus } from "./instance-recovery.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
@@ -132,6 +133,7 @@ async function processRule(
   // Serialize with human Commits and other replicas. Each Rule sees the Version
   // published by its predecessor, including when two Rules protect the same flow.
   await lockAccess(db);
+  if ((await recoveryStatus(db)).mode !== "normal") return;
   const level = await approvalLevel(db, true);
   const current = (
     await sql<{
@@ -287,9 +289,10 @@ async function processRule(
         ? { ...row, value: { ...row.value, enabled: false } }
         : row,
   );
+  const number = await nextVersionNumber(db, head.number);
   await publishVersion(
     db,
-    head.number + 1,
+    number,
     { id: toolActor, name: "Rule expiry" },
     {
       setId,
@@ -312,7 +315,7 @@ async function processRule(
     ...identity,
     kind: "commits",
     action: "commit",
-    subject: "V" + String(head.number + 1) + " · " + setId,
+    subject: "V" + String(number) + " · " + setId,
     setId,
     reason: "Disable expired allow Rule " + id,
     result: "success",
@@ -357,7 +360,20 @@ export async function expiryReport(db: Db, tenant: string) {
       else 'scope' end as "targetStatus" from rule_expiry_notice where tenant_id=${tenant} order by rule_id,expiry_date,kind,audience,recipient_id`.execute(
       db,
     );
-  return { notices: notices.rows, prepared: await liveProposals(db, tenant) };
+  const { rows: overdueRules } = await sql<{
+    id: string;
+    name: string;
+    expiryDate: string;
+  }>`select id,value->>'name' as name,value->>'expiryDate' as "expiryDate"
+    from rule_base_value where kind='rule' and end_version is null and value->>'enabled'='true'
+      and value->>'action'='allow' and value->>'expiryDate'<=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD')
+      and exists(select from instance_recovery where since is not null)
+    order by value->>'expiryDate',id`.execute(db);
+  return {
+    notices: notices.rows,
+    prepared: await liveProposals(db, tenant),
+    overdueRules,
+  };
 }
 
 function latestVersion(db: Db) {

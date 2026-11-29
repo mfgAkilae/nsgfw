@@ -5578,6 +5578,47 @@ async function onboard(owner: Cookies, name: string, region = "eastus") {
     zoneId: added.id,
   };
 }
+it("closes the physical ARM transport when another replica enters Recovery after a durable send permit", async () => {
+  const owner = await armSession();
+  const { fake, request, id, access } = await onboard(owner, "Recovery");
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const adapter = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  let activation: number | undefined;
+  const runner = armDeploymentJobs(db, tenantId, access, {
+    ...adapter,
+    write: (resource, live, target, permit, gate) =>
+      adapter.write(
+        resource,
+        live,
+        target,
+        async () => {
+          if (typeof permit !== "function")
+            throw Error("Expected durable permit");
+          const deadline = await permit();
+          const response = await replica.inject({
+            url: "/api/instance/recovery",
+            method: "POST",
+            cookies: owner,
+            headers: { origin },
+            payload: { reason: "Mid-dispatch restore drill" },
+          });
+          activation = response.statusCode;
+          return deadline;
+        },
+        gate,
+      ),
+  });
+  await runner.deploy(tenantId, id);
+  expect(activation).toBe(204);
+  expect(fake.writes).toEqual([]);
+  await runner.deploy(tenantId, id);
+  expect(fake.history.filter((r) => r.method !== "GET")).toEqual([]);
+});
+
 it("dispatches independent Environment jobs for one Commit and isolates a Writer denial", async () => {
   const owner = await session("multi-environment");
   await app.inject({
@@ -8578,8 +8619,8 @@ it.each([
 
     const worker = armDeploymentJobs(db, tenantId, deploymentAccess(), {
       ...adapter,
-      async write(id, live, target, permit) {
-        const receipt = await adapter.write(id, live, target, permit);
+      async write(id, live, target, permit, gate) {
+        const receipt = await adapter.write(id, live, target, permit, gate);
         if (
           scenario === "takeover" &&
           (id === swapSubnet || id === solo.id) &&

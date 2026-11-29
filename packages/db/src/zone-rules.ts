@@ -9,6 +9,7 @@ import type { Zone } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
 import type { CoverageAccess } from "./coverage-access.js";
 import type { Database } from "./index.js";
+import { securityLayersForZone } from "./security-layers.js";
 
 function postureExceptions(
   inventory: Partial<PlacementInventory> | undefined,
@@ -121,9 +122,17 @@ export async function zoneRules(
     db,
   );
   if (!target || !access.canReadZone(target.zone)) return;
+  const securityLayers = await securityLayersForZone(db, tenant, target.zone);
   const exceptions = await committedPosture(db, target.zone, target.version);
   const nsg = await committedNsg(db, target.zone, target.version);
-  if (!nsg) return { ...target, exceptions, rules: [], directions: null };
+  if (!nsg)
+    return {
+      ...target,
+      exceptions,
+      securityLayers,
+      rules: [],
+      directions: null,
+    };
   const evaluation = (direction: "inbound" | "outbound") =>
     [...nsg[direction], ...azureDefaults[direction]].sort(
       (a, b) => a.priority - b.priority,
@@ -149,6 +158,7 @@ export async function zoneRules(
   return {
     ...target,
     exceptions,
+    securityLayers,
     rules,
     directions: {
       inbound: evaluation("inbound"),

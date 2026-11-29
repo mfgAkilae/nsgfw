@@ -1,3 +1,5 @@
+import { checkRecovery } from "../src/index.js";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -337,6 +339,20 @@ beforeAll(async () => {
     owner,
   );
   await migrate(owner);
+  // A 022a-only writer is fenced even after a successful tag check.
+  await checkRecovery(owner, recoveryProbe);
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
+      trx,
+    );
+    expect(
+      (
+        await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),now()+interval '1 minute') on conflict (environment_id) do update set owner=excluded.owner returning owner`.execute(
+          trx,
+        )
+      ).rows,
+    ).toEqual([]);
+  });
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
     owner: string;
