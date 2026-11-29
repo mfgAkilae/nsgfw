@@ -889,7 +889,7 @@ it(
       request: () => Promise<T>,
       change: () => Promise<unknown>,
     ) {
-      await db.deleteFrom("zone_flow_cache").execute();
+      await sql`delete from zone_flow_cache`.execute(db);
       let enter = () => {};
       let release = () => {};
       const entered = new Promise<void>((resolve) => {
