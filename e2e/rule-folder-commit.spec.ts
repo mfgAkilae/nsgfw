@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
-const base = "http://127.0.0.1:" + (process.env.VERSIONS_PORT ?? "18084");
+const base = "http://127.0.0.1:" + (process.env.FOLDER_COMMIT_PORT ?? "18118");
 test.use({ baseURL: base, viewport: { width: 1500, height: 900 } });
 interface PreviewState {
   summary?: { status: string };
