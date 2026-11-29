@@ -1,0 +1,92 @@
+{"profile":"smoke","phase":"seed translation","zones":8,"ms":3.3084590000000276,"peakKiB":97104}
+{"profile":"smoke","phase":"database","size":1,"wave":0,"top":[{"query":"with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from prev","calls":2,"ms":4},{"query":"insert into \"change_set\" (\"tenant_id\", \"owner_id\", \"base_version\") values ($1, $2, $3) returning *","calls":2,"ms":2},{"query":"update \"change_set\" set \"revision\" = $1 where \"id\" = $2","calls":2,"ms":1}]}
+{"profile":"smoke","size":1,"id":"e-1-0-0","ms":894.39675,"editMs":26.233082999999965,"pending":10}
+{"profile":"smoke","size":1,"id":"e-1-0-1","ms":893.9428750000001,"editMs":29.895167000000015,"pending":10}
+{"profile":"smoke","size":1,"samples":2,"timeouts":0,"p95":894.39675,"errors":0,"passed":true}
+{"profile":"smoke","phase":"database","size":3,"wave":0,"top":[{"query":"insert into \"change_set\" (\"tenant_id\", \"owner_id\", \"base_version\") values ($1, $2, $3) returning *","calls":2,"ms":1},{"query":"update \"auth_session\" set \"idle_until\" = clock_timestamp() + interval $3 where \"session_hash\" = $1 and \"tenant_id\" = $2 and \"expires_at\" > clock_timestamp() and","calls":16,"ms":1},{"query":"select \"queryid\", \"query\", \"total_exec_time\", \"calls\" from \"public\".\"pg_stat_statements\"","calls":1,"ms":1}]}
+{"profile":"smoke","size":3,"id":"e-3-0-0","ms":536.1910829999997,"editMs":12.926832999999988,"pending":6}
+{"profile":"smoke","size":3,"id":"e-3-0-1","ms":535.8040000000001,"editMs":10.726667000000134,"pending":6}
+{"profile":"smoke","size":3,"samples":2,"timeouts":0,"p95":536.1910829999997,"errors":0,"passed":true}
+{"profile":"smoke","phase":"api process","userCPUTime":1066325,"systemCPUTime":263917,"maxRSS":253632,"sharedMemorySize":0,"unsharedDataSize":0,"unsharedStackSize":0,"minorPageFault":16191,"majorPageFault":88,"swappedOut":0,"fsRead":0,"fsWrite":0,"ipcSent":876,"ipcReceived":880,"signalsCount":0,"voluntaryContextSwitches":0,"involuntaryContextSwitches":8145}
+{"profile":"boundary","phase":"seed translation","zones":204,"ms":11.776708999999983,"peakKiB":107120}
+{"profile":"boundary","phase":"database","size":1,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":2,"ms":22},{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":4,"ms":9},{"query":"select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by","calls":2,"ms":5}]}
+{"profile":"boundary","size":1,"id":"e-1-0-0","ms":894.0393749999998,"editMs":36.8521659999999,"pending":10}
+{"profile":"boundary","size":1,"id":"e-1-0-1","ms":893.2039579999998,"editMs":41.34312499999987,"pending":10}
+{"profile":"boundary","size":1,"samples":2,"timeouts":0,"p95":894.0393749999998,"errors":0,"passed":true}
+{"profile":"boundary","phase":"database","size":200,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":2,"ms":21},{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":4,"ms":6},{"query":"select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by","calls":2,"ms":4}]}
+{"profile":"boundary","size":200,"id":"e-200-0-0","ms":691.0212499999998,"editMs":23.91899999999987,"pending":8}
+{"profile":"boundary","size":200,"id":"e-200-0-1","ms":690.9676250000002,"editMs":19.32816700000012,"pending":8}
+{"profile":"boundary","size":200,"samples":2,"timeouts":0,"p95":691.0212499999998,"errors":0,"passed":true}
+{"profile":"boundary","phase":"database","size":201,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":2,"ms":21},{"query":"select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"","calls":4,"ms":8},{"query":"select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by","calls":2,"ms":4}]}
+{"profile":"boundary","size":201,"id":"e-201-0-0","ms":769.4827499999997,"editMs":20.016124999999647,"pending":9}
+{"profile":"boundary","size":201,"id":"e-201-0-1","ms":769.4557920000002,"editMs":19.17395800000031,"pending":9}
+{"profile":"boundary","size":201,"samples":2,"timeouts":0,"p95":769.4827499999997,"errors":0,"passed":true}
+{"profile":"boundary","phase":"chromium","progress":"Computing Preview…","ready":201}
+{"profile":"boundary","phase":"api process","userCPUTime":1919469,"systemCPUTime":279052,"maxRSS":397744,"sharedMemorySize":0,"unsharedDataSize":0,"unsharedStackSize":0,"minorPageFault":25423,"majorPageFault":90,"swappedOut":0,"fsRead":0,"fsWrite":0,"ipcSent":1804,"ipcReceived":2729,"signalsCount":0,"voluntaryContextSwitches":9,"involuntaryContextSwitches":9819}
+{"profile":"pilot","phase":"seed translation","zones":204,"ms":13.449375000000032,"peakKiB":103956}
+{"profile":"pilot","phase":"database","size":1,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":20,"ms":437},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":316},{"query":"select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update","calls":20,"ms":239}]}
+{"profile":"pilot","size":1,"id":"e-1-0-0","ms":1286.030965,"editMs":232.77564100000006,"pending":8}
+{"profile":"pilot","size":1,"id":"e-1-0-1","ms":2267.584495,"editMs":247.23301700000002,"pending":16}
+{"profile":"pilot","size":1,"id":"e-1-0-2","ms":2678.0931920000003,"editMs":269.65068599999995,"pending":20}
+{"profile":"pilot","size":1,"id":"e-1-0-3","ms":3627.3654719999995,"editMs":272.28860299999997,"pending":30}
+{"profile":"pilot","size":1,"id":"e-1-0-4","ms":4395.639239,"editMs":288.35597800000005,"pending":39}
+{"profile":"pilot","size":1,"id":"e-1-0-5","ms":3996.897166,"editMs":279.958311,"pending":33}
+{"profile":"pilot","size":1,"id":"e-1-0-6","ms":3824.8545289999997,"editMs":278.841145,"pending":30}
+{"profile":"pilot","size":1,"id":"e-1-0-7","ms":3475.5391689999997,"editMs":274.82485299999996,"pending":25}
+{"profile":"pilot","size":1,"id":"e-1-0-8","ms":4259.231604,"editMs":285.07026999999994,"pending":36}
+{"profile":"pilot","size":1,"id":"e-1-0-9","ms":3372.382203,"editMs":251.4071009999999,"pending":29}
+{"profile":"pilot","size":1,"id":"e-1-0-10","ms":1574.748903,"editMs":237.9003080000001,"pending":9}
+{"profile":"pilot","size":1,"id":"e-1-0-11","ms":3297.574822,"editMs":273.206227,"pending":25}
+{"profile":"pilot","size":1,"id":"e-1-0-12","ms":1879.260717,"editMs":245.30889200000001,"pending":12}
+{"profile":"pilot","size":1,"id":"e-1-0-13","ms":1976.6445150000002,"editMs":243.604642,"pending":13}
+{"profile":"pilot","size":1,"id":"e-1-0-14","ms":2476.107594,"editMs":249.02384999999992,"pending":17}
+{"profile":"pilot","size":1,"id":"e-1-0-15","ms":3172.004854,"editMs":244.34689200000003,"pending":25}
+{"profile":"pilot","size":1,"id":"e-1-0-16","ms":3741.074522,"editMs":277.08422699999994,"pending":31}
+{"profile":"pilot","size":1,"id":"e-1-0-17","ms":3553.080841,"editMs":269.681102,"pending":28}
+{"profile":"pilot","size":1,"id":"e-1-0-18","ms":4086.55034,"editMs":285.452228,"pending":35}
+{"profile":"pilot","size":1,"id":"e-1-0-19","ms":4175.463931,"editMs":270.50556100000006,"pending":36}
+{"profile":"pilot","size":1,"samples":20,"timeouts":0,"p95":4259.231604,"errors":0,"passed":false}
+{"profile":"pilot","phase":"database","size":200,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":20,"ms":617},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":465},{"query":"select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update","calls":20,"ms":188}]}
+{"profile":"pilot","size":200,"id":"e-200-0-0","ms":911.796155,"editMs":152.98713700000008,"pending":5}
+{"profile":"pilot","size":200,"id":"e-200-0-1","ms":1004.5598289999998,"editMs":141.551469,"pending":5}
+{"profile":"pilot","size":200,"id":"e-200-0-2","ms":1918.4482369999996,"editMs":157.37846999999965,"pending":13}
+{"profile":"pilot","size":200,"id":"e-200-0-3","ms":2611.7543779999996,"editMs":159.0003459999998,"pending":19}
+{"profile":"pilot","size":200,"id":"e-200-0-4","ms":1314.8191880000004,"editMs":148.29130299999997,"pending":7}
+{"profile":"pilot","size":200,"id":"e-200-0-5","ms":1710.1593039999998,"editMs":153.40030399999978,"pending":10}
+{"profile":"pilot","size":200,"id":"e-200-0-6","ms":2207.936178,"editMs":153.91784600000028,"pending":15}
+{"profile":"pilot","size":200,"id":"e-200-0-7","ms":2213.7552190000006,"editMs":158.1836370000001,"pending":15}
+{"profile":"pilot","size":200,"id":"e-200-0-8","ms":2697.5246350000007,"editMs":162.84580500000084,"pending":19}
+{"profile":"pilot","size":200,"id":"e-200-0-9","ms":2411.6631939999997,"editMs":163.4874289999998,"pending":15}
+{"profile":"pilot","size":200,"id":"e-200-0-10","ms":2972.8900749999993,"editMs":166.22909699999946,"pending":21}
+{"profile":"pilot","size":200,"id":"e-200-0-11","ms":2754.0018059999993,"editMs":164.0889299999999,"pending":19}
+{"profile":"pilot","size":200,"id":"e-200-0-12","ms":2898.1384009999992,"editMs":165.31347099999948,"pending":19}
+{"profile":"pilot","size":200,"id":"e-200-0-13","ms":3130.1062539999994,"editMs":169.136305,"pending":24}
+{"profile":"pilot","size":200,"id":"e-200-0-14","ms":3300.293143,"editMs":202.22539100000085,"pending":26}
+{"profile":"pilot","size":200,"id":"e-200-0-15","ms":3147.6049220000004,"editMs":200.4901409999993,"pending":24}
+{"profile":"pilot","size":200,"id":"e-200-0-16","ms":3398.4819849999994,"editMs":172.36709699999938,"pending":28}
+{"profile":"pilot","size":200,"id":"e-200-0-17","ms":3565.575124000001,"editMs":202.691683,"pending":29}
+{"profile":"pilot","size":200,"id":"e-200-0-18","ms":3653.4112569999998,"editMs":199.75414100000035,"pending":31}
+{"profile":"pilot","size":200,"id":"e-200-0-19","ms":3830.7095629999994,"editMs":203.51214100000016,"pending":32}
+{"profile":"pilot","size":200,"samples":20,"timeouts":0,"p95":3653.4112569999998,"errors":0,"passed":false}
+{"profile":"pilot","phase":"database","size":201,"wave":0,"top":[{"query":"select *, (select engine_version from version_commit where number=$1) as \"engineVersion\" from \"version_translation\" where \"version\" = $2","calls":20,"ms":819},{"query":"select pg_advisory_xact_lock($1, $2)","calls":20,"ms":182},{"query":"with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_s","calls":1632,"ms":149}]}
+{"profile":"pilot","size":201,"id":"e-201-0-0","ms":3071.506606000001,"editMs":151.91343000000052,"pending":22}
+{"profile":"pilot","size":201,"id":"e-201-0-1","ms":1971.2823399999997,"editMs":140.16926299999977,"pending":13}
+{"profile":"pilot","size":201,"id":"e-201-0-2","ms":2373.770335000001,"editMs":144.81092999999964,"pending":15}
+{"profile":"pilot","size":201,"id":"e-201-0-3","ms":3465.650977000001,"editMs":163.1007640000007,"pending":25}
+{"profile":"pilot","size":201,"id":"e-201-0-4","ms":2974.218431000001,"editMs":158.4935970000006,"pending":19}
+{"profile":"pilot","size":201,"id":"e-201-0-5","ms":3372.383468,"editMs":165.0910559999993,"pending":23}
+{"profile":"pilot","size":201,"id":"e-201-0-6","ms":2777.118704999999,"editMs":146.69680499999959,"pending":19}
+{"profile":"pilot","size":201,"id":"e-201-0-7","ms":771.5909420000007,"editMs":134.08776100000068,"pending":4}
+{"profile":"pilot","size":201,"id":"e-201-0-8","ms":1173.3725190000005,"editMs":137.96451200000047,"pending":7}
+{"profile":"pilot","size":201,"id":"e-201-0-9","ms":3273.258,"editMs":156.97309700000005,"pending":22}
+{"profile":"pilot","size":201,"id":"e-201-0-10","ms":3828.4985099999994,"editMs":159.90663900000072,"pending":30}
+{"profile":"pilot","size":201,"id":"e-201-0-11","ms":3568.256819,"editMs":161.3715970000012,"pending":25}
+{"profile":"pilot","size":201,"id":"e-201-0-12","ms":4337.526599999999,"editMs":167.7970979999991,"pending":35}
+{"profile":"pilot","size":201,"id":"e-201-0-13","ms":3996.933151000001,"editMs":160.74105500000042,"pending":32}
+{"profile":"pilot","size":201,"id":"e-201-0-14","ms":3909.999808999999,"editMs":162.09501399999863,"pending":32}
+{"profile":"pilot","size":201,"id":"e-201-0-15","ms":4505.164699000001,"editMs":163.46938899999986,"pending":35}
+{"profile":"pilot","size":201,"id":"e-201-0-16","ms":4421.064732999999,"editMs":165.55384799999956,"pending":36}
+{"profile":"pilot","size":201,"id":"e-201-0-17","ms":4117.034953999999,"editMs":170.0735139999997,"pending":33}
+{"profile":"pilot","size":201,"id":"e-201-0-18","ms":4672.160673,"editMs":179.9680989999997,"pending":39}
+{"profile":"pilot","size":201,"id":"e-201-0-19","ms":4633.406086000001,"editMs":172.17076500000076,"pending":38}
+{"profile":"pilot","size":201,"samples":20,"timeouts":0,"p95":4633.406086000001,"errors":0,"passed":true}
