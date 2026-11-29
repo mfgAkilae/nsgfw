@@ -1,3 +1,4 @@
+import { freshEmergencySession } from "./emergency.js";
 import {
   expressionBuilder,
   sql,
@@ -24,6 +25,7 @@ import {
 import { applyScopedLevel, type ScopedLevelIntent } from "./scoped-approval.js";
 import { applyReview, type ReviewIntent } from "./approval-review.js";
 export type StepUpIntent =
+  | { refreshForEmergency: true }
   | RecoveryIntent
   | ReviewIntent
   | AssignmentIntent
@@ -233,55 +235,61 @@ export async function replaceSession(
     };
     const result =
       intent &&
-      ("recoveryReason" in intent
-        ? await applyManualRecovery(
-            trx,
-            record,
-            session.tenant_id,
-            session.session_hash,
-            intent,
-          )
-        : "setId" in intent
-          ? await applyReview(
+      ("refreshForEmergency" in intent
+        ? {
+            status: (await freshEmergencySession(trx, session.tenant_id, actor))
+              ? 204
+              : 428,
+          }
+        : "recoveryReason" in intent
+          ? await applyManualRecovery(
               trx,
               record,
               session.tenant_id,
-              actor,
-              intent.setId,
-              intent.revision,
-              "approve",
-              "",
+              session.session_hash,
               intent,
-              undefined,
-              readWriters,
             )
-          : "scope" in intent
-            ? await applyScopedLevel(
+          : "setId" in intent
+            ? await applyReview(
                 trx,
                 record,
                 session.tenant_id,
                 actor,
-                intent.scope,
-                intent.level,
+                intent.setId,
+                intent.revision,
+                "approve",
+                "",
                 intent,
+                undefined,
+                readWriters,
               )
-            : "level" in intent
-              ? await applyApprovalLevel(
+            : "scope" in intent
+              ? await applyScopedLevel(
                   trx,
                   record,
                   session.tenant_id,
                   actor,
+                  intent.scope,
                   intent.level,
                   intent,
                 )
-              : await applyAssignment(
-                  trx,
-                  record,
-                  session.tenant_id,
-                  actor,
-                  intent.change,
-                  intent,
-                ));
+              : "level" in intent
+                ? await applyApprovalLevel(
+                    trx,
+                    record,
+                    session.tenant_id,
+                    actor,
+                    intent.level,
+                    intent,
+                  )
+                : await applyAssignment(
+                    trx,
+                    record,
+                    session.tenant_id,
+                    actor,
+                    intent.change,
+                    intent,
+                  ));
     return { rotated: true, status: result?.status ?? 204 } as const;
   });
   // Admission must already be closed and the activation locks released before waiting.

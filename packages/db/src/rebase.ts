@@ -432,10 +432,16 @@ export async function rebaseOpenSets(
   inventory: PlacementInventory,
   publisher: { id: string; name: string },
   audit: (event: AuditEvent) => void,
+  newRevert?: { id: string; inverseBase: number },
 ) {
   // Folder conflict resolution belongs to #125. Keep the private revision
   // intact until it can be rebased without losing or applying another layout.
-  const open = sql`not s.discarded and s.base_version<${version} and not exists(select 1 from version_commit c where c.set_id=s.id)
+  // A new Revert must be inserted at HEAD. Its operations still describe
+  // the inverse on the rejected Version until this transaction rebases them.
+  const targets = newRevert
+    ? sql`s.id=${newRevert.id} and s.base_version=${version}`
+    : sql`s.base_version<${version}`;
+  const open = sql`not s.discarded and ${targets} and not exists(select 1 from version_commit c where c.set_id=s.id)
     and not exists(select 1 from folder_operation f where f.set_id=s.id)`;
   // Rebase changes the revision, never the primary key. Preview completion
   // needs a foreign-key reference to this set while it owns its request row.
@@ -445,6 +451,7 @@ export async function rebaseOpenSets(
     )
   ).rows;
   for (const set of sets) {
+    if (newRevert) set.base_version = newRevert.inverseBase;
     if (set.revision === 0) {
       await db
         .updateTable("change_set")

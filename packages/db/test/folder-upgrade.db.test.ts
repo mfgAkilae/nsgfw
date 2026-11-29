@@ -9,7 +9,7 @@ import {
 } from "kysely/migration";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
-import { migrate, openDatabase } from "../src/index.js";
+import { openDatabase } from "../src/index.js";
 import { claimPreview, finishPreview } from "../src/draft-previews.js";
 import { versionFolders } from "../src/folder-layout.js";
 
@@ -207,7 +207,9 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     await sql`insert into change_set_approval(set_id,revision,scope,approver_id,artifact) values(${reviewed},1,'instance','prior','{}')`.execute(
       db,
     );
-    await migrate(db);
+    const scheduled = await legacy.migrateTo("035-scheduled-commits");
+    if (scheduled.error)
+      throw new Error("Migration to 035 failed", { cause: scheduled.error });
     const saved =
       await sql`select p.result,a.seen,a.preview_digest from change_set_approval a join change_set_preview p using(set_id,revision) where set_id=${reviewed}`.execute(
         db,
@@ -227,6 +229,37 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     ).toEqual([
       { capture: true, rewrites: false, cancel: true, schedule: false },
     ]);
+    const before =
+      await sql`insert into scheduled_commit(set_id,due_at,actor_id,actor_name,actor_kind,description,ticket)
+      values(${reviewed},clock_timestamp()+interval '1 hour','editor','Editor','user','Reviewed Commit','NET-5')
+      returning *`.execute(db);
+    const emergency = await legacy.migrateTo("036-emergency-commit");
+    if (emergency.error)
+      throw new Error("Migration to 036 failed", { cause: emergency.error });
+    expect(
+      (
+        await sql`select * from scheduled_commit where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(before.rows);
+    expect(
+      (
+        await sql`select p.result,a.seen,a.preview_digest from change_set_approval a join change_set_preview p using(set_id,revision) where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(saved.rows);
+    expect(
+      (
+        await db
+          .selectFrom("kysely_migration")
+          .select("name")
+          .orderBy("name", "desc")
+          .limit(2)
+          .execute()
+      ).map(({ name }) => name),
+    ).toEqual(["036-emergency-commit", "035-scheduled-commits"]);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

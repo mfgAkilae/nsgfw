@@ -25,6 +25,12 @@ do $$ begin
               (has_table_privilege(login,'change_set_coeditor','INSERT') or col.attname in ('id','description','ticket'))
         )
         or has_table_privilege(login,'scheduled_commit','TRUNCATE')
+        or has_table_privilege(login,'emergency_commit','DELETE,TRUNCATE')
+        or exists (
+          select from (values ('decisions',true),('revert_id',true),
+            ('version',false),('request',false),('policy',false),('owed',false)) as cols(col,writable)
+          where has_column_privilege(login,'emergency_commit',col,'UPDATE') <> writable
+        )
         or exists (
           select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
           where has_any_column_privilege(login,tbl,'UPDATE') or has_table_privilege(login,tbl,'DELETE,TRUNCATE')
@@ -34,7 +40,8 @@ do $$ begin
             ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
             ('approved_preview','SELECT'),
             ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
-            ('scheduled_commit','SELECT'),('scheduled_commit','DELETE')) as needed(tbl,priv)
+            ('scheduled_commit','SELECT'),('scheduled_commit','DELETE'),
+            ('emergency_commit','SELECT'),('emergency_commit','INSERT')) as needed(tbl,priv)
           where not has_table_privilege(login,tbl,priv)
         )
     )

@@ -25,6 +25,7 @@ try {
           })
       : undefined,
     job.schedule,
+    job.emergencyEvidence,
   );
   port.postMessage(result);
 } finally {

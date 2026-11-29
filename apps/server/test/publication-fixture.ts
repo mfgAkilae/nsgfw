@@ -521,3 +521,75 @@ function previousPublisher(number: number, request: CommitRequest) {
     ticket: "",
   };
 }
+
+export async function expireWhileBlocked<T>(
+  actor: { id: string; cookies: Cookies },
+  expiry: "session" | "membership",
+  lock: import("kysely").RawBuilder<unknown>,
+  request: () => PromiseLike<T>,
+) {
+  let pending: Promise<T> | undefined;
+  try {
+    await db.transaction().execute(async (holder) => {
+      await lock.execute(holder);
+      const { pid } = await holder
+        .selectNoFrom(sql<number>`pg_backend_pid()`.as("pid"))
+        .executeTakeFirstOrThrow();
+      const { deadline } = await db
+        .selectNoFrom(
+          sql<Date>`clock_timestamp()+interval '1800 milliseconds'`.as(
+            "deadline",
+          ),
+        )
+        .executeTakeFirstOrThrow();
+      const changed =
+        expiry === "session"
+          ? await sql`update auth_session set expires_at=${deadline}
+          where tenant_id=${tenantId} and session_hash=${createHash("sha256").update(actor.cookies["__Host-nsgfw-session"]).digest("base64url")}`.execute(
+              db,
+            )
+          : await sql`update bearer_membership set checked_at=${deadline}::timestamptz-interval '15 minutes'
+          where tenant_id=${tenantId} and object_id=${actor.id}::uuid`.execute(
+              db,
+            );
+      expect(changed.numAffectedRows).toBe(1n);
+      pending = Promise.resolve(request());
+      const blocked = async () =>
+        (
+          await sql<{ pid: number; observed: Date }>`
+          select pid, clock_timestamp() observed from pg_stat_activity
+          where ${pid}::int=any(pg_blocking_pids(pid))`.execute(db)
+        ).rows[0];
+      await expect.poll(blocked, { timeout: 10000 }).toBeDefined();
+      const waiter = await blocked();
+      expect(
+        waiter?.observed.getTime(),
+        "request blocked before expiry",
+      ).toBeLessThan(deadline.getTime());
+      await sql`select pg_sleep_until(${deadline}::timestamptz + interval '50 milliseconds')`.execute(
+        holder,
+      );
+      const { released } = await holder
+        .selectNoFrom(sql<Date>`clock_timestamp()`.as("released"))
+        .executeTakeFirstOrThrow();
+      expect(released.getTime(), "release after expiry").toBeGreaterThan(
+        deadline.getTime(),
+      );
+      expect((await blocked())?.pid, "request still blocked after expiry").toBe(
+        waiter?.pid,
+      );
+      console.info("HTTP authorization expired while blocked", {
+        expiry,
+        blocker: pid,
+        waiter,
+        deadline,
+        released,
+      });
+    });
+  } catch (error) {
+    await pending;
+    throw error;
+  }
+  if (!pending) throw new Error("Missing blocked HTTP request");
+  return pending;
+}

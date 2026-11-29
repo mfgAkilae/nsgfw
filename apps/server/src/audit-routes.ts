@@ -63,7 +63,8 @@ export async function recordFailedRequest(
 ) {
   const body = fields(request.body);
   const scheduling = path === "/api/versions/schedule";
-  const committing = path === "/api/versions" || scheduling;
+  const emergency = path === "/api/versions/emergency";
+  const committing = scheduling || emergency || path === "/api/versions";
   const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
   const sourceDecision = path === "/api/zones/onboarding/source-decision";
@@ -153,11 +154,13 @@ export async function recordFailedRequest(
                           : "revertCommit"
                         : onboarding
                           ? "onboardZone"
-                          : committing
-                            ? scheduling
+                          : emergency
+                            ? "emergencyCommit"
+                            : scheduling
                               ? "scheduleCommit"
-                              : "commit"
-                            : "attemptMutation",
+                              : committing
+                                ? "commit"
+                                : "attemptMutation",
       subject: history
         ? "V" +
           String(history.version) +

@@ -721,11 +721,10 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
   if (!rebased) throw new Error("Missing rebased Change set");
   expect(rebased).toMatchObject({ id: draft.setId, state: "submitted" });
   await expect
-    .poll(
-      async () =>
-        (await decision(other, "approve", rebased.revision)).statusCode,
-    )
-    .toBe(204);
+    .poll(() => approvalKey(other, path, rebased.revision), { timeout: 6000 })
+    .toEqual(expect.any(String));
+  const approved = await decision(other, "approve", rebased.revision);
+  expect(approved.statusCode, approved.body).toBe(204);
   const changedPreview = await app.inject({
     url: path + "/previews/" + String(rebased.revision),
     cookies: other,

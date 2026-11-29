@@ -4,6 +4,12 @@ select audit_runtime_is_safe(:'runtime_role') and
   has_sequence_privilege(:'runtime_role','folder_id_seq','USAGE') and
   not has_table_privilege(:'runtime_role','folder_operation','DELETE') and
   not has_table_privilege(:'runtime_role','scheduled_commit','TRUNCATE') and
+  not has_table_privilege(:'runtime_role','emergency_commit','DELETE,TRUNCATE') and
+  not exists (
+    select from (values ('decisions',true),('revert_id',true),
+      ('version',false),('request',false),('policy',false),('owed',false)) as cols(col,writable)
+    where has_column_privilege(:'runtime_role','emergency_commit',col,'UPDATE') <> writable
+  ) and
   not exists (
     select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
     where has_any_column_privilege(:'runtime_role',tbl,'UPDATE') or has_table_privilege(:'runtime_role',tbl,'DELETE,TRUNCATE')
@@ -29,7 +35,8 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),
-      ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE')) as needed(tbl,priv)
+      ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE'),
+      ('emergency_commit','SELECT'),('emergency_commit','INSERT')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok

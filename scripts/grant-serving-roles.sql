@@ -69,6 +69,7 @@ grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pend
 grant select,insert,update(invalidated_at) on change_set_approval to :"worker_role",:"api_role";
 -- Derive schedule privileges from co-editor and Version publication grants, just as migration 035 does.
 select grant_commit_schedule_roles();
+grant select,insert,update(decisions,revert_id) on emergency_commit to :"worker_role",:"api_role";
 grant usage on sequence folder_id_seq to :"worker_role",:"api_role";
 grant select,insert on folder_operation to :"worker_role",:"api_role";
 grant select,insert,delete on closed_folder to :"worker_role",:"api_role";

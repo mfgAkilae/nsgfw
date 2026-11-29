@@ -6,6 +6,10 @@ import {
   scheduleNotices,
   type ScheduleTime,
   draftPolicyCheck,
+  lockedReceipt,
+  decideEmergency,
+  emergencyReviews,
+  emergencyHistory,
   historyDraft,
   type HistoryAction,
   type HistorySelection,
@@ -42,6 +46,9 @@ export interface CommitJob {
   settings: CommitSettings;
   request: CommitRequest;
   schedule?: ScheduleTime;
+  emergencyEvidence?: NonNullable<
+    Awaited<ReturnType<typeof draftPolicyCheck>>["emergency"]
+  >;
   readWriters: boolean;
 }
 type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
@@ -90,6 +97,54 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
+  app.post<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/emergency",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+          required: ["id", "revision"],
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const who = actor(req);
+      if (!("sessionHash" in who) || !hasRole(who.grants, "admin"))
+        return reply.code(403).send();
+      const result = await emergencyPolicy(
+        who,
+        req.params.id,
+        req.params.revision,
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
+  function emergencyPolicy(
+    who: CommitJob["actor"],
+    id: string,
+    revision: number,
+  ) {
+    return draftPolicyCheck(
+      db,
+      tenantId,
+      who,
+      id,
+      revision,
+      options?.checkPlannedPolicies ??
+        ((writes) => {
+          return writes.length
+            ? Promise.reject(new Error("Policy provider unavailable"))
+            : Promise.resolve({ blocked: false, findings: [] });
+        }),
+      options?.paths,
+      "emergency",
+    );
+  }
   app.get("/api/versions", async (req, reply) => {
     const result = await scopedDeploymentRead(
       db,
@@ -98,8 +153,12 @@ export function versionRoutes(
       async (trx, grants) => {
         const versions = await versionList(trx, tenantId);
         const badges = await deploymentBadges(trx, tenantId, grants);
+        const history = await emergencyHistory(trx, tenantId, grants);
         return versions.map((v) => ({
           ...v,
+          ...(history.has(v.number) && {
+            emergencyReview: history.get(v.number),
+          }),
           deployments: badges.get(v.number) ?? [],
         }));
       },
@@ -332,6 +391,65 @@ export function versionRoutes(
         .send("body" in result ? result.body : undefined);
     },
   );
+  app.get("/api/versions/emergency-reviews", async (req, reply) => {
+    const result = await emergencyReviews(db, tenantId, actor(req));
+    return reply
+      .header("Cache-Control", "no-store")
+      .code(result.status)
+      .send(result.body);
+  });
+  app.post<{
+    Params: { version: number };
+    Body: {
+      decision: "approve" | "reject";
+      comment: string;
+      reviewKey: string;
+    };
+  }>(
+    "/api/versions/:version/emergency-review",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["version"],
+          properties: { version: integer },
+        },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["decision", "reviewKey", "comment"],
+          properties: {
+            decision: { enum: ["approve", "reject"] },
+            reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            comment: { type: "string", maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const result = await decideEmergency(
+        db,
+        tenantId,
+        who,
+        req.params.version,
+        req.body.decision,
+        req.body.comment,
+        req.body.reviewKey,
+        options.toolSubnetIds ?? [],
+      );
+      if (result.status === 428)
+        return replyToCriticalChange(
+          req,
+          reply,
+          who.sessionHash,
+          prepareStepUp,
+          { status: 428, intent: { refreshForEmergency: true } },
+        );
+      return reply.code(result.status).send(result.body);
+    },
+  );
   app.get("/api/change-sets/reviews", async (req, reply) => {
     const result = await reviewInbox(db, tenantId, actor(req));
     return reply
@@ -439,6 +557,24 @@ export function versionRoutes(
     additionalProperties: false,
     required: ["setId", "token", "revision", "description"],
     properties: {
+      emergency: {
+        type: "object",
+        required: ["reason", "reviewKey", "waivers"],
+        additionalProperties: false,
+        properties: {
+          reason: { type: "string", pattern: "\\S", maxLength: 2000 },
+          reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+          waivers: {
+            type: "object",
+            propertyNames: { pattern: "^[0-9a-f]{64}$" },
+            additionalProperties: {
+              type: "string",
+              pattern: "\\S",
+              maxLength: 2000,
+            },
+          },
+        },
+      },
       schedule: {
         type: "object",
         additionalProperties: false,
@@ -477,6 +613,25 @@ export function versionRoutes(
   ) => {
     if ((await recoveryStatus(db)).mode !== "normal")
       return reply.code(409).send({ reason: "recoveryGateClosed" });
+    let emergencyEvidence;
+    if (req.body.emergency) {
+      const who = actor(req);
+      if (!("sessionHash" in who)) return reply.code(403).send();
+      const replay = await lockedReceipt(db, tenantId, who.id, req.body);
+      if (replay) return reply.code(replay.status).send(replay.body);
+      if (!hasRole(who.grants, "admin")) return reply.code(403).send();
+      const policy = await emergencyPolicy(
+        who,
+        req.body.setId,
+        req.body.revision,
+      );
+      if (!policy.emergency || policy.token !== req.body.token) {
+        const raced = await lockedReceipt(db, tenantId, who.id, req.body);
+        if (raced) return reply.code(raced.status).send(raced.body);
+        return reply.code(policy.status === 200 ? 409 : policy.status).send();
+      }
+      emergencyEvidence = policy.emergency;
+    }
     if (running.size >= 2)
       return reply
         .header("Retry-After", "1")
@@ -488,6 +643,7 @@ export function versionRoutes(
       actor: actor(req),
       request,
       ...(schedule && { schedule }),
+      ...(emergencyEvidence && { emergencyEvidence }),
       readWriters: !!options.readWriterEvidence,
       settings: {
         tenantId,
@@ -550,30 +706,37 @@ export function versionRoutes(
         reject(new Error("Commit worker stopped before returning a Version."));
       });
     });
+    const who = job.actor;
+    if (result.status === 428 && "sessionHash" in who)
+      return replyToCriticalChange(req, reply, who.sessionHash, prepareStepUp, {
+        status: 428,
+        intent: { refreshForEmergency: true },
+      });
     if (result.status === 503) reply.header("Retry-After", "1");
     return reply.code(result.status).send(result.body);
   };
-  // Use a distinct route so a replica that predates scheduling can never
-  // strip an unknown field and publish a future Commit immediately.
-  app.post<{ Body: PublicationBody }>(
-    "/api/versions",
-    {
-      schema: {
-        body: {
-          ...commitBody,
-          properties: { ...commitBody.properties, schedule: false },
+  // Distinct routes prevent an older replica from stripping a modifier and publishing normally.
+  for (const mode of ["immediate", "schedule", "emergency"] as const) {
+    app.post<{ Body: PublicationBody }>(
+      mode === "immediate" ? "/api/versions" : "/api/versions/" + mode,
+      {
+        schema: {
+          body: {
+            ...commitBody,
+            required:
+              mode === "immediate"
+                ? commitBody.required
+                : [...commitBody.required, mode],
+            properties: {
+              ...commitBody.properties,
+              schedule: mode === "schedule" && commitBody.properties.schedule,
+              emergency:
+                mode === "emergency" && commitBody.properties.emergency,
+            },
+          },
         },
       },
-    },
-    publish,
-  );
-  app.post<{ Body: PublicationBody }>(
-    "/api/versions/schedule",
-    {
-      schema: {
-        body: { ...commitBody, required: [...commitBody.required, "schedule"] },
-      },
-    },
-    publish,
-  );
+      publish,
+    );
+  }
 }
