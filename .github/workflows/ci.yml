@@ -82,3 +82,16 @@ jobs:
           target="ghcr.io/${GITHUB_REPOSITORY,,}:main"
           docker tag nsgfw:ci "$target"
           docker push "$target"
+          repo_digest=$(docker image inspect "$target" --format '{{index .RepoDigests 0}}')
+          [[ $repo_digest =~ ^ghcr\.io/${GITHUB_REPOSITORY,,}@sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/installation"
+          git archive "$GITHUB_SHA" infra scripts packages/azure/src/roles.json | tar -x -C "$RUNNER_TEMP/installation"
+          jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
+          tar -C "$RUNNER_TEMP/installation" -czf "$RUNNER_TEMP/nsgfw-installation.tar.gz" .
+      - name: Attach the installation pinned to the verified image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nsgfw-installation-${{ github.sha }}
+          path: ${{ runner.temp }}/nsgfw-installation.tar.gz
+          if-no-files-found: error

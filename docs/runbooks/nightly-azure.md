@@ -13,3 +13,11 @@ The `azure` Vitest project runs from the scheduled or manually dispatched workfl
 If a runner stops during a write, inspect its dedicated resource group for `nsgfw-nightly-<UUID>` NSGs. Match the UUID with the `nsgfw-nightly-fixture` tag and verify that the run is over before cleanup. A mismatched tag or any unrelated resource requires operator review.
 
 The baseline NSG test uses only the nightly principal. The [linked-resource permission fixture](../../infra/tests/linked-access/README.md) requires separate setup and Tool identities to exercise its Writer checks. The [Terraform Data contract matrix](../../packages/contract/test/nightly/README.md) has its own opt-in and per-run resource groups.
+
+The hosting check reads an operator-installed Instance in the fixture group. Set
+`NSGFW_HOSTING_NAME`, `NSGFW_HOSTING_IMAGE` (the full GHCR digest reference)
+and `NSGFW_HOSTING_EXECUTION` (the migrate execution name for that release) in
+the protected Environment. Grant the nightly principal read access to the app,
+its revisions and that job's executions. Update the execution and digest together
+on upgrade. The check compares the successful execution with the latest ready
+revision and verifies that migration finished before revision creation.
