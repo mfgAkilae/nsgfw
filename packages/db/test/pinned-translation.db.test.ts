@@ -1,6 +1,9 @@
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { checkRecovery } from "../src/index.js";
-import { pinnedWorkspaceFacts } from "../src/pinned-translation.js";
+import {
+  pinnedWorkspaceFacts,
+  previewTranslationReader,
+} from "../src/pinned-translation.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sql, type Kysely } from "kysely";
@@ -163,6 +166,8 @@ it("matches the compatibility view for genesis, ordered historical facts, an emp
 
 it("keeps readers of the compatibility view working under their original grants", async () => {
   const expected = await view(1);
+  const read = previewTranslationReader();
+  const cached = await read(db, "tenant", 1);
   await db.transaction().execute(async (trx) => {
     await sql`create role ${sql.id(role)}`.execute(trx);
     await sql`grant ${sql.id(role)} to current_user`.execute(trx);
@@ -174,6 +179,26 @@ it("keeps readers of the compatibility view working under their original grants"
     );
     await sql`set local role ${sql.id(role)}`.execute(trx);
     expect(await pinnedTranslation(trx, 1)).toStrictEqual(expected);
+    const fallback = await read(trx, "tenant", 1);
+    expect(fallback).toStrictEqual(expected);
+    expect(fallback).not.toBe(cached);
+    await sql`reset role`.execute(trx);
+    await sql`grant select on version_fact,legacy_version_translation,instance_recovery to ${sql.id(role)}`.execute(
+      trx,
+    );
+    await sql`grant select(id) on nsgfw_instance to ${sql.id(role)}`.execute(
+      trx,
+    );
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const direct = await read(trx, "tenant", 1);
+    expect(direct).toStrictEqual(expected);
+    expect(await read(trx, "tenant", 1)).toBe(direct);
+    await sql`reset role`.execute(trx);
+    await sql`revoke select on version_fact from ${sql.id(role)}`.execute(trx);
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const afterRevoke = await read(trx, "tenant", 1);
+    expect(afterRevoke).toStrictEqual(expected);
+    expect(afterRevoke).not.toBe(direct);
     await sql`reset role`.execute(trx);
     await sql`revoke select on version_commit,version_translation from ${sql.id(role)}`.execute(
       trx,
@@ -193,6 +218,8 @@ it("keeps readers of the compatibility view working under their original grants"
 });
 
 it("publishes the engine stamp and its setting together to independent readers", async () => {
+  const read = previewTranslationReader();
+  const earlier = await read(db, "tenant", 1);
   await db.transaction().execute(async (trx) => {
     await commit(trx, 3);
     await sql`insert into version_fact(kind,id,value,first_version) values('setting','internalAddressSpace','["10.0.0.0/8"]',3)`.execute(
@@ -205,4 +232,68 @@ it("publishes the engine stamp and its setting together to independent readers",
   });
   expect(await pinnedTranslation(db, 3)).toStrictEqual(await view(3));
   expect(await pinnedTranslation(db, 1)).toStrictEqual(await view(1));
+  expect(await read(db, "tenant", 1)).toBe(earlier);
+});
+
+it("retains only one direct pinned translation under its current database identity", async () => {
+  const read = previewTranslationReader();
+  await db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const first = await read(trx, "tenant", 1);
+      expect(first).toStrictEqual(await view(1));
+      expect(await read(trx, "tenant", 1)).toBe(first);
+
+      const otherTenant = await read(trx, "another-tenant", 1);
+      expect(otherTenant).toStrictEqual(first);
+      expect(otherTenant).not.toBe(first);
+      expect(await read(trx, "another-tenant", 1)).toBe(otherTenant);
+
+      const newer = await read(trx, "another-tenant", 2);
+      expect(newer).toStrictEqual(await view(2));
+      const historical = await read(trx, "another-tenant", 1);
+      expect(historical).toStrictEqual(first);
+      expect(historical).not.toBe(otherTenant);
+
+      const firstSchema = schema + "_empty";
+      await sql`create schema ${sql.id(firstSchema)}`.execute(trx);
+      await sql`set local search_path to ${sql.id(firstSchema)}, ${sql.id(schema)}`.execute(
+        trx,
+      );
+      const afterSchemaChange = await read(trx, "another-tenant", 1);
+      expect(afterSchemaChange).toStrictEqual(historical);
+      expect(afterSchemaChange).not.toBe(historical);
+      await sql`drop schema ${sql.id(firstSchema)}`.execute(trx);
+      const originalSchema = await read(trx, "another-tenant", 1);
+      expect(originalSchema).toStrictEqual(historical);
+      expect(originalSchema).not.toBe(afterSchemaChange);
+
+      await sql`update nsgfw_instance set id=gen_random_uuid()`.execute(trx);
+      const afterInstanceChange = await read(trx, "another-tenant", 1);
+      expect(afterInstanceChange).toStrictEqual(first);
+      expect(afterInstanceChange).not.toBe(originalSchema);
+
+      await sql`update instance_recovery set check_pending=true`.execute(trx);
+      const fenced = await read(trx, "another-tenant", 1);
+      expect(fenced).toStrictEqual(first);
+      expect(fenced).not.toBe(afterInstanceChange);
+      expect(await read(trx, "another-tenant", 1)).not.toBe(fenced);
+
+      const genesis = await read(trx, "tenant", 0);
+      expect(genesis).toStrictEqual(await view(0));
+      expect(await read(trx, "tenant", 0)).not.toBe(genesis);
+      await sql`update instance_recovery set check_pending=false`.execute(trx);
+    });
+});
+
+it("reloads after the fact table is physically replaced", async () => {
+  const read = previewTranslationReader();
+  const before = await read(db, "tenant", 1);
+  expect(await read(db, "tenant", 1)).toBe(before);
+  // A restored table can have the same commit IDs and a new storage identity.
+  await sql`vacuum full version_fact`.execute(db);
+  const after = await read(db, "tenant", 1);
+  expect(after).toStrictEqual(before);
+  expect(after).not.toBe(before);
 });
