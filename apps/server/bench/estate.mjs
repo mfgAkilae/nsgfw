@@ -33,7 +33,7 @@ export function rule(id, source, destination) {
     ticketReference: "",
   };
 }
-export async function session(db, id) {
+export async function session(db, id, authTime) {
   const token = randomBytes(32).toString("base64url");
   const publisher = id === "publisher";
   const principal = publisher ? id : randomUUID();
@@ -57,6 +57,7 @@ export async function session(db, id) {
       object_id: principal,
       display_name: id,
       instance_admin: publisher,
+      ...(authTime && { auth_time: authTime }),
       session_hash: createHash("sha256").update(token).digest("base64url"),
     },
     [],
@@ -70,14 +71,18 @@ async function insert(db, table, rows) {
       .values(rows.slice(i, i + 500))
       .execute();
 }
-export async function seed(db, count) {
+export async function seed(
+  db,
+  count,
+  resourceIds = { vnet: "lab", subnet: (i) => "s" + i, nsg: (i) => "n" + i },
+) {
   const zones = Array.from({ length: count }, (_, i) => ({
     id: "z" + i,
     name: "Zone " + i,
     environmentId,
-    vnetId: "lab",
-    subnetId: "s" + i,
-    managedNsgId: "n" + i,
+    vnetId: resourceIds.vnet,
+    subnetId: resourceIds.subnet(i),
+    managedNsgId: resourceIds.nsg(i),
     prefixes: [`10.${i >>> 8}.${i & 255}.0/24`],
     settings: {
       egressPosture: "strict",
