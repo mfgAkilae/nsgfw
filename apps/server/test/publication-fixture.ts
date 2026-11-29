@@ -25,12 +25,43 @@ import type { RuleWorkspace } from "../../web/src/rule-api.js";
 declare module "vitest" {
   interface TaskMeta {
     from031?: boolean;
+    from032?: boolean;
   }
 }
+export function previous032Module(relative: string) {
+  const root = process.env.NSGFW_032_ROOT;
+  if (!root) throw Error("Missing built 032 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
+}
+
 export function previous031Module(relative: string) {
   const root = process.env.NSGFW_031_ROOT;
   if (!root) throw Error("Missing built 031 checkout");
   return pathToFileURL(resolve(root, relative)).href;
+}
+
+// Replay a legacy publisher that creates the Version but omits the onboarded Zone.
+export async function attemptIncompleteOnboarding(
+  draft: Pick<CommitRequest, "setId" | "revision" | "token">,
+  version: number,
+  reviewKey?: string,
+) {
+  const toolPathReview = reviewKey ? JSON.stringify({ reviewKey }) : null;
+  await db.transaction().execute(async (trx) => {
+    await trx
+      .insertInto("rule_base_version")
+      .values({ number: version })
+      .execute();
+    await sql`insert into version_commit
+      (number, set_id, revision, edit_token, actor_name, engine_version, description, ticket, tool_path_review)
+      values (${version}, ${draft.setId}, ${draft.revision}, ${draft.token},
+        'Previous replica', '1.0.0', 'Skipped operation', '', ${toolPathReview}::jsonb)`.execute(
+      trx,
+    );
+    await sql`set constraints version_contains_onboarded_zones immediate`.execute(
+      trx,
+    );
+  });
 }
 
 const url = process.env.DATABASE_URL;
@@ -143,9 +174,11 @@ export function deploymentWorkerTest(
 
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  if (task.meta.from031) {
+  if (task.meta.from031 || task.meta.from032) {
     const previous = (await import(
-      previous031Module("packages/db/dist/index.js")
+      (task.meta.from032 ? previous032Module : previous031Module)(
+        "packages/db/dist/index.js",
+      )
     )) as { migrate: typeof migrate };
     await previous.migrate(db);
   } else await migrate(db);

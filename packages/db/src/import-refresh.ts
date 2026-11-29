@@ -42,7 +42,9 @@ export async function refreshImport(
       join zone_operation z on z.set_id=c.set_id and z.verb='onboard' and z.pins ? 'import'
       join zone_import_snapshot s on s.set_id=z.set_id and s.nsg_id=lower(z.pins#>>'{import,nsgId}')
       join network_observation o on o.environment_id=(z.value->>'environmentId')::uuid and o.complete
-      cross join lateral jsonb_array_elements(case when z.pins ? 'recoveryImport' then (select jsonb_agg(m->'snapshot') from jsonb_array_elements(o.snapshot->'managedNsgs') m where m->>'owner'=z.pins#>>'{recoveryImport,owner}' and lower(m#>>'{snapshot,id}')=z.pins#>>'{recoveryImport,resourceId}') else o.snapshot->'nsgs' end) n
+      cross join lateral jsonb_array_elements(case when z.pins ? 'recoveryImport' then (select jsonb_agg(m->'snapshot') from jsonb_array_elements(o.snapshot->'managedNsgs') m where m->>'owner'=z.pins#>>'{recoveryImport,owner}' and lower(m#>>'{snapshot,id}')=z.pins#>>'{recoveryImport,resourceId}') else coalesce(o.snapshot->'nsgs','[]'::jsonb) ||
+        coalesce((select jsonb_agg(m->'snapshot') from jsonb_array_elements(o.snapshot->'managedNsgs') m
+          where lower(m->>'owner') <> (select lower(id::text) from nsgfw_instance)), '[]'::jsonb) end) n
       left join lateral(select p.pins from zone_pin_revision p where p.set_id=z.set_id and p.zone_id=z.zone_id order by p.revision desc limit 1) latest on true
       where c.tenant_id=${tenant} and c.owner_id=${actor.id} and lower(n->>'id')=s.nsg_id
         and (n<>coalesce(latest.pins#>'{import,sourceReview,current}',z.pins#>'{import,sourceReview,current}',s.snapshot)

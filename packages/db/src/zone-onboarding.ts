@@ -24,7 +24,20 @@ import {
 } from "@nsgfw/engine";
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 
+export type RetainedNsg = Pick<
+  Zone,
+  "environmentId" | "subnetId" | "managedNsgId"
+>;
+export function sameRetainedNsg(a: RetainedNsg, b: RetainedNsg) {
+  return (
+    a.environmentId === b.environmentId &&
+    a.subnetId.toLowerCase() === b.subnetId.toLowerCase() &&
+    a.managedNsgId.toLowerCase() === b.managedNsgId.toLowerCase()
+  );
+}
+
 export type Pins = {
+  retainedNsg?: RetainedNsg;
   recoveryImport?: {
     owner: string;
     resourceId: string;
@@ -295,6 +308,13 @@ export async function onboardingCandidate(
     )
   )
     return;
+  const instance =
+    subnet.nsgId && !previous && !recoveryImport
+      ? await db
+          .selectFrom("nsgfw_instance")
+          .select("id")
+          .executeTakeFirstOrThrow()
+      : undefined;
   const snapshot = previous
     ? undefined
     : recoveryImport
@@ -303,7 +323,14 @@ export async function onboardingCandidate(
             n.owner === recoveryImport.owner &&
             same(n.snapshot.id, recoveryImport.resourceId),
         )?.snapshot
-      : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
+      : (network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId)) ??
+        network.managedNsgs?.find(
+          (n) =>
+            instance &&
+            !same(n.owner, instance.id) &&
+            subnet.nsgId &&
+            same(n.snapshot.id, subnet.nsgId),
+        )?.snapshot);
   if (
     !previous &&
     subnet.nsgId &&
@@ -325,6 +352,12 @@ export async function onboardingCandidate(
   )
     return;
   const pins: Pins = recoveryImport ? { recoveryImport } : {};
+  if (previous)
+    pins.retainedNsg = {
+      environmentId,
+      subnetId: subnet.id,
+      managedNsgId: previous.managedNsgId,
+    };
   if (!existingSubnet) {
     if (subnet.applicationGatewayV2) pins.applicationGatewayV2 = true;
     const {
@@ -548,6 +581,9 @@ export async function refreshOnboardingPins(
     );
     if (
       !candidate ||
+      (op.pins.retainedNsg &&
+        (!candidate.pins.retainedNsg ||
+          !sameRetainedNsg(op.pins.retainedNsg, candidate.pins.retainedNsg))) ||
       availableNsgId(
         candidate,
         source.base.zones,

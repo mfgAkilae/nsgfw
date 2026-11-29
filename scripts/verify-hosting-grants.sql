@@ -10,6 +10,7 @@ select audit_runtime_is_safe(:'runtime_role') and
     where not has_column_privilege(:'runtime_role','instance_recovery',col,'UPDATE')
   ) and not exists (
     select from (values ('scope_approval_level','level'),('change_set_submission','policy_review'),
+      ('change_set_submission','handover'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
       ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')

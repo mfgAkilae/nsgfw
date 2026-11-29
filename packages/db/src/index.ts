@@ -1,3 +1,6 @@
+import * as writerHandover from "./migrations/033-writer-handover.js";
+export { toolWriterObjectId } from "./instance-recovery.js";
+export { readHandover } from "./writer-handover.js";
 import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
 import { connectionOptions } from "./connection-options.js";
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
@@ -197,6 +200,7 @@ const migrations = {
   "030-drift-resolution": driftResolution,
   "031-recovery-resolution": recoveryResolution,
   "032-peer-write-order": peerOrder,
+  "033-writer-handover": writerHandover,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

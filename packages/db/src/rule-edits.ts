@@ -72,6 +72,9 @@ import {
   editorRuleWarnings,
 } from "./editor-rule-warnings.js";
 import { ruleFromFlow } from "./flow-rule.js";
+import { verifiedPrecheckScopes } from "./precheck.js";
+import { inspectWriters, writerPath } from "./writer-handover.js";
+import type { ReadWriterEvidence } from "@nsgfw/model";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
   | PolicySettingsRequest
@@ -204,6 +207,7 @@ export async function ruleWorkspace(
   edit?: Edit,
   ownSubnets: readonly string[] = [],
   flowIdentity?: string,
+  readWriters?: ReadWriterEvidence,
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const readsSettings =
@@ -773,6 +777,22 @@ export async function ruleWorkspace(
           ).length
         )
           return { status: 403 } as const;
+        const writerNsg = candidate.snapshot?.id ?? candidate.retainedNsgId;
+        const writerZone = {
+          id: zoneId,
+          ...edit,
+          vnetId: candidate.subnet.vnetId,
+        };
+        const path = writerPath(
+          await scopeNodes(trx, author.tenant),
+          writerZone,
+          writerNsg,
+        );
+        if (
+          (readWriters || candidate.snapshot?.recoveryMarkers) &&
+          !hasRole(access.grants, "editor", path)
+        )
+          return { status: 403 } as const;
         const needsNsgName =
           Boolean(candidate.targetGroup) &&
           !availableNsgId(candidate, base.zones, candidate.nsgName);
@@ -787,7 +807,37 @@ export async function ruleWorkspace(
         )
           ? candidate.vnetName + "-" + candidate.subnet.name
           : candidate.subnet.name;
+        if (readWriters) {
+          const scopes = await verifiedPrecheckScopes(trx, author.tenant);
+          const subscription =
+            candidate.subnet.id.toLowerCase().split("/")[2] ?? "";
+          if (scopes.get(subscription) !== edit.environmentId)
+            return {
+              status: 409,
+              body: { reason: "candidateUnavailable" },
+            } as const;
+        }
+        const instance =
+          readWriters &&
+          (await trx
+            .selectFrom("nsgfw_instance")
+            .select("id")
+            .executeTakeFirstOrThrow());
+        const writerSources = instance
+          ? await inspectWriters(
+              readWriters,
+              {
+                environmentId: edit.environmentId,
+                subnetId: candidate.subnet.id.toLowerCase(),
+                ...(writerNsg && { nsgId: writerNsg.toLowerCase() }),
+                instanceId: instance.id,
+                ownNsg: !!(recovery || candidate.retainedNsgId),
+              },
+              candidate.snapshot?.recoveryMarkers,
+            )
+          : undefined;
         const proposal = {
+          ...(writerSources && { writerSources }),
           name,
           nsgName: candidate.nsgName,
           needsNsgName,

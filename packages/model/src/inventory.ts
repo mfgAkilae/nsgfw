@@ -1,3 +1,4 @@
+import type { WriterObservation } from "./handover.js";
 import type { ZoneSettings } from "./schemas.js";
 
 export function reservedZoneSubnet(name: string) {
@@ -109,6 +110,7 @@ export interface ZoneRemovalProposal {
   groups: { id: string; name: string }[];
 }
 export interface ZoneProposal {
+  writerSources?: WriterObservation[];
   existing?: {
     snapshot: ObservedNsg;
     disposition: "adopt" | "swap";

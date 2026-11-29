@@ -75,6 +75,35 @@ const en = {
   scopeApproval: "Scope approval level",
   inheritedApproval: "Inherited",
   submitReview: "Submit",
+  writerHandover: "Writer handover",
+  writerSubmitRequired:
+    "Confirm the writer handover in Review and submit it before publishing.",
+  writerReload: "Reload writer evidence",
+  writerHandoverChanged:
+    "Writer evidence changed. Review it and submit the handover again.",
+  writerConfirmed: "Handover confirmed by {actor}",
+  writerAdopt: "Adopt in place",
+  writerSwap: "Swap subnet association",
+  writerMarkers: "Resource tags",
+  writerGraph: "Resource Graph changes",
+  writerActivity: "Azure Activity Log",
+  writerRepository: "Environment repository",
+  writerFound: "Writer evidence found",
+  writerNoFindings: "No findings in this read",
+  writerSourceUnknown: "Unknown or incomplete",
+  writerTerraformResource:
+    "The other Terraform configuration uses a removed block with destroy = false for the resource.",
+  writerTerraformSubnet:
+    "The other Terraform configuration no longer sets or resets the subnet’s NSG.",
+  writerArmSubnet:
+    "Any Bicep or ARM template that declares the subnet now references the Managed NSG or no longer declares the subnet.",
+  writerOtherInstance:
+    "The other nsgfw Instance has shut down or stopped writing to this resource.",
+  writerOther:
+    "I verified that the identified writers will no longer overwrite the affected resource or association.",
+  writerUnknown:
+    "I independently verified the handover where writer evidence was incomplete.",
+
   submittedReview: "Submitted",
   approvedReview: "Approved",
   approveReview: "Approve",
@@ -365,6 +394,35 @@ const de: Record<keyof typeof en, string> = {
   scopeApproval: "Freigabestufe des Scopes",
   inheritedApproval: "Geerbt",
   submitReview: "Einreichen",
+  writerHandover: "Schreibzugriff übergeben",
+  writerSubmitRequired:
+    "Bestätige die Übergabe im Review und reiche sie vor dem Commit ein.",
+  writerReload: "Hinweise auf Schreibzugriffe neu laden",
+  writerHandoverChanged:
+    "Die Hinweise auf Schreibzugriffe haben sich geändert. Prüfe sie und reiche die Übergabe erneut ein.",
+  writerConfirmed: "Übergabe bestätigt von {actor}",
+  writerAdopt: "Bestehende NSG übernehmen",
+  writerSwap: "Subnetzzuordnung wechseln",
+  writerMarkers: "Ressourcen-Tags",
+  writerGraph: "Änderungen im Resource Graph",
+  writerActivity: "Azure-Aktivitätsprotokoll",
+  writerRepository: "Repository der Umgebung",
+  writerFound: "Hinweise auf Schreibzugriffe gefunden",
+  writerNoFindings: "Bei dieser Abfrage keine Hinweise gefunden",
+  writerSourceUnknown: "Unbekannt oder unvollständig",
+  writerTerraformResource:
+    "Die andere Terraform-Konfiguration verwendet für die Ressource einen removed-Block mit destroy = false.",
+  writerTerraformSubnet:
+    "Die andere Terraform-Konfiguration setzt die NSG-Zuordnung des Subnetzes nicht mehr.",
+  writerArmSubnet:
+    "Alle betroffenen Bicep- oder ARM-Vorlagen verweisen auf die verwaltete NSG oder deklarieren das Subnetz nicht mehr.",
+  writerOtherInstance:
+    "Die andere nsgfw-Instanz ist abgeschaltet oder schreibt nicht mehr auf diese Ressource.",
+  writerOther:
+    "Ich habe geprüft, dass die ermittelten Schreibenden die Ressource oder Zuordnung nicht mehr überschreiben.",
+  writerUnknown:
+    "Ich habe die Übergabe für die Quellen mit unvollständigen Hinweisen unabhängig geprüft.",
+
   submittedReview: "Eingereicht",
   approvedReview: "Freigegeben",
   approveReview: "Freigeben",

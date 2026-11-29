@@ -1,5 +1,6 @@
 import {
   checkRecovery,
+  toolWriterObjectId,
   recoveryCheckDue,
   type RecoveryProbe,
   hasRequiredSchema,
@@ -76,6 +77,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       azureEnvironmentAccess,
       readNetworkInventory,
       readRecoveryResources,
+      writerEvidence,
     } = await import("@nsgfw/azure");
     const credential = identity && armCredential(identity);
     const budget = sharedReadBudget(db);
@@ -133,6 +135,8 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
     const ownSubnets = toolSubnets(process.env.NSGFW_TOOL_SUBNET_IDS);
     const paths = readToolPathsConfig(process.env.NSGFW_TOOL_PATHS);
     if (config.role !== "worker") {
+      const writerObjectId =
+        entra && read ? await toolWriterObjectId(db) : undefined;
       const sessions = entra && {
         db,
         origin: entra.origin,
@@ -149,7 +153,16 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         }),
         ...(paths && { paths }),
         ...(azure && { azure }),
-        ...(credential && { recoveryArm: deploymentArm(credential, budget) }),
+        ...(credential && {
+          recoveryArm: deploymentArm(credential, budget),
+          ...(read && {
+            readWriterEvidence: writerEvidence(
+              read,
+              deploymentArm(credential, budget),
+              [identity.clientId, ...(writerObjectId ? [writerObjectId] : [])],
+            ),
+          }),
+        }),
         ...(policies && {
           checkPlannedPolicies: policies,
           commitPrecheck: (

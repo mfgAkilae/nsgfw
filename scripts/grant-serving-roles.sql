@@ -64,7 +64,7 @@ grant update(owner_id, base_version, revision) on change_set to :"worker_role", 
 grant insert(tenant_id, owner_id, set_id), update(set_id, token) on current_change_set to :"worker_role", :"api_role";
 grant select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor,acknowledged_version) on instance_recovery to :"worker_role",:"api_role";
 grant select,insert,delete,update(level) on scope_approval_level to :"worker_role",:"api_role";
-grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review) on change_set_submission to :"worker_role",:"api_role";
+grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review,handover) on change_set_submission to :"worker_role",:"api_role";
 grant select,insert,update(invalidated_at) on change_set_approval to :"worker_role",:"api_role";
 grant select on recovery_handover to :"worker_role",:"api_role";
 grant insert,update on recovery_handover to :"api_role";
