@@ -1,6 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import {
-  loadPreview,
+  createPreviewLoader,
   materializePreview,
   finishPreview,
   openDatabase,
@@ -17,9 +17,10 @@ const config = workerData as {
 if (!parentPort) throw new Error("Missing Preview worker configuration.");
 const db = openDatabase(config.url);
 const port = parentPort;
+const loadPreview = createPreviewLoader(db, config.paths);
 async function compute(job: PreviewClaim) {
   try {
-    const input = await loadPreview(db, job, config.paths);
+    const input = await loadPreview(job);
     if (!input || !(await renewPreview(db, job))) return;
     let artifact: DraftPreview;
     let edits: DraftPreview["edits"] = [];

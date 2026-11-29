@@ -1,6 +1,9 @@
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { engineVersion } from "@nsgfw/engine";
-import { pinnedWorkspaceFacts } from "../src/pinned-translation.js";
+import {
+  pinnedWorkspaceFacts,
+  previewTranslationReader,
+} from "../src/pinned-translation.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -237,4 +240,44 @@ it("publishes the engine stamp and its setting together to independent readers",
   });
   expect(await pinnedTranslation(db, 3)).toStrictEqual(await view(3));
   expect(await pinnedTranslation(db, 1)).toStrictEqual(await view(1));
+});
+
+it("keeps pending Versions unstamped through the view, direct reader and worker cache", async () => {
+  const version = 2;
+  const cached = previewTranslationReader();
+  await db.transaction().execute(async (trx) => {
+    const before = await cached(trx, "tenant", version);
+    expect(before?.stored.engineVersion).toBeTruthy();
+    expect(await cached(trx, "tenant", version)).toBe(before);
+    await sql`update version_commit set translation_pending=true where number=${version}`.execute(
+      trx,
+    );
+    expect(
+      (await pinnedTranslation(trx, version))?.stored.engineVersion,
+    ).toBeNull();
+    expect(
+      (await cached(trx, "tenant", version))?.stored.engineVersion,
+    ).toBeNull();
+    const reader = sql.id(schema + "_pending_view");
+    await sql`create role ${reader}`.execute(trx);
+    await sql`grant usage on schema ${sql.id(schema)} to ${reader}`.execute(
+      trx,
+    );
+    await sql`grant select on version_translation,version_commit to ${reader}`.execute(
+      trx,
+    );
+    await sql`set local role ${reader}`.execute(trx);
+    expect(
+      (await pinnedTranslation(trx, version))?.stored.engineVersion,
+    ).toBeNull();
+    expect(
+      (await cached(trx, "tenant", version))?.stored.engineVersion,
+    ).toBeNull();
+    await sql`reset role`.execute(trx);
+    await sql`drop owned by ${reader}`.execute(trx);
+    await sql`drop role ${reader}`.execute(trx);
+    await sql`update version_commit set translation_pending=false where number=${version}`.execute(
+      trx,
+    );
+  });
 });

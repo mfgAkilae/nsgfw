@@ -14,6 +14,8 @@ do $$ begin
       select from (values ('nsgfw_api'),('nsgfw_runtime')) as roles(login)
       where (login='nsgfw_api' and not has_table_privilege(login,'change_set_coeditor','INSERT'))
         or not has_sequence_privilege(login,'folder_id_seq','USAGE')
+        or not has_table_privilege(login,'rule_base_generation','SELECT')
+        or has_table_privilege(login,'rule_base_generation','INSERT,UPDATE,DELETE,TRUNCATE')
         or exists (
           select from (values ('approved_preview','INSERT'),('scheduled_commit','INSERT'),('scheduled_commit','UPDATE')) as editor(tbl,priv)
           where has_table_privilege(login,tbl,priv) <> has_table_privilege(login,'change_set_coeditor','INSERT')

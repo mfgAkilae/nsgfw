@@ -1,5 +1,8 @@
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
-import { pinnedTranslation } from "./pinned-translation.js";
+import {
+  pinnedTranslation,
+  previewTranslationReader,
+} from "./pinned-translation.js";
 export { pinnedTranslation } from "./pinned-translation.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
@@ -21,7 +24,8 @@ import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
-import { baseline } from "./rule-edits.js";
+import { publishedRuleBaseReader } from "./published-rule-base.js";
+import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
@@ -200,16 +204,29 @@ export function loadPreview(
   db: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
+  readTranslation?: ReturnType<typeof previewTranslationReader>,
+  readBase?: ReturnType<typeof publishedRuleBaseReader>,
 ) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
-    .execute((trx) => loadPreviewSource(trx, claim, deployment));
+    .execute((trx) =>
+      loadPreviewSource(trx, claim, deployment, readTranslation, readBase),
+    );
+}
+
+export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
+  const read = previewTranslationReader();
+  const readBase = publishedRuleBaseReader();
+  return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
+    loadPreview(db, claim, deployment, read, readBase);
 }
 export async function loadPreviewSource(
   trx: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
+  readTranslation?: ReturnType<typeof previewTranslationReader>,
+  readBase?: ReturnType<typeof publishedRuleBaseReader>,
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -224,7 +241,9 @@ export async function loadPreviewSource(
     .where("discarded", "=", false)
     .executeTakeFirst();
   if (!set) return;
-  const base = await baseline(trx, set.base_version);
+  const base = await (readBase
+    ? readBase(trx, set.tenant_id, set.base_version)
+    : baseline(trx, set.base_version));
   const zones = await zoneOperations(trx, claim.set_id);
   const imports: ReviewedImport[] = [];
   if (zones.some((z) => z.pins.import)) {
@@ -267,7 +286,9 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
-  const pinned = await pinnedTranslation(trx, set.base_version);
+  const pinned = await (readTranslation
+    ? readTranslation(trx, set.tenant_id, set.base_version)
+    : pinnedTranslation(trx, set.base_version));
   const policy = await readToolPaths(trx, set.tenant_id);
   return {
     toolPaths: reviewToolPaths(
