@@ -81,9 +81,15 @@ it("requires the migration role on the release entrypoint", () => {
   };
   check([], ["--role", "migrate"]);
   check(["node", "apps/server/dist/index.js"], ["--role", "migrate"]);
-  expect(() => check(["node", "--version"], ["--role", "migrate"])).toThrow();
-  expect(() => check(null, null)).toThrow();
-  expect(() => check([], ["--role", "all"])).toThrow();
+  expect(() => {
+    check(["node", "--version"], ["--role", "migrate"]);
+  }).toThrow();
+  expect(() => {
+    check(null, null);
+  }).toThrow();
+  expect(() => {
+    check([], ["--role", "all"]);
+  }).toThrow();
 });
 it("rejects a migration against another server, generation or release", () => {
   for (const resource of [
