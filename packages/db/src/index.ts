@@ -1,3 +1,4 @@
+import { connectionOptions } from "./connection-options.js";
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
@@ -193,7 +194,7 @@ export function openDatabase(
   mode: "runtime" | "migrate" = "runtime",
 ) {
   const pool = new pg.Pool({
-    connectionString,
+    ...connectionOptions(connectionString),
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });

@@ -67,6 +67,20 @@ sql 'grant create on schema public to nsgfw_migrate'
 options=(--network "container:$db" --env DATABASE_URL=postgresql://nsgfw_migrate@127.0.0.1/postgres)
 docker run --rm "${options[@]}" "$image" --role migrate
 
+# Exercise the combined grants used after an Azure migration against real PostgreSQL.
+sql 'create role nsgfw_tool login'
+for grants in test-image-roles grant-audit-runtime grant-drift-runtime grant-pgboss-runtime; do
+  docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -d postgres -U nsgfw_migrate \
+    -v combined_role=nsgfw_tool -v runtime_role=nsgfw_tool -v audit_worker=true -v drift_worker=true \
+    < "$script_dir/$grants.sql"
+done
+app=$(docker run --detach --network "container:$db" \
+  --env DATABASE_URL=postgresql://nsgfw_tool@127.0.0.1/postgres "$image" --role all)
+await_ready "$app" 8081
+docker stop "$app" >/dev/null
+docker rm "$app" >/dev/null
+app=
+
 # The serving processes run as a non-owner with no schema creation privileges.
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < "$script_dir/test-image-roles.sql"
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'

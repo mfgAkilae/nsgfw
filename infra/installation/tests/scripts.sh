@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+module=$(cd "$(dirname "$0")/.." && pwd)
+# Only exported shell fixtures are visible to the script in place of Azure/psql.
+export MIGRATOR_OID=migration-fixture TOOL_OID=tool-fixture
+export ARM_SUBSCRIPTION_ID=subscription-fixture
+az() {
+  case "$*" in
+    'account get-access-token --resource-type oss-rdbms --query accessToken -o tsv') echo fixture ;;
+    'account list-locations --subscription subscription-fixture -o json')
+      echo '[{"name":"paired","metadata":{"pairedRegion":[{"name":"peer"}]}},{"name":"solo","metadata":{}}]' ;;
+    *) return 2 ;;
+  esac
+}
+psql() {
+  [[ $PGPASSWORD == fixture ]] || return 1
+  if [[ $* == *'combined_role='* ]]; then
+    [[ $PGOPTIONS == '-c role=nsgfw_migrator' ]] || return 1
+    while (($#)); do
+      if [[ $1 == -f ]]; then shift; [[ -s $1 ]] || return 1; fi
+      shift
+    done
+  else
+    local sql
+    sql=$(cat)
+    [[ $sql == *pgaadauth_create_principal_with_oid* && $sql == *'GRANT CREATE ON SCHEMA public TO nsgfw_migrator'* ]]
+  fi
+}
+export -f az psql
+bash "$module/database.sh" logins
+bash "$module/database.sh" grants
+[[ $(bash "$module/paired-region.sh" paired | jq -r .paired) == true ]]
+[[ $(bash "$module/paired-region.sh" solo | jq -r .paired) == false ]]
+
+# Complete the interactive installer with a local CLI and an in-memory VNet.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+az() {
+  [[ $1 == network && $2 == vnet && $3 == show ]] || return 2
+  echo '{"subnets":[{"name":"apps","addressPrefix":"10.0.0.0/24"}],"dhcpOptions":{"dnsServers":[]}}'
+}
+terraform() {
+  case "$2" in
+    output) echo '{"tool_principal_id":{"value":"fixture-tool"},"role_definition_ids":{"value":{"Reader":"r","Writer":"w","ASG Writer":"a","Flow Reader":"f"}}}' ;;
+    init) [[ $3 == -input=false ]] ;;
+    apply) [[ $3 == -parallelism=1 && $4 == "-var-file=$scratch/instance.tfvars.json" ]] ;;
+    *) return 2 ;;
+  esac
+}
+export scratch TF_CLI=terraform
+export -f az terraform
+bash "$module/install.sh" "$scratch/instance.tfvars.json" <<'ANSWERS'
+fixture
+fixture-group
+eastus
+/fixture/vnet
+apps
+private
+operator@example.invalid
+operator
+00000000-0000-0000-0000-000000000001
+User
+
+
+ghcr.io/example/app@sha256:1111111111111111111111111111111111111111111111111111111111111111
+ANSWERS
+jq -e '.public_ingress_cidrs == [] and .container_subnet_prefix == "10.0.0.0/24" and .dns_servers == ["168.63.129.16"]' "$scratch/instance.tfvars.json" >/dev/null
+terraform() {
+  case "$2" in
+    init) return 0 ;;
+    workspace) [[ $3 == select && $4 == -or-create && $5 == production ]] ;;
+    apply) [[ $TF_WORKSPACE == production && $4 == "-var-file=$scratch/instance.tfvars.json.access.tfvars.json" && $5 == "-var-file=$scratch/production.tfvars.json" ]] ;;
+    *) return 2 ;;
+  esac
+}
+export -f terraform
+echo '{"environment":{"environment_scopes":["/subscriptions/fixture"]}}' > "$scratch/production.tfvars.json"
+bash "$module/access.sh" "$scratch/instance.tfvars.json.access.tfvars.json" "$scratch/production.tfvars.json"
