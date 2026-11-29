@@ -1,8 +1,12 @@
 # Install nsgfw on-premises
 
 Use an amd64 Linux Docker host with Docker Compose v2 or later, OpenSSL and a
-filesystem that supports Unix permissions and ACLs. Run the commands from
-`infra/compose` in a checkout that includes the release's SQL grant scripts.
+filesystem that supports Unix permissions and ACLs. Download and extract the
+`nsgfw-installation` archive from the successful Main publication for the
+release. Run the commands from its `infra/compose` directory. Its
+`.env.example` contains the image digest paired with the packaged SQL grants.
+For a source checkout, use the same commit as the archive and copy the
+archive's `.env.example` into the Compose directory.
 The example uses the published nsgfw image, PostgreSQL 17 and Caddy. Only the
 HTTPS proxy publishes a host port. By default it listens on loopback.
 
@@ -35,13 +39,15 @@ Set `NSGFW_SECRETS_DIR` to an absolute path outside the checkout. A non-default
 public port belongs in `PUBLIC_ORIGIN` and in the Entra redirect URI. Set
 `NSGFW_TOOL_PATHS` to the JSON array of Tool path flows and
 `NSGFW_TOOL_SUBNET_IDS` to comma-separated Azure subnet IDs as applicable.
-See [Tool paths](../../docs/design/architecture.md#no-self-lockout).
+See [Tool paths](https://github.com/mfgAkilae/nsgfw/blob/main/docs/design/architecture.md#no-self-lockout).
 
 Create the directory layout below. Use a server certificate whose SAN is
 `DNS:db` for PostgreSQL and put its issuing CA bundle in `db-ca.crt`.
 Use a certificate for the public hostname and include its chain in `web.crt`.
-Put the public Tool certificate and its matching unencrypted private key in
-`tool.pem`. Generate the private key locally and keep it outside Terraform.
+Provision the public Tool certificate and its matching private key as a PEM
+bundle at `tool.pem`. Keep the durable key in your secret manager and mount
+the runtime bundle from a protected memory-backed directory or encrypted
+volume. The application must be able to read the bundle without a passphrase.
 
 ```text
 NSGFW_SECRETS_DIR/
@@ -95,9 +101,10 @@ certificate status in Health before removing the old Entra certificate.
 For a normal restart, run `docker compose down` followed by the same `up`
 command. Keep the data volume and the existing password files. Changing the
 password files alone does not rotate existing PostgreSQL logins. For an upgrade,
-take a database backup, stop the stack, and pair the new digest in
-`NSGFW_IMAGE` with the corresponding checkout's grant scripts before starting
-again. Compose re-runs migration and grants against the retained volume.
+take a database backup and stop the stack. Extract the new archive, transfer
+the installation settings to its `.env`, keep its packaged `NSGFW_IMAGE`
+and use the same Compose project name so the new stack finds the existing
+volume. Compose re-runs migration and grants against the retained volume.
 
 ## Manual validation
 
