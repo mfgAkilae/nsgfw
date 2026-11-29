@@ -61,6 +61,7 @@ import * as policySettingsGuard from "./migrations/019-policy-settings.js";
 import * as expiry from "./migrations/015-rule-expiry.js";
 import * as coeditors from "./migrations/023-change-set-coeditors.js";
 import * as folders from "./migrations/034-rule-folders.js";
+import * as ruleBaseGeneration from "./migrations/035-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
@@ -203,6 +204,7 @@ const migrations = {
   "032-peer-write-order": peerOrder,
   "033-writer-handover": writerHandover,
   "034-rule-folders": folders,
+  "035-rule-base-generation": ruleBaseGeneration,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -85,10 +85,14 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
           .selectFrom("kysely_migration")
           .select("name")
           .orderBy("name", "desc")
-          .limit(2)
+          .limit(3)
           .execute()
       ).map(({ name }) => name),
-    ).toEqual(["034-rule-folders", "033-writer-handover"]);
+    ).toEqual([
+      "035-rule-base-generation",
+      "034-rule-folders",
+      "033-writer-handover",
+    ]);
     await sql`update instance_recovery set checked_at=clock_timestamp(),check_pending=false`.execute(
       db,
     );

@@ -19,7 +19,8 @@ import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
-import { baseline } from "./rule-edits.js";
+import { publishedRuleBaseReader } from "./published-rule-base.js";
+import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
@@ -197,25 +198,28 @@ export function loadPreview(
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
   readTranslation?: ReturnType<typeof previewTranslationReader>,
+  readBase?: ReturnType<typeof publishedRuleBaseReader>,
 ) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
     .execute((trx) =>
-      loadPreviewSource(trx, claim, deployment, readTranslation),
+      loadPreviewSource(trx, claim, deployment, readTranslation, readBase),
     );
 }
 
 export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
   const read = previewTranslationReader();
+  const readBase = publishedRuleBaseReader();
   return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
-    loadPreview(db, claim, deployment, read);
+    loadPreview(db, claim, deployment, read, readBase);
 }
 export async function loadPreviewSource(
   trx: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
   readTranslation?: ReturnType<typeof previewTranslationReader>,
+  readBase?: ReturnType<typeof publishedRuleBaseReader>,
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -225,7 +229,9 @@ export async function loadPreviewSource(
     .where("discarded", "=", false)
     .executeTakeFirst();
   if (!set) return;
-  const base = await baseline(trx, set.base_version);
+  const base = await (readBase
+    ? readBase(trx, set.tenant_id, set.base_version)
+    : baseline(trx, set.base_version));
   const zones = await zoneOperations(trx, claim.set_id);
   const imports: ReviewedImport[] = [];
   if (zones.some((z) => z.pins.import)) {

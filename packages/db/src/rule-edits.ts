@@ -11,13 +11,14 @@ import {
   anyAddress,
   anyService,
   defaultInternalAddressSpace,
-  type Rule,
   type RuleBase,
   type TableAction,
   type TrafficFlow,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
-import { versionEntities } from "./version-values.js";
+import { publishedRuleBaseReader } from "./published-rule-base.js";
+import { baseline } from "./version-values.js";
+export { baseline } from "./version-values.js";
 import { visibleRuleHits } from "./rule-hits.js";
 import type { Database } from "./index.js";
 import {
@@ -127,57 +128,6 @@ type Edit =
       >)
   | { verb: "warnings"; token: string; id: string; accessContact: string };
 
-export async function baseline(
-  db: Kysely<Database>,
-  version: number,
-  keys?: { ids: string[]; ruleOrder: boolean; kinds?: string[] },
-) {
-  let query = versionEntities(db, version);
-  if (keys) {
-    const kinds = [
-      ...(keys.kinds ?? []),
-      ...(keys.ruleOrder ? ["rule", "placement"] : []),
-    ];
-    query = query.where(
-      sql<boolean>`(id=any(${keys.ids}::text[]) or kind=any(${kinds}::text[]))`,
-    );
-  }
-  const rows = await query.orderBy("kind").orderBy("id").execute();
-  const rules: Rule[] = [],
-    zones: RuleBase["zones"] = [],
-    addresses: RuleBase["addresses"] = [],
-    services: RuleBase["services"] = [],
-    serviceGroups: RuleBase["serviceGroups"] = [];
-  const positions = new Map<string, number>();
-  for (const row of rows) {
-    switch (row.kind) {
-      case "rule":
-        rules.push(row.value);
-        break;
-      case "placement":
-        positions.set(row.id, row.value.position);
-        break;
-      case "zone":
-        zones.push(row.value);
-        break;
-      case "address":
-        addresses.push(row.value);
-        break;
-      case "service":
-        services.push(row.value);
-        break;
-      case "serviceGroup":
-        serviceGroups.push(row.value);
-        break;
-    }
-  }
-  rules.sort(
-    (a, b) =>
-      (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
-  );
-  return { rules, zones, addresses, services, serviceGroups };
-}
-
 export async function appendRuleOperations(
   trx: Kysely<Database>,
   active: { id: string; revision: number },
@@ -221,6 +171,11 @@ export async function setCurrentRevision(
     active.id,
   );
 }
+
+const workspaceBaseReaders = new WeakMap<
+  Kysely<Database>,
+  ReturnType<typeof publishedRuleBaseReader>
+>();
 
 export async function ruleWorkspace(
   db: Kysely<Database>,
@@ -335,13 +290,22 @@ export async function ruleWorkspace(
           ? ({ status: 200, body: { ...result.body, token } } as const)
           : result;
       }
-      const committed = await baseline(trx, set?.base_version ?? head);
+      const version = set?.base_version ?? head;
+      const reuseBase = !edit || edit.verb === "create" || edit.verb === "edit";
+      let reader = reuseBase ? workspaceBaseReaders.get(db) : undefined;
+      if (reuseBase && !reader) {
+        reader = publishedRuleBaseReader();
+        workspaceBaseReaders.set(db, reader);
+      }
+      const committed = await (reader
+        ? reader(trx, author.tenant, version)
+        : baseline(trx, version));
       const layoutBase = {
         rules: committed.rules,
         layout: await versionFolders(trx, set?.base_version ?? head),
       };
       const base =
-        edit?.verb === "discard"
+        reader || edit?.verb === "discard"
           ? {
               ...committed,
               addresses: [...committed.addresses],
