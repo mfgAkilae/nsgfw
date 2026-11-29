@@ -7,9 +7,9 @@ import { test as browserTest, expect } from "@playwright/test";
 // and local identity server so that either language also runs independently.
 export const test = browserTest.extend<{ instanceSchema: string }>({
   instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
-  baseURL: async ({ playwright, instanceSchema }, use, info) => {
+  baseURL: async ({ instanceSchema }, use, info) => {
     const port =
-      Number(process.env.SETTINGS_PORT ?? 18102) + 2 * info.parallelIndex;
+      Number(process.env.SETTINGS_PORT ?? 22000) + 2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
     const server = spawn(
       process.execPath,
@@ -20,24 +20,23 @@ export const test = browserTest.extend<{ instanceSchema: string }>({
           SETTINGS_PORT: String(port),
           NSGFW_FIXTURE_SCHEMA: instanceSchema,
         },
-        stdio: ["ignore", "ignore", "inherit"],
+        windowsHide: true,
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
       },
     );
     const stopped = once(server, "exit");
-    const probe = await playwright.request.newContext({ baseURL });
     try {
-      await expect
-        .poll(async () => {
-          if (server.exitCode !== null)
-            throw new Error("Settings fixture exited");
-          return (
-            await probe.get("/api/session").catch(() => undefined)
-          )?.status();
-        })
-        .toBe(200);
+      const ready: unknown[] = await Promise.race([
+        once(server, "message", { signal: AbortSignal.timeout(30000) }),
+        stopped.then(([code]) => {
+          throw new Error(
+            `Settings fixture exited before startup (${String(code)})`,
+          );
+        }),
+      ]);
+      expect(ready[0]).toBe(instanceSchema);
       await use(baseURL);
     } finally {
-      await probe.dispose();
       server.kill("SIGTERM");
       await stopped;
     }
