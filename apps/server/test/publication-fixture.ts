@@ -228,7 +228,7 @@ afterEach(async () => {
   }
   await Promise.all([app.close(), replica.close()]);
   await root.schema.dropSchema(schema).cascade().execute();
-});
+}, 60000);
 afterAll(async () => {
   await db.destroy();
   await root.destroy();
