@@ -1125,7 +1125,14 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
     expect(
       await db.selectFrom("zone_pin_revision").select("zone_id").execute(),
     ).toEqual([]);
-    expect((await current()).revision).toBe(first.revision);
+    // Current Preview reads the Audit log for the latest Review decision.
+    // Inspect the stored revision directly while the Audit table is unavailable.
+    const stored = await db
+      .selectFrom("change_set")
+      .select("revision")
+      .where("id", "=", first.setId)
+      .executeTakeFirstOrThrow();
+    expect(stored.revision).toBe(first.revision);
   });
   expect((await publish(first)).json()).toEqual({ reason: "previewChanged" });
   const revised = await ready();

@@ -245,6 +245,80 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect(published.statusCode, published.body).toBe(201);
 }, 30000);
 
+it("submits a Deny prepared by a pre-029 worker once and respects rejection", async () => {
+  const owner = await session(randomUUID());
+  const ruleId = "rolling-deny";
+  await put(owner, "/api/instance/approval", { level: "none" });
+  const draft = await edit(owner, ruleId, "Deny", "create", {
+    expiryDate: "2099-03-15",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await put(owner, "/api/instance/approval", { level: "four-eyes" });
+  const sweep = () =>
+    runRuleExpiry(
+      db,
+      { tenantId, paths: options.paths },
+      new Date("2099-03-16"),
+    );
+  await sweep();
+  // A 028 worker leaves the description empty and creates no submission.
+  const legacy = await sql<{ id: string; revision: number }>`
+    with removed as (
+      delete from change_set_submission where set_id=(
+        select set_id from rule_expiry_action where tenant_id=${tenantId} and rule_id=${ruleId}
+      ) returning set_id
+    )
+    update change_set s set description='' from removed where s.id=removed.set_id
+    returning s.id,s.revision`.execute(db);
+  const proposal = legacy.rows[0];
+  if (!proposal) throw new Error("Missing tool-owned expiry proposal");
+  await sweep();
+  const restored = await sql<{ description: string; policy_pending: boolean }>`
+    select s.description,u.policy_pending from change_set s join change_set_submission u
+      on u.set_id=s.id and u.revision=s.revision where s.id=${proposal.id}`.execute(
+    db,
+  );
+  expect(restored.rows).toEqual([
+    {
+      description: "Disable expired deny Rule " + ruleId,
+      policy_pending: true,
+    },
+  ]);
+  const reviews = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
+    ).json<{ id: string }[]>();
+  await expect
+    .poll(async () => {
+      await submitPreparedExpiries(
+        db,
+        tenantId,
+        () => Promise.resolve({ blocked: false, findings: [] }),
+        options.paths,
+      );
+      return (await reviews()).map((r) => r.id);
+    })
+    .toContain(proposal.id);
+  const rejected = await app.inject({
+    method: "POST",
+    url: "/api/change-sets/" + proposal.id + "/decision",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      decision: "reject",
+      revision: proposal.revision,
+      comment: "Keep Deny",
+    },
+  });
+  expect(rejected.statusCode, rejected.body).toBe(204);
+  await sweep();
+  const open =
+    await sql`select from change_set_submission where set_id=${proposal.id}`.execute(
+      db,
+    );
+  expect(open.rows).toHaveLength(0);
+}, 30000);
+
 it.each([false, true])(
   "publishes approved deny through its authorized committer (mixed scopes %s)",
   async (mixed) => {
