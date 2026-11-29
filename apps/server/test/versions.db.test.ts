@@ -1,3 +1,6 @@
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
+import { terraformGitFixture } from "./terraform-git-fixture.js";
+import { terraformGithubJobs } from "../src/terraform-github.js";
 import { withDriftRoles } from "./drift-resolution-roles.js";
 import { buildAppServer } from "../src/http.js";
 import { createServer } from "node:http";
@@ -10,6 +13,7 @@ import { sql } from "kysely";
 import { assert, expect, it, vi } from "vitest";
 import {
   approvalLevel,
+  checkRecovery,
   runRuleExpiry,
   migrate,
   requestOverwrite,
@@ -10570,3 +10574,223 @@ it("rejects stale policy results after a concurrent flush setting change", async
       .executeTakeFirstOrThrow(),
   ).toEqual({ flush_connection: true });
 }, 20000);
+
+it("publishes a Terraform Data contract after the REST Commit and holds on Git merge", async () => {
+  const { git, pulls } = terraformGitFixture();
+  await db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: true,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  const checkpoint = createTranslationSnapshot(base, inventory).nsgs.find(
+    (nsg) => nsg.zoneId === zone.id,
+  );
+  if (!checkpoint) throw new Error("Missing initial Terraform checkpoint");
+  await db
+    .updateTable("deployed_state")
+    .set({
+      arm_state: JSON.stringify({
+        kind: "nsg",
+        rules: armSecurityRules(checkpoint),
+        location: "westeurope",
+        tags: { "nsgfw-version": "0" },
+        flushConnection: false,
+      }),
+    })
+    .where("environment_id", "=", envId)
+    .where("kind", "=", "nsg")
+    .execute();
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(
+    owner,
+    "terraform-checkpoint",
+    "Terraform checkpoint",
+    "create",
+  );
+  const published = await post(app, owner, draft);
+  expect(published.statusCode, published.body).toBe(201);
+  const armWrite = vi.fn();
+  const adapter = {
+    get: vi.fn(),
+    write: armWrite,
+    nsgUsage: vi.fn(),
+    handover: vi.fn(),
+  } as unknown as ReturnType<typeof deploymentArm>;
+  const azure = {
+    permissions: vi.fn(),
+    verifySubscription: vi.fn(),
+    groupInventory: vi.fn(),
+  };
+  const arm = armDeploymentJobs(db, tenantId, azure, adapter);
+  await arm.deploy(tenantId, envId);
+  expect(await arm.due()).toEqual([]);
+  expect(armWrite).not.toHaveBeenCalled();
+
+  const worker = terraformGithubJobs(db, tenantId, git);
+  await worker.deploy(tenantId, envId);
+  await Promise.all([
+    worker.deploy(tenantId, envId),
+    worker.deploy(tenantId, envId),
+  ]);
+  await worker.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(1);
+  expect(git.publish).toHaveBeenCalledWith(
+    expect.objectContaining({ baseBranch: "main" }),
+    expect.objectContaining({
+      files: new Map([
+        ["nsgfw.contract.json", expect.stringContaining(zone.managedNsgId)],
+      ]),
+    }),
+  );
+  expect(git.mergeWhenAllowed).toHaveBeenCalledWith(
+    expect.anything(),
+    1,
+    "head-1",
+  );
+  const first = pulls.get(1);
+  if (!first) throw new Error("Expected step pull request");
+  first.state = "closed";
+  await worker.deploy(tenantId, envId);
+  const retry = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/1/retry",
+    headers: { origin },
+    cookies: owner,
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+  await worker.deploy(tenantId, envId);
+  await worker.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(2);
+  const pull = pulls.get(2);
+  if (!pull) throw new Error("Expected Retry pull request");
+  pull.state = "merged";
+  await worker.deploy(tenantId, envId);
+  await worker.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(2);
+  const view = await app.inject({
+    url: "/api/deployments/" + envId + "/1",
+    cookies: owner,
+  });
+  expect(view.statusCode).toBe(200);
+  expect(view.json()).toMatchObject({
+    status: "running",
+    confirmedWrites: 0,
+    terraformPullRequests: [
+      { number: 1, status: "closed" },
+      { number: 2, status: "merged" },
+    ],
+  });
+  expect(armWrite).not.toHaveBeenCalled();
+});
+
+it("keeps later Terraform steps at Deployed content until the observed predecessor and Settle", async () => {
+  const scenario = await crossingDeployment();
+  const { owner, request, fake, closingId, openingId } = scenario;
+  const { git, pulls } = terraformGitFixture();
+  await db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: false,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  for (const id of [closingId, openingId]) {
+    const actual = fake.resources.get(id);
+    if (!actual) throw new Error("Missing Azure fixture");
+    await db
+      .updateTable("deployed_state")
+      .set({
+        arm_state: JSON.stringify({
+          kind: "nsg",
+          location: "eastus",
+          flushConnection: false,
+          rules: actual.properties.securityRules,
+          tags: { "nsgfw-version": "0" },
+        }),
+      })
+      .where("resource_id", "=", id)
+      .execute();
+  }
+  await setCrossingSettle(owner, 2);
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const jobs = terraformGithubJobs(db, tenantId, git);
+  await jobs.deploy(tenantId, envId);
+  await jobs.deploy(tenantId, envId);
+  const first = pulls.get(1);
+  if (!first) throw new Error("Missing first pull request");
+  const files = (call: number) => git.publish.mock.calls[call]?.[1].files;
+  const marker = (call: number, id: string) => {
+    const contract = JSON.parse(
+      files(call)?.get("nsgfw.contract.json") ?? "{}",
+    ) as {
+      nsgs: Record<string, { tags: Record<string, string> }>;
+    };
+    return contract.nsgs[id.toLowerCase()]?.tags["nsgfw-version"];
+  };
+  expect(marker(0, closingId)).toBe("1");
+  expect(marker(0, openingId)).toBe("0");
+  first.state = "merged";
+  await jobs.deploy(tenantId, envId);
+  await jobs.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(1);
+
+  // A stand-in for #111's verified checkpoint. Git merge alone did not set it.
+  await db.transaction().execute(async (trx) => {
+    await sql`update deployed_state d set value=w.engine_value,arm_state=w.target,confirmed_at=clock_timestamp()
+      from arm_resource_write w where d.environment_id=${envId} and w.environment_id=d.environment_id and w.version=1
+      and lower(w.resource_id)=lower(${closingId}) and lower(d.resource_id)=lower(w.resource_id)`.execute(
+      trx,
+    );
+    await sql`update arm_resource_write set status='confirmed',confirmed_at=clock_timestamp(),succeeded_at=clock_timestamp()
+      where environment_id=${envId} and version=1 and lower(resource_id)=lower(${closingId})`.execute(
+      trx,
+    );
+    await sql`update terraform_stage set status='observed' where environment_id=${envId} and version=1 and position=0`.execute(
+      trx,
+    );
+  });
+  await jobs.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(1);
+  await sql`update arm_resource_write set confirmed_at=clock_timestamp()-interval '3 seconds',succeeded_at=clock_timestamp()-interval '3 seconds'
+      where environment_id=${envId} and version=1 and lower(resource_id)=lower(${closingId})`.execute(
+    db,
+  );
+  await jobs.deploy(tenantId, envId);
+  await jobs.deploy(tenantId, envId);
+  expect(git.publish).toHaveBeenCalledTimes(2);
+  expect(marker(1, closingId)).toBe("1");
+  expect(marker(1, openingId)).toBe("1");
+  const reads = git.pullRequest.mock.calls.length;
+  await checkRecovery(db, {
+    ...recoveryProbe,
+    tenantId,
+    marker: "Terraform restore test",
+  });
+  expect(await jobs.due()).toEqual([]);
+  await jobs.deploy(tenantId, envId);
+  expect(git.pullRequest).toHaveBeenCalledTimes(reads);
+  expect(fake.writes).toEqual([]);
+});

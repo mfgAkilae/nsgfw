@@ -463,6 +463,12 @@ export async function prepareDeployment(
           }),
       });
     }
+    const terraformSteps = new Map(
+      plan.steps.flatMap((step, index) =>
+        step.map((id) => [id, index] as const),
+      ),
+    );
+    const splitTerraform = plan.edges.some((edge) => edge.crossings.length > 0);
     const writes = plan.writes.map((write, position) => {
       const id = write.resourceId.toLowerCase(),
         subnet = write.kind === "associateSubnet";
@@ -493,6 +499,9 @@ export async function prepareDeployment(
         environment_id: owner,
         id: write.id,
         position,
+        terraform_step: splitTerraform
+          ? (terraformSteps.get(write.id) ?? 0)
+          : 0,
         resource_id: write.resourceId,
         kind: write.kind,
         target: arm,
@@ -579,7 +588,7 @@ export async function prepareDeployment(
     const affected = [...new Set(writes.map((w) => w.environment_id))];
     if (affected.length)
       await sql`insert into arm_deployment(environment_id,version)
-        select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[]) and e.deployment_mode='ARM'
+        select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[])
         and not exists(select from arm_deployment existing where existing.environment_id=e.id and
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
@@ -640,10 +649,10 @@ export async function prepareDeployment(
       return;
     }
     for (let offset = 0; offset < local.length; offset += 100) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region,terraform_step)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region,terraform_step
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text)`.execute(
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text,terraform_step int)`.execute(
         trx,
       );
     }

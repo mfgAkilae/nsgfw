@@ -51,6 +51,7 @@ import {
 import { type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
+  git?: import("@nsgfw/git").RepositoryWriter;
   certificatePath?: string;
   readWriterEvidence?: import("@nsgfw/model").ReadWriterEvidence;
   checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;

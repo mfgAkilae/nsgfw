@@ -177,7 +177,7 @@ export async function setupStatus(db: Db, tenant: string, actor: string) {
     exists(select from env) as environment,
     exists(select from env) and not exists(select from env e where e.inventory <> 'verified'
       or not exists(select from permission_check p where p.environment_id=e.id and p.role='Reader')
-      or not exists(select from permission_check p where p.environment_id=e.id and p.role='Writer')
+      or (e.deployment_mode='ARM' and not exists(select from permission_check p where p.environment_id=e.id and p.role='Writer'))
       or exists(select from permission_check p where p.environment_id=e.id and (cardinality(p.missing)>0 or cardinality(p.unverified)>0))) as permissions,
     exists(select from instance_approval_event where tenant_id=${tenant}) as approval,
     exists(select from settings where overrides->'alertChannel' <> 'null'::jsonb) as alert,

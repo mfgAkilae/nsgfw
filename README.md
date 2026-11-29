@@ -297,6 +297,16 @@ The current `NSGFW_TOOL_SUBNET_IDS` configuration and the exclusions in the late
 
 To verify a released image, install this revision's frozen pnpm dependencies, then run `bash scripts/test-tool-path-image.sh IMAGE`. Use the released digest for `IMAGE`. Supply the preceding #85/#87 image as a second argument to start from its migration ledger and verify that the upgrade appends only 017. The EN/DE Chromium flow uses the packaged server and console, a non-owner API login against PostgreSQL and a local identity provider. All three containers share an isolated loopback interface. The fixture requires `postgres:17-alpine` and the Playwright image matching the lockfile.
 
+## Terraform Environments on GitHub
+
+Configure the same GitHub App on API and worker replicas with `NSGFW_GITHUB_APP_ID` and `NSGFW_GITHUB_APP_KEY_SECRET`. The second value is the HTTPS Key Vault secret URI. The Instance Tool identity reads the private key from that secret and uses it to request short-lived, repository-scoped GitHub App installation tokens. Grant the Tool identity Key Vault Secrets User on the vault. Install the App on the deployment repositories with Contents and Pull requests write access and Checks and Metadata read access. Keep the App out of the bypass list for branch protection and rulesets.
+
+In **Admin → Environments**, select **Terraform** and enter the GitHub owner, repository and base branch. Use `.` for a single root at the repository root or a path such as `roots/{subscriptionId}` for one root per subscription. A multi-subscription or management-group Environment requires the subscription placeholder. Configure Azure Reader for the Environment. The onboarding check reports whether GitHub allows auto-merge. The Environment's **Merge pull requests automatically** switch defaults to off.
+
+The bootstrap pull request adds the default HCL and an empty Data contract to new roots. The repository pipeline runs Terraform and owns its state and credentials. Deployment pull requests update only `nsgfw.contract.json` in the roots touched by the step. The Deployment view links to each pull request for Environment-wide readers. Opening or merging a pull request leaves the write unconfirmed until Azure observation.
+
+For the stage watcher in #111, migration 040 persists the immutable contract files, expected GitHub head, merge timestamp, and ordered write IDs in `terraform_stage`. The worker leaves a merged stage active. After Azure matches the intended target, the watcher must checkpoint Deployed state and confirm the corresponding writes in the same transaction that marks the stage `observed`. The stage remains a barrier to both a later step and a newer Deployment while observation is in progress. The reader for #113 uses `RepositoryReader.listFiles` and `readFile` in `@nsgfw/git` with the Environment's owner, repository name and base branch.
+
 ## Checks
 
 ```sh

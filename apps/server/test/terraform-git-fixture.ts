@@ -1,0 +1,39 @@
+import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
+import { vi } from "vitest";
+
+export function terraformGitFixture() {
+  const pulls = new Map<number, PullRequest>();
+  const branches = new Map<string, number>();
+  const git = {
+    allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
+    readFile: vi.fn(() => Promise.resolve(null)),
+    listFiles: vi.fn(() => Promise.resolve([])),
+    publish: vi.fn<RepositoryWriter["publish"]>((_repo, change) => {
+      const existing = branches.get(change.branch);
+      const prior = existing && pulls.get(existing);
+      if (prior) return Promise.resolve({ ...prior });
+      const number = pulls.size + 1;
+      const pull: PullRequest = {
+        number,
+        url: "https://github.com/test/terraform/pull/" + String(number),
+        headSha: "head-" + String(number),
+        state: "open",
+      };
+      pulls.set(number, pull);
+      branches.set(change.branch, number);
+      return Promise.resolve({ ...pull });
+    }),
+    pullRequest: vi.fn<RepositoryWriter["pullRequest"]>((_repo, number) => {
+      const pull = pulls.get(number);
+      if (!pull) throw new Error("Missing fake pull request");
+      return Promise.resolve({ ...pull });
+    }),
+    close: vi.fn<RepositoryWriter["close"]>((_repo, number) => {
+      const pull = pulls.get(number);
+      if (pull) pull.state = "closed";
+      return Promise.resolve();
+    }),
+    mergeWhenAllowed: vi.fn(() => Promise.resolve()), // Branch protection is pending.
+  } satisfies RepositoryWriter;
+  return { git, pulls };
+}

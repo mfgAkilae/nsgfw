@@ -1,5 +1,8 @@
+import { terraformGitFixture } from "./terraform-git-fixture.js";
+import { terraformGithubJobs } from "../src/terraform-github.js";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
+import { sql } from "kysely";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -72,6 +75,7 @@ const grant = (
   conditional,
   flowTableCondition: false,
 });
+const { git, pulls } = terraformGitFixture();
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 async function session(admin: boolean, objectId: string = randomUUID()) {
   const token = randomBytes(32).toString("base64url");
@@ -106,6 +110,7 @@ beforeAll(async () => {
   await checkRecovery(db, recoveryProbe);
   app = await buildAppServer(undefined, {
     ...ctx,
+    git,
     origin,
     accessContact: "admin@example.test",
     identityProvider: { authorizationUrl: vi.fn(), redeem: vi.fn() },
@@ -1010,4 +1015,76 @@ it("derives Setup from persisted state and restricts Environment settings, Audit
   expect((await get("/api/health/readiness")).body).toContain(a.id);
   expect((await get("/api/health/readiness")).body).not.toContain(b.id);
   expect(await setup()).toMatchObject({ permissions: false });
+});
+
+it("onboards Terraform via REST and publishes one bootstrap on concurrent worker runs", async () => {
+  const subscription = randomUUID();
+  const config = {
+    ...input(subscription),
+    deploymentMode: "Terraform",
+    terraform: {
+      owner: "test",
+      name: "terraform",
+      baseBranch: "release/network",
+      pathPattern: ".",
+    },
+  };
+  const preview = await create(config, "/api/environments/check");
+  expect(preview.statusCode).toBe(200);
+  expect(preview.json()).toMatchObject({
+    repositoryAllowsAutoMerge: false,
+    roles: [{ role: "Reader" }],
+  });
+  expect(git.publish).not.toHaveBeenCalled();
+  const response = await create(config);
+  expect(response.statusCode).toBe(201);
+  const env = environmentView.parse(response.json());
+  expect(env.terraform).toMatchObject({
+    autoMerge: false,
+    applyTimeoutMinutes: 120,
+    contractVersion: 1,
+  });
+  await db.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
+      trx,
+    );
+    const oldWorker =
+      await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+      values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+        trx,
+      );
+    expect(oldWorker.rows).toEqual([]);
+  });
+  const jobs = terraformGithubJobs(db, tenantId, git);
+  expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
+  await Promise.all([
+    jobs.deploy(tenantId, env.id),
+    jobs.deploy(tenantId, env.id),
+  ]);
+  await jobs.deploy(tenantId, env.id);
+  expect(git.publish).toHaveBeenCalledTimes(1);
+  expect(git.publish).toHaveBeenCalledWith(
+    expect.objectContaining({ baseBranch: "release/network" }),
+    {
+      branch: "nsgfw/" + env.id + "/bootstrap",
+      title: "Bootstrap nsgfw Terraform",
+      addOnly: true,
+      files: new Map([
+        ["nsgfw.tf", expect.stringContaining("required_providers")],
+        ["nsgfw.contract.json", expect.stringContaining('"nsgs": {}')],
+      ]),
+    },
+  );
+  const pull = pulls.get(1);
+  if (!pull) throw new Error("Expected bootstrap pull request");
+  expect(git.mergeWhenAllowed).not.toHaveBeenCalled();
+  expect(await list()).toMatchObject([
+    { terraformBootstrap: { number: 1, state: "open" } },
+  ]);
+  pull.state = "merged";
+  await jobs.deploy(tenantId, env.id);
+  expect(await jobs.due()).toEqual([]);
+  expect(await list()).toMatchObject([
+    { terraformBootstrap: { number: 1, state: "merged" } },
+  ]);
 });

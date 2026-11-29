@@ -1,0 +1,133 @@
+import { generateKeyPairSync } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { githubApp } from "@nsgfw/git";
+import { keyVaultSecrets } from "../src/terraform-github.js";
+
+const json = (value: unknown) => Promise.resolve(Response.json(value));
+const href = (input: Parameters<typeof fetch>[0]) =>
+  typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
+function sentBody(init: RequestInit | undefined): unknown {
+  if (typeof init?.body !== "string")
+    throw new Error("Expected a JSON request");
+  return JSON.parse(init.body) as unknown;
+}
+
+it("uses the configured Key Vault reference and a repo-scoped installation token", async () => {
+  const reference = "https://nsgfw-test.vault.azure.net/secrets/github-app";
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { format: "pem", type: "spki" },
+    privateKeyEncoding: { format: "pem", type: "pkcs8" },
+  });
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  const credential = {
+    getToken: vi.fn(() => Promise.resolve({ token: "fake-vault-token" })),
+  };
+  const vault = vi.fn<typeof fetch>((input, init) => {
+    expect(href(input)).toBe(reference + "?api-version=7.4");
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer fake-vault-token",
+    );
+    return json({ value: privateKey });
+  });
+  const repo = {
+    owner: "test",
+    name: "terraform",
+    baseBranch: "release/network",
+  };
+  let mergeable = "blocked";
+  const github = vi.fn<typeof fetch>((input, init) => {
+    const url = new URL(href(input));
+    const token = new Headers(init?.headers).get("authorization") ?? "";
+    expect(url.hostname).toBe("api.github.com");
+    if (
+      url.pathname.endsWith("/installation") ||
+      url.pathname.endsWith("/access_tokens")
+    ) {
+      const payload = token.split(".")[1] ?? "";
+      expect(
+        JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
+      ).toEqual({
+        iss: "613",
+        iat: now / 1000 - 60,
+        exp: now / 1000 + 540,
+      });
+      if (url.pathname.endsWith("/installation")) return json({ id: 78 });
+      expect(sentBody(init)).toEqual({
+        repositories: ["terraform"],
+      });
+      return json({
+        token: "fake-installation",
+        expires_at: "2026-01-01T01:00:00Z",
+      });
+    }
+    expect(token).toBe("Bearer fake-installation");
+    if (url.pathname.endsWith("/git/ref/heads/release/network"))
+      return json({ object: { sha: "base" } });
+    if (url.pathname.endsWith("/contents/main.tf")) {
+      expect(url.searchParams.get("ref")).toBe("release/network");
+      return json({ encoding: "base64", content: "dGVzdAo=" });
+    }
+    if (url.pathname === "/repos/test/terraform")
+      return json({
+        allow_auto_merge: true,
+        allow_squash_merge: true,
+      });
+    if (url.pathname === "/repos/test/terraform/pulls/1")
+      return json({
+        number: 1,
+        state: "open",
+        node_id: "PR1",
+        head: { sha: "expected" },
+        mergeable_state: mergeable,
+      });
+    if (url.pathname === "/graphql") {
+      expect(mergeable).toBe("blocked");
+      expect((sentBody(init) as { variables: unknown }).variables).toEqual({
+        id: "PR1",
+        head: "expected",
+        method: "SQUASH",
+      });
+      return json({
+        data: { enablePullRequestAutoMerge: { pullRequest: { id: "PR1" } } },
+      });
+    }
+    if (url.pathname === "/repos/test/terraform/pulls/1/merge") {
+      expect(mergeable).toBe("clean");
+      expect(init?.method).toBe("PUT");
+      expect(sentBody(init)).toEqual({
+        sha: "expected",
+        merge_method: "squash",
+      });
+      return json({ merged: true });
+    }
+    throw new Error("Unexpected GitHub request");
+  });
+  const git = githubApp({
+    appId: "613",
+    privateKeySecret: reference,
+    readSecret: keyVaultSecrets(credential, vault),
+    fetch: github,
+    now: () => now,
+  });
+  expect(
+    await Promise.all([
+      git.allowsAutoMerge(repo),
+      git.readFile(repo, "main.tf"),
+    ]),
+  ).toEqual([true, "test\n"]);
+  expect(credential.getToken).toHaveBeenCalledWith(
+    "https://vault.azure.net/.default",
+  );
+  const before = vi.mocked(github).mock.calls.length;
+  await git.mergeWhenAllowed(repo, 1, "stale");
+  expect(vi.mocked(github).mock.calls).toHaveLength(before + 1);
+  await git.mergeWhenAllowed(repo, 1, "expected");
+  mergeable = "clean";
+  await git.mergeWhenAllowed(repo, 1, "expected");
+  expect(vault).toHaveBeenCalledTimes(1);
+});

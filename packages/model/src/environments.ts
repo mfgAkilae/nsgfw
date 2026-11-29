@@ -27,7 +27,7 @@ export const patternDefaults = {
 };
 
 // A placeholder represents at least one character. Zone onboarding must validate the final expanded names.
-export const environmentInput = z.strictObject({
+const environmentFields = z.strictObject({
   name: z
     .string()
     .trim()
@@ -35,7 +35,6 @@ export const environmentInput = z.strictObject({
     .max(128)
     .refine((s) => !/\p{Cc}/u.test(s)),
   scope: environmentScope,
-  deploymentMode: z.literal("ARM"),
   flushConnection: z.boolean().optional(),
   nsgPattern: z.string().refine((pattern) => {
     const name = pattern.replace(
@@ -61,13 +60,72 @@ export const environmentInput = z.strictObject({
     );
   }),
 });
+export const terraformSettings = z.strictObject({
+  owner: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}$/i),
+  name: z.string().regex(/^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i),
+  baseBranch: z
+    .string()
+    .min(1)
+    .max(255)
+    .regex(/^[a-z0-9_/-][a-z0-9_/.-]*$/i)
+    .refine(
+      (branch) =>
+        !branch.includes("..") &&
+        branch
+          .split("/")
+          .every(
+            (part) =>
+              part.length > 0 &&
+              !part.startsWith(".") &&
+              !part.endsWith(".lock"),
+          ) &&
+        !branch.endsWith("."),
+    ),
+  pathPattern: z
+    .string()
+    .max(240)
+    .refine((pattern) => {
+      const path = pattern.replaceAll("{subscriptionId}", "subscription");
+      return (
+        path === "." ||
+        path.split("/").every((part) => /^[a-z0-9_-][a-z0-9_.-]*$/i.test(part))
+      );
+    }),
+  contractVersion: z.literal(1).default(1),
+  autoMerge: z.boolean().default(false),
+  applyTimeoutMinutes: z.int().min(1).max(1440).default(120),
+});
+export type TerraformSettings = z.infer<typeof terraformSettings>;
+
+export function terraformRoot(pattern: string, subscription: string) {
+  return pattern.replaceAll("{subscriptionId}", subscription);
+}
+
+export const environmentInput = environmentFields
+  .extend({
+    deploymentMode: z.enum(["ARM", "Terraform"]),
+    terraform: terraformSettings.optional(),
+  })
+  .refine(
+    (input) =>
+      (input.deploymentMode === "Terraform") === Boolean(input.terraform),
+    {
+      path: ["terraform"],
+      error: "Terraform settings are required in Terraform mode only.",
+    },
+  );
+
+export const flushConnectionInput = environmentFields
+  .pick({ flushConnection: true })
+  .required();
+
 export const operationalDefaults = {
   driftPollMinutes: 5,
   automaticOverwrite: false,
   hitsWindowDays: 30,
   flushConnection: false,
 };
-export const environmentSettingsInput = environmentInput
+export const environmentSettingsInput = environmentFields
   .pick({ nsgPattern: true, resourceGroupPattern: true })
   .extend({
     driftPollMinutes: z.int().min(1).max(1440),
@@ -79,7 +137,8 @@ export const environmentSettingsInput = environmentInput
 export const recordedEnvironment = z.object({
   id: z.string(),
   name: z.string(),
-  deploymentMode: z.literal("ARM"),
+  deploymentMode: z.enum(["ARM", "Terraform"]),
+  terraform: terraformSettings.optional(),
   scope: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("managementGroup"), groupId: z.string() }),
     z.object({
@@ -105,7 +164,18 @@ export const permissionCheck = z.object({
 });
 export type RoleCheck = z.infer<typeof roleCheck>;
 export type PermissionCheck = z.infer<typeof permissionCheck>;
-export const environmentView = environmentInput.extend({
+export const environmentView = environmentFields.extend({
+  deploymentMode: z.enum(["ARM", "Terraform"]),
+  terraform: terraformSettings.optional(),
+  terraformBootstrap: z
+    .object({
+      number: z.int(),
+      url: z.url(),
+      headSha: z.string(),
+      state: z.string(),
+    })
+    .optional(),
+  repositoryAllowsAutoMerge: z.boolean().optional(),
   ...environmentSettingsInput.partial().pick({
     driftPollMinutes: true,
     automaticOverwrite: true,

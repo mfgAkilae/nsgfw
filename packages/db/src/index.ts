@@ -65,6 +65,7 @@ import * as folders from "./migrations/034-rule-folders.js";
 import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
+import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
@@ -220,6 +221,7 @@ const migrations = {
   "037-inventory-adopt": inventoryAdopt,
   "038-engine-retranslation": retranslation,
   "039-folder-history": folderHistory,
+  "040-terraform-github": terraformGithub,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -296,3 +298,6 @@ export {
   freshEmergencySession,
 } from "./emergency.js";
 export * from "./emergency-reviews.js";
+
+export { withDeploymentLease } from "./deployment-lease.js";
+export { prepareDeployment, publicationLock } from "./deployment-plan.js";

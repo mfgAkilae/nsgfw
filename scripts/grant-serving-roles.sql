@@ -1,4 +1,6 @@
 grant select on kysely_migration to :"worker_role", :"api_role";
+grant select, insert, update on terraform_stage to :"worker_role";
+grant select(environment_id,version,position,pull,status) on terraform_stage to :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";
 grant select, insert, update on environment_rule_hits to :"worker_role";

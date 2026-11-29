@@ -207,6 +207,7 @@ export async function publicationFacts(
       "name",
       "scope",
       "deployment_mode as deploymentMode",
+      "terraform_settings as terraform",
       "nsg_pattern as nsgPattern",
       "resource_group_pattern as resourceGroupPattern",
       "drift_poll_minutes as driftPollMinutes",
@@ -221,7 +222,10 @@ export async function publicationFacts(
     facts.push({
       kind: "environmentSetting",
       id: env.id,
-      value: recordedEnvironment.parse(env),
+      value: recordedEnvironment.parse({
+        ...env,
+        terraform: env.terraform ?? undefined,
+      }),
     });
   facts.push({
     kind: "environmentSettingsRecorded",
