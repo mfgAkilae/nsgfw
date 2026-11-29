@@ -1,8 +1,18 @@
+import {
+  engineTransition,
+  scopeTranslationPublication,
+  type RetranslationPublicationContext,
+  reconcileRetranslation,
+  prepareRetranslation,
+  retranslationPublisher,
+  preparedRetranslation,
+} from "./retranslation.js";
 import { preparedRevert, revertPublisher } from "./prepared-revert.js";
 import {
   digestEvidence,
   owedScopes,
   emergencyAuthorized,
+  emergencyMissing,
   emergencyScopeKey,
   freshEmergencySession,
   type EmergencyRequest,
@@ -321,7 +331,7 @@ export async function applyApprovalLevel(
 export async function versionList(db: Db, tenant: string, number?: number) {
   const result =
     await sql<VersionHeader>`select v.number,c.committed_at as "committedAt",
-    (e.version is not null) as emergency,c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
+    (e.version is not null and not e.request ? 'retranslationCarry') as emergency,c.description,c.ticket,c.actor_name as actor,coalesce(c.actor_id,s.owner_id) as "actorId",s.history_action as "historyAction",s.history_version as "historyVersion",
     c.engine_version as "engineVersion",c.set_id as "setId",c.revision
     from rule_base_version v left join version_commit c on c.number=v.number
     left join emergency_commit e on e.version=v.number
@@ -353,7 +363,7 @@ async function receipt(
       description: string;
       ticket: string;
     }>`
-    select e.request as emergency,c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
+    select case when not e.request ? 'retranslationCarry' then e.request end as emergency,c.number,c.revision,c.edit_token,c.description,c.ticket,u.handover->>'id' as "handoverId",case when c.tool_path_review ? 'reason' then c.tool_path_review end as confirmation from version_commit c
     left join emergency_commit e on e.version=c.number
     join change_set s on s.id=c.set_id
     left join change_set_submission u on u.set_id=c.set_id and u.revision=c.revision and not u.policy_pending
@@ -428,10 +438,10 @@ export async function publishVersion(
   reviewKey: string,
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
-  context?: { automaticAdoptEnvironmentIds: readonly string[] },
+  context?: RetranslationPublicationContext,
 ) {
   if (
-    context &&
+    context?.automaticAdoptEnvironmentIds &&
     (actor.id !== inventoryActor ||
       !context.automaticAdoptEnvironmentIds.length)
   )
@@ -468,6 +478,20 @@ export async function publishVersion(
   await sql`select set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
     trx,
   );
+  const publication = await scopeTranslationPublication(
+    trx,
+    request.setId,
+    snapshot,
+    facts,
+    context,
+    record,
+  );
+  const { pending, carryOwed } = publication;
+  snapshot = publication.snapshot;
+  facts = publication.facts;
+  await sql`select set_config('nsgfw.retranslation_publication',${request.setId},true)`.execute(
+    trx,
+  );
   const selections = await trx
     .selectFrom("current_change_set")
     .select(["tenant_id", "owner_id"])
@@ -490,10 +514,14 @@ export async function publishVersion(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review)
-      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb)`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending)
+      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending})`.execute(
     trx,
   );
+  if (carryOwed.length && !request.emergency)
+    await sql`insert into emergency_commit(version,request,policy,owed) values(${number},${JSON.stringify({ reason: "Re-translation · " + actor.name, retranslationCarry: true, waivers: {} })}::jsonb,'{}',${JSON.stringify(carryOwed)}::jsonb)`.execute(
+      trx,
+    );
   await replaceValues(trx, "rule_base_value", number, baseValues);
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
@@ -523,6 +551,7 @@ export async function publishVersion(
       tenant: person.tenant_id,
       id: person.owner_id,
     });
+  return carryOwed;
 }
 
 /** Acquire after the policy lock. A previous replica can still hold an author row first. */
@@ -573,6 +602,7 @@ type Publisher =
   | typeof adoptPublisher
   | ScheduledActor
   | (AccessActor & { name: string })
+  | typeof retranslationPublisher
   | typeof expiryPublisher
   | typeof revertPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
@@ -584,8 +614,13 @@ function openToolProposal(
   tenant: string,
   setId: string,
   publisher:
-    typeof expiryPublisher | typeof revertPublisher | typeof adoptPublisher,
+    | typeof adoptPublisher
+    | typeof expiryPublisher
+    | typeof revertPublisher
+    | typeof retranslationPublisher,
 ) {
+  if (publisher === retranslationPublisher)
+    return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and ${preparedRetranslation} and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)`;
   if (publisher === revertPublisher)
     return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
       join change_set_preview p on p.set_id=s.id and p.revision=s.revision
@@ -614,11 +649,12 @@ export async function publishApprovedExpiries(
     revision: number;
     base: number;
     description: string;
+    retranslation: boolean;
     revert: boolean;
     owner: string;
-  }>`select s.id,s.revision,s.base_version as base,s.description,s.owner_id as owner, (${preparedRevert}) as revert
+  }>`select s.id,s.revision,s.base_version as base,s.description,s.owner_id as owner, (${preparedRevert}) as revert,(${preparedRetranslation}) as retranslation
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
-    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert}) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
+    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert}) or (${preparedRetranslation}) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
     and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
@@ -626,11 +662,13 @@ export async function publishApprovedExpiries(
   for (const row of rows) {
     await publishReviewedVersion(
       db,
-      row.revert
-        ? revertPublisher
-        : row.owner === inventoryActor
-          ? adoptPublisher
-          : expiryPublisher,
+      row.retranslation
+        ? retranslationPublisher
+        : row.revert
+          ? revertPublisher
+          : row.owner === inventoryActor
+            ? adoptPublisher
+            : expiryPublisher,
       settings,
       {
         setId: row.id,
@@ -721,12 +759,13 @@ export async function commitVersion(
   );
 }
 
-export function publishScheduledCommits(
+export async function publishScheduledCommits(
   db: Db,
   settings: Omit<PublicationSettings, "approvalLevel">,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
 ) {
+  await prepareRetranslation(db, settings.tenantId);
   return runDueSchedules(db, settings.tenantId, (actor, request) =>
     publishReviewedVersion(db, actor, settings, request, check, readWriters),
   );
@@ -750,13 +789,30 @@ async function publishReviewedVersion(
     "scheduleId" in actor
       ? await scheduledDraft(db, tenantId, actor, request.setId)
       : undefined;
+  const manualProposal =
+    !("automatic" in actor || "scheduleId" in actor) &&
+    !request.emergency &&
+    !schedule &&
+    (
+      await sql`select 1 ${openToolProposal(tenantId, request.setId, retranslationPublisher)}`.execute(
+        db,
+      )
+    ).rows.length > 0;
+  if (manualProposal && "kind" in actor && actor.kind === "servicePrincipal")
+    return { status: 403, body: { reason: "humanEditorRequired" } } as const;
+  const proposalPublisher =
+    "automatic" in actor
+      ? actor
+      : manualProposal
+        ? retranslationPublisher
+        : undefined;
   const current =
     "scheduleId" in actor
       ? scheduled && {
           ...scheduled,
           token: JSON.stringify([scheduled.token, scheduled.base]),
         }
-      : "automatic" in actor
+      : proposalPublisher
         ? (
             await sql<{
               setId: string;
@@ -766,7 +822,7 @@ async function publishReviewedVersion(
               summary: { status: string; reason?: string } | null;
             }>`select s.id as "setId",s.revision,
     '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
-    ${openToolProposal(tenantId, request.setId, actor)}`.execute(db)
+    ${openToolProposal(tenantId, request.setId, proposalPublisher)}`.execute(db)
           ).rows[0]
         : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
@@ -786,6 +842,7 @@ async function publishReviewedVersion(
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (
+    !proposalPublisher &&
     !("automatic" in actor) &&
     !("scheduleId" in actor) &&
     (await refreshImport(
@@ -839,13 +896,26 @@ async function publishReviewedVersion(
   if (!source)
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
-  const reviewedTranslation = translateDraft(reviewedDraft);
+  if (request.emergency) reviewedDraft.engineReview = "carry";
+  const reviewedOrdinary = translateDraft(reviewedDraft);
   const qualifiesForAutomaticAdopt =
     actor === adoptPublisher &&
     !!source.adopt &&
     reviewedDraft.edits.every((e) => e.kind === "inventory");
   const reviewedAuto =
-    qualifiesForAutomaticAdopt && closingAdoptEnvironments(reviewedTranslation);
+    qualifiesForAutomaticAdopt && closingAdoptEnvironments(reviewedOrdinary);
+  if (
+    reviewedAuto &&
+    !(await validInventoryProposal(db, tenantId, request.setId))
+  )
+    return { status: 409, body: { reason: "inventoryChanged" } } as const;
+  const reviewedTranslation = reviewedAuto
+    ? translateDraft({
+        ...reviewedDraft,
+        engineReview: "carry",
+        carryEnvironmentIds: reviewedAuto,
+      })
+    : reviewedOrdinary;
   const requirements = reviewedAuto
     ? []
     : await approvalRequirements(
@@ -854,12 +924,20 @@ async function publishReviewedVersion(
         reviewedDraft,
         reviewedTranslation,
       );
-  const outstanding = await missingApprovals(
-    db,
-    tenantId,
-    request.setId,
-    request.revision,
-    requirements,
+  if (manualProposal && !requirements.some((r) => r.level === "none"))
+    return { status: 403, body: { reason: "toolCommitRequired" } } as const;
+  const waiting =
+    "waitingForRetranslation" in reviewedTranslation &&
+    reviewedTranslation.waitingForRetranslation;
+  const outstanding = emergencyMissing(
+    await missingApprovals(
+      db,
+      tenantId,
+      request.setId,
+      request.revision,
+      requirements,
+    ),
+    request.emergency ? reviewedTranslation.carriedZoneIds : undefined,
   );
   if (request.emergency) {
     if (
@@ -884,6 +962,23 @@ async function publishReviewedVersion(
       return { status: 409, body: { reason: "policyReviewChanged" } } as const;
   } else if (outstanding.length)
     return { status: 403, body: { reason: "approvalRequired" } } as const;
+  // Neutral inventory can supply the Region of a carried NSG outside the
+  // Adopt's changed subnet. Stage 1 must check the target Deployment will use.
+  const inventoryRegions = (snapshot: TranslationSnapshot) =>
+    new Map(
+      snapshot.inventory.subnets?.map((subnet) => [
+        subnet.id.toLowerCase(),
+        subnet.region,
+      ]),
+    );
+  const reviewedSnapshot = reviewedAuto
+    ? await neutralSnapshot(
+        db,
+        tenantId,
+        reviewedTranslation.snapshot,
+        new Set(),
+      )
+    : reviewedTranslation.snapshot;
   const reviewed = computeDraftPreview(reviewedDraft, reviewedTranslation);
   const plannedVersion = await nextVersionNumber(db, source.baseVersion);
   const checkedIds = new Set<string>();
@@ -904,7 +999,12 @@ async function publishReviewedVersion(
     return held;
   };
   let reviewedHeld: Set<string> | undefined;
-  if (!schedule && reviewed.status === "ready" && reviewed.plan.writes.length) {
+  if (
+    !waiting &&
+    !schedule &&
+    reviewed.status === "ready" &&
+    reviewed.plan.writes.length
+  ) {
     const grants = await publisherGrants(db, tenantId, actor);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -924,19 +1024,14 @@ async function publishReviewedVersion(
         ),
       ),
     );
-    const pins = new Map(
-      reviewedTranslation.snapshot.inventory.subnets?.map((p) => [
-        p.id.toLowerCase(),
-        p.region,
-      ]),
-    );
+    const pins = inventoryRegions(reviewedSnapshot);
     const previous = new Map(
       source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
     );
     const imports = new Map(
       source.imports.map((entry) => [entry.zoneId, entry]),
     );
-    const snapshot = reviewedTranslation.snapshot;
+    const snapshot = reviewedSnapshot;
     const policies = new Map(
       snapshot.nsgs.map((n) => [n.managedNsgId.toLowerCase(), n]),
     );
@@ -1041,14 +1136,14 @@ async function publishReviewedVersion(
     const set =
       "scheduleId" in actor
         ? await scheduledDraft(trx, tenantId, actor, request.setId, true)
-        : "automatic" in actor
+        : proposalPublisher
           ? (
               await sql<{
                 base: number;
                 revision: number;
                 token: string;
                 result: DraftPreview | null;
-              }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openToolProposal(tenantId, request.setId, actor)}`.execute(
+              }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openToolProposal(tenantId, request.setId, proposalPublisher)}`.execute(
                 trx,
               )
             ).rows[0]
@@ -1138,12 +1233,42 @@ async function publishReviewedVersion(
     const draft = changed
       ? materializePreview({ ...source, ...observed })
       : reviewedDraft;
-    const translated = changed ? translateDraft(draft) : reviewedTranslation;
+    if (request.emergency) draft.engineReview = "carry";
+    const ordinary =
+      changed || reviewedAuto ? translateDraft(draft) : reviewedOrdinary;
     const automaticAdoptEnvironmentIds =
-      qualifiesForAutomaticAdopt && closingAdoptEnvironments(translated);
+      qualifiesForAutomaticAdopt &&
+      draft.edits.every((e) => e.kind === "inventory") &&
+      closingAdoptEnvironments(ordinary);
+    if (!isDeepStrictEqual(automaticAdoptEnvironmentIds, reviewedAuto))
+      return { status: 409, body: { reason: "inventoryChanged" } } as const;
+    const translated = automaticAdoptEnvironmentIds
+      ? translateDraft({
+          ...draft,
+          engineReview: "carry",
+          carryEnvironmentIds: automaticAdoptEnvironmentIds,
+        })
+      : ordinary;
+    const publishedSnapshot = automaticAdoptEnvironmentIds
+      ? await neutralSnapshot(trx, tenantId, translated.snapshot, new Set())
+      : translated.snapshot;
+    if (
+      automaticAdoptEnvironmentIds &&
+      (!isDeepStrictEqual(
+        versionWriteState(reviewedSnapshot),
+        versionWriteState(publishedSnapshot),
+      ) ||
+        !isDeepStrictEqual(
+          inventoryRegions(reviewedSnapshot),
+          inventoryRegions(publishedSnapshot),
+        ))
+    )
+      return { status: 409, body: { reason: "inventoryChanged" } } as const;
     const requirements = automaticAdoptEnvironmentIds
       ? []
       : await approvalRequirements(trx, tenantId, draft, translated);
+    if (manualProposal && !requirements.some((r) => r.level === "none"))
+      return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -1197,7 +1322,7 @@ async function publishReviewedVersion(
       settings.paths ?? [],
     );
     if (
-      (changed &&
+      ((changed || automaticAdoptEnvironmentIds) &&
         (reviewed.status !== "ready" ||
           actual.status !== "ready" ||
           !isDeepStrictEqual(reviewed.plan.writes, actual.plan.writes))) ||
@@ -1217,7 +1342,15 @@ async function publishReviewedVersion(
       actual.status !== "ready" ||
       !isDeepStrictEqual(
         set.result,
-        JSON.parse(JSON.stringify(actual)) as unknown,
+        JSON.parse(
+          JSON.stringify(
+            automaticAdoptEnvironmentIds
+              ? computeDraftPreview(draft, ordinary)
+              : request.emergency && translated.carriedZoneIds?.length
+                ? computeDraftPreview({ ...draft, engineReview: "ordinary" })
+                : actual,
+          ),
+        ) as unknown,
       )
     ) {
       if ("scheduleId" in actor) {
@@ -1340,12 +1473,15 @@ async function publishReviewedVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missingAtPublication },
       } as const;
-    const outstanding = await missingApprovals(
-      trx,
-      tenantId,
-      request.setId,
-      request.revision,
-      requirements,
+    const outstanding = emergencyMissing(
+      await missingApprovals(
+        trx,
+        tenantId,
+        request.setId,
+        request.revision,
+        requirements,
+      ),
+      request.emergency ? translated.carriedZoneIds : undefined,
     );
     if (request.emergency && emergencyEvidence) {
       if (
@@ -1378,6 +1514,39 @@ async function publishReviewedVersion(
         } as const;
     } else if (outstanding.length)
       return { status: 403, body: { reason: "approvalRequired" } } as const;
+    if (waiting && !schedule) {
+      await reconcileRetranslation(
+        trx,
+        tenantId,
+        head.number,
+        await engineTransition(trx, head.number),
+        record,
+      );
+      if (!("automatic" in actor || "scheduleId" in actor)) {
+        const saved = await saveSchedule(trx, actor, request, {
+          afterRetranslation: true,
+        });
+        if (saved === "stale")
+          return { status: 409, body: { reason: "scheduleChanged" } } as const;
+        if (saved === "changed")
+          record({
+            tenantId,
+            actorId: actor.id,
+            actor: actor.name,
+            kind: "commits",
+            action: "queueAfterRetranslation",
+            setId: request.setId,
+            subject: request.setId,
+            reason: "Re-translation",
+            result: "success",
+            scopes: await changeSetScopes(trx, request.setId),
+          });
+      }
+      return {
+        status: 202,
+        body: { reason: "waitingForRetranslation" },
+      } as const;
+    }
     if (schedule && !("automatic" in actor) && !("scheduleId" in actor)) {
       const result = await saveSchedule(trx, actor, request, schedule);
       if (result === "stale")
@@ -1403,7 +1572,7 @@ async function publishReviewedVersion(
       source.rules,
       source.folders.at(-1),
     );
-    const baseValues = ruleBaseValues(translated.snapshot.base, layout);
+    const baseValues = ruleBaseValues(publishedSnapshot.base, layout);
     const number = await nextVersionNumber(trx, head.number);
     if ((request.emergency || checkedIds.size) && number !== plannedVersion)
       return { status: 409, body: { reason: "previewChanged" } } as const;
@@ -1411,7 +1580,7 @@ async function publishReviewedVersion(
       await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
         trx,
       );
-    await publishVersion(
+    const carryOwed = await publishVersion(
       trx,
       number,
       actor,
@@ -1425,19 +1594,25 @@ async function publishReviewedVersion(
           toolClientId: settings.toolClientId ?? null,
           toolSubnetIds: settings.toolSubnetIds ?? [],
         },
-        translated.snapshot,
+        publishedSnapshot,
         configuredPaths.additions,
       ),
       impact.reviewKey,
-      translated.snapshot,
+      publishedSnapshot,
       record,
       automaticAdoptEnvironmentIds
         ? { automaticAdoptEnvironmentIds }
-        : undefined,
+        : request.emergency
+          ? {
+              carryEnvironmentIds: requirements.flatMap((r) =>
+                r.zone ? [r.zone.environmentId] : [],
+              ),
+            }
+          : undefined,
     );
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)
-        values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify(owedScopes(requirements, outstanding))}::jsonb)`.execute(
+        values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify([...new Map([...owedScopes(requirements, outstanding), ...carryOwed].map((r) => [r.scope, r])).values()])}::jsonb)`.execute(
         trx,
       );
     // Seed the first Deployment with the association and the exact pre-Import policy.

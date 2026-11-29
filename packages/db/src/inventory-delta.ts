@@ -312,6 +312,7 @@ export function classifyFacts(input: Inputs, changes: Fact[]) {
       ...input,
       candidate: input.baseline,
       candidateInventory,
+      engineReview: "ordinary",
       edits: [],
     });
   const neutral: Fact[] = [],

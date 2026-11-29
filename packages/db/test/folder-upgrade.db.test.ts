@@ -9,8 +9,8 @@ import {
 } from "kysely/migration";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
-import { openDatabase } from "../src/index.js";
-import { claimPreview, finishPreview } from "../src/draft-previews.js";
+import { migrateJobQueue, openDatabase } from "../src/index.js";
+import { claimPreview } from "../src/draft-previews.js";
 import { versionFolders } from "../src/folder-layout.js";
 
 it("upgrades real 033 permissions and layout, fencing an old Folder Preview without consuming it", async () => {
@@ -18,6 +18,7 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
   if (!url) throw new Error("Missing test database");
   const root = openDatabase(url, "migrate");
   const schema = "folder_upgrade_" + randomUUID().replaceAll("-", "");
+  const queue = "join_" + randomUUID().replaceAll("-", "");
   const role = schema + "_api";
   const reader = schema + "_reader";
   const address = new URL(url);
@@ -164,21 +165,15 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
             connection,
           );
         expect(queued.rows).toHaveLength(1);
-        expect(
-          await finishPreview(connection, claim, {
-            status: "blocked",
-            reason: "invalidInputs",
-            edits: [
-              {
-                revision: 1,
-                kind: "folder",
-                verb: "edit",
-                id: "42",
-                name: "Renamed",
-              },
-            ],
-          }),
-        ).toBe(true);
+        // At 034 the serving worker has only the Folder compatibility bit.
+        const finished = await sql`with owned as (
+          delete from preview_request where set_id=${claim.set_id} and claim=${claim.claim} and revision=${claim.revision}
+          returning set_id,revision
+        ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,result,summary)
+          select set_id,revision,true,true,true,true,'{"status":"blocked","reason":"invalidInputs","edits":[{"revision":1,"kind":"folder","verb":"edit","id":"42","name":"Renamed"}]}','{"status":"blocked","edits":1}' from owned returning set_id`.execute(
+          connection,
+        );
+        expect(finished.rows).toHaveLength(1);
         const preview =
           await sql`select read_folder_operations,summary->>'edits' as edits from change_set_preview where set_id=${set}`.execute(
             connection,
@@ -260,9 +255,64 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
           .execute()
       ).map(({ name }) => name),
     ).toEqual(["036-emergency-commit", "035-scheduled-commits"]);
+    await sql`grant select(engine_version),insert(engine_version) on version_commit to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select(owner_id) on change_set to ${sql.id(reader)}`.execute(
+      db,
+    );
+    const inventory = await legacy.migrateTo("037-inventory-adopt");
+    if (inventory.error)
+      throw new Error("Migration to 037 failed", { cause: inventory.error });
+    await migrateJobQueue(address.href, queue);
+    await sql`insert into ${sql.table(queue + ".job")}(name,data) values('environment-permissions','{}')`.execute(
+      db,
+    );
+    const transition = await legacy.migrateTo("038-engine-retranslation");
+    if (transition.error)
+      throw new Error("Migration to 038 failed", { cause: transition.error });
+    expect(
+      (
+        await sql`select after_retranslation from scheduled_commit where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ after_retranslation: false }]);
+    await migrateJobQueue(address.href, queue);
+    expect(
+      (
+        await sql`select from ${sql.table(queue + ".job")} where name='environment-permissions'`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(1);
+    expect(
+      (
+        await sql`select p.result,a.seen,a.preview_digest from change_set_approval a join change_set_preview p using(set_id,revision) where set_id=${reviewed}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(saved.rows);
+    const acl = () =>
+      sql`select has_column_privilege(${role},'version_commit','translation_pending','INSERT') as publish,
+      has_column_privilege(${reader},'change_set','retranslation_engine','SELECT') as see,
+      has_column_privilege(${reader},'change_set','retranslation_engine','INSERT') as create`.execute(
+        db,
+      );
+    expect((await acl()).rows).toEqual([
+      { publish: true, see: true, create: false },
+    ]);
+    await sql`revoke insert(translation_pending) on version_commit from ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`select grant_retranslation_runtime()`.execute(db);
+    expect((await acl()).rows).toEqual([
+      { publish: true, see: true, create: false },
+    ]);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();
+    await root.schema.dropSchema(queue).ifExists().cascade().execute();
     await sql`drop role if exists ${sql.id(role)},${sql.id(reader)}`.execute(
       root,
     );

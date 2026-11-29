@@ -47,8 +47,11 @@ export async function saveSchedule(
   db: Db,
   actor: AccessActor & { name: string },
   request: CommitRequest,
-  time: ScheduleTime,
+  time: ScheduleTime | { afterRetranslation: true },
 ) {
+  const waiting = "afterRetranslation" in time;
+  const at = waiting ? sql`clock_timestamp()` : sql`${time.at}::timestamptz`;
+  const previousId = waiting ? null : (time.previousId ?? null);
   const params = {
     description: request.description.trim(),
     ticket: request.ticket?.trim() ?? "",
@@ -56,17 +59,19 @@ export async function saveSchedule(
     confirmation: JSON.stringify(request.toolPathConfirmation ?? null),
   };
   const changed =
-    await sql`insert into scheduled_commit as q(set_id,due_at,actor_id,actor_name,actor_kind,description,ticket,handover_id,path_confirmation)
-    select ${request.setId},${time.at}::timestamptz,${actor.id},${actor.name},${"kind" in actor ? actor.kind : "user"},${params.description},${params.ticket},${params.handover}::uuid,${params.confirmation}::jsonb
-    where ${time.at}::timestamptz>clock_timestamp() and (${time.previousId ?? null}::uuid is null or exists(select from scheduled_commit where id=${time.previousId ?? null} and set_id=${request.setId}))
+    await sql`insert into scheduled_commit as q(set_id,due_at,actor_id,actor_name,actor_kind,description,ticket,handover_id,path_confirmation,after_retranslation)
+    select ${request.setId},${at},${actor.id},${actor.name},${"kind" in actor ? actor.kind : "user"},${params.description},${params.ticket},${params.handover}::uuid,${params.confirmation}::jsonb,${waiting}
+    where (${waiting} or ${at}>clock_timestamp()) and (${previousId}::uuid is null or exists(select from scheduled_commit where id=${previousId} and set_id=${request.setId}))
     on conflict(set_id) do update set id=gen_random_uuid(), due_at=excluded.due_at, actor_id=excluded.actor_id,actor_name=excluded.actor_name,actor_kind=excluded.actor_kind,
-      description=excluded.description,ticket=excluded.ticket,handover_id=excluded.handover_id,path_confirmation=excluded.path_confirmation
-      where q.id=${time.previousId ?? null}::uuid returning id`.execute(db);
+      description=excluded.description,ticket=excluded.ticket,handover_id=excluded.handover_id,path_confirmation=excluded.path_confirmation,
+      after_retranslation=excluded.after_retranslation where q.id=${previousId}::uuid returning id`.execute(
+      db,
+    );
   if (changed.rows.length) return "changed";
   // A retry after a lost response must not replace a moved schedule.
   const same =
     (
-      await sql`select from scheduled_commit where set_id=${request.setId} and actor_id=${actor.id} and due_at=${time.at}::timestamptz
+      await sql`select from scheduled_commit where set_id=${request.setId} and actor_id=${actor.id} and after_retranslation=${waiting} and (${waiting} or due_at=${at})
     and (description,ticket,handover_id,path_confirmation) is not distinct from
       (${params.description}::text,${params.ticket}::text,${params.handover}::uuid,${params.confirmation}::jsonb)`.execute(
         db,

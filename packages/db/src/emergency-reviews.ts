@@ -38,11 +38,12 @@ interface Review {
   base_version: number;
   owner_id: string;
   reason: string;
+  retranslationCarry: boolean;
   owed: Scope[];
   decisions: Record<string, Receipt>;
   revert_id: string | null;
 }
-const selectReview = sql`select e.version,c.set_id,c.revision,s.base_version,s.owner_id,e.request->>'reason' as reason,e.owed,e.decisions,e.revert_id
+const selectReview = sql`select e.version,c.set_id,c.revision,s.base_version,s.owner_id,e.request->>'reason' as reason,e.request ? 'retranslationCarry' as "retranslationCarry",e.owed,e.decisions,e.revert_id
  from emergency_commit e join version_commit c on c.number=e.version join change_set s on s.id=c.set_id`;
 function visibleScope(
   r: Scope,
@@ -80,6 +81,7 @@ export async function emergencyHistory(
           row.version,
           {
             reason: row.reason,
+            ...(row.retranslationCarry && { retranslationCarry: true }),
             rejected: !!row.revert_id,
             scopes: visible.map((r) => ({
               scope: r.scope,
@@ -112,6 +114,7 @@ async function project(
     version: row.version,
     baseVersion: row.base_version,
     reason: row.reason,
+    ...(row.retranslationCarry && { retranslationCarry: true }),
     scopes,
     approvable,
     reviewKey: digestEvidence([actor.id, row.version, scopes, approvable]),
@@ -159,6 +162,7 @@ export function decideEmergency(
       )
     ).rows[0];
     if (!row) return { status: 404 };
+    if (row.retranslationCarry && decision === "reject") return { status: 403 };
     const nodes = await scopeNodes(trx, tenant);
     const reviewed = row.owed.filter((scope) => {
       const receipt = row.decisions[scope.scope];

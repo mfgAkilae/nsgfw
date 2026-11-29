@@ -76,6 +76,26 @@ it("provisions a fresh column-level publisher without co-editor or schedule-crea
   try {
     await expectDedicatedPublisher(publisher);
     await expectDedicatedPublisher(worker);
+    expect(
+      (
+        await sql`select
+      has_column_privilege(${worker},'version_commit','translation_pending','INSERT') as publish,
+      has_column_privilege(${api},'change_set','retranslation_engine','SELECT') as read,
+      has_column_privilege(${worker},'change_set','retranslation_engine','INSERT') as prepare,
+      has_table_privilege(${worker},'inventory_poll','UPDATE') as observe,
+      has_table_privilege(${api},'inventory_poll','UPDATE') as api_observe`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        publish: true,
+        read: true,
+        prepare: true,
+        observe: true,
+        api_observe: false,
+      },
+    ]);
   } finally {
     await sql`drop owned by ${roles}; drop role ${roles}`.execute(db);
   }
