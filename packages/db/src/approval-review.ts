@@ -640,6 +640,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       revision: number;
       owner_id: string;
       participant: boolean;
+      hasPreview: boolean;
       policy_review: {
         revision: number;
         findings: (import("@nsgfw/model/environments").PolicyFinding & {
@@ -649,6 +650,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         unverifiedDeletes: string[];
       } | null;
     }>`select s.id,s.revision,s.owner_id,u.policy_review,
+      exists(select from change_set_preview p where (p.set_id,p.revision)=(s.id,s.revision)) as "hasPreview",
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
       where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
@@ -717,7 +719,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
           },
         }),
         canClaim,
-        canReview: row.participant || eligible.length > 0,
+        canReview: row.hasPreview && (row.participant || eligible.length > 0),
         state: missing.length ? "submitted" : "approved",
         canApprove: eligible.some((r) => r.level !== "four-eyes" || !author),
         canReject: eligible.length > 0,

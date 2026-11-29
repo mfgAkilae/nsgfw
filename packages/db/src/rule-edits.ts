@@ -180,7 +180,7 @@ export async function baseline(
 export async function appendRuleOperations(
   trx: Kysely<Database>,
   active: { id: string; revision: number },
-  author: Author,
+  author: Pick<Author, "tenant" | "id">,
   pending: Operation[],
   placement?: { layoutOnly?: boolean; folderId?: string },
 ) {

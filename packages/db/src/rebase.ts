@@ -432,6 +432,7 @@ export async function rebaseOpenSets(
   inventory: PlacementInventory,
   publisher: { id: string; name: string },
   audit: (event: AuditEvent) => void,
+  onlySet?: string,
 ) {
   // Folder conflict resolution belongs to #125. Keep the private revision
   // intact until it can be rebased without losing or applying another layout.
@@ -440,7 +441,7 @@ export async function rebaseOpenSets(
   // Rebase changes the revision, never the primary key. Preview completion
   // needs a foreign-key reference to this set while it owns its request row.
   const sets = (
-    await sql<OpenSet>`select s.* from change_set s where ${open} order by s.id for no key update`.execute(
+    await sql<OpenSet>`select s.* from change_set s where ${open} ${onlySet ? sql`and s.id=${onlySet}` : sql``} order by s.id for no key update`.execute(
       db,
     )
   ).rows;

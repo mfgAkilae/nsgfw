@@ -19,6 +19,9 @@ export function browserOnly(path: string, method: string) {
   return (
     path.startsWith("/auth/") ||
     path === "/api/session" ||
+    path === "/api/versions/emergency" ||
+    path === "/api/versions/:version/emergency-review" ||
+    path === "/api/change-sets/:id/previews/:revision/emergency" ||
     path === "/api/preferences" ||
     (path === "/api/instance/recovery" && method === "POST") ||
     path === "/api/access/assignments" ||

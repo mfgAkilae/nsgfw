@@ -43,39 +43,46 @@ const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const layerWarnings = process.argv.includes("--layer-warnings");
 const scheduleFixture = process.argv.includes("--scheduled-commits");
+const emergencyFixture = process.argv.includes("--emergency");
 const versionFixture =
-  scheduleFixture || layerWarnings || process.argv.includes("--versions");
+  scheduleFixture ||
+  emergencyFixture ||
+  layerWarnings ||
+  process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
 const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const appPort = scheduleFixture
-  ? Number(process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
-  : policyFixture
-    ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
-    : health
-      ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
-      : layerWarnings
-        ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
-        : settings
-          ? Number(process.env.SETTINGS_PORT ?? 18102)
-          : deploymentFixture
-            ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-            : adminSetup
-              ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-              : coverage
-                ? Number(process.env.COVERAGE_PORT ?? 18090)
-                : onboarding
-                  ? Number(process.env.ONBOARDING_PORT ?? 18086)
-                  : versionFixture
-                    ? Number(process.env.VERSIONS_PORT ?? 18084)
-                    : Number(
-                        process.env.NSGFW_ACCESS_TEST_PORT ??
-                          process.env.IDENTITY_FIXTURE_PORT ??
-                          18082,
-                      );
+const versionPort = scheduleFixture
+  ? (process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
+  : emergencyFixture
+    ? (process.env.EMERGENCY_PORT ?? 18120)
+    : (process.env.VERSIONS_PORT ?? 18084);
+const appPort = policyFixture
+  ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
+  : health
+    ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+    : layerWarnings
+      ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
+      : settings
+        ? Number(process.env.SETTINGS_PORT ?? 18102)
+        : deploymentFixture
+          ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+          : adminSetup
+            ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+            : coverage
+              ? Number(process.env.COVERAGE_PORT ?? 18090)
+              : onboarding
+                ? Number(process.env.ONBOARDING_PORT ?? 18086)
+                : versionFixture
+                  ? Number(versionPort)
+                  : Number(
+                      process.env.NSGFW_ACCESS_TEST_PORT ??
+                        process.env.IDENTITY_FIXTURE_PORT ??
+                        18082,
+                    );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -810,8 +817,24 @@ const app = await buildAppServer(undefined, {
     ? { checkPlannedPolicies: plannedPolicies }
     : versionFixture || onboarding
       ? {
-          checkPlannedPolicies: () =>
-            Promise.resolve({ blocked: false, findings: [] }),
+          checkPlannedPolicies: (writes) =>
+            Promise.resolve(
+              emergencyFixture && writes[0]
+                ? {
+                    blocked: true,
+                    findings: [
+                      {
+                        resourceId: writes[0].resourceId,
+                        assignmentId: "fixture-policy",
+                        displayName: "Local NSG policy",
+                        effect: "deny",
+                        reason: "Fixture restriction",
+                        ruleName: null,
+                      },
+                    ],
+                  }
+                : { blocked: false, findings: [] },
+            ),
         }
       : {}),
   recoveryResources: (subscriptions) =>

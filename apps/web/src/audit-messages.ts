@@ -1,5 +1,11 @@
 export const auditMessages = {
   en: {
+    audit_emergencyCommits: "Emergency Commits",
+    audit_emergencyCommit: "Emergency Commit",
+    audit_waivePolicyFinding: "Waive Policy finding",
+    audit_approveEmergencyCommit: "Approve Emergency Commit",
+    audit_rejectEmergencyCommit: "Reject Emergency Commit",
+    audit_approvals: "Approvals",
     auditLog: "Audit log",
     auditHealth: "Health",
     auditChain: "Audit chain",
@@ -85,6 +91,12 @@ export const auditMessages = {
     audit_retireServiceTags: "Retire regional service tags",
   },
   de: {
+    audit_emergencyCommits: "Emergency Commits",
+    audit_emergencyCommit: "Emergency Commit",
+    audit_waivePolicyFinding: "Waiver für Policy Finding",
+    audit_approveEmergencyCommit: "Emergency Commit freigeben",
+    audit_rejectEmergencyCommit: "Emergency Commit ablehnen",
+    audit_approvals: "Approvals",
     auditLog: "Audit Log",
     auditHealth: "Health",
     auditChain: "Audit Chain",

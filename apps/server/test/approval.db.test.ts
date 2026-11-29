@@ -547,6 +547,65 @@ it.each([false, true])(
   30000,
 );
 
+it("offers Review for a refreshed submission once the matching Preview is readable", async () => {
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  const draft = await edit(owner, "pending-review", "Pending review", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const list = await app.inject({ url: "/api/change-sets", cookies: owner });
+  expect(
+    (
+      await put(owner, path + "/details", {
+        token: list.json<{ token: string }>().token,
+        description: "Pending review",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const submitted = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: owner,
+    headers: { origin },
+    payload: { decision: "submit", revision: draft.revision },
+  });
+  expect(submitted.statusCode, submitted.body).toBe(204);
+  // Pause the real Preview worker between the revision change and artifact creation.
+  await db.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
+      trx,
+    );
+    await sql`update change_set set revision=revision+1 where id=${draft.setId}`.execute(
+      trx,
+    );
+    await sql`update preview_request set due_at=clock_timestamp()+interval '1 hour' where set_id=${draft.setId}`.execute(
+      trx,
+    );
+  });
+  const revision = draft.revision + 1;
+  const inbox = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
+    ).json<unknown[]>();
+  const detail = () =>
+    app.inject({
+      url: path + "/previews/" + String(revision),
+      cookies: reviewer,
+    });
+  expect(await inbox()).toMatchObject([
+    { id: draft.setId, revision, state: "submitted", canReview: false },
+  ]);
+  expect((await detail()).statusCode).toBe(404);
+  await sql`update preview_request set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await readyPreview(owner);
+  expect(await inbox()).toMatchObject([
+    { id: draft.setId, revision, canReview: true },
+  ]);
+  expect((await detail()).statusCode).toBe(200);
+});
+
 it("invalidates an approval on a clean rebase that changes reviewed traffic and reopens on an authored edit", async () => {
   const owner = await session(randomUUID()),
     other = await session(randomUUID());

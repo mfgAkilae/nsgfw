@@ -3,6 +3,11 @@ import {
   useApprovalComparison,
 } from "./ApprovalComparison.js";
 import { draftChanged } from "./draft-events.js";
+import {
+  useEmergencyAction,
+  EmergencyDrift,
+  type EmergencyPolicy,
+} from "./EmergencyReview.js";
 import { useWriterHandover, WriterHandover } from "./WriterHandover.js";
 import {
   StepUpDialog,
@@ -136,6 +141,8 @@ export function ApprovalSetting({ fresh }: { fresh: boolean }) {
 }
 const commitErrors: Partial<Record<string, MessageId>> = {
   approvalRequired: "commitApproval",
+  adminRequired: "emergencyUnavailable",
+  policyReviewChanged: "emergencyReviewChanged",
   pastExpiry: "pastExpiry",
   missingToolPaths: "missingToolPaths",
   unknownToolPath: "unknownToolPath",
@@ -145,10 +152,12 @@ const commitErrors: Partial<Record<string, MessageId>> = {
   unknown: "versionFailure",
 };
 export function CommitDialog({
+  emergency,
   draft,
   close,
   published,
 }: {
+  emergency: boolean;
   draft: {
     schedule?: { id: string; at: string };
     folderEditsSinceApproval?: {
@@ -168,14 +177,14 @@ export function CommitDialog({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
-    [later, setLater] = useState(!!draft.schedule),
+    [later, setLater] = useState(!emergency && !!draft.schedule),
     [when, setWhen] = useState(
       draft.schedule
         ? new Date(draft.schedule.at).toISOString().slice(0, 16)
         : "",
     ),
     [confirmed, setConfirmed] = useState(false),
-    [pathReason, setPathReason] = useState(""),
+    [enteredPathReason, setPathReason] = useState<string>(),
     [description, setDescription] = useState(draft.description),
     [ticket, setTicket] = useState(draft.ticket),
     [busy, setBusy] = useState(false),
@@ -185,10 +194,43 @@ export function CommitDialog({
     dialog.current?.showModal();
   }, []);
   const comparisons = useApprovalComparison(draft.setId, draft.revision);
+  const action = useEmergencyAction();
+  const [emergencyReason, setEmergencyReason] = useState(""),
+    [policy, setPolicy] = useState<EmergencyPolicy>(),
+    [waivers, setWaivers] = useState<Record<string, string>>({}),
+    [policyFailed, setPolicyFailed] = useState(false),
+    [policyRun, refreshPolicy] = useState(0);
+  const pathReason = enteredPathReason ?? (emergency ? emergencyReason : "");
+
+  useEffect(() => {
+    if (!emergency) return;
+    setPolicy(undefined);
+    setWaivers({});
+    setPolicyFailed(false);
+    const run = new AbortController();
+    void request(
+      `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}/emergency`,
+      { method: "POST", signal: run.signal },
+    )
+      .then((r) => r.json() as Promise<EmergencyPolicy>)
+      .then((data) => {
+        if (!run.signal.aborted) setPolicy(data);
+      })
+      .catch(() => {
+        if (!run.signal.aborted) setPolicyFailed(true);
+      });
+    return () => {
+      run.abort();
+    };
+  }, [draft.setId, draft.revision, draft.token, emergency, policyRun]);
   const handover = useWriterHandover(draft.setId, draft.revision);
   const review = draft.summary?.toolPaths;
   const closing = review?.hold === "closingToolPath";
   const incomplete =
+    (emergency &&
+      (!emergencyReason.trim() ||
+        !policy ||
+        policy.blockingKeys.some((k) => !waivers[k]?.trim()))) ||
     !description.trim() ||
     !comparisons ||
     comparisons.failed ||
@@ -203,36 +245,48 @@ export function CommitDialog({
     setBusy(true);
     setReason("");
     try {
-      const response = await fetch(
-        later ? "/api/versions/schedule" : "/api/versions",
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            setId: draft.setId,
-            token: draft.token,
-            revision: draft.revision,
-            description,
-            ticket,
-            ...(later && {
-              schedule: {
-                at: new Date(when + "Z").toISOString(),
-                ...(draft.schedule && { previousId: draft.schedule.id }),
-              },
-            }),
-            ...(handover.review?.confirmation?.id && {
-              handoverConfirmationId: handover.review.confirmation.id,
-            }),
-            ...(closing && {
-              toolPathConfirmation: {
-                reviewKey: review.reviewKey,
-                reason: pathReason.trim(),
-              },
-            }),
+      const payload = {
+        ...(emergency &&
+          policy && {
+            emergency: {
+              reason: emergencyReason,
+              reviewKey: policy.reviewKey,
+              waivers,
+            },
           }),
-        },
-      );
+        ...(later && {
+          schedule: {
+            at: new Date(when + "Z").toISOString(),
+            ...(draft.schedule && { previousId: draft.schedule.id }),
+          },
+        }),
+        setId: draft.setId,
+        token: draft.token,
+        revision: draft.revision,
+        description,
+        ticket,
+        ...(handover.review?.confirmation?.id && {
+          handoverConfirmationId: handover.review.confirmation.id,
+        }),
+        ...(closing && {
+          toolPathConfirmation: {
+            reviewKey: review.reviewKey,
+            reason: pathReason.trim(),
+          },
+        }),
+      };
+      const response = emergency
+        ? await action.send(
+            "/api/versions/emergency",
+            payload,
+            t("emergencyCommit"),
+          )
+        : await fetch(later ? "/api/versions/schedule" : "/api/versions", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+      if (!response) return;
       if (!response.ok) {
         const result = (await response.json()) as {
           reason?: string;
@@ -240,6 +294,8 @@ export function CommitDialog({
         };
         setScopes(result.scopes ?? []);
         setReason(result.reason ?? "unknown");
+        if (result.reason === "policyReviewChanged")
+          refreshPolicy((n) => n + 1);
         if (result.reason === "writerHandoverChanged") handover.refresh();
         return;
       }
@@ -263,13 +319,106 @@ export function CommitDialog({
         else close();
       }}
     >
+      {action.dialog}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void commit();
         }}
       >
-        <h2 id="version-commit-title">{t("commitDialog")}</h2>
+        <h2 id="version-commit-title">
+          {t(emergency ? "emergencyCommit" : "commitDialog")}
+        </h2>
+        {emergency && (
+          <>
+            <label>
+              {t("emergencyReason")}
+              <textarea
+                maxLength={2000}
+                required
+                value={emergencyReason}
+                onChange={(e) => {
+                  setEmergencyReason(e.target.value);
+                }}
+              />
+            </label>
+            <h3>{t("policyFindings")}</h3>
+            {policyFailed && (
+              <p role="alert">
+                {t("emergencyUnavailable")}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    refreshPolicy((n) => n + 1);
+                  }}
+                >
+                  {t("checkPolicies")}
+                </button>
+              </p>
+            )}
+            {policy && (
+              <>
+                <EmergencyDrift resourceIds={policy.resourceIds} />
+                {!policy.findings.length && <p>{t("noPolicyFindings")}</p>}
+                {policy.unverifiedDeletes?.map((id) => (
+                  <p key={id}>
+                    {t("policyDeleteUnknown")} ·{" "}
+                    {id || t("restrictedConflictValue")}
+                  </p>
+                ))}
+                {policy.findings.map((f, i) => (
+                  <section key={i}>
+                    <p>
+                      {f.effect} ·{" "}
+                      {f.resourceId || t("restrictedConflictValue")} ·{" "}
+                      {f.displayName} {f.reason}
+                      {f.assignmentId && <small>{f.assignmentId}</small>}
+                      {f.ruleId && <small>Rule {f.ruleId}</small>}
+                    </p>
+                    {policy.blockingKeys.includes(f.key) && (
+                      <>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={f.key in waivers}
+                            onChange={(e) => {
+                              setWaivers(
+                                e.target.checked
+                                  ? { ...waivers, [f.key]: emergencyReason }
+                                  : Object.fromEntries(
+                                      Object.entries(waivers).filter(
+                                        ([key]) => key !== f.key,
+                                      ),
+                                    ),
+                              );
+                            }}
+                          />
+                          {t("waiveFinding")}
+                        </label>
+                        {f.key in waivers && (
+                          <label>
+                            {t("waiverReason")}
+                            <input
+                              required
+                              maxLength={2000}
+                              value={waivers[f.key]}
+                              onChange={(e) => {
+                                setWaivers({
+                                  ...waivers,
+                                  [f.key]: e.target.value,
+                                });
+                              }}
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </section>
+                ))}
+              </>
+            )}
+          </>
+        )}
         {comparisons?.failed && <p role="alert">{t("previewUnavailable")}</p>}
         {comparisons && (
           <ApprovalComparison
@@ -279,16 +428,18 @@ export function CommitDialog({
             compact
           />
         )}
-        <label>
-          <input
-            type="checkbox"
-            checked={later}
-            onChange={(e) => {
-              setLater(e.target.checked);
-            }}
-          />
-          {t("scheduleCommit")}
-        </label>
+        {!emergency && (
+          <label>
+            <input
+              type="checkbox"
+              checked={later}
+              onChange={(e) => {
+                setLater(e.target.checked);
+              }}
+            />
+            {t("scheduleCommit")}
+          </label>
+        )}
         {later && (
           <label>
             {t("scheduleTime")}
@@ -412,7 +563,9 @@ export function CommitDialog({
                 ? "publishingVersion"
                 : later
                   ? "saveSchedule"
-                  : "publishVersion",
+                  : emergency
+                    ? "emergencyCommit"
+                    : "publishVersion",
             )}
           </button>
         </footer>
@@ -531,6 +684,38 @@ export function Versions({
                   {v.description ??
                     t(v.number === 0 ? "versionGenesis" : "versionLegacy")}
                   {v.ticket && <small>{v.ticket}</small>}
+                  {v.emergencyReview ? (
+                    <details>
+                      <summary>
+                        {t("emergencyCommit")} ·{" "}
+                        {t(
+                          v.emergencyReview.rejected
+                            ? "rejectedReview"
+                            : v.emergencyReview.scopes.some(
+                                  (r) => r.decision === "pending",
+                                )
+                              ? "missingApproval"
+                              : "approvedReview",
+                        )}
+                      </summary>
+                      <p>{v.emergencyReview.reason}</p>
+                      {v.emergencyReview.scopes.map((r) => (
+                        <p key={r.scope}>
+                          {r.scope} ·{" "}
+                          {t(
+                            r.decision === "approve"
+                              ? "approvedReview"
+                              : r.decision === "reject"
+                                ? "rejectedReview"
+                                : "missingApproval",
+                          )}{" "}
+                          {r.actor}
+                        </p>
+                      ))}
+                    </details>
+                  ) : (
+                    v.emergency && <span>{t("emergencyCommit")}</span>
+                  )}
                   {v.historyAction && v.historyVersion !== null && (
                     <small>
                       {t(

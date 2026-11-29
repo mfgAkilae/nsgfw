@@ -22,6 +22,15 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
+      command: "node e2e/identity-server.ts --emergency",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.EMERGENCY_PORT ?? "18120") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --health",
       url:
         "http://127.0.0.1:" +

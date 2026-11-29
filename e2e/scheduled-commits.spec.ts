@@ -44,16 +44,23 @@ async function createRule(page: Page, id: string, action: "allow" | "deny") {
   return current(page);
 }
 
-for (const de of [false, true])
+for (const { de, emergency } of [
+  { de: false, emergency: false },
+  { de: true, emergency: false },
+  { de: false, emergency: true },
+  { de: true, emergency: true },
+])
   test(
     "Approve a rebased Preview and recover from scheduled Stage 1 failure " +
-      (de ? "DE" : "EN"),
+      (de ? "DE" : "EN") +
+      (emergency ? " after Emergency Commit" : ""),
     async ({ page, browser }) => {
       test.setTimeout(60000);
       const ctx = await browser.newContext({ baseURL: base }),
         reviewer = await ctx.newPage();
-      const name = "scheduled-" + (de ? "de" : "en"),
-        parallel = "parallel-" + (de ? "de" : "en");
+      const suffix = (emergency ? "emergency-" : "") + (de ? "de" : "en");
+      const name = "scheduled-" + suffix,
+        parallel = "parallel-" + suffix;
       try {
         for (const tab of [page, reviewer]) {
           await tab.goto("/");
@@ -84,11 +91,22 @@ for (const de of [false, true])
         const show = async () => {
           await reviewer.goto("/#/changes");
           await reviewer.reload();
+          const detail = reviewer.waitForResponse(
+            (r) =>
+              r.request().method() === "GET" &&
+              new URL(r.url()).pathname.match(
+                new RegExp(
+                  "^/api/change-sets/" + draft.setId + "/previews/[0-9]+$",
+                ),
+              ) !== null,
+          );
           await reviewer
             .locator("p")
             .filter({ hasText: draft.setId.slice(0, 8) })
             .getByRole("button", { name: "Review", exact: true })
             .click();
+          const response = await detail;
+          expect(response.status(), await response.text()).toBe(200);
           return reviewer.getByRole("dialog");
         };
         const approve = async (tab: Page) => {
@@ -122,27 +140,72 @@ for (const de of [false, true])
             })
           ).status(),
         ).toBe(204);
-        for (const [tab, decision] of [
-          [reviewer, "submit"],
-          [page, "approve"],
-        ] as const) {
-          const res = await tab.request.post(path + "/decision", {
-            headers: { origin: base },
-            data: { decision, revision: sibling.revision },
+        if (emergency) {
+          await reviewer.goto("/#/rules");
+          await reviewer.reload();
+          await reviewer
+            .getByRole("button", { name: "Emergency Commit", exact: true })
+            .click();
+          const modal = reviewer.getByRole("dialog", {
+            name: "Emergency Commit",
+            exact: true,
           });
-          expect(res.status(), await res.text()).toBe(204);
+          await expect(
+            modal.getByLabel(de ? "Commit planen" : "Schedule Commit"),
+          ).toHaveCount(0);
+          await modal
+            .getByLabel(
+              de ? "Begründung für den Emergency Commit" : "Emergency reason",
+            )
+            .fill(parallel);
+          const published = reviewer.waitForResponse(
+            (r) =>
+              r.request().method() === "POST" &&
+              r.url().endsWith("/api/versions/emergency"),
+          );
+          await modal
+            .getByRole("button", { name: "Emergency Commit", exact: true })
+            .click();
+          expect((await published).status()).toBe(201);
+          await page
+            .getByRole("button", {
+              name: de ? "Review schließen" : "Close Review",
+              exact: true,
+            })
+            .click();
+          await page.goto("/#/changes");
+          const owed = page.locator("article").filter({ hasText: parallel });
+          await owed
+            .getByRole("button", {
+              name: de ? "Nachträglich freigeben" : "Approve afterwards",
+              exact: true,
+            })
+            .click();
+          await expect(owed).toHaveCount(0);
+          await show();
+        } else {
+          for (const [tab, decision] of [
+            [reviewer, "submit"],
+            [page, "approve"],
+          ] as const) {
+            const res = await tab.request.post(path + "/decision", {
+              headers: { origin: base },
+              data: { decision, revision: sibling.revision },
+            });
+            expect(res.status(), await res.text()).toBe(204);
+          }
+          const fresh = await current(reviewer);
+          const committed = await reviewer.request.post("/api/versions", {
+            headers: { origin: base },
+            data: {
+              setId: sibling.setId,
+              revision: fresh.revision,
+              token: fresh.token,
+              description: parallel,
+            },
+          });
+          expect(committed.status(), await committed.text()).toBe(201);
         }
-        const fresh = await current(reviewer);
-        const committed = await reviewer.request.post("/api/versions", {
-          headers: { origin: base },
-          data: {
-            setId: sibling.setId,
-            revision: fresh.revision,
-            token: fresh.token,
-            description: parallel,
-          },
-        });
-        expect(committed.status(), await committed.text()).toBe(201);
         await expect
           .poll(async () => (await current(page)).summary?.status, {
             timeout: 15000,
@@ -181,7 +244,9 @@ for (const de of [false, true])
           commit.locator("mark").filter({ hasText: parallel }).first(),
         ).toBeVisible();
         await commit
-          .getByLabel(de ? "Commit planen" : "Schedule Commit", { exact: true })
+          .getByLabel(de ? "Commit planen" : "Schedule Commit", {
+            exact: true,
+          })
           .check();
         await commit
           .getByLabel(de ? "Commit-Zeitpunkt (UTC)" : "Commit time (UTC)")

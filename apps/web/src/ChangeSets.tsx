@@ -1,3 +1,4 @@
+import { EmergencyReviews } from "./EmergencyReview.js";
 import { useReviews } from "./ReviewDecision.js";
 import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
@@ -286,6 +287,7 @@ export function ChangeSets({
   const states = new Map(entries.map((entry) => [entry.id, entry.state]));
   return (
     <section className="sheet sets-page">
+      <EmergencyReviews />
       {entries.length > 0 && (
         <section>
           <h2>{t("reviewInbox")}</h2>

@@ -611,9 +611,11 @@ export function Review({
 }
 
 export function DraftBar({
+  canEmergency,
   onDiscard,
   management,
 }: {
+  canEmergency: boolean;
   onDiscard: () => void;
   management: DraftManagement;
 }) {
@@ -621,7 +623,9 @@ export function DraftBar({
     [set, setCurrent] = useState<Summary | null>(null),
     [review, setReview] = useState(false),
     [conflicts, showConflicts] = useState(false),
-    [commit, setCommit] = useState<Summary | null>(null),
+    [commit, setCommit] = useState<(Summary & { emergency?: boolean }) | null>(
+      null,
+    ),
     [refreshing, setRefreshing] = useState(false),
     [failed, setFailed] = useState(false),
     [deleting, setDeleting] = useState(false);
@@ -651,7 +655,7 @@ export function DraftBar({
           data &&
           !data.conflicts &&
           !data.restrictedConflicts &&
-          !data.missingEditorScopes?.length &&
+          (opened?.emergency || !data.missingEditorScopes?.length) &&
           opened?.token === data.token &&
           opened.reviewKey === data.reviewKey
             ? opened
@@ -842,8 +846,26 @@ export function DraftBar({
           })}
         </span>
       )}
+      {canEmergency && !summary?.layoutOnly && (
+        <button
+          className="basic-button"
+          disabled={
+            failed ||
+            refreshing ||
+            set.conflicts > 0 ||
+            !!set.restrictedConflicts ||
+            summary?.status !== "ready"
+          }
+          onClick={() => {
+            setCommit({ ...set, emergency: true });
+          }}
+        >
+          {t("emergencyCommit")}
+        </button>
+      )}
       {commit && (
         <CommitDialog
+          emergency={!!commit.emergency}
           draft={commit}
           close={() => {
             setCommit(null);

@@ -99,3 +99,4 @@ grant select,insert on recovery_difference_decision to nsgfw_api;
 grant select,insert,update(verified_at) on recovery_handover_resource to nsgfw_api;
 grant select,insert,update on recovery_difference_snapshot to nsgfw_api;
 grant select,insert on recovery_adopted_field to nsgfw_api;
+grant select,insert,update(decisions,revert_id) on emergency_commit to nsgfw_api,nsgfw_runtime;
