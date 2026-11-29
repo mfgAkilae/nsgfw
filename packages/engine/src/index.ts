@@ -32,6 +32,7 @@ export * from "./draft-preview.js";
 export {
   azureDefaults,
   evaluateFlow,
+  vnetSpaces,
   type Flow,
   type FlowEndpoint,
   type EvaluationFacts,

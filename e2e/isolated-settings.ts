@@ -7,22 +7,34 @@ import { test as browserTest, expect } from "@playwright/test";
 // and local identity server so that either language also runs independently.
 export const test = browserTest.extend<{
   instanceSchema: string;
+  flowHelpers: boolean;
   recoveryDeployment: boolean;
   detachedNsg: boolean;
   recoveryOnboarding: boolean;
 }>({
   detachedNsg: [false, { option: true }],
+  flowHelpers: [false, { option: true }],
   recoveryOnboarding: [false, { option: true }],
   recoveryDeployment: [false, { option: true }],
   instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
   baseURL: async (
-    { instanceSchema, recoveryDeployment, recoveryOnboarding, detachedNsg },
+    {
+      instanceSchema,
+      recoveryDeployment,
+      recoveryOnboarding,
+      detachedNsg,
+      flowHelpers,
+    },
     use,
     info,
   ) => {
     const port =
       Number(process.env.SETTINGS_PORT ?? 22000) + 2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
+    if (flowHelpers && process.env.NSGFW_IMAGE_TEST) {
+      await use(baseURL);
+      return;
+    }
     const server = spawn(
       process.execPath,
       [
@@ -34,6 +46,7 @@ export const test = browserTest.extend<{
             : "--settings",
         "--recovery-fixture",
         ...(detachedNsg ? ["--detached-nsg"] : []),
+        ...(flowHelpers ? ["--flow-helpers"] : []),
       ],
       {
         env: {

@@ -1,5 +1,4 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
-import { restrictedRecoveryApi } from "../packages/db/test/recovery-import-fixture.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import {
@@ -39,6 +38,7 @@ const layerWarnings = process.argv.includes("--layer-warnings");
 const versionFixture = layerWarnings || process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
+const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
@@ -205,14 +205,16 @@ const zone: Zone = {
         : onboarding
           ? vnetId
           : "vnet-a",
-  subnetId:
-    deploymentFixture || health || versionFixture
+  subnetId: flowHelpers
+    ? homeVnet + "/subnets/web"
+    : deploymentFixture || health || versionFixture
       ? network + "virtualNetworks/fixture/subnets/app-subnet"
       : onboarding
         ? vnetId + "/subnets/subnet-a"
         : "subnet-a",
-  managedNsgId:
-    deploymentFixture || health || versionFixture
+  managedNsgId: flowHelpers
+    ? network + "networkSecurityGroups/flow-helpers"
+    : deploymentFixture || health || versionFixture
       ? network + "networkSecurityGroups/app-nsg"
       : onboarding
         ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
@@ -490,7 +492,7 @@ if (!adminSetup) {
     );
   }
 
-  if (coverage || settings) await seedCoverage(db, zone);
+  if (coverage || settings) await seedCoverage(db, zone, flowHelpers);
   if (settings)
     await db
       .updateTable("instance_commit_policy")
@@ -714,9 +716,16 @@ if (recoverImport && marked) {
 }
 const restricted =
   marked && isolated
-    ? await restrictedRecoveryApi(db, fixtureUrl, schema)
+    ? await (
+        await import("../packages/db/test/recovery-import-fixture.ts")
+      ).restrictedRecoveryApi(db, fixtureUrl, schema)
     : undefined;
 const runtime = restricted?.db ?? (runtimeUrl ? openDatabase(runtimeUrl) : db);
+const flowReader = flowHelpers
+  ? (
+      await import("../packages/azure/test/traffic-fixture.ts")
+    ).flowHelperTraffic(zone, true)
+  : undefined;
 
 const plannedPolicies =
   policyFixture &&
@@ -812,6 +821,7 @@ const app = await buildAppServer(undefined, {
   ...(coverage && { flowIdentity: "fixture-tool" }),
   flows: {
     async read(target, direction, days) {
+      if (flowReader) return flowReader.read(target, direction, days);
       if (days === 7) return { status: "noAccess" };
       const lastSeen = new Date(Date.now() - 22 * 60000).toISOString();
       const records = await db

@@ -1,6 +1,9 @@
 import type { FlowTarget } from "@nsgfw/model";
-import { trafficAnalytics, trafficRuleHits } from "../src/traffic-analytics.js";
-import { AzureReadError } from "../src/read.js";
+import {
+  trafficAnalytics,
+  trafficRuleHits,
+} from "../dist/traffic-analytics.js";
+import { AzureReadError } from "../dist/read.js";
 
 const customerId = "22222222-2222-4222-8222-222222222222";
 export function localTraffic(target: FlowTarget) {
@@ -247,5 +250,103 @@ export function localTraffic(target: FlowTarget) {
     workspace,
     secondary,
     secondaryId,
+  };
+}
+
+export function flowHelperTraffic(
+  target: FlowTarget,
+  vnet = false,
+  explicit?: string,
+) {
+  const row = (
+    source: string,
+    destination: string,
+    outbound: boolean,
+    port: number,
+    allowed: boolean,
+    rule: string,
+  ) => [
+    source,
+    destination,
+    outbound,
+    !outbound,
+    "T",
+    port,
+    allowed,
+    17,
+    new Date().toISOString(),
+    target.managedNsgId,
+    rule,
+    "",
+  ];
+  return {
+    async read(
+      ...args: Parameters<ReturnType<typeof localTraffic>["reader"]["read"]>
+    ) {
+      const fixture = localTraffic(target);
+      fixture.state.rows =
+        args[1] === "inbound"
+          ? [
+              row(
+                "203.0.113.5",
+                "10.0.0.22",
+                false,
+                8443,
+                false,
+                "UserRule_nsgfw-denyall-in",
+              ),
+            ]
+          : [
+              ...(vnet
+                ? [
+                    row(
+                      "10.0.0.22",
+                      "10.0.2.7",
+                      true,
+                      443,
+                      true,
+                      "UserRule_nsgfw-inherit-out-vnet",
+                    ),
+                  ]
+                : []),
+              ...(explicit
+                ? [
+                    row(
+                      "10.0.0.22",
+                      "10.0.2.8",
+                      true,
+                      9443,
+                      true,
+                      "UserRule_" + explicit,
+                    ),
+                  ]
+                : []),
+              row(
+                "10.0.0.22",
+                "10.29.0.42",
+                true,
+                8443,
+                true,
+                "UserRule_nsgfw-egress-internal-v4",
+              ),
+              row(
+                "10.0.0.22",
+                "203.0.113.17",
+                true,
+                8443,
+                true,
+                "UserRule_nsgfw-inherit-out-internet",
+              ),
+              row(
+                "10.0.0.22",
+                "203.0.113.18, 203.0.113.19",
+                true,
+                8443,
+                true,
+                "UserRule_nsgfw-inherit-out-internet",
+              ),
+            ];
+      return fixture.reader.read(...args);
+    },
   };
 }

@@ -1,4 +1,5 @@
 export type * from "./flows.js";
+export { transportProtocol } from "./flows.js";
 import { z } from "zod";
 import { ruleBaseFields, type RuleBase } from "./schemas.js";
 import { checkReferences } from "./references.js";
