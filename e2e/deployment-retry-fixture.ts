@@ -20,17 +20,9 @@ export async function startBrowserRecovery(
     vnetId: string;
     prefixes: string[];
   },
-  subscription: string,
   access: EnvironmentAccess,
 ) {
   const oldNsg = zone.managedNsgId + "-old";
-  await db
-    .insertInto("environment_member")
-    .values({
-      environment_id: zone.environmentId,
-      resource: "/subscriptions/" + subscription,
-    })
-    .execute();
   const target = { kind: "subnet", nsgId: zone.managedNsgId };
   await db
     .updateTable("deployed_state")
