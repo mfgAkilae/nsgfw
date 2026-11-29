@@ -1,10 +1,19 @@
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
-import { checkRecovery } from "../src/index.js";
+import { engineVersion } from "@nsgfw/engine";
 import { pinnedWorkspaceFacts } from "../src/pinned-translation.js";
 import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sql, type Kysely } from "kysely";
 import {
+  FileMigrationProvider,
+  Migrator,
+  type Migration,
+} from "kysely/migration";
+import {
+  checkRecovery,
   migrate,
   openDatabase,
   pinnedTranslation,
@@ -44,20 +53,35 @@ async function view(version: number) {
     },
   };
 }
-async function commit(trx: Kysely<Database>, version: number) {
+async function commit(trx: Kysely<Database>, version: number, stamp: string) {
   const set = randomUUID();
   await sql`insert into change_set(id,owner_id,tenant_id,base_version,discarded)
     values (${set},'editor','tenant',${version - 1},true)`.execute(trx);
   await sql`insert into rule_base_version values (${version})`.execute(trx);
 
   await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,engine_version,description,ticket,tool_path_review)
-    values (${version},${set},1,'token','editor',${"engine-" + String(version)},'test','',${JSON.stringify({ reviewKey: "0".repeat(64) })}::jsonb)`.execute(
+    values (${version},${set},1,'token','editor',${stamp},'test','',${JSON.stringify({ reviewKey: "0".repeat(64) })}::jsonb)`.execute(
     trx,
   );
 }
 beforeAll(async () => {
   await root.schema.createSchema(schema).execute();
-  await migrate(db);
+  // Preserve Versions published by two engines before 038 introduced its publication guard.
+  const historical = new Migrator({
+    db,
+    migrationTableSchema: schema,
+    provider: new FileMigrationProvider({
+      fs,
+      path,
+      migrationFolder: fileURLToPath(
+        new URL("../dist/migrations/", import.meta.url),
+      ),
+      import: (file) => import(pathToFileURL(file).href) as Promise<Migration>,
+    }),
+  });
+  const { error } = await historical.migrateTo("037-inventory-adopt");
+  if (error)
+    throw new Error("Historical reader setup failed", { cause: error });
   await checkRecovery(db, recoveryProbe);
   await sql`insert into user_preferences(object_id,tenant_id) values ('editor','tenant')`.execute(
     db,
@@ -65,8 +89,8 @@ beforeAll(async () => {
   await sql`insert into legacy_version_translation(version,inventory,nsgs,usage) values(0,'{"outsideZonePrefixes":[]}','[]','[]')`.execute(
     db,
   );
-  await commit(db, 1);
-  await commit(db, 2);
+  await commit(db, 1, "engine-1");
+  await commit(db, 2, engineVersion);
   const facts: [string, string, unknown][] = [
     ["inventoryFields", "fields", ["vnets", "subnets", "outsideZonePrefixes"]],
     ["inventory", "é", { field: "outsideZonePrefixes", entry: "192.0.2.0/24" }],
@@ -139,6 +163,7 @@ beforeAll(async () => {
   for (const [kind, id, value] of facts)
     await sql`insert into version_fact(kind,id,value,first_version,end_version)
       values(${kind},${id},${JSON.stringify(value)}::jsonb,1,2)`.execute(db);
+  await migrate(db);
 });
 afterAll(async () => {
   await db.destroy();
@@ -193,8 +218,15 @@ it("keeps readers of the compatibility view working under their original grants"
 });
 
 it("publishes the engine stamp and its setting together to independent readers", async () => {
+  // A publisher that changes engines through the old write path must still roll back.
+  await expect(
+    db.transaction().execute((trx) => commit(trx, 3, "other-engine")),
+  ).rejects.toThrow(
+    "Engine transition requires a Re-translation aware publisher",
+  );
+  expect(await pinnedTranslation(db, 3)).toBeUndefined();
   await db.transaction().execute(async (trx) => {
-    await commit(trx, 3);
+    await commit(trx, 3, engineVersion);
     await sql`insert into version_fact(kind,id,value,first_version) values('setting','internalAddressSpace','["10.0.0.0/8"]',3)`.execute(
       trx,
     );
