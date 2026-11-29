@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-profile=${1:?specify pilot or full}
+profile=${1:?specify pilot, full or github}
 image=${2:?pass the application image, or checkout for the small pilot}
-case "$profile" in pilot|full) ;; *) exit 2;; esac
+case "$profile" in pilot|full|github) ;; *) exit 2;; esac
 dir=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$dir/../../.." && pwd)
 source_mount=(--mount "type=bind,src=$dir,dst=/app/apps/server/bench,readonly")
@@ -14,7 +14,25 @@ fi
 [[ -z ${DOCKER_HOST:-} && $(docker context inspect --format '{{.Endpoints.docker.Host}}') == unix://* ]] || exit 2
 docker image inspect "$image" postgres:17-alpine --format '{{.Id}} {{.Architecture}}'
 read -r cpus memory <<< "$(docker info --format '{{.NCPU}} {{.MemTotal}}')"
-if [[ $profile == full ]]; then
+workload=$profile
+seedcpu=2
+if [[ $profile == github ]]; then
+  [[ $(uname -s) == Linux && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${ImageOS:-} == ubuntu24 ]] || {
+    echo 'GitHub profile requires the hosted ubuntu-24.04 VM'; exit 2;
+  }
+  available=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
+  disk=$(df -Pm "$repo" | awk 'END {print $4}')
+  printf 'preflight CPUs=%s memoryAvailableMiB=%s freeDiskMiB=%s\n' "$cpus" "$available" "$disk"
+  (( cpus == 4 && available >= 10240 && disk >= 4096 )) || { echo 'Insufficient dedicated-runner headroom'; exit 1; }
+  # Leave at least 2 GiB for the host. The seed and client/API phases are disjoint.
+  budget=$((available - 2048))
+  ((budget <= 12288)) || budget=12288
+  dbm=$((budget / 3))
+  dbcpu=1 dbmem=${dbm}m data=$((dbm*2/3))m
+  seedcpu=3 seedmem=$((budget-dbm))m apicpu=2 apimem=$((budget/2))m clientcpu=1 clientmem=$((budget-dbm-budget/2))m
+  workload=full
+  echo "limits db=$dbcpu/$dbmem pgdata=$data seed=$seedcpu/$seedmem api=$apicpu/$apimem client=$clientcpu/$clientmem pids=160"
+elif [[ $profile == full ]]; then
   [[ $(uname -s) == Linux ]] || { echo 'Full profile requires the dedicated Linux runner'; exit 2; }
   ((cpus >= 8 && memory >= 16*1024*1024*1024)) || { echo 'Full envelope requires 8 vCPU and 16 GiB'; exit 1; }
   dbcpu=2 dbmem=4g data=2g seedmem=6g apicpu=2 apimem=4g clientcpu=2 clientmem=3g
@@ -25,9 +43,24 @@ fi
 group=nsgfw-load-$(date +%s)-$$
 network=''
 guard=''
+metrics=''
+started=$SECONDS
 lock=/tmp/nsgfw-mac-heavy.lock
 owner="pid=$$ task=128 run=$profile"
 cleanup() {
+  if [[ -n $metrics ]]; then
+    kill "$metrics" 2>/dev/null || true
+    wait "$metrics" 2>/dev/null || true
+    echo "totalElapsedSeconds=$((SECONDS-started))"
+    for role in db seed api client; do
+      if docker inspect "$group-$role" --format '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} start={{.State.StartedAt}} end={{.State.FinishedAt}}' 2>/dev/null; then
+        if [[ $role == db || $role == api ]]; then
+          docker exec "$group-$role" sh -c 'cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events /sys/fs/cgroup/cpu.stat' || true
+          docker logs --tail 8 "$group-$role" 2>&1 | cut -c1-600 || true
+        fi
+      fi
+    done
+  fi
   if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; fi
   if [[ -n $network ]]; then
     docker rm -fv "$group-client" "$group-api" "$group-seed" "$group-db" >/dev/null 2>&1 || true
@@ -49,7 +82,13 @@ if [[ $(uname -s) == Darwin ]]; then
   echo "$owner" > "$lock/owner"
 fi
 network=$(docker network create --internal "$group")
-common=(--pull never --read-only --network "$network" --pids-limit 160 --log-driver none --tmpfs /tmp:size=32m)
+logging=(--log-driver none)
+if [[ $profile == github ]]; then
+  logging=(--log-driver local --log-opt max-size=4m --log-opt max-file=1)
+  python3 "$dir/hosted-metrics.py" "$group" &
+  metrics=$!
+fi
+common=(--pull never --read-only --network "$network" --pids-limit 160 "${logging[@]}" --tmpfs /tmp:size=32m)
 database=postgresql://postgres@db/previewload
 nodeopts=(--entrypoint node -w /app "${source_mount[@]}" -e "DATABASE_URL=$database" -e BENCH_ISOLATED=1)
 docker run -d --name "$group-db" --network-alias db "${common[@]}" --cpus "$dbcpu" --memory "$dbmem" --memory-swap "$dbmem" --tmpfs /var/run/postgresql:size=8m --tmpfs "/var/lib/postgresql/data:size=$data" -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=previewload postgres:17-alpine -c shared_preload_libraries=pg_stat_statements -c shared_buffers=32MB >/dev/null
@@ -77,7 +116,16 @@ docker exec "$group-db" psql -X -U postgres -d previewload -c "create extension 
 bounded() {
   python3 -c 'import subprocess,sys; sys.exit(subprocess.run(sys.argv[2:],timeout=int(sys.argv[1])).returncode)' "$@"
 }
-bounded 1800 docker run --name "$group-seed" "${common[@]}" --cpus 2 --memory "$seedmem" --memory-swap "$seedmem" "${nodeopts[@]}" "$image" apps/server/bench/setup.mjs "$profile"
+# Sample the exact lifetime memory peak before the job container exits. When the
+# whole cgroup is OOM-killed the background sampler retains its last observation.
+jobopts=("${nodeopts[@]}")
+command=()
+if [[ $profile == github ]]; then
+  jobopts+=(--entrypoint sh)
+  command=(-c 'node "$@"; rc=$?; echo "job=$1 exit=$rc peakBytes=$(cat /sys/fs/cgroup/memory.peak)"; cat /sys/fs/cgroup/memory.events; exit "$rc"' bench)
+fi
+echo "Starting seed workload=$workload"
+bounded 1800 docker run --name "$group-seed" "${common[@]}" --cpus "$seedcpu" --memory "$seedmem" --memory-swap "$seedmem" "${jobopts[@]}" "$image" ${command[@]+"${command[@]}"} apps/server/bench/setup.mjs "$workload"
 docker run -d --name "$group-api" --network-alias api "${common[@]}" --cpus "$apicpu" --memory "$apimem" --memory-swap "$apimem" "${nodeopts[@]}" "$image" apps/server/bench/api.mjs >/dev/null
 ready=false
 for ((i=0;i<60;i++)); do
@@ -86,7 +134,7 @@ for ((i=0;i<60;i++)); do
 done
 [[ $ready == true ]] || { echo 'API did not become ready'; exit 1; }
 set +e
-bounded 5400 docker run --name "$group-client" "${common[@]}" --cpus "$clientcpu" --memory "$clientmem" --memory-swap "$clientmem" "${nodeopts[@]}" "$image" apps/server/bench/preview.mjs "$profile"
+bounded 5400 docker run --name "$group-client" "${common[@]}" --cpus "$clientcpu" --memory "$clientmem" --memory-swap "$clientmem" "${jobopts[@]}" "$image" ${command[@]+"${command[@]}"} apps/server/bench/preview.mjs "$workload"
 status=$?
 set -e
 for role in db api client; do

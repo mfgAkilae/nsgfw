@@ -58,6 +58,9 @@ try {
   for (const size of sizes) {
     const samples = [];
     for (let wave = 0; wave < waves; wave++) {
+      console.log(
+        JSON.stringify({ phase: "preparing wave", size, wave, editors }),
+      );
       const clients = [];
       for (let i = 0; i < editors; i++) {
         const id = `e-${size}-${wave}-${i}`;
@@ -72,6 +75,9 @@ try {
           edit: rule(id, source, ["a" + (zones / 2 - 1)]),
         });
       }
+      console.log(
+        JSON.stringify({ phase: "starting samples", size, wave, editors }),
+      );
       const before = await statementTimes(db);
       const results = await Promise.all(
         clients.map(async ({ id, cookie, token, edit }) => {

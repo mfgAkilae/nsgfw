@@ -111,6 +111,14 @@ export async function seed(db, count) {
     privateEndpointSubnetIds: [],
   };
   const start = performance.now();
+  console.log(
+    JSON.stringify({
+      phase: "starting baseline translation",
+      zones: zones.length,
+      rules: rules.length,
+      objects: addresses.length,
+    }),
+  );
   const snapshot = createTranslationSnapshot(base, inventory);
   console.log(
     JSON.stringify({
@@ -181,6 +189,13 @@ export async function seed(db, count) {
       ["rule_base_value", ruleBaseValues(base)],
       ["version_fact", translationValues(snapshot)],
     ]) {
+      console.log(
+        JSON.stringify({
+          phase: "seeding version",
+          table,
+          rows: values.length,
+        }),
+      );
       await insert(
         trx,
         table,

@@ -76,3 +76,9 @@ The API cgroup peaked at 338,735,104 bytes (323 MiB) and consumed 8.33 CPU secon
 **Worker sizing.** The standalone worker runs Commit and Deployment work. Every timed edit here went to the worker-thread pool inside the API. The experiment yielded no standalone worker CPU or memory observation. A production worker size requires a separate Commit/Deployment-plan measurement at the same estate size. No Azure deployment or infrastructure configuration was changed.
 
 The full 300-sample experiment and production sizing remain open. Main allocated the shared Mac slot to the small pilot and reserved the design-target experiment for a larger isolated runner.
+
+### GitHub-hosted design-target profile
+
+The opt-in Dedicated Preview load workflow runs a single estate on the public repository's standard ubuntu-24.04 runner. It pulls the anonymous, digest-pinned application image from release #169 and mounts the checkout's benchmark files. Select the workflow's confirmation input to start it after it reaches the default branch. Its initial feature-branch test requires the exact experimental branch, a workflow-file change and the commit message marker `[run dedicated preview]`.
+
+After both image pulls, the runner checks available memory, free disk and CPU count. It reserves 2 GiB for the host, caps the workload budget at 12 GiB, assigns a third to PostgreSQL, and splits the rest between concurrent API and client processes. The seed uses that remaining budget before those two processes start. The full fixture, waves, revision checks and thresholds come from the same full profile. The job's artifact contains phase timestamps/durations, per-role memory observations, cgroup exit diagnostics and the samples reached before termination. A seed or setup failure leaves the affected samples unmeasured.
