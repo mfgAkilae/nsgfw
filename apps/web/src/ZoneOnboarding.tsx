@@ -1,3 +1,4 @@
+import { historyReviewEvent } from "./HistoryDialog.js";
 import { ImportNote } from "./ImportNote.js";
 import { EditWarning } from "./EditWarning.js";
 import { useQuery } from "@tanstack/react-query";
@@ -6,7 +7,14 @@ import type { ZoneOnboardingInput, ZoneProposal } from "@nsgfw/model/inventory";
 import { afterDraftWrite } from "./draft-events.js";
 import { useText } from "./messages.js";
 
-type Target = Pick<ZoneOnboardingInput, "environmentId" | "subnetId">;
+type Target = Pick<
+  ZoneOnboardingInput,
+  | "environmentId"
+  | "subnetId"
+  | "recoverySince"
+  | "recoveryRevision"
+  | "recoveryResourceId"
+>;
 export function ZoneOnboarding({
   target,
   close,
@@ -118,6 +126,8 @@ function OnboardingForm({
       }).then(afterDraftWrite);
       if (response.ok) {
         close();
+        if (target.recoveryRevision)
+          window.dispatchEvent(new Event(historyReviewEvent));
         return;
       }
       if (response.status === 409) {
@@ -192,7 +202,9 @@ function OnboardingForm({
                 }}
               >
                 <option value="import">{t("importRules")}</option>
-                <option value="empty">{t("startEmpty")}</option>
+                {!target.recoveryRevision && (
+                  <option value="empty">{t("startEmpty")}</option>
+                )}
               </select>
             </label>
             <label>

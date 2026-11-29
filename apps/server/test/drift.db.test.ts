@@ -858,7 +858,13 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
   expect((await visibleAudit()).some((row) => row.subject === nsg)).toBe(false);
 });
 
-it.each(["automatic", "recovery", "promotion", "materialized"] as const)(
+it.each([
+  "automatic",
+  "recovery",
+  "promotion",
+  "materialized",
+  "recreate",
+] as const)(
   "fences %s Overwrite at ARM dispatch under serving roles",
   async (mode) => {
     const { fake, jobs, live } = await setup();
@@ -876,11 +882,13 @@ it.each(["automatic", "recovery", "promotion", "materialized"] as const)(
       db,
     );
     const cookies = await session(randomUUID());
-    const id = mode !== "recovery" ? subnet : nsg;
+    const id = mode !== "recovery" && mode !== "recreate" ? subnet : nsg;
     const resource = live(id);
     resource.location = "eastus";
     resource.etag = '"before"';
-    if (mode !== "recovery") resource.properties.networkSecurityGroup = null;
+    if (mode !== "recovery" && mode !== "recreate")
+      resource.properties.networkSecurityGroup = null;
+    else if (mode === "recreate") fake.resources.delete(id);
     else resource.properties.securityRules = [];
     fake.control.synchronous = true;
     await withDriftRoles(async (api, worker) => {
@@ -990,6 +998,20 @@ it.each(["automatic", "recovery", "promotion", "materialized"] as const)(
             )
           ).rows,
         ).toHaveLength(1);
+        const history = await runtime.inject({
+          url: "/api/deployments",
+          cookies,
+        });
+        expect(history.statusCode, history.body).toBe(200);
+        expect(history.json()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              overwriteId: expect.any(String) as string,
+              status: "deployed",
+              description: id,
+            }),
+          ]),
+        );
       } finally {
         await runtime.close();
       }

@@ -71,6 +71,7 @@ export function deploymentRoutes(
           required: ["environmentId", "resourceId", "checkedAt"],
           properties: {
             recoveryConfirmed: { type: "boolean" },
+            recoverySince: { type: "string", format: "date-time" },
             environmentId: { type: "string", format: "uuid" },
             resourceId: { type: "string", maxLength: 4096 },
             checkedAt: { type: "string", format: "date-time" },
@@ -95,6 +96,7 @@ export function deploymentRoutes(
             environmentId: { type: "string", format: "uuid" },
             resourceId: { type: "string", maxLength: 4096 },
             field: { type: "string", maxLength: 1024 },
+            recoverySince: { type: "string", format: "date-time" },
             checkedAt: { type: "string", format: "date-time" },
           },
         },

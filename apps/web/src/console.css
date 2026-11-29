@@ -441,3 +441,47 @@ button {
     padding: 14px;
   }
 }
+
+.recovery-band,
+.rail-item.recovery-link {
+  background: #fff1cc;
+  color: #513900;
+}
+.recovery-band {
+  padding: 0.75rem 1rem;
+}
+
+.recovery-differences {
+  display: grid;
+  grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
+  gap: 1rem;
+}
+.recovery-differences pre {
+  overflow: auto;
+  max-height: 22rem;
+}
+.recovery-differences h3 {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 48rem) {
+  .recovery-differences {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.recovery-screen {
+  display: grid;
+  grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
+  gap: 1rem;
+}
+.recovery-screen code {
+  overflow-wrap: anywhere;
+}
+.recovery-screen .recovery-notice {
+  grid-column: 1 / -1;
+}
+@media (max-width: 65rem) {
+  .recovery-screen {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

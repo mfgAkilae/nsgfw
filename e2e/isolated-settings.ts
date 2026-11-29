@@ -5,19 +5,39 @@ import { test as browserTest, expect } from "@playwright/test";
 
 // Each flow commits a global Version. Start its own migrated PostgreSQL schema
 // and local identity server so that either language also runs independently.
-export const test = browserTest.extend<{ instanceSchema: string }>({
+export const test = browserTest.extend<{
+  instanceSchema: string;
+  recoveryDeployment: boolean;
+  recoveryOnboarding: boolean;
+}>({
+  recoveryOnboarding: [false, { option: true }],
+  recoveryDeployment: [false, { option: true }],
   instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
-  baseURL: async ({ playwright, instanceSchema }, use, info) => {
+  baseURL: async (
+    { playwright, instanceSchema, recoveryDeployment, recoveryOnboarding },
+    use,
+    info,
+  ) => {
     const port =
       Number(process.env.SETTINGS_PORT ?? 18102) + 2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
     const server = spawn(
       process.execPath,
-      ["e2e/identity-server.ts", "--settings"],
+      [
+        "e2e/identity-server.ts",
+        recoveryDeployment
+          ? "--deployments"
+          : recoveryOnboarding
+            ? "--onboarding"
+            : "--settings",
+        "--recovery-fixture",
+      ],
       {
         env: {
           ...process.env,
+          ONBOARDING_PORT: String(port),
           SETTINGS_PORT: String(port),
+          DEPLOYMENT_FIXTURE_PORT: String(port),
           NSGFW_FIXTURE_SCHEMA: instanceSchema,
         },
         stdio: ["ignore", "ignore", "inherit"],

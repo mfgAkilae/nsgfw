@@ -54,7 +54,7 @@ export interface ArmWrite {
   attempts: number;
   previous: ArmBaseline | null;
   overwriteActor?: AccessActor | null;
-  recoveryActor?: AccessActor | null;
+  recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
   overwrite?: DriftDifference[] | null;
   superseded: boolean;
   expired: boolean;
@@ -327,6 +327,11 @@ async function runWrites(
         (recovery.mode === "recovery" && !step.recoveryActor)
       )
         return "busy" as const;
+      if (
+        step.recoveryActor &&
+        (!recovery.since || step.recoveryActor.recoverySince !== recovery.since)
+      )
+        return "superseded" as const;
       if (step.overwrite) {
         await lockAccess(trx);
         if (
@@ -352,7 +357,9 @@ async function runWrites(
       )
         return "superseded" as const;
       const newer =
-        await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
+        await sql`select from arm_deployment where environment_id=${env} and version>${step.version}
+          union all select from recovery_handover h where h.environment_id=${env} and h.copied_through>=${step.version}
+          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id and 'overwrite/'||q.id=${step.id} and q.requested_at>=h.confirmed_at) limit 1`.execute(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;
@@ -497,11 +504,21 @@ async function runWrites(
         (s) => s.id.toLowerCase() === id,
       );
       if (facts) step.observationStamp = facts.stamp;
+      const recoveryOwner =
+        step.previous?.kind === "adoptedNsg"
+          ? step.previous.recoveryMarkers?.["nsgfw-managed-by"]
+          : undefined;
       const source =
         adoptionSubnet &&
-        facts?.snapshot?.nsgs?.find(
-          (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
-        );
+        (recoveryOwner
+          ? facts?.snapshot?.managedNsgs?.find(
+              (n) =>
+                n.owner === recoveryOwner &&
+                n.snapshot.id.toLowerCase() === step.resource_id.toLowerCase(),
+            )?.snapshot
+          : facts?.snapshot?.nsgs?.find(
+              (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
+            ));
       step.onboarding = {
         subnetId: adoptionSubnet ?? step.resource_id,
         nsgId: adoptionSubnet

@@ -21,6 +21,7 @@ export interface OverwriteSelection {
   resourceId: string;
   checkedAt: string;
   recoveryConfirmed?: boolean;
+  recoverySince?: string;
 }
 export async function requestOverwrite(
   db: Db,
@@ -36,7 +37,9 @@ export async function requestOverwrite(
     if (
       !recovery.checkComplete ||
       recovery.identityDecisionRequired ||
-      (recovery.mode === "recovery") !== !!selection.recoveryConfirmed
+      (recovery.mode === "recovery") !== !!selection.recoveryConfirmed ||
+      (selection.recoverySince !== undefined &&
+        selection.recoverySince !== recovery.since)
     )
       return 409;
     const zones = (
@@ -86,12 +89,13 @@ export async function requestOverwrite(
     const result = await sql<{
       id: string;
     }>`insert into drift_overwrite(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces)
-      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${actor?.name ?? "nsgfw"},${JSON.stringify(principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor},pending.id
+      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${actor?.name ?? "nsgfw"},${JSON.stringify(selection.recoveryConfirmed && principal ? { ...principal, recoverySince: recovery.since } : principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor},pending.id
       from environment e join drift_check c on c.environment_id=e.id join resource_drift d on d.environment_id=e.id
       join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
       cross join lateral(select version,status from arm_deployment where environment_id=e.id order by version desc limit 1) j
       left join drift_overwrite pending on pending.environment_id=e.id and pending.resource_id=d.resource_id and (not pending.consumed or (pending.automatic and exists(select from arm_resource_write waiting where waiting.environment_id=e.id and waiting.id='overwrite/'||pending.id and waiting.status='pending' and waiting.attempts=0)))
       where (pending.id is null or (pending.automatic and ${!!actor && selection.recoveryConfirmed === true})) and e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
+      and not exists(select from recovery_handover h where h.environment_id=e.id and h.confirmed_at is null)
       and j.status in ('deployed','failed') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
       and ${deployedArmCheckpoint}=d.baseline and d.baseline->>'kind' in ('subnet','nsg')
       and (d.kind<>'subnet' or d.differences->0->>'field'='networkSecurityGroup')

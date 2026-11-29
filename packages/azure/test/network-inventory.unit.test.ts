@@ -128,6 +128,32 @@ it("reads all ARG pages and classifies each observed subnet from its evidence", 
   });
 });
 
+it("keeps a marked NSG and its inverse attachment evidence separate from ordinary onboarding candidates", async () => {
+  const subscription = randomUUID(),
+    sample = estate(subscription),
+    owner = randomUUID();
+  const marked = sample.rows.find((row) => row.name === "occupied");
+  if (!marked) throw Error("Missing NSG");
+  marked.tags = { "NSGFW-Managed-By": owner, "nsgfw-version": "4" };
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    inventoryTransport(randomUUID(), () => sample.rows),
+  );
+  const result = await readNetworkInventory(read, [subscription], []);
+  expect(result.nsgs).toEqual([]);
+  expect(result.managedNsgs).toMatchObject([
+    {
+      owner,
+      snapshot: {
+        recoveryMarkers: { "nsgfw-managed-by": owner, "nsgfw-version": "4" },
+        subnetIds: [sample.workload.toLowerCase()],
+        nicIds: [sample.nic.toLowerCase()],
+      },
+    },
+  ]);
+});
+
 it("rejects conflicting NSG and subnet attachment observations", async () => {
   const sub = randomUUID(),
     sample = estate(sub);

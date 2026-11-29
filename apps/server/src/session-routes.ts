@@ -1,8 +1,9 @@
+import { applyHandover } from "./recovery-handover.js";
+import { recoveryRoutes } from "./recovery-routes.js";
 import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import {
   recoveryStatus,
-  startRecovery,
   instanceSettings,
   accessSession,
   resolveBearer,
@@ -46,11 +47,18 @@ import {
   type ResolvePrincipal,
 } from "./api-principal.js";
 
-import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
+import { type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   certificatePath?: string;
   checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;
+  recoveryArm?: Pick<
+    ReturnType<typeof import("@nsgfw/azure").deploymentArm>,
+    "handover"
+  >;
+  recoveryResources?: (
+    subscriptions: string[],
+  ) => Promise<Record<string, unknown>[]>;
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
   flows?: import("@nsgfw/model").FlowReader;
@@ -304,42 +312,7 @@ export async function sessionRoutes(
       ? status
       : publicRecovery(status);
   });
-  app.post<{ Body: { reason: string } }>(
-    "/api/instance/recovery",
-    {
-      schema: {
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["reason"],
-          properties: {
-            reason: { type: "string", minLength: 1, maxLength: 500 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      if (!options || !acceptsOrigin(request, options.origin))
-        return reply.code(403).send();
-      const browser = await session(request);
-      if (!browser) return reply.code(401).send();
-      if (!browser.instanceAdmin) return reply.code(403).send();
-      const reason = request.body.reason.trim();
-      if (!reason) return reply.code(400).send();
-      return replyToCriticalChange(
-        request,
-        reply,
-        browser.sessionHash,
-        stepUp,
-        await startRecovery(
-          options.db,
-          options.tenantId,
-          browser.sessionHash,
-          reason,
-        ),
-      );
-    },
-  );
+  recoveryRoutes(app, options, session, stepUp);
   app.get("/api/instance/tool-paths", async (request, reply) => {
     const active = await principal(request);
     if (!options || !active) return reply.code(401).send();
@@ -564,6 +537,27 @@ export async function sessionRoutes(
       ...cookieOptions,
       maxAge: 8 * 60 * 60,
     });
+    if (
+      result.status === 204 &&
+      attempt.step_up_intent &&
+      "handover" in attempt.step_up_intent
+    ) {
+      const { environmentId, instanceId } = attempt.step_up_intent.handover;
+      if (!options.recoveryResources || !options.recoveryArm)
+        return finish("failed");
+      try {
+        await applyHandover(
+          options.db,
+          options.tenantId,
+          environmentId,
+          instanceId,
+          options.recoveryResources,
+          options.recoveryArm,
+        );
+      } catch {
+        return finish("failed");
+      }
+    }
     if (stepUp)
       return finish(
         result.status === 204

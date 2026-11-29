@@ -41,6 +41,7 @@ export interface ObservedSubnet {
 }
 /** An ARG snapshot of the legacy NSG, including both directions of association. */
 export interface ObservedNsg {
+  recoveryMarkers?: Record<string, string>;
   id: string;
   name: string;
   subnetIds: string[];
@@ -51,6 +52,7 @@ export interface ObservedNsg {
 }
 export interface NetworkObservation {
   nsgs?: ObservedNsg[];
+  managedNsgs?: { owner: string; snapshot: ObservedNsg }[];
   /** Absent in observations made before Zone onboarding was introduced. */
   naming?: {
     subscriptions: Record<string, string>;
@@ -87,6 +89,9 @@ export interface NetworkObservation {
 }
 
 export interface ZoneOnboardingInput {
+  recoveryRevision?: string;
+  recoveryResourceId?: string;
+  recoverySince?: string;
   proposalKey: string;
   environmentId: string;
   subnetId: string;

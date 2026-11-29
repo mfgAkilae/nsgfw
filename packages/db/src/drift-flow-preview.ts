@@ -39,7 +39,12 @@ export function driftFlowPreview(
         id === null
           ? null
           : typeof id === "string"
-            ? network.nsgs?.find((n) => n.id.toLowerCase() === id.toLowerCase())
+            ? (network.nsgs?.find(
+                (n) => n.id.toLowerCase() === id.toLowerCase(),
+              ) ??
+              network.managedNsgs?.find(
+                (n) => n.snapshot.id.toLowerCase() === id.toLowerCase(),
+              )?.snapshot)
             : undefined;
       const old = observed(JSON.parse(change.azure)),
         next = observed(target.nsgId);

@@ -29,7 +29,7 @@ export async function withDriftRoles(
       await sql`create role ${role}`.execute(db);
       await sql`grant ${role} to current_user`.execute(db);
       await sql`grant usage on schema ${sql.id(schema)} to ${role}`.execute(db);
-      await sql`grant select on instance_recovery,auth_session,scope_assignment,access_scope,environment,environment_member,permission_check,
+      await sql`grant select on recovery_handover,instance_recovery,auth_session,scope_assignment,access_scope,environment,environment_member,permission_check,
       security_layer_read,resource_drift,drift_check,deployed_state,arm_deployment,rule_base_value,version_translation,version_fact,version_commit,
       change_set,user_preferences,audit_entry,audit_stdout,bearer_membership to ${role}`.execute(
         db,
@@ -43,9 +43,10 @@ export async function withDriftRoles(
         db,
       );
     }
-    await sql`grant select(environment_id,id,version,status,resource_id,attempts,confirmed_at,retry_started_at) on arm_resource_write to ${api}`.execute(
+    await sql`grant select(environment_id,id,version,status,resource_id,confirmed_at,retry_started_at,position,kind,error,last_error,attempts,dependencies,scopes) on arm_resource_write to ${api}`.execute(
       db,
     );
+    await sql`grant select on change_set_preview to ${api}`.execute(db);
     await sql`grant select,update(consumed) on drift_overwrite to ${worker}`.execute(
       db,
     );

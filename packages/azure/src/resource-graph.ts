@@ -82,6 +82,7 @@ async function graphRows(
   read: AzureRead,
   batch: string[],
   rows: Map<string, Record<string, unknown>>,
+  graphQuery = query,
 ) {
   const allowed = new Set(batch);
   const tokens = new Set<string>();
@@ -91,7 +92,7 @@ async function graphRows(
   do {
     const page = await read(graphUrl, {
       subscriptions: batch,
-      query,
+      query: graphQuery,
       options: {
         resultFormat: "objectArray",
         allowPartialScopes: false,
@@ -144,6 +145,26 @@ async function graphRows(
   for (const sub of batch)
     if (id(rows.get("/subscriptions/" + sub)?.type) !== subscriptions)
       incomplete();
+}
+
+export async function readRecoveryResources(
+  read: AzureRead,
+  subscriptions: string[],
+) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const resources = `Resources | where type in~ ('microsoft.network/networksecuritygroups','microsoft.network/applicationsecuritygroups')
+    | union (ResourceContainers | where type =~ 'microsoft.resources/subscriptions')
+    | project id,type,tags,properties,location | order by id asc`;
+  for (let index = 0; index < subscriptions.length; index += 100)
+    await graphRows(
+      read,
+      subscriptions.slice(index, index + 100),
+      rows,
+      resources,
+    );
+  return [...rows.values()].filter(
+    (r) => id(r.type) !== "microsoft.resources/subscriptions",
+  );
 }
 
 export async function readNetworkInventory(
@@ -202,15 +223,30 @@ export async function readNetworkInventory(
         if (known && known !== key) incomplete();
         subnetAssociations.set(subnetId, key);
       }
+      const owner = Object.entries(tags).find(
+        ([k]) => k.toLowerCase() === "nsgfw-managed-by",
+      )?.[1];
+      const managed = Object.keys(tags).some((tag) =>
+        ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
+          tag.toLowerCase(),
+        ),
+      );
       if (
         Array.isArray(properties.securityRules) &&
-        !Object.keys(tags).some((tag) =>
-          ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
-            tag.toLowerCase(),
-          ),
-        )
+        (!managed || typeof owner === "string")
       ) {
-        result.nsgs?.push({
+        const snapshot = {
+          ...(typeof owner === "string" && {
+            recoveryMarkers: Object.fromEntries(
+              Object.entries(tags)
+                .filter(([key]) =>
+                  ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
+                    key.toLowerCase(),
+                  ),
+                )
+                .map(([key, value]) => [key.toLowerCase(), str(value)]),
+            ),
+          }),
           id: str(row.id),
           name: str(row.name),
           subnetIds,
@@ -223,7 +259,10 @@ export async function readNetworkInventory(
               properties: record(rule.properties),
             };
           }),
-        });
+        };
+        if (typeof owner === "string")
+          (result.managedNsgs ??= []).push({ owner, snapshot });
+        else result.nsgs?.push(snapshot);
       }
       continue;
     }
@@ -377,7 +416,12 @@ export async function readNetworkInventory(
     }
   }
   // ARG can return only one side of an association. Include either witness.
-  const snapshots = new Map(result.nsgs?.map((n) => [id(n.id), n]));
+  const snapshots = new Map(
+    [
+      ...(result.nsgs ?? []),
+      ...(result.managedNsgs ?? []).map((n) => n.snapshot),
+    ].map((n) => [id(n.id), n]),
+  );
   for (const subnet of subnets.values()) {
     const inverse = subnetAssociations.get(subnet.id);
     if (inverse && subnet.nsgId && inverse !== subnet.nsgId) incomplete();

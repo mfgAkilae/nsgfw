@@ -1,3 +1,4 @@
+import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
 import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
@@ -80,7 +81,7 @@ export * from "./versions.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
-export { verifiedPrecheckScopes } from "./precheck.js";
+export { verifiedPrecheckScopes, deployedBaseline } from "./precheck.js";
 export type {
   DeploymentPrecheck,
   PrecheckResource,
@@ -190,6 +191,7 @@ const migrations = {
   "028-security-layers": securityLayers,
   "029-change-set-approval": approvals,
   "030-drift-resolution": driftResolution,
+  "031-recovery-resolution": recoveryResolution,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

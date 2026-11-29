@@ -1,8 +1,10 @@
+import { recoveryDifferences } from "./recovery-differences.js";
 import type { PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import { Worker } from "node:worker_threads";
 import {
   ruleWorkspace,
+  recoveryStatus,
   refreshImport,
   type ImportChoice,
   personalPreviewSummary,
@@ -248,13 +250,35 @@ export function ruleRoutes(
           .send(row.body);
       },
     );
-    function workspace(
+    async function workspace(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
     ) {
       const actor = authors.get(req);
       if (!options || !actor)
         throw new Error("Missing authenticated Rule workspace");
+      if (
+        (edit?.verb === "proposeZone" || edit?.verb === "onboard") &&
+        (edit.recoverySince || edit.recoveryResourceId || edit.recoveryRevision)
+      ) {
+        if (!("sessionHash" in actor) || !options.recoveryResources)
+          return { status: 403 } as const;
+        const admin = await options.db
+          .selectFrom("auth_session")
+          .select("instance_admin")
+          .where("session_hash", "=", actor.sessionHash)
+          .where("tenant_id", "=", options.tenantId)
+          .executeTakeFirst();
+        if (!admin?.instance_admin) return { status: 403 } as const;
+        if (!(await recoveryStatus(options.db)).since)
+          return { status: 409 } as const;
+        await recoveryDifferences(
+          options.db,
+          options.tenantId,
+          actor.grants,
+          options.recoveryResources,
+        );
+      }
       return ruleWorkspace(
         options.db,
         {
@@ -354,10 +378,21 @@ export function ruleRoutes(
       environmentId: { type: "string", format: "uuid" },
       subnetId: { type: "string", minLength: 1, maxLength: 2048 },
     };
+    const recoveryTarget = {
+      recoverySince: { type: "string", format: "date-time" },
+      recoveryRevision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+      recoveryResourceId: { type: "string", minLength: 1, maxLength: 2048 },
+    };
     scope.get<{
       Querystring: Pick<
         ZoneOnboardingInput,
-        "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+        | "environmentId"
+        | "subnetId"
+        | "importMode"
+        | "preserveBehaviour"
+        | "recoverySince"
+        | "recoveryResourceId"
+        | "recoveryRevision"
       > &
         Partial<
           Pick<
@@ -374,6 +409,7 @@ export function ruleRoutes(
             required: Object.keys(target),
             properties: {
               ...target,
+              ...recoveryTarget,
               name: { type: "string", maxLength: 128 },
               importMode: { enum: ["import", "empty"] },
               preserveBehaviour: { type: "boolean" },
@@ -415,6 +451,7 @@ export function ruleRoutes(
             ],
             properties: {
               ...target,
+              ...recoveryTarget,
               proposalKey: { type: "string" },
               token: { type: "string" },
               name: { type: "string", pattern: "\\S", maxLength: 128 },

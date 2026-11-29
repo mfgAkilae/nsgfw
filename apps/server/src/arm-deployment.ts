@@ -31,7 +31,7 @@ import {
 } from "@nsgfw/db";
 
 import { deploymentPrecheck } from "./deployment-precheck.js";
-type Adapter = ReturnType<typeof deploymentArm>;
+type Adapter = Omit<ReturnType<typeof deploymentArm>, "handover">;
 type Resource = Awaited<ReturnType<Adapter["get"]>>;
 function provisioning(live: Resource) {
   return (
@@ -391,6 +391,7 @@ async function deliver(
                 tenantId,
                 environmentId,
                 actor: step.recoveryActor,
+                recoverySince: step.recoveryActor.recoverySince,
                 resourceId: step.resource_id,
               }
             : "automatic",
@@ -399,6 +400,7 @@ async function deliver(
               throw new RecoveryWriteHeld("Resource changed");
             return send();
           },
+          environmentId,
         ),
     );
     if (result.succeeded) await succeeded();
