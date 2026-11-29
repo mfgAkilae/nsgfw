@@ -1,0 +1,332 @@
+import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
+import {
+  computeDraftPreview,
+  translateDraft,
+  versionWriteState,
+  type Flow,
+} from "@nsgfw/engine";
+import type { ArmTarget, PolicyFinding } from "@nsgfw/model/environments";
+import { hasRole } from "@nsgfw/model/access";
+import { sql, type Kysely } from "kysely";
+import type { Database } from "./index.js";
+import {
+  currentPreview,
+  loadPreview,
+  materializePreview,
+} from "./draft-previews.js";
+import { missingEditorScopes, type AccessActor } from "./access.js";
+import { scopedRead, type CoverageAccess } from "./coverage-access.js";
+import { retiredZones } from "./retired-zones.js";
+import { auditTransaction } from "./audit-log.js";
+import { plannedArmTarget } from "./deployment-plan.js";
+
+export type CheckPlannedPolicies = (
+  writes: readonly {
+    kind: string;
+    resourceId: string;
+    target: ArmTarget | null;
+  }[],
+) => Promise<{
+  blocked: boolean;
+  findings: (PolicyFinding & { resourceId: string })[];
+}>;
+
+export async function draftPolicyCheck(
+  db: Kysely<Database>,
+  tenant: string,
+  actor: AccessActor | null,
+  setId: string,
+  revision: number,
+  check: CheckPlannedPolicies,
+  paths?: readonly Flow[],
+  purpose: "preview" | "submit" = "preview",
+) {
+  if (purpose === "submit" && (await recoveryStatus(db)).mode !== "normal")
+    return { status: 409 };
+  // The worker has no Session. Its only selectable drafts are live, unclaimed
+  // expiry proposals waiting for their initial Policy check.
+  const selectionFor = async (trx: Kysely<Database>) => {
+    if (actor) return currentPreview(trx, tenant, actor.id);
+    return (
+      await sql<{
+        setId: string;
+        revision: number;
+        token: string;
+        owned: boolean;
+        summary: { status: string };
+      }>`
+      select s.id as "setId",s.revision,u.xmin::text as token,true as owned,p.summary
+      from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
+      join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+      join change_set_submission u on u.set_id=s.id and u.revision=s.revision and u.policy_pending
+      join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+      where s.tenant_id=${tenant} and s.id=${setId} and s.owner_id='tool:rule-expiry' and not s.discarded
+      and not exists(select from version_commit c where c.set_id=s.id)`.execute(
+        trx,
+      )
+    ).rows[0];
+  };
+  const read = async <T>(
+    fn: (trx: Kysely<Database>, access?: CoverageAccess) => Promise<T>,
+  ) => {
+    if (actor) return scopedRead(db, tenant, actor, "editor", fn);
+    const body = await db
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .execute((trx) => fn(trx));
+    return body === undefined
+      ? { status: 404 as const }
+      : { status: 200 as const, body };
+  };
+  const selection = await read(selectionFor);
+  if (selection.status !== 200) return { status: selection.status };
+  const current = selection.body;
+  if (!current || current.setId !== setId) return { status: 404 };
+  if (purpose === "submit" && !current.owned) return { status: 403 };
+  if (current.revision !== revision || current.summary?.status !== "ready")
+    return { status: 409 };
+  const source = await loadPreview(db, { set_id: setId, revision }, paths);
+  if (!source) return { status: 409 };
+  const draft = materializePreview(source);
+  const translation = translateDraft(draft);
+  const preview = computeDraftPreview(draft, translation);
+  if (preview.status !== "ready") return { status: 409 };
+  const { snapshot } = translation;
+  const target = versionWriteState(snapshot);
+  const retired = await retiredZones(db, tenant, source.baseVersion);
+  const zones = new Map(
+    [...retired, ...draft.baseline.zones, ...draft.candidate.zones].flatMap(
+      (zone) =>
+        [zone.managedNsgId, zone.subnetId].map(
+          (id) => [id.toLowerCase(), zone] as const,
+        ),
+    ),
+  );
+  const previous = new Map(
+    source.resources.map((r) => [r.resource_id.toLowerCase(), r]),
+  );
+  const scopes = async () =>
+    read(async (trx, access) => {
+      const latest = await selectionFor(trx);
+      if (
+        latest?.token !== current.token ||
+        latest.revision !== revision ||
+        latest.setId !== setId
+      )
+        return;
+      if (
+        purpose === "preview" &&
+        access &&
+        (
+          await missingEditorScopes(
+            trx,
+            tenant,
+            access.grants,
+            [
+              ...new Set([
+                ...preview.preview.affectedZoneIds,
+                ...source.imports.map((entry) => entry.zoneId),
+              ]),
+            ],
+            draft.candidate.zones,
+          )
+        ).length
+      )
+        return;
+      const { rows } = await sql<{
+        subscription: string;
+        env: string;
+        flush: boolean;
+      }>`select s.name subscription,e.id env,e.flush_connection flush from access_scope s join environment e on e.tenant_id=s.tenant_id and s.parent='environment:'||e.id where s.tenant_id=${tenant} and s.kind='subscription' and e.inventory='verified'`.execute(
+        trx,
+      );
+      const verified = new Map(
+        rows.map((r) => [r.subscription.toLowerCase(), r]),
+      );
+      for (const w of preview.plan.writes) {
+        const zone = zones.get(w.resourceId.toLowerCase());
+        const sub = verified.get(
+          w.resourceId.split("/")[2]?.toLowerCase() ?? "",
+        );
+        if (
+          !sub ||
+          (zone?.environmentId ??
+            previous.get(w.resourceId.toLowerCase())?.environment_id) !==
+            sub.env ||
+          (purpose === "preview" &&
+            access &&
+            !(zone
+              ? access.canReadZone(zone)
+              : hasRole(access.grants, "viewer", [
+                  "instance",
+                  "environment:" + sub.env,
+                  "subscription:" + sub.subscription.toLowerCase(),
+                ])))
+        )
+          return;
+      }
+      const instance = await trx
+        .selectFrom("nsgfw_instance")
+        .select("id")
+        .executeTakeFirstOrThrow();
+      const head = await trx
+        .selectFrom("rule_base_version")
+        .select("number")
+        .orderBy("number", "desc")
+        .executeTakeFirstOrThrow();
+      if (head.number !== source.baseVersion) return;
+      return {
+        instanceId: instance.id,
+        version: await nextVersionNumber(trx, head.number),
+        verified,
+        full: access?.instance ?? false,
+      };
+    });
+  const before = await scopes();
+  if (before.status !== 200) return { status: 403 };
+  const config = before.body;
+  const writes = preview.plan.writes.map((w) => {
+    const id = w.resourceId.toLowerCase();
+    const zone = zones.get(id);
+    const value =
+      w.kind === "associateSubnet"
+        ? target.subnets.find((s) => s.subnetId.toLowerCase() === id)
+        : snapshot.nsgs.find((n) => n.managedNsgId.toLowerCase() === id);
+    const prior = previous.get(id)?.arm_state;
+    const region = snapshot.inventory.subnets?.find(
+      (s) => s.id.toLowerCase() === zone?.subnetId.toLowerCase(),
+    )?.region;
+    return {
+      kind: w.kind,
+      resourceId: w.resourceId,
+      target: plannedArmTarget(
+        value,
+        region ?? (prior?.kind === "nsg" ? prior.location : null),
+        config.instanceId,
+        config.version,
+        config.verified.get(id.split("/")[2] ?? "")?.flush ?? false,
+      ),
+    };
+  });
+  const result = await check(writes).catch(() => null);
+  const after = await scopes();
+  if (after.status !== 200) return { status: 403 };
+  const configAfter = after.body;
+  if (configAfter.version !== config.version) return { status: 409 };
+  if (
+    writes.some(
+      ({ resourceId, target }) =>
+        target?.kind === "nsg" &&
+        target.flushConnection !==
+          configAfter.verified.get(
+            resourceId.split("/")[2]?.toLowerCase() ?? "",
+          )?.flush,
+    )
+  )
+    return { status: 409 };
+  if (!result) return { status: 503 };
+  const evidence = result.findings.map((f) => {
+    const nsg = snapshot.nsgs.find(
+      (n) => n.managedNsgId.toLowerCase() === f.resourceId.toLowerCase(),
+    );
+    const rule =
+      nsg &&
+      [...nsg.inbound, ...nsg.outbound].find((r) => r.name === f.ruleName);
+    const ruleId = rule?.origin.kind === "rule" ? rule.origin.ruleId : null;
+    return { ...f, ruleId };
+  });
+  const findings = configAfter.full
+    ? evidence
+    : evidence.map((f) => ({ resourceId: f.resourceId, effect: f.effect }));
+  const unverifiedDeletes = writes
+    .filter(
+      (w) =>
+        !w.target &&
+        !findings.some(
+          (f) =>
+            f.resourceId === w.resourceId &&
+            f.effect.toLowerCase() === "denyaction",
+        ),
+    )
+    .map((w) => w.resourceId);
+  return {
+    status: 200,
+    token: current.token,
+    evidence: { revision, findings: evidence, unverifiedDeletes },
+    body: {
+      blocked: result.blocked,
+      findings,
+      ...(unverifiedDeletes.length && { unverifiedDeletes }),
+    },
+  };
+}
+
+export async function submitPreparedExpiries(
+  db: Kysely<Database>,
+  tenant: string,
+  check: CheckPlannedPolicies,
+  paths?: readonly Flow[],
+) {
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    rule: string;
+    expiry: string;
+  }>`select s.id,s.revision,a.rule_id as rule,r.value->>'expiryDate' expiry from change_set s
+ join change_set_submission u on u.set_id=s.id and u.revision=s.revision and u.policy_pending
+ join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+ where s.tenant_id=${tenant} and s.owner_id='tool:rule-expiry' and not s.discarded order by s.id`.execute(
+    db,
+  );
+  for (const row of rows) {
+    const policy = await draftPolicyCheck(
+      db,
+      tenant,
+      null,
+      row.id,
+      row.revision,
+      check,
+      paths,
+      "submit",
+    );
+    if (policy.status !== 200 || !policy.body) continue;
+    const { blocked } = policy.body;
+    const token = policy.token;
+    await auditTransaction(db, async (trx, record) => {
+      if ((await recoveryStatus(trx, "share")).mode !== "normal") return;
+      const live =
+        await sql`select from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+       where s.id=${row.id} and s.owner_id='tool:rule-expiry' and s.tenant_id=${tenant} and not s.discarded and s.revision=${row.revision}
+       and u.policy_pending and u.xmin::text=${token} for update of s,u`.execute(
+          trx,
+        );
+      if (!live.rows.length) return;
+      if (blocked) {
+        const notice =
+          await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+       values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied') on conflict do nothing returning 1`.execute(
+            trx,
+          );
+        if (!notice.rows.length) return;
+      } else {
+        await sql`update change_set_submission set policy_pending=false,policy_review=${JSON.stringify(policy.evidence)}::jsonb,submitted_at=clock_timestamp() where set_id=${row.id}`.execute(
+          trx,
+        );
+      }
+      record({
+        tenantId: tenant,
+        actorId: "tool:rule-expiry",
+        actor: "Rule expiry",
+        kind: "changeSets",
+        action: "submit",
+        subject: row.id,
+        setId: row.id,
+        reason: blocked
+          ? "Azure Policy denies a planned write."
+          : "Submit prepared expiry",
+        result: blocked ? "blocked" : "success",
+        scopes: ["instance"],
+      });
+    });
+  }
+}

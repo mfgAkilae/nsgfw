@@ -9,6 +9,8 @@ import {
   migrate,
   migrateJobQueue,
   runRuleExpiry,
+  submitPreparedExpiries,
+  publishApprovedExpiries,
   startInstanceWorker,
   sharedReadBudget,
   openDatabase,
@@ -77,6 +79,14 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
     const credential = identity && armCredential(identity);
     const budget = sharedReadBudget(db);
     const read = credential && azureRead(credential, budget);
+    const policies =
+      read &&
+      (await import("./policy-precheck.js")).policyPrecheck(
+        read,
+        deploymentArm(credential, budget),
+      );
+    const policyGate =
+      policies && (await import("./policy-precheck.js")).policyGate(policies);
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
     const health = buildHealthServer(() => hasRequiredSchema(db));
@@ -134,13 +144,15 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
         ...(azure && { azure }),
-        ...(credential && {
+        ...(policies && {
+          checkPlannedPolicies: policies,
           commitPrecheck: (
             await import("./deployment-precheck.js")
           ).commitPrecheck(
             db,
             entra.tenantId,
             deploymentArm(credential, budget),
+            policyGate,
           ),
         }),
         verifyBearer: (await import("./bearer.js")).entraBearerVerifier(
@@ -198,9 +210,45 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
           }),
         ...(identity &&
           arm &&
+          policies &&
           azure && {
             drift: driftJobs(db, identity.tenantId, azure, read, arm),
-            deployments: armDeploymentJobs(db, identity.tenantId, azure, arm),
+            approvedExpiries: async () => {
+              await submitPreparedExpiries(
+                db,
+                identity.tenantId,
+                policies,
+                paths,
+              );
+              await publishApprovedExpiries(
+                db,
+                {
+                  tenantId: identity.tenantId,
+                  toolClientId: identity.clientId,
+                  toolSubnetIds: ownSubnets,
+                  ...(paths && { paths }),
+                  ...(process.env.PUBLIC_ORIGIN && {
+                    publicOrigin: process.env.PUBLIC_ORIGIN,
+                  }),
+                  ...(process.env.ACCESS_CONTACT && {
+                    accessContact: process.env.ACCESS_CONTACT,
+                  }),
+                },
+                (await import("./deployment-precheck.js")).commitPrecheck(
+                  db,
+                  identity.tenantId,
+                  arm,
+                  policyGate,
+                ),
+              );
+            },
+            deployments: armDeploymentJobs(
+              db,
+              identity.tenantId,
+              azure,
+              arm,
+              policyGate,
+            ),
           }),
         inventory: inventoryJobs(
           db,

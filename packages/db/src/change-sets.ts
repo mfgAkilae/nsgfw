@@ -18,13 +18,14 @@ export function participant(person: Person, allowShared = true) {
 }
 const open = sql<boolean>`not s.discarded and not exists(select from version_commit v where v.set_id=s.id)`;
 
-function contributions(setId: RawBuilder<unknown>) {
+export function contributions(setId: RawBuilder<unknown>) {
   // Superseded operations still establish authorship. Only operations
   // in the current revision contribute to the displayed Edit count.
   return sql`select author_id,1 as edits from rule_operation where set_id=${setId}
     union all select author_id,1 from object_operation where set_id=${setId}
     union all select author_id,1 from zone_operation where set_id=${setId}
     union all select author_id,1 from internal_space_operation where set_id=${setId}
+    union all select distinct resolver_id,0 from rebase_conflict where set_id=${setId} and resolver_id is not null
     union all select distinct operation->>'author_id',0 from superseded_operation where set_id=${setId} and operation ? 'author_id'
     union all select "actorId",0 from audit_entry where "setId"=${setId} and action='claimExpiredDeny' and result='success'`;
 }
@@ -35,7 +36,7 @@ export async function isChangeSetAuthor(
   actorId: string,
 ) {
   const result =
-    await sql`select from (${contributions(sql`${setId}::uuid`)}) e where author_id=${actorId} limit 1`.execute(
+    await sql`select from (${contributions(sql`${setId}::uuid`)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
       db,
     );
   return result.rows.length > 0;

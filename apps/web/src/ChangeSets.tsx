@@ -1,3 +1,5 @@
+import { useReviews, type ReviewEntry } from "./ReviewDecision.js";
+import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
@@ -131,8 +133,7 @@ export function DraftSwitcher({ management }: { management: DraftManagement }) {
       )}
       {list?.sets.map((s) => (
         <option key={s.id} value={s.id}>
-          {label(s)} · {t("openSet")} ·{" "}
-          {t("previewEdits", { count: s.editCount })}
+          {label(s)} · {t("previewEdits", { count: s.editCount })}
         </option>
       ))}
       <option value="new">{t("newSet")}</option>
@@ -254,8 +255,67 @@ export function ChangeSets({
 }) {
   const t = useText(),
     { list, busy, select } = management;
+  const { entries } = useReviews(),
+    [review, setReview] = useState<ReviewEntry>();
+  const [claimError, setClaimError] = useState(false);
+  async function claim(id: string) {
+    try {
+      const response = await fetch(
+        "/api/instance/rule-expiry/" + id + "/claim",
+        { method: "POST" },
+      );
+      setClaimError(!response.ok);
+      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+    } catch {
+      setClaimError(true);
+    }
+  }
+  const states = new Map(entries.map((entry) => [entry.id, entry.state]));
   return (
     <section className="sheet sets-page">
+      {entries.length > 0 && (
+        <section>
+          <h2>{t("reviewInbox")}</h2>
+          {claimError && <p role="alert">{t("workspaceFailure")}</p>}
+          {entries.map((entry) => (
+            <p key={entry.id}>
+              {entry.canClaim && (
+                <button
+                  className="basic-button"
+                  onClick={() => void claim(entry.id)}
+                >
+                  {t("claimExpiryReview")}
+                </button>
+              )}
+              {entry.id.slice(0, 8)} ·{" "}
+              {t(
+                entry.state === "approved"
+                  ? "approvedReview"
+                  : "submittedReview",
+              )}{" "}
+              {entry.canReview && (
+                <button
+                  className="basic-button"
+                  onClick={() => {
+                    setReview(entry);
+                  }}
+                >
+                  {t("reviewDraft")}
+                </button>
+              )}
+            </p>
+          ))}
+        </section>
+      )}
+      {review && (
+        <Review
+          set={{ setId: review.id, revision: review.revision, owned: false }}
+          close={() => {
+            setReview(undefined);
+          }}
+        />
+      )}
+
       {canEdit && (
         <button
           className="primary-button"
@@ -275,8 +335,14 @@ export function ChangeSets({
               <h2 title={s.id}>{label(s)}</h2>
               <p>
                 {s.current ? t("currentSet") + " · " : ""}
-                {t("openSet")} · V{s.baseVersion} ·{" "}
-                {t("previewEdits", { count: s.editCount })}
+                {t(
+                  states.get(s.id) === "approved"
+                    ? "approvedReview"
+                    : states.get(s.id) === "submitted"
+                      ? "submittedReview"
+                      : "openSet",
+                )}{" "}
+                · V{s.baseVersion} · {t("previewEdits", { count: s.editCount })}
               </p>
               <p>
                 {t("setOwner")} · {s.ownerId}

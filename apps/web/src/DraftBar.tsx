@@ -1,3 +1,4 @@
+import { ReviewDecision } from "./ReviewDecision.js";
 import { PathImpact } from "./ToolPaths.js";
 import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
@@ -16,6 +17,7 @@ import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
   scoped?: boolean;
+  rejection?: string;
   reviewKey?: string;
   restrictedConflicts?: boolean;
   missingEditorScopes?: string[];
@@ -87,9 +89,118 @@ function ruleLine(rule: PolicyRow) {
     formatPorts(rule.destinationPorts),
   ].join(" · ");
 }
-function Review({ set, close }: { set: Summary; close: () => void }) {
+interface PolicyResult {
+  unverifiedDeletes?: string[];
+  blocked: boolean;
+  findings: {
+    resourceId: string;
+    effect: string;
+    assignmentId?: string;
+    displayName?: string;
+    reason?: string;
+    ruleId?: string | null;
+  }[];
+}
+function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
+  const t = useText();
+  const [result, setResult] = useState<PolicyResult | null>(null);
+  const [state, setState] = useState<"idle" | "running" | "failed">("idle");
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function run() {
+    controller.current?.abort();
+    const run = new AbortController();
+    controller.current = run;
+    setResult(null);
+    setState("running");
+    try {
+      const response = await request(
+        "/api/change-sets/" +
+          encodeURIComponent(set.setId) +
+          "/previews/" +
+          String(set.revision) +
+          "/policy-check",
+        { method: "POST", signal: run.signal },
+      );
+      const data = (await response.json()) as PolicyResult;
+      if (!run.signal.aborted) {
+        setResult(data);
+        setState("idle");
+      }
+    } catch {
+      if (!run.signal.aborted) setState("failed");
+    }
+  }
+  return (
+    <section>
+      <h3>{t("policyFindings")}</h3>
+      <button
+        type="button"
+        disabled={state === "running"}
+        onClick={() => void run()}
+      >
+        {t("checkPolicies")}
+      </button>
+      {state === "failed" && <p role="alert">{t("workspaceFailure")}</p>}
+      {result && (
+        <>
+          <p role="status">
+            {t(
+              result.blocked
+                ? "policyDenied"
+                : result.findings.length
+                  ? "policyInformation"
+                  : "noPolicyFindings",
+            )}
+          </p>
+          <ul>
+            {result.unverifiedDeletes?.map((id) => (
+              <li key={id}>
+                {t("policyDeleteUnknown")} · {id}
+              </li>
+            ))}
+            {result.findings.map((f, i) => (
+              <li key={i}>
+                <strong>
+                  {f.effect} · {f.displayName ?? f.resourceId}
+                </strong>
+                {f.assignmentId && <p>{f.assignmentId}</p>}
+                {f.displayName && <p>{f.resourceId}</p>}
+                {f.reason && <p>{f.reason}</p>}
+                {f.ruleId && <p>Rule {f.ruleId}</p>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+type ReviewedRule = Pick<
+  PolicyRow,
+  | "access"
+  | "protocol"
+  | "source"
+  | "destination"
+  | "sourcePorts"
+  | "destinationPorts"
+>;
+interface ApprovalChange {
+  scope: string;
+  revision: number;
+  before: Record<"inbound" | "outbound", ReviewedRule[]>;
+  after: Record<"inbound" | "outbound", ReviewedRule[]>;
+}
+export function Review({
+  set,
+  close,
+}: {
+  set: Pick<Summary, "setId" | "revision" | "owned"> & Partial<Summary>;
+  close: () => void;
+}) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null);
+  const [approvalChanges, setApprovalChanges] = useState<ApprovalChange[]>([]);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
   async function importAction(endpoint: string, payload: object) {
@@ -115,21 +226,29 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    if (set.summary)
-      void request(
-        "/api/change-sets/" +
-          encodeURIComponent(set.setId) +
-          "/previews/" +
-          String(set.revision),
-        { signal: controller.signal },
+    void request(
+      "/api/change-sets/" +
+        encodeURIComponent(set.setId) +
+        "/previews/" +
+        String(set.revision),
+      { signal: controller.signal },
+    )
+      .then(
+        (r) =>
+          r.json() as Promise<{
+            artifact: DraftPreview | null;
+            approvalChanges?: ApprovalChange[];
+          }>,
       )
-        .then((r) => r.json() as Promise<{ artifact: DraftPreview | null }>)
-        .then((r) => {
-          if (!controller.signal.aborted) setArtifact(r.artifact);
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setError(true);
-        });
+      .then((r) => {
+        if (!controller.signal.aborted) {
+          setArtifact(r.artifact);
+          setApprovalChanges(r.approvalChanges ?? []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
     return () => {
       controller.abort();
     };
@@ -147,6 +266,53 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
           {t("closeReview")}
         </button>
       </header>
+      {artifact?.status === "ready" && (
+        <ReviewDecision
+          id={set.setId}
+          revision={set.revision}
+          owned={set.owned}
+          description={set.description ?? ""}
+          ticket={set.ticket ?? ""}
+          closing={artifact.toolPaths?.hold === "closingToolPath"}
+        />
+      )}
+      {approvalChanges.map((change) => (
+        <details key={change.scope}>
+          <summary>
+            {t("approvalChanges", {
+              scope: change.scope,
+              revision: change.revision,
+            })}
+          </summary>
+          {(["inbound", "outbound"] as const).map((direction) => (
+            <section key={direction}>
+              <h4>{direction}</h4>
+              {(["before", "after"] as const).map((side) => (
+                <div key={side}>
+                  <strong>
+                    {t(side === "before" ? "previewBefore" : "previewAfter")}
+                  </strong>
+                  <ol>
+                    {change[side][direction].map((r, i) => (
+                      <li key={i}>
+                        {r.access} · {r.source.join(", ")} →{" "}
+                        {r.destination.join(", ")} · {r.protocol} ·{" "}
+                        {r.sourcePorts && formatPorts(r.sourcePorts) + " → "}
+                        {formatPorts(r.destinationPorts)}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </section>
+          ))}
+        </details>
+      ))}
+      {set.rejection && (
+        <p role="status">
+          {t("reviewComment")} · {set.rejection}
+        </p>
+      )}
       {set.history && (
         <p>
           {t(
@@ -161,7 +327,7 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
       {set.scoped && <p>{t("previewScopes")}</p>}
       {error ? (
         <p role="alert">{t("workspaceFailure")}</p>
-      ) : !set.summary || !artifact ? (
+      ) : !artifact ? (
         <p role="status">{t("computingPreview")}</p>
       ) : (
         <>
@@ -210,7 +376,8 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                         </pre>
                       </details>
                     )}
-                    {entry.canResolve !== false &&
+                    {set.token &&
+                      entry.canResolve !== false &&
                       entry.sourceReview.action === "pending" &&
                       (["reimport", "keep"] as const).map((choice) => (
                         <button
@@ -294,6 +461,7 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
                           {ack.author} · <time dateTime={ack.at}>{ack.at}</time>
                         </span>
                       ) : (
+                        set.token &&
                         entry.canResolve !== false &&
                         entry.sourceReview?.action !== "pending" && (
                           <button
@@ -319,7 +487,12 @@ function Review({ set, close }: { set: Summary; close: () => void }) {
               </section>
             ))}
           {artifact.status === "ready" && (
-            <PathImpact review={artifact.toolPaths} />
+            <>
+              <PathImpact review={artifact.toolPaths} />
+              {set.token && (
+                <PolicyCheck key={set.token + String(set.revision)} set={set} />
+              )}
+            </>
           )}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>

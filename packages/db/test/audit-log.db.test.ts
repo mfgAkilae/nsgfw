@@ -478,6 +478,10 @@ beforeAll(async () => {
     "023-change-set-coeditors",
     "024-zone-flows",
     "025-rule-hits",
+    "026-drift-detection",
+    "027-instance-recovery",
+    "028-security-layers",
+    "029-change-set-approval",
   ];
   const ledger = await owner
     .selectFrom("kysely_migration")
@@ -1331,6 +1335,20 @@ it("publishes and replays a co-editor receipt under upgraded column grants after
   await expect
     .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
     .toBe("ready");
+  expect(
+    (
+      await change(
+        draftOwner,
+        "/api/change-sets/" + setId + "/details",
+        "PUT",
+        {
+          token: (await list(draftOwner)).token,
+          description: "Shared upgrade",
+          ticket: "",
+        },
+      )
+    ).statusCode,
+  ).toBe(204);
   const { token, revision } = await preview();
   const commit = (user: User) =>
     change(user, "/api/versions", "POST", {
@@ -1339,6 +1357,28 @@ it("publishes and replays a co-editor receipt under upgraded column grants after
       setId,
       description: "Shared upgrade",
     });
+  const levelChange = await change(
+    draftOwner,
+    "/api/instance/approval",
+    "PUT",
+    { level: "four-eyes" },
+  );
+  expect(levelChange.statusCode, levelChange.body).toBe(204);
+  const decision = (user: User, decision: string) =>
+    change(user, "/api/change-sets/" + setId + "/decision", "POST", {
+      decision,
+      revision,
+    });
+  expect((await commit(editor)).statusCode).toBe(403);
+  expect((await decision(editor, "submit")).statusCode).toBe(403);
+  const submitted = await decision(draftOwner, "submit");
+  expect(submitted.statusCode, submitted.body).toBe(204);
+  expect((await decision(editor, "approve")).statusCode).toBe(403);
+  const approved = await decision(draftOwner, "approve");
+  expect(approved.statusCode, approved.body).toBe(204);
+  expect((await decision(draftOwner, "withdraw")).statusCode).toBe(204);
+  expect((await commit(editor)).statusCode).toBe(403);
+  expect((await decision(draftOwner, "approve")).statusCode).toBe(204);
   expect((await commit(editor)).statusCode).toBe(201);
   expect((await commit(editor)).statusCode).toBe(200);
   expect((await commit(draftOwner)).statusCode).toBe(404);

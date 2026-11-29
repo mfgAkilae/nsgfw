@@ -192,6 +192,8 @@ function successResponses(url: string, method: string) {
     };
   if (
     url === "/api/access/assignments" ||
+    url === "/api/access/approval-level" ||
+    url === "/api/change-sets/:id/decision" ||
     (method === "PUT" && url === "/api/instance/approval")
   )
     return {

@@ -83,6 +83,10 @@ it("starts the worker with configured Tool paths and commits expiry under the re
     for (const grant of [
       "select,update(checked_at,check_pending,since,reason,object_id,client_id,identity_pending,observed_object_id,observed_client_id,pending_marker,handled_markers,azure_version,version_floor) on instance_recovery",
       "select(id) on nsgfw_instance",
+      "select,delete on scope_approval_level",
+      "select,update(refresh_until) on bearer_membership",
+      "select,insert,update(revision,policy_pending,submitted_at,policy_review),delete on change_set_submission",
+      "select,update(invalidated_at) on change_set_approval",
       "select(tenant_id,overrides) on instance_settings",
       "select,insert(environment_id,version) on arm_deployment",
       "select on current_change_set,object_operation,zone_pin_revision,rebase_conflict,superseded_operation",

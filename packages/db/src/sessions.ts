@@ -21,7 +21,14 @@ import {
   drainRecoveryWrites,
   type RecoveryIntent,
 } from "./instance-recovery.js";
-export type StepUpIntent = AssignmentIntent | ApprovalIntent | RecoveryIntent;
+import { applyScopedLevel, type ScopedLevelIntent } from "./scoped-approval.js";
+import { applyReview, type ReviewIntent } from "./approval-review.js";
+export type StepUpIntent =
+  | RecoveryIntent
+  | ReviewIntent
+  | AssignmentIntent
+  | ApprovalIntent
+  | ScopedLevelIntent;
 
 export interface Preferences {
   language: "en" | "de";
@@ -233,23 +240,45 @@ export async function replaceSession(
             session.session_hash,
             intent,
           )
-        : "level" in intent
-          ? await applyApprovalLevel(
+        : "setId" in intent
+          ? await applyReview(
               trx,
               record,
               session.tenant_id,
               actor,
-              intent.level,
+              intent.setId,
+              intent.revision,
+              "approve",
+              "",
               intent,
             )
-          : await applyAssignment(
-              trx,
-              record,
-              session.tenant_id,
-              actor,
-              intent.change,
-              intent,
-            ));
+          : "scope" in intent
+            ? await applyScopedLevel(
+                trx,
+                record,
+                session.tenant_id,
+                actor,
+                intent.scope,
+                intent.level,
+                intent,
+              )
+            : "level" in intent
+              ? await applyApprovalLevel(
+                  trx,
+                  record,
+                  session.tenant_id,
+                  actor,
+                  intent.level,
+                  intent,
+                )
+              : await applyAssignment(
+                  trx,
+                  record,
+                  session.tenant_id,
+                  actor,
+                  intent.change,
+                  intent,
+                ));
     return { rotated: true, status: result?.status ?? 204 } as const;
   });
   // Admission must already be closed and the activation locks released before waiting.

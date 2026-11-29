@@ -50,6 +50,7 @@ import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   certificatePath?: string;
+  checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;
   verifyBearer?: ReturnType<typeof entraBearerVerifier>;
   paths?: readonly ToolPath[];
   flows?: import("@nsgfw/model").FlowReader;

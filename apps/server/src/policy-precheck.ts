@@ -1,0 +1,57 @@
+import { checkPolicyRestrictions, type PolicyFinding } from "@nsgfw/azure";
+import type { ArmTarget } from "@nsgfw/model/environments";
+
+interface PlannedWrite {
+  kind: string;
+  resourceId: string;
+  target: ArmTarget | null;
+}
+
+const targetKinds = new Map<string, ArmTarget["kind"] | null>([
+  ["createNsg", "nsg"],
+  ["updateNsg", "nsg"],
+  ["associateSubnet", "subnet"],
+  ["deleteNsg", null],
+]);
+
+export interface ResourcePolicyFinding extends PolicyFinding {
+  resourceId: string;
+}
+
+export function policyPrecheck(
+  read: Parameters<typeof checkPolicyRestrictions>[0],
+  arm: { get(id: string): Promise<Record<string, unknown> | null> },
+) {
+  return async (writes: readonly PlannedWrite[]) => {
+    const findings: ResourcePolicyFinding[] = [];
+    for (const { resourceId, target, kind } of writes) {
+      if (targetKinds.get(kind) !== (target?.kind ?? null))
+        throw new Error(
+          "Policy check requires the planned target for this write.",
+        );
+      const live = await arm.get(resourceId);
+      const result = await checkPolicyRestrictions(
+        read,
+        resourceId,
+        live,
+        target ? { method: "PUT", target } : { method: "DELETE" },
+      );
+      findings.push(...result.map((finding) => ({ ...finding, resourceId })));
+    }
+    return {
+      findings,
+      blocked: findings.some((f) =>
+        ["deny", "denyaction"].includes(f.effect.toLowerCase()),
+      ),
+    };
+  };
+}
+
+export function policyGate(
+  check: ReturnType<typeof policyPrecheck>,
+): import("@nsgfw/db").DeploymentPrecheck {
+  return async (writes) =>
+    (await check(writes)).blocked
+      ? "Azure Policy denies a planned write."
+      : null;
+}

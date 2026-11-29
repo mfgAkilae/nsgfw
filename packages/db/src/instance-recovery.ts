@@ -18,7 +18,7 @@ interface RecoveryRow {
   version_floor: string;
 }
 
-async function state(db: Db, lock: "update" | "none") {
+async function state(db: Db, lock: "update" | "share" | "none") {
   const row = (
     await sql<
       RecoveryRow & { stale: boolean }
@@ -30,8 +30,8 @@ async function state(db: Db, lock: "update" | "none") {
   if (!row) throw Error("Missing Instance recovery state");
   return row;
 }
-export async function recoveryStatus(db: Db) {
-  const s = await state(db, "none");
+export async function recoveryStatus(db: Db, lock: "none" | "share" = "none") {
+  const s = await state(db, lock);
   return {
     mode: s.since
       ? ("recovery" as const)

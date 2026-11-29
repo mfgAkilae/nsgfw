@@ -137,3 +137,11 @@ export type ArmBaseline =
       subnetIds?: string[];
       nicIds?: string[];
     };
+
+export interface PolicyFinding {
+  assignmentId: string;
+  displayName: string;
+  effect: string;
+  reason: string;
+  ruleName: string | null;
+}

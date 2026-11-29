@@ -176,7 +176,7 @@ it("saves repeated private Zone settings, warns precisely, and publishes the rev
   expect(vd.affectedZoneIds.sort()).toEqual([zone.id, "second"].sort());
   expect(
     (await previewedNsgs(owner, vd)).map((n) => n.managedNsgId).sort(),
-  ).toEqual(["nsg-a", "nsg-b"]);
+  ).toEqual([zone.managedNsgId, "nsg-b"].sort());
   expect(
     (
       await post(app, owner, {

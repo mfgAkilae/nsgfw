@@ -264,10 +264,22 @@ it("projects Coverage, global numbers, Zone data and open draft overlaps before 
   expect(summary).toMatchObject({
     token: draft.token,
     affectedZoneIds: [zone.id],
-    missingEditorScopes: ["zone:remote"],
+    missingEditorScopes: [],
     summary: { nsgs: 1 },
   });
   expect(JSON.stringify(summary)).not.toContain(privatePath.source.address);
+  // Under four-eyes, the remote Zone requires approval. Under none it needs an editor.
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
+  const editorOnly = await app.inject({
+    url: "/api/change-sets/current/preview",
+    cookies: alice,
+  });
+  expect(editorOnly.json()).toMatchObject({
+    missingEditorScopes: ["zone:remote"],
+  });
   // Pre-017 artifacts remain readable under the same current Zone grants.
   await sql`update change_set_preview set result=result-'toolPaths'
     where set_id=${id} and revision=${revision}`.execute(db);
