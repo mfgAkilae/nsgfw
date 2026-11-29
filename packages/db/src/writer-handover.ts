@@ -291,15 +291,23 @@ export async function handoverState(
     });
   }
   const required = evidence.some((entry) => entry.checks.length > 0);
-  const key = evidence.length
+  const key = writerEvidenceKey(setId, revision, evidence);
+  return { evidence, required, restricted, key, paths };
+}
+
+export function writerEvidenceKey(
+  setId: string,
+  revision: number,
+  evidence: HandoverEvidence[],
+) {
+  return evidence.length
     ? createHash("sha256")
         .update(JSON.stringify([setId, revision, evidence]))
         .digest("hex")
     : "";
-  return { evidence, required, restricted, key, paths };
 }
 
-type StoredHandover = Omit<HandoverConfirmation, "id"> & { id?: string };
+export type StoredHandover = Omit<HandoverConfirmation, "id"> & { id?: string };
 
 export async function boundHandover(db: Db, setId: string) {
   return (

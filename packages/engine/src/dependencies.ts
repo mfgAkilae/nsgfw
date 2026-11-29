@@ -171,10 +171,12 @@ function movedRules(
   before: RuleBase,
   after: RuleBase,
   explicit: readonly string[],
+  layout: readonly string[],
 ) {
   const moved = new Set(explicit);
   const old = new Map(before.rules.map((r, i) => [r.id, i]));
-  const common = after.rules.filter((r) => old.has(r.id) && !moved.has(r.id));
+  const known = new Set([...explicit, ...layout]);
+  const common = after.rules.filter((r) => old.has(r.id) && !known.has(r.id));
   let largest = -1;
   for (const rule of common) {
     const position = required(old, rule.id, "previous Rule position");
@@ -203,6 +205,7 @@ export function dependencies(
   before: Version,
   after: Version,
   movedRuleIds: readonly string[],
+  layoutMoveIds: readonly string[] = [],
 ) {
   const affected = new Set<string>();
   const targets = new Set<string>();
@@ -273,7 +276,13 @@ export function dependencies(
   objectChanges(before.base, after.base, changedSelectors, inspect, proof);
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);
-  const moved = movedRules(before.base, after.base, movedRuleIds);
+  const moved = movedRules(
+    before.base,
+    after.base,
+    movedRuleIds,
+    layoutMoveIds,
+  );
+  const layoutMoves = new Set(layoutMoveIds);
   for (const id of new Set([...oldRules.keys(), ...newRules.keys()])) {
     const old = oldRules.get(id);
     const next = newRules.get(id);
@@ -285,8 +294,10 @@ export function dependencies(
         ),
     );
     const edited = !equal(old, next) || moved.has(id) || usesChangedObject;
+    const layoutMoved = layoutMoves.has(id);
     if (
       !edited &&
+      !layoutMoved &&
       ![old, next].some(
         (r) =>
           r &&
@@ -301,10 +312,12 @@ export function dependencies(
       !equal(previous?.source, current?.source) ||
       !equal(previous?.destination, current?.destination);
     const proofChanged = !equal(previous?.proof, current?.proof);
-    if (!edited && !selectorsChanged && !proofChanged) continue;
+    const affectsScope = edited || selectorsChanged || proofChanged;
+    if (!affectsScope && !layoutMoved) continue;
     candidateRuleIds.add(id);
     const placementChanged =
       moved.has(id) ||
+      layoutMoved ||
       usesChangedObject ||
       selectorsChanged ||
       !equal(translationFields(old), translationFields(next));
@@ -314,13 +327,13 @@ export function dependencies(
     ] as const) {
       if (!scope || !rule) continue;
       for (const zone of zoneIds(scope.destination)) {
-        affected.add(zone);
+        if (affectsScope) affected.add(zone);
         if (rule.enabled && placementChanged) targets.add(zone);
       }
       for (const zone of zoneIds(scope.source)) {
         const strict =
           version.zones.get(zone)?.settings.egressPosture === "strict";
-        if (strict || scope.proof.outside) affected.add(zone);
+        if (affectsScope && (strict || scope.proof.outside)) affected.add(zone);
         if (
           rule.enabled &&
           (placementChanged ||

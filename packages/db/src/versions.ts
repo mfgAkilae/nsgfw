@@ -1086,6 +1086,10 @@ async function publishReviewedVersion(
     const number = await nextVersionNumber(trx, head.number);
     if (checkedIds.size && number !== plannedVersion)
       return { status: 409, body: { reason: "previewChanged" } } as const;
+    if ("layoutOnly" in actual)
+      await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
+        trx,
+      );
     await publishVersion(
       trx,
       number,

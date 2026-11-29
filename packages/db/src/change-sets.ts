@@ -24,7 +24,7 @@ export function contributions(
 ) {
   // Superseded operations still establish authorship. Only operations
   // in the current revision contribute to the displayed Edit count.
-  return sql`select author_id,1 as edits from rule_operation where set_id=${setId}
+  return sql`select author_id,1 as edits from rule_operation where set_id=${setId} and (${includeLayout} or not folder_layout)
     union all select author_id,1 from folder_operation where set_id=${setId} and ${includeLayout}
     union all select author_id,1 from object_operation where set_id=${setId}
     union all select author_id,1 from zone_operation where set_id=${setId}

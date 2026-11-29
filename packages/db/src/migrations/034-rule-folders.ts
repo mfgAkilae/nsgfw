@@ -10,6 +10,18 @@ export async function up(db: Kysely<unknown>) {
     db,
   );
   await sql`create sequence folder_id_seq`.execute(db);
+  await sql`select setval('folder_id_seq',coalesce(max(case when pg_input_is_valid(id,'bigint') then id::bigint end),0)+1,false)
+    from rule_base_value where kind='folder'`.execute(db);
+  await sql`alter table rule_operation add column folder_layout boolean not null default false,
+    add column placement_folder_id text,
+    add check(not folder_layout or verb='move')`.execute(db);
+  // Keep the 032 dispatcher and its publication lock. Skip queueing the
+  // deferred dispatch at insertion for a Version proven to be layout-only.
+  await sql`drop trigger dispatch_arm on version_commit`.execute(db);
+  await sql`create constraint trigger dispatch_arm after insert on version_commit
+    deferrable initially deferred for each row
+    when (current_setting('nsgfw.layout_only_publication',true) is distinct from new.set_id::text)
+    execute function dispatch_arm_version()`.execute(db);
   // Previous binaries can enter Recovery after migration. Reserve IDs in the
   // database so both the restored audit and previously published IDs stay distinct.
   await sql`create function reserve_folder_ids() returns trigger language plpgsql as $$
@@ -32,6 +44,32 @@ export async function up(db: Kysely<unknown>) {
     author_id text not null,
     primary key(set_id,revision)
   )`.execute(db);
+  // The private Folder draft retains its base until #125 can rebase it.
+  // Independent publications still require all other open drafts to advance.
+  await sql`create or replace function check_publication_rebase() returns trigger language plpgsql as $$
+    begin
+      if exists(select 1 from rebase_conflict where set_id=new.set_id and resolved_revision is null)
+        or exists(select 1 from change_set s where not s.discarded and s.base_version<new.number
+          and not exists(select 1 from version_commit c where c.set_id=s.id)
+          and not exists(select 1 from folder_operation f where f.set_id=s.id)) then
+        raise exception 'Version requires all conflicts resolved and open Change sets rebased' using errcode='40001';
+      end if;
+      return null;
+    end $$`.execute(db);
+  await sql`alter table change_set_preview add column read_folder_operations boolean not null default false`.execute(
+    db,
+  );
+  // Raising here rolls back the older worker's DELETE and INSERT together.
+  await sql`create function require_folder_preview() returns trigger language plpgsql as $$
+    begin
+      if not new.read_folder_operations and exists(select from folder_operation f
+        where f.set_id=new.set_id and f.revision<=new.revision) then
+        raise exception 'Preview requires a worker that reads Folder operations';
+      end if;
+      return new;
+    end $$`.execute(db);
+  await sql`create trigger require_folder_preview before insert on change_set_preview
+    for each row execute function require_folder_preview()`.execute(db);
   await sql`create table closed_folder (
     tenant_id text not null,
     object_id text not null,
@@ -56,13 +94,30 @@ export async function up(db: Kysely<unknown>) {
   await sql`create function require_folder_publisher() returns trigger language plpgsql as $$
     begin
       if current_setting('nsgfw.folder_publication',true) is distinct from new.set_id::text
-        and (exists(select from folder_operation where set_id=new.set_id)
+        and (exists(select from folder_operation f join change_set s on s.id=f.set_id
+            where not s.discarded and not exists(select from version_commit c where c.set_id=s.id))
           or exists(select from rule_base_value where kind='folder' and end_version is null))
         then raise exception 'Commit requires a publisher that preserves Folders'; end if;
       return new;
     end $$`.execute(db);
   await sql`create trigger require_folder_publisher before insert on version_commit
     for each row execute function require_folder_publisher()`.execute(db);
+  await sql`do $$ declare principal record; begin
+    for principal in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from pg_class c,lateral aclexplode(c.relacl) a
+      where a.grantee<>c.relowner and ((c.oid='preview_request'::regclass and a.privilege_type='SELECT')
+         or (c.oid='version_commit'::regclass and a.privilege_type='INSERT'))
+    loop
+      execute format('grant select on folder_operation to %s',principal.name);
+    end loop;
+    for principal in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from pg_class c join pg_attribute col on col.attrelid=c.oid and col.attname='since'
+      cross join lateral (select * from aclexplode(c.relacl) union all select * from aclexplode(col.attacl)) a
+      where c.oid='instance_recovery'::regclass and a.privilege_type='UPDATE' and a.grantee<>c.relowner
+    loop
+      execute format('grant usage on sequence folder_id_seq to %s',principal.name);
+    end loop;
+  end $$`.execute(db);
   await sql`do $$ declare principal record; begin
     for principal in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end as name,a.privilege_type
       from pg_class c,lateral aclexplode(c.relacl) a where c.oid='change_set_coeditor'::regclass

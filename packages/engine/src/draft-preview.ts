@@ -42,6 +42,7 @@ export interface PreviewEdit {
   verb: "create" | "edit" | "move" | "delete";
   id: string;
   name: string;
+  layoutOnly?: true;
   pins?: {
     subnet?: InventorySubnet;
     vnet?: InventoryVnet;
@@ -77,14 +78,13 @@ export function translateDraft(
         applicationGatewayV2SubnetIds: [],
         outsideZonePrefixes: [],
       });
-  const moved = edits
-    .filter((e) => e.kind === "rule" && e.verb === "move")
-    .map((e) => e.id);
+  const moved = edits.filter((e) => e.kind === "rule" && e.verb === "move");
   const translated = translateIncremental(
     previous,
     candidate,
     input.candidateInventory ?? previous.inventory,
-    moved,
+    moved.flatMap((edit) => (edit.layoutOnly ? [] : [edit.id])),
+    moved.flatMap((edit) => (edit.layoutOnly ? [edit.id] : [])),
   );
   const active = new Set(
     candidate.zones.map((z) => z.managedNsgId.toLowerCase()),
@@ -163,7 +163,7 @@ export function isLayoutOnlyDraft(
 ) {
   return (
     edits.length > 0 &&
-    edits.every((edit) => edit.kind === "folder") &&
+    edits.every((edit) => edit.kind === "folder" || edit.layoutOnly) &&
     !preview.affectedZoneIds.length &&
     !preview.nsgs.length &&
     !preview.associations.length

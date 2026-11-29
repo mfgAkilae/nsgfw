@@ -1,0 +1,199 @@
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  FileMigrationProvider,
+  Migrator,
+  type Migration,
+} from "kysely/migration";
+import { sql } from "kysely";
+import { expect, it } from "vitest";
+import { migrate, openDatabase } from "../src/index.js";
+import { claimPreview, finishPreview } from "../src/draft-previews.js";
+import { versionFolders } from "../src/folder-layout.js";
+
+it("upgrades real 033 permissions and layout, fencing an old Folder Preview without consuming it", async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("Missing test database");
+  const root = openDatabase(url, "migrate");
+  const schema = "folder_upgrade_" + randomUUID().replaceAll("-", "");
+  const role = schema + "_api";
+  const reader = schema + "_reader";
+  const address = new URL(url);
+  address.searchParams.set("options", "-c search_path=" + schema);
+  const db = openDatabase(address.href, "migrate");
+  try {
+    await root.schema.createSchema(schema).execute();
+    await sql`create role ${sql.id(role)}`.execute(db);
+    await sql`create role ${sql.id(reader)}`.execute(db);
+    const provider = new FileMigrationProvider({
+      fs,
+      path,
+      migrationFolder: fileURLToPath(
+        new URL("../dist/migrations/", import.meta.url),
+      ),
+      import: (file) => import(pathToFileURL(file).href) as Promise<Migration>,
+    });
+    const legacy = new Migrator({ db, provider, migrationTableSchema: schema });
+    const result = await legacy.migrateTo("033-writer-handover");
+    if (result.error)
+      throw new Error("Migration to 033 failed", { cause: result.error });
+    const set = randomUUID();
+    await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(reader)}`.execute(
+      db,
+    );
+    await sql`grant select on change_set_coeditor,rule_base_value to ${sql.id(reader)}`.execute(
+      db,
+    );
+    await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select,insert on change_set_coeditor to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select on change_set,rule_base_value,rule_base_version to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant update(revision) on change_set to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select,update,delete on preview_request to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select,insert on change_set_preview to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`insert into user_preferences(tenant_id,object_id) values('upgrade','editor')`.execute(
+      db,
+    );
+    // The unmodified 033 constraint had no Folder kind. Stage a pre-existing
+    // layout as a data upgrade fixture before applying the real migration.
+    await sql`alter table rule_base_value drop constraint rule_base_value_kind_check,
+      add constraint rule_base_value_kind_check check(kind in ('rule','placement','folder','address','zone','service','serviceGroup'))`.execute(
+      db,
+    );
+    await sql`insert into rule_base_value(kind,id,first_version,value) values
+      ('folder','42',0,'{"id":"42","name":"Existing","position":0}'),
+      ('placement','rule-a',0,'{"position":0,"folderId":"42"}')`.execute(db);
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision)
+      values(${set},'upgrade','editor',0,1)`.execute(db);
+    await migrate(db);
+    expect(
+      (
+        await db
+          .selectFrom("kysely_migration")
+          .select("name")
+          .orderBy("name", "desc")
+          .limit(2)
+          .execute()
+      ).map(({ name }) => name),
+    ).toEqual(["034-rule-folders", "033-writer-handover"]);
+    await sql`update instance_recovery set checked_at=clock_timestamp(),check_pending=false`.execute(
+      db,
+    );
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await trx
+          .insertInto("rule_base_version")
+          .values({ number: 1 })
+          .execute();
+        await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,engine_version,description,ticket)
+        values(1,${set},1,'legacy','Old publisher','legacy','Legacy test','')`.execute(
+          trx,
+        );
+      }),
+    ).rejects.toThrow("Commit requires a publisher that preserves Folders");
+    await db.connection().execute(async (connection) => {
+      await sql`set role ${sql.id(reader)}`.execute(connection);
+      try {
+        const layout = await versionFolders(connection, 0);
+        expect(layout.folders.map(({ name }) => name)).toEqual(["Existing"]);
+        expect(
+          (await sql`select from folder_operation`.execute(connection)).rows,
+        ).toEqual([]);
+        await expect(
+          sql`insert into closed_folder values('upgrade','editor','42')`.execute(
+            connection,
+          ),
+        ).rejects.toThrow("permission denied");
+      } finally {
+        await sql`reset role`.execute(connection);
+      }
+    });
+    await db.connection().execute(async (connection) => {
+      await sql`set role ${sql.id(role)}`.execute(connection);
+      try {
+        expect(await versionFolders(connection, 0)).toEqual({
+          folders: [{ id: "42", name: "Existing", position: 0 }],
+          membership: { "rule-a": "42" },
+        });
+        const next = await sql<{
+          id: string;
+        }>`select nextval('folder_id_seq')::text as id`.execute(connection);
+        expect(next.rows).toEqual([{ id: "43" }]);
+        await sql`insert into closed_folder values('upgrade','editor','42')`.execute(
+          connection,
+        );
+        await sql`delete from closed_folder where tenant_id='upgrade'`.execute(
+          connection,
+        );
+        await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+          values(${set},1,'42','Renamed','edit','{"folders":[],"membership":{}}','{}','editor')`.execute(
+          connection,
+        );
+        await sql`update preview_request set due_at=clock_timestamp() where set_id=${set}`.execute(
+          connection,
+        );
+        const claim = await claimPreview(connection);
+        if (!claim) throw new Error("Missing queued Folder Preview");
+        await expect(
+          sql`with owned as (
+          delete from preview_request where set_id=${set} returning set_id,revision
+        ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary)
+          select set_id,revision,true,true,true,'{"edits":[]}', '{"edits":0}' from owned`.execute(
+            connection,
+          ),
+        ).rejects.toThrow(
+          "Preview requires a worker that reads Folder operations",
+        );
+        const queued =
+          await sql`select from preview_request where set_id=${set}`.execute(
+            connection,
+          );
+        expect(queued.rows).toHaveLength(1);
+        expect(
+          await finishPreview(connection, claim, {
+            status: "blocked",
+            reason: "invalidInputs",
+            edits: [
+              {
+                revision: 1,
+                kind: "folder",
+                verb: "edit",
+                id: "42",
+                name: "Renamed",
+              },
+            ],
+          }),
+        ).toBe(true);
+        const preview =
+          await sql`select read_folder_operations,summary->>'edits' as edits from change_set_preview where set_id=${set}`.execute(
+            connection,
+          );
+        expect(preview.rows).toEqual([
+          { read_folder_operations: true, edits: "1" },
+        ]);
+      } finally {
+        await sql`reset role`.execute(connection);
+      }
+    });
+  } finally {
+    await db.destroy();
+    await root.schema.dropSchema(schema).ifExists().cascade().execute();
+    await sql`drop role if exists ${sql.id(role)},${sql.id(reader)}`.execute(
+      root,
+    );
+    await root.destroy();
+  }
+});

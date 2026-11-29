@@ -73,7 +73,12 @@ import {
 } from "./editor-rule-warnings.js";
 import { ruleFromFlow } from "./flow-rule.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
-import { inspectWriters, writerPath } from "./writer-handover.js";
+import { reviewFolderEdit } from "./approval-review.js";
+import {
+  inspectWriters,
+  writerEvidenceKey,
+  writerPath,
+} from "./writer-handover.js";
 import type { ReadWriterEvidence } from "@nsgfw/model";
 import {
   folderOperations,
@@ -177,12 +182,17 @@ export async function appendRuleOperations(
   active: { id: string; revision: number },
   author: Author,
   pending: Operation[],
+  placement?: { layoutOnly?: boolean; folderId?: string },
 ) {
   // Keep large selections below PostgreSQL's bind-parameter limit. The
   // whole request shares the author's transaction and a single new token.
   for (let i = 0; i < pending.length; i += 500) {
     const entries = pending.slice(i, i + 500).map((op) => ({
       ...op,
+      ...(placement?.layoutOnly && { folder_layout: true }),
+      ...(placement?.folderId !== undefined && {
+        placement_folder_id: placement.folderId,
+      }),
       set_id: active.id,
       revision: ++active.revision,
       rule_id: op.value.id,
@@ -611,16 +621,41 @@ export async function ruleWorkspace(
             body: { reason: "unresolvedConflicts" },
           } as const;
         const active = await ensureChangeSet();
-        await appendRuleOperations(trx, active, author, plan.operations);
+        const nextRules = replayRules(rules, plan.operations);
+        const review = await reviewFolderEdit(
+          trx,
+          author.tenant,
+          author,
+          access.grants,
+          active,
+          nextRules,
+          plan.operations.map((op) => op.value),
+          readWriters,
+        );
+        await appendRuleOperations(trx, active, author, plan.operations, {
+          layoutOnly: review.layoutOnly,
+        });
         await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
           values(${active.id},${++active.revision},${plan.id},${plan.name},${plan.verb},${JSON.stringify(plan.next)}::jsonb,${plan.members},${author.id})`.execute(
           trx,
         );
-        if (!plan.operations.length)
+        if (review.retain)
           await sql`select set_config('nsgfw.folder_layout_edit',${active.id},true)`.execute(
             trx,
           );
         await updatePointer(active);
+        if (review.evidence) {
+          const key = writerEvidenceKey(
+            active.id,
+            active.revision,
+            review.evidence,
+          );
+          await sql`update change_set_submission set handover=handover ||
+            jsonb_build_object('revision',${active.revision}::integer,'key',${key}::text)
+            where set_id=${active.id} and revision=${active.revision}`.execute(
+            trx,
+          );
+        }
         const members = new Set(plan.members);
         record({
           ...identity,
@@ -635,7 +670,7 @@ export async function ruleWorkspace(
           ),
         });
         for (const op of plan.operations) changed.add(op.value.id);
-        rules = replayRules(rules, plan.operations);
+        rules = nextRules;
         layout = plan.next;
         return workspace();
       }
@@ -1295,7 +1330,25 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           }
         }
       }
-      await appendRuleOperations(trx, active, author, pending);
+      const anchor =
+        ruleEdit.verb === "move"
+          ? ruleEdit.target
+          : ruleEdit.verb === "create" && "after" in ruleEdit
+            ? ruleEdit.after
+            : undefined;
+      const folderId =
+        anchor === undefined || !layout.folders.length
+          ? undefined
+          : Object.hasOwn(layout.membership, anchor)
+            ? layout.membership[anchor]
+            : "";
+      await appendRuleOperations(
+        trx,
+        active,
+        author,
+        pending,
+        folderId === undefined ? undefined : { folderId },
+      );
       await updatePointer(active);
       const touched = new Set(pending.map((op) => op.value.id));
       const scopeRules = [

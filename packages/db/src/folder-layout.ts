@@ -115,7 +115,10 @@ function positioned(
 export function materializeFolders(
   base: { rules: Rule[]; layout: FolderLayout },
   rules: Rule[],
-  operations: (Operation & { revision: number })[],
+  operations: (Operation & {
+    revision: number;
+    placement_folder_id?: string | null;
+  })[],
   last?: FolderOperation,
 ): FolderLayout {
   const layout = last?.layout ?? base.layout;
@@ -134,6 +137,13 @@ export function materializeFolders(
     const id = op.value.id;
     if (op.verb === "delete") membership.delete(id);
     if (op.verb !== "create" && op.verb !== "move") continue;
+    // A supplied target records membership even at the end of a run.
+    // An empty string denotes a deliberate placement outside any Folder.
+    if (op.placement_folder_id != null) {
+      if (op.placement_folder_id) membership.set(id, op.placement_folder_id);
+      else membership.delete(id);
+      continue;
+    }
     const left = op.previous_id && membership.get(op.previous_id);
     const right = op.next_id && membership.get(op.next_id);
     membership.delete(id);
@@ -160,10 +170,17 @@ export function materializeFolders(
   );
   const indices = new Map(rules.map((rule, index) => [rule.id, index]));
   let gap = 0;
+  let priorMembership: string | undefined;
   const gaps = new Map<string, number>();
   for (const row of entries(layout, original)) {
-    if (row.kind === "folder") gaps.set(row.id, gap);
-    else {
+    if (row.kind === "folder") {
+      const priorEnd = priorMembership && ends.get(priorMembership);
+      if (typeof priorEnd === "number") gap = Math.max(gap, priorEnd + 1);
+      gaps.set(row.id, gap);
+    } else {
+      priorMembership = Object.hasOwn(layout.membership, row.id)
+        ? layout.membership[row.id]
+        : undefined;
       const index = indices.get(row.id);
       if (index !== undefined && !moved.has(row.id)) gap = index + 1;
     }
@@ -182,7 +199,15 @@ export function materializeFolders(
       // Keep the header after the entire run.
     }
     const group = headers.get(at) ?? [];
-    group.push({ kind: "folder", id: folder.id });
+    const header: Entry = { kind: "folder", id: folder.id };
+    // Two headers can share a Rule gap after a bulk move. Empty headers
+    // must precede the occupied header so it still opens its own run.
+    const occupied = group.findIndex((row) => starts.has(row.id));
+    group.splice(
+      !starts.has(folder.id) && occupied >= 0 ? occupied : group.length,
+      0,
+      header,
+    );
     headers.set(at, group);
   }
   const rows = rules.flatMap((rule, index): Entry[] => [
