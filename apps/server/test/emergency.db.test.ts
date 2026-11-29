@@ -433,23 +433,30 @@ it("checks every missing Zone at render and submit, fences recovery, and accepts
   await addSecondZone("other", zone.settings.egressPosture, true);
   const owner = randomUUID(),
     id = randomUUID(),
-    otherId = randomUUID();
+    otherId = randomUUID(),
+    reviewerGroup = randomUUID();
   const admin = await session(randomUUID()),
     author = await session(owner, false),
-    reviewer = await session(id, false),
+    reviewer = await session(id, false, [reviewerGroup]),
     second = await session(otherId, false);
-  const grant = async (principalId: string, scope: string, role: string) => {
+  const grant = async (
+    principalId: string,
+    scope: string,
+    role: string,
+    kind = "user",
+  ) => {
     const r = await app.inject({
       url: "/api/access/assignments",
       method: "PUT",
       headers: { origin },
       cookies: admin,
-      payload: { principalId, scope, role, kind: "user" },
+      payload: { principalId, scope, role, kind },
     });
     expect(r.statusCode, r.body).toBe(204);
   };
   await grant(owner, "zone:edge", "admin");
-  await grant(id, "zone:edge", "approver");
+  await grant(id, "zone:edge", "viewer");
+  await grant(reviewerGroup, "zone:edge", "approver", "group");
   await grant(otherId, "zone:other", "approver");
   const draft = await edit(author, "both", "Repair both", "create");
   const preview = () =>
@@ -502,7 +509,21 @@ it("checks every missing Zone at render and submit, fences recovery, and accepts
     db,
   );
   expect((await approve(reviewer, row.reviewKey)).statusCode).toBe(428);
-  const fresh = await session(id, false);
+  const fresh = await session(id, false, []);
+  expect((await approve(fresh, row.reviewKey)).statusCode).toBe(403);
+  await session(id, false, [reviewerGroup]);
+  const visible = await app.inject({ url: "/api/me/inbox", cookies: fresh });
+  expect(visible.statusCode, visible.body).toBe(200);
+  const pending =
+    visible.json<
+      { kind: string; review?: { version: number; approvable: string[] } }[]
+    >();
+  expect(
+    pending.find(({ kind }) => kind === "postCommit")?.review,
+  ).toMatchObject({
+    version,
+    approvable: ["zone:edge"],
+  });
   expect((await approve(fresh, row.reviewKey)).statusCode).toBe(200);
   expect((await approve(fresh, row.reviewKey)).statusCode).toBe(200);
   expect(await inbox(fresh)).toEqual([]);
@@ -518,6 +539,7 @@ it("checks every missing Zone at render and submit, fences recovery, and accepts
   ]);
   await grant(id, "zone:other", "approver");
   await grant(id, "zone:edge", "viewer");
+  await session(id, false, []);
   expect((await approve(fresh, row.reviewKey)).statusCode).toBe(403);
   expect(
     (

@@ -433,9 +433,24 @@ it("shows only the edit in the ordinary Preview and queues its Commit behind the
     ...manualPublication(row),
   };
   expect((await post(app, editor, publish)).statusCode).toBe(403);
-  const committed = await post(app, admin, publish);
+  const publisherGroup = randomUUID();
+  expect(
+    (
+      await put("/api/access/assignments", {
+        scope: "zone:edge",
+        role: "editor",
+        principalId: publisherGroup,
+        kind: "group",
+      })
+    ).statusCode,
+  ).toBe(204);
+  await session(editorId, false, [publisherGroup]);
+  expect(await inboxRows(editor)).toEqual([
+    { id: row.id, revision: row.revision, kind: "proposalCommit" },
+  ]);
+  const committed = await post(app, editor, publish);
   expect(committed.statusCode, committed.body).toBe(201);
-  expect((await post(replica, admin, publish)).statusCode).toBe(200);
+  expect((await post(replica, editor, publish)).statusCode).toBe(200);
   expect(await inboxRows(admin)).toEqual([]);
   await expect
     .poll(

@@ -12,16 +12,20 @@ export const test = browserTest.extend<{
   detachedNsg: boolean;
   recoveryOnboarding: boolean;
   retranslation: boolean;
+  inbox: "proposals" | "review" | false;
 }>({
   detachedNsg: [false, { option: true }],
   flowHelpers: [false, { option: true }],
   recoveryOnboarding: [false, { option: true }],
   recoveryDeployment: [false, { option: true }],
   retranslation: [false, { option: true }],
-  instanceSchema: async ({ retranslation }, use) => {
+  inbox: [false, { option: true }],
+  instanceSchema: async ({ retranslation, inbox }, use) => {
     const prefix = retranslation
       ? "browser_retranslation_"
-      : "browser_settings_";
+      : inbox
+        ? "browser_inbox_"
+        : "browser_settings_";
     await use(prefix + randomUUID().replaceAll("-", ""));
   },
   baseURL: async (
@@ -32,6 +36,7 @@ export const test = browserTest.extend<{
       detachedNsg,
       flowHelpers,
       retranslation,
+      inbox,
     },
     use,
     info,
@@ -40,11 +45,13 @@ export const test = browserTest.extend<{
       Number(
         retranslation
           ? (process.env.RETRANSLATION_PORT ?? 18136)
-          : (process.env.SETTINGS_PORT ?? 22000),
+          : inbox
+            ? (process.env.INBOX_FIXTURE_PORT ?? 18108)
+            : (process.env.SETTINGS_PORT ?? 22000),
       ) +
       2 * info.parallelIndex;
     const baseURL = "http://127.0.0.1:" + String(port);
-    if (flowHelpers && process.env.NSGFW_IMAGE_TEST) {
+    if ((flowHelpers || inbox) && process.env.NSGFW_IMAGE_TEST) {
       await use(baseURL);
       return;
     }
@@ -54,12 +61,15 @@ export const test = browserTest.extend<{
         "e2e/identity-server.ts",
         retranslation
           ? "--retranslation"
-          : recoveryDeployment
-            ? "--deployments"
-            : recoveryOnboarding
-              ? "--onboarding"
-              : "--settings",
-        ...(retranslation ? [] : ["--recovery-fixture"]),
+          : inbox
+            ? "--inbox"
+            : recoveryDeployment
+              ? "--deployments"
+              : recoveryOnboarding
+                ? "--onboarding"
+                : "--settings",
+        ...(retranslation || inbox ? [] : ["--recovery-fixture"]),
+        ...(inbox === "review" ? ["--inbox-review"] : []),
         ...(detachedNsg ? ["--detached-nsg"] : []),
         ...(flowHelpers ? ["--flow-helpers"] : []),
       ],
@@ -70,6 +80,7 @@ export const test = browserTest.extend<{
           SETTINGS_PORT: String(port),
           DEPLOYMENT_FIXTURE_PORT: String(port),
           RETRANSLATION_PORT: String(port),
+          INBOX_FIXTURE_PORT: String(port),
           NSGFW_FIXTURE_SCHEMA: instanceSchema,
         },
         windowsHide: true,
@@ -85,7 +96,7 @@ export const test = browserTest.extend<{
         once(server, "message", { signal: AbortSignal.timeout(30000) }),
         stopped.then((code) => {
           throw new Error(
-            `Settings fixture exited before startup (${String(code)})`,
+            `Isolated fixture exited before startup (${String(code)})`,
           );
         }),
       ]);

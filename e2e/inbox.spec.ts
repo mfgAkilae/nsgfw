@@ -1,8 +1,9 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { test } from "./isolated-settings.js";
+import { expect } from "@playwright/test";
 
-test.use({
-  baseURL: "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108"),
-});
+const proposalsTest = test.extend({ inbox: "proposals" });
+const reviewTest = test.extend({ inbox: "review" });
 
 async function addDraftRule(page: Page, name: string) {
   await page.goto("/#/rules");
@@ -16,9 +17,9 @@ async function addDraftRule(page: Page, name: string) {
   await expect(editor).toHaveCount(0);
 }
 
-test("uses the EN and DE Inbox to publish expiry and inventory proposals while retaining a private draft", async ({
-  page,
-}) => {
+const proposalsTitle =
+  "uses the EN and DE Inbox to publish expiry and inventory proposals while retaining a private draft";
+proposalsTest(proposalsTitle, async ({ page }) => {
   test.setTimeout(75000);
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
@@ -59,10 +60,19 @@ test("uses the EN and DE Inbox to publish expiry and inventory proposals while r
     .getByRole("region", { name: "Wartet auf dich" })
     .getByRole("button", { name: takeover })
     .click();
-  await page
-    .getByRole("dialog", { name: takeover })
-    .getByRole("button", { name: takeover })
-    .click();
+  const [expiryClaim] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        /\/api\/instance\/rule-expiry\/[^/]+\/claim$/.test(
+          new URL(response.url()).pathname,
+        ) && response.request().method() === "POST",
+    ),
+    page
+      .getByRole("dialog", { name: takeover })
+      .getByRole("button", { name: takeover })
+      .click(),
+  ]);
+  expect(expiryClaim.status()).toBe(200);
   await expect(
     page.getByRole("region", { name: "Wartet auf dich" }),
   ).toContainText("Bereit zum Commit");
@@ -74,7 +84,10 @@ test("uses the EN and DE Inbox to publish expiry and inventory proposals while r
   await expect(
     bar.getByRole("option").filter({ hasText: parked.setId.slice(0, 8) }),
   ).toHaveCount(1);
-  const commitButton = bar.getByRole("button", { name: "Commit", exact: true });
+  const commitButton = bar.getByRole("button", {
+    name: "Commit",
+    exact: true,
+  });
   await expect(commitButton).toBeEnabled();
   await inbox.getByRole("button", { name: "Review", exact: true }).click();
   const review = page.getByRole("dialog", { name: "Review", exact: true });
@@ -149,17 +162,38 @@ test("uses the EN and DE Inbox to publish expiry and inventory proposals while r
     }),
   ).toBeVisible();
 
+  const claimPath = "/api/instance/inventory-adopt/" + adopt.id + "/claim";
+  expect(
+    (await page.request.post("/fixture/inventory-adopt-unavailable")).ok(),
+  ).toBe(true);
+  const unavailable = await page.request.post(claimPath, {
+    headers: { origin: new URL(page.url()).origin },
+  });
+  expect(unavailable.status()).toBe(409);
+  await expect(
+    page.getByRole("link", { name: "Inbox (0 waiting)", exact: true }),
+  ).toBeVisible({ timeout: 10000 });
+  expect(
+    (await (await page.request.get("/api/me/inbox")).json()) as unknown,
+  ).toEqual([]);
+  await expect(
+    inbox.getByRole("button", { name: "Take over inventory Adopt" }),
+  ).toHaveCount(0);
+
+  expect((await page.request.post("/fixture/inventory-adopt")).ok()).toBe(true);
+  await expect
+    .poll(proposal, { timeout: 10000 })
+    .toMatchObject({ id: adopt.id });
   await page.getByRole("button", { name: "Deutsch" }).click();
   await expect(
     page.getByRole("link", { name: "Inbox (1 offen)", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 12000 });
   const adoptLabel = "Inventory-Adopt übernehmen";
   await page
     .getByRole("region", { name: "Wartet auf dich" })
     .getByRole("button", { name: adoptLabel, exact: true })
     .click();
   const adoptConfirmation = page.getByRole("dialog", { name: adoptLabel });
-  const claimPath = "/api/instance/inventory-adopt/" + adopt.id + "/claim";
   const [claim] = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -213,10 +247,9 @@ test("uses the EN and DE Inbox to publish expiry and inventory proposals while r
   ).toBeVisible();
 });
 
-test("handles rejection, resubmission, revoked access and Recovery from a loaded Inbox", async ({
-  page,
-  browser,
-}) => {
+const reviewTitle =
+  "handles rejection, resubmission, revoked access and Recovery from a loaded Inbox";
+reviewTest(reviewTitle, async ({ page, browser }) => {
   test.setTimeout(55000);
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Test Rule editor" }).click();
@@ -227,6 +260,15 @@ test("handles rejection, resubmission, revoked access and Recovery from a loaded
     page.getByText("Approval level saved.", { exact: true }),
   ).toBeVisible();
   await addDraftRule(page, "Rule requiring review");
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(
+        "/api/change-sets/current/preview",
+      );
+      expect(response.status()).toBe(200);
+      return response.json() as Promise<{ summary?: { status: string } }>;
+    })
+    .toMatchObject({ summary: { status: "ready" } });
   const bar = page.getByRole("complementary", { name: "Current Change set" });
   await bar.getByRole("button", { name: "Review", exact: true }).click();
   const draft = page.getByRole("dialog", { name: "Review", exact: true });
@@ -241,8 +283,7 @@ test("handles rejection, resubmission, revoked access and Recovery from a loaded
     .getByRole("button", { name: "New Change set", exact: true })
     .click();
 
-  const origin =
-    "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108");
+  const origin = new URL(page.url()).origin;
   const headers = { origin };
   const grant = async (role: string) => {
     const response = await page.request.put("/api/access/assignments", {
@@ -320,7 +361,11 @@ test("handles rejection, resubmission, revoked access and Recovery from a loaded
       "/api/change-sets/" + loaded.id + "/decision",
       {
         headers,
-        data: { decision: "approve", revision: loaded.revision },
+        data: {
+          decision: "reject",
+          revision: loaded.revision,
+          comment: "Stale review",
+        },
       },
     );
     expect(forbidden.status()).toBe(403);

@@ -46,6 +46,7 @@ import {
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const inboxFixture = process.argv.includes("--inbox");
+const inboxProposals = inboxFixture && !process.argv.includes("--inbox-review");
 const layerWarnings = process.argv.includes("--layer-warnings");
 const scheduleFixture = process.argv.includes("--scheduled-commits");
 const retranslationFixture = process.argv.includes("--retranslation");
@@ -182,7 +183,11 @@ const isolated =
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema =
-  ((settings || deploymentFixture || onboarding || retranslationFixture) &&
+  ((settings ||
+    deploymentFixture ||
+    onboarding ||
+    retranslationFixture ||
+    inboxFixture) &&
     process.env.NSGFW_FIXTURE_SCHEMA) ||
   "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
@@ -427,7 +432,7 @@ if (!adminSetup) {
       addresses: [],
       services: [],
       serviceGroups: [],
-      rules: inboxFixture ? [expiredDeny] : [],
+      rules: inboxProposals ? [expiredDeny] : [],
     });
     const snapshot = createTranslationSnapshot(base, {
       applicationGatewayV2SubnetIds: [],
@@ -472,6 +477,17 @@ if (!adminSetup) {
       .execute();
     if (inboxFixture) {
       await db
+        .insertInto("deployed_state")
+        .values({
+          kind: "nsg",
+          environment_id: zone.environmentId,
+          resource_id: zone.managedNsgId,
+          value: JSON.stringify(snapshot.nsgs[0]),
+        })
+        .execute();
+    }
+    if (inboxProposals) {
+      await db
         .insertInto("rule_base_value")
         .values({
           kind: "rule",
@@ -479,15 +495,6 @@ if (!adminSetup) {
           first_version: 0,
           end_version: null,
           value: JSON.stringify(expiredDeny),
-        })
-        .execute();
-      await db
-        .insertInto("deployed_state")
-        .values({
-          kind: "nsg",
-          environment_id: zone.environmentId,
-          resource_id: zone.managedNsgId,
-          value: JSON.stringify(snapshot.nsgs[0]),
         })
         .execute();
       await db
@@ -1154,7 +1161,7 @@ if (onboarding)
     },
   );
 
-if (inboxFixture) {
+if (inboxProposals) {
   app.post("/fixture/inventory-adopt", async () => {
     await saveNetworkRead(db, zone.environmentId, 1, {
       vnets: [
@@ -1183,6 +1190,10 @@ if (inboxFixture) {
       privateEndpoints: [],
       privateEndpointSubnetIds: [],
     });
+    return {};
+  });
+  app.post("/fixture/inventory-adopt-unavailable", async () => {
+    await saveNetworkRead(db, zone.environmentId, 1, null);
     return {};
   });
   app.post("/fixture/inventory-adopt-worker", async () => {

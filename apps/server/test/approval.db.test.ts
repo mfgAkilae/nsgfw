@@ -625,17 +625,30 @@ it.each(["protected", "mixed", "rejected"] as const)(
     if (mixed) {
       expect(checked).not.toHaveBeenCalled();
       const editorId = randomUUID(),
+        editorGroup = randomUUID(),
         editor = await session(editorId, false);
       expect(
         (
           await put(owner, "/api/access/assignments", {
             scope: "zone:other",
-            principalId: editorId,
-            kind: "user",
+            principalId: editorGroup,
+            kind: "group",
             role: "editor",
           })
         ).statusCode,
       ).toBe(204);
+      expect(
+        (
+          await put(owner, "/api/access/assignments", {
+            scope: "instance",
+            principalId: editorId,
+            kind: "user",
+            role: "viewer",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect(await inbox(editor)).toEqual([]);
+      await session(editorId, false, [editorGroup]);
       expect(await inbox(editor)).toEqual([
         { id: row.id, kind: "expiryCommit", canTakeOver: true },
       ]);
@@ -1331,4 +1344,93 @@ it("scope expansion at the same revision requires a new read before approving an
   expect(seen.artifact.preview.affectedZoneIds).toEqual(["edge"]);
   expect(rows).toEqual([]);
   expect(response.statusCode).toBe(409);
+});
+
+it("denies Reject from a loaded Inbox after the principal loses the approver group", async () => {
+  const owner = await session(randomUUID());
+  const principalId = randomUUID();
+  const group = randomUUID();
+  for (const assignment of [
+    { kind: "user", principalId, role: "viewer" },
+    { kind: "group", principalId: group, role: "approver" },
+  ]) {
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          ...assignment,
+          scope: "instance",
+        })
+      ).statusCode,
+    ).toBe(204);
+  }
+  const reviewer = await session(principalId, false, [group]);
+  const draft = await edit(owner, "review", "Rule requiring review", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const list = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  expect(
+    (
+      await put(owner, path + "/details", {
+        token: list.token,
+        description: "Review the Rule",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+
+  const decision = (cookies: Cookies, value: "submit" | "reject") =>
+    app.inject({
+      method: "POST",
+      url: path + "/decision",
+      headers: { origin },
+      cookies,
+      payload: {
+        decision: value,
+        revision: draft.revision,
+        ...(value === "reject" && { comment: "Check the affected Zone." }),
+      },
+    });
+  expect((await decision(owner, "submit")).statusCode).toBe(204);
+  expect(await inbox(reviewer)).toContainEqual({
+    id: draft.setId,
+    revision: draft.revision,
+    kind: "approval",
+  });
+
+  const reviewState = async () => ({
+    submission: (
+      await sql`select * from change_set_submission where set_id=${draft.setId}`.execute(
+        db,
+      )
+    ).rows,
+    approvals: (
+      await sql`select * from change_set_approval where set_id=${draft.setId} order by scope,approver_id`.execute(
+        db,
+      )
+    ).rows,
+  });
+  const before = await reviewState();
+  expect(before.submission).toHaveLength(1);
+  await session(principalId, false, []);
+  expect(await inbox(reviewer)).toEqual([]);
+  const denied = await decision(reviewer, "reject");
+  expect(await reviewState()).toEqual(before);
+  expect(await inbox(owner)).not.toContainEqual(
+    expect.objectContaining({ kind: "rejection" }),
+  );
+  expect(denied.statusCode, denied.body).toBe(403);
+
+  await session(principalId, false, [group]);
+  expect(await inbox(reviewer)).toContainEqual(
+    expect.objectContaining({ id: draft.setId, kind: "approval" }),
+  );
+  expect((await decision(reviewer, "reject")).statusCode).toBe(204);
+  expect(await inbox(owner)).toContainEqual(
+    expect.objectContaining({
+      id: draft.setId,
+      kind: "rejection",
+      reason: "Check the affected Zone.",
+    }),
+  );
 });

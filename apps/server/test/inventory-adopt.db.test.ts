@@ -192,14 +192,38 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
   expect(await inboxRows(admin)).toEqual([
     { id: set.id, kind: "inventoryAdopt", canTakeOver: true },
   ]);
+  const submission = async () =>
+    (
+      await sql`select revision, policy_pending from change_set_submission where set_id=${set.id}`.execute(
+        db,
+      )
+    ).rows;
+  const submitted = await submission();
+  expect(submitted).toEqual([
+    { revision: set.revision, policy_pending: false },
+  ]);
+  await saveNetworkRead(db, envId, 1, null);
+  const invalid = await claim(admin);
+  expect(invalid.statusCode, invalid.body).toBe(409);
+  expect((await proposals()).rows).toEqual([set]);
+  expect(await submission()).toEqual(submitted);
+  expect(await inboxRows(admin)).toEqual([]);
+  await poll(network);
+  expect((await proposals()).rows).toEqual([set]);
+  expect(await inboxRows(admin)).toEqual([
+    { id: set.id, kind: "inventoryAdopt", canTakeOver: true },
+  ]);
   expect((await claim(viewer)).statusCode).toBe(403);
-  expect((await claim(admin)).statusCode).toBe(200);
+  await session(limited, false, [editorGroup]);
+  expect(await inboxRows(viewer)).toHaveLength(1);
+  const taken = await claim(viewer);
+  expect(taken.statusCode, taken.body).toBe(200);
   expect(
-    (await inboxRows(admin)).some((row) => row.kind === "inventoryAdopt"),
+    (await inboxRows(viewer)).some((row) => row.kind === "inventoryAdopt"),
   ).toBe(false);
   const detail = await app.inject({
     url: "/api/change-sets/" + set.id + "/previews/" + String(set.revision),
-    cookies: admin,
+    cookies: viewer,
   });
   expect(
     detail.json<{ openAdoptZones: { id: string; name: string }[] }>()
@@ -208,10 +232,10 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
   const current = (
     await app.inject({
       url: "/api/change-sets/current/preview",
-      cookies: admin,
+      cookies: viewer,
     })
   ).json<{ revision: number; token: string }>();
-  const committed = await post(app, admin, {
+  const committed = await post(app, viewer, {
     setId: set.id,
     revision: current.revision,
     token: current.token,

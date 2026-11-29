@@ -28,7 +28,15 @@ case "${3:-versions}" in
     fixture=--inbox
     port=18108
     spec=inbox.spec.ts
-    title='.*'
+    if [[ -z "${NSGFW_INBOX_CASE:-}" ]]; then
+      NSGFW_INBOX_CASE='uses the EN and DE Inbox' bash "$0" "$image" "$previous" inbox
+      NSGFW_INBOX_CASE='handles rejection, resubmission' bash "$0" "$image" "$previous" inbox
+      exit 0
+    fi
+    title=$NSGFW_INBOX_CASE
+    if [[ "$title" == 'handles rejection, resubmission' ]]; then
+      fixture_args=(--inbox-review)
+    fi
     ;;
   *) echo "Expected versions, setup, selected-flow or inbox" >&2; exit 1 ;;
 esac
