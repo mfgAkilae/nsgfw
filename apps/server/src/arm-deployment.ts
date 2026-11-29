@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import {
   reservedZoneSubnet,
@@ -5,6 +6,7 @@ import {
 } from "@nsgfw/model/inventory";
 import {
   armMatches,
+  armDifferences,
   usableEtag,
   ArmFailure,
   checkScope,
@@ -14,6 +16,7 @@ import {
 } from "@nsgfw/azure";
 import {
   withRecoveryWrite,
+  dueRecoveryOverwrites,
   RecoveryWriteHeld,
   recoveryStatus,
   dueArmDeployments,
@@ -171,12 +174,16 @@ class DispatchHeld extends Error {
 
 async function deliver(
   db: ReturnType<typeof openDatabase>,
+  tenantId: string,
+  environmentId: string,
   arm: Adapter,
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
 ): Promise<WriteResult> {
   try {
+    if (step.overwrite && !isDeepStrictEqual(step.previous, step.target))
+      return { status: "superseded" };
     let operationReason: string | undefined;
     let operationFailed = false,
       terminal = false;
@@ -206,7 +213,15 @@ async function deliver(
       return retry("Waiting for terminal resource provisioning state.");
     const confirmed = confirmedReadback(step, live);
     if (confirmed) return confirmed;
-    if (!armMatches(live, step.previous))
+    if (step.overwrite && step.target && armMatches(live, step.target)) {
+      if (!live || state === "succeeded")
+        return { status: "confirmed", observed: step.target };
+    }
+    const matchesReview =
+      step.overwrite && step.target
+        ? isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
+        : armMatches(live, step.previous);
+    if (!matchesReview)
       return {
         status: "failed",
         reason:
@@ -367,7 +382,24 @@ async function deliver(
           throw new Error("Missing ARM dispatch deadline.");
         return step.dispatchDeadline;
       },
-      (send) => withRecoveryWrite(db, "automatic", send),
+      (send) =>
+        withRecoveryWrite(
+          db,
+          step.recoveryActor
+            ? {
+                kind: "overwrite",
+                tenantId,
+                environmentId,
+                actor: step.recoveryActor,
+                resourceId: step.resource_id,
+              }
+            : "automatic",
+          (bound) => {
+            if (bound !== undefined && bound !== step.resource_id)
+              throw new RecoveryWriteHeld("Resource changed");
+            return send();
+          },
+        ),
     );
     if (result.succeeded) await succeeded();
     return {
@@ -419,16 +451,18 @@ export function armDeploymentJobs(
 ) {
   const clock: ArmWorkerClock = {};
   return {
-    due: async () =>
-      (await recoveryStatus(db)).mode === "normal"
+    async due() {
+      const recovery = await recoveryStatus(db);
+      if (!recovery.checkComplete || recovery.identityDecisionRequired)
+        return [];
+      return recovery.mode === "normal"
         ? dueArmDeployments(db, tenant)
-        : [],
+        : dueRecoveryOverwrites(db, tenant);
+    },
     async deploy(requestTenant: string, env: string) {
-      if (
-        requestTenant !== tenant ||
-        (await recoveryStatus(db)).mode !== "normal"
-      )
-        return;
+      if (requestTenant !== tenant) return;
+      const recovery = await recoveryStatus(db);
+      if (!recovery.checkComplete || recovery.identityDecisionRequired) return;
       const [entry] = await environmentCatalog(db, tenant, env);
       if (!entry) return;
       const { environment } = entry;
@@ -489,7 +523,42 @@ export function armDeploymentJobs(
             const denied = await access(id);
             if (denied) return denied;
           }
-          return deliver(db, arm, step, start, succeeded);
+          if (step.overwrite && step.status === "pending") {
+            try {
+              const failure = await deploymentPrecheck(arm, policy)(
+                [
+                  {
+                    resourceId: step.resource_id,
+                    environmentId: env,
+                    region: step.region,
+                    kind: step.overwrite.some((d) => d.field === "resource")
+                      ? "createNsg"
+                      : step.kind,
+                    previous: step.previous,
+                    target: step.target,
+                    reviewedDrift: step.overwrite,
+                  },
+                ],
+                {
+                  stage: "deployment",
+                  version: step.version,
+                  environmentId: env,
+                },
+              );
+              if (failure) return { status: "failed", reason: failure };
+            } catch (error) {
+              if (
+                error instanceof ArmFailure ||
+                error instanceof AzureReadDeferred
+              )
+                return retry(
+                  "Deployment pre-check unavailable.",
+                  error.retryMs,
+                );
+              throw error;
+            }
+          }
+          return deliver(db, tenant, env, arm, step, start, succeeded);
         },
         async (id, target) => {
           try {
@@ -547,6 +616,7 @@ export function armDeploymentJobs(
         },
         undefined,
         clock,
+        recovery.mode === "recovery",
       );
     },
   };

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { armDifferences } from "@nsgfw/azure";
 import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
 import {
@@ -38,7 +40,15 @@ export function deploymentPrecheck(
         }
         const live = await arm.get(item.resourceId);
         if (
-          !armMatches(live, item.previous) ||
+          !(
+            armMatches(live, item.previous) ||
+            (item.reviewedDrift &&
+              item.target &&
+              isDeepStrictEqual(
+                armDifferences(live, item.target),
+                item.reviewedDrift,
+              ))
+          ) ||
           (item.region &&
             typeof live?.location === "string" &&
             item.region.toLowerCase() !== live.location.toLowerCase())

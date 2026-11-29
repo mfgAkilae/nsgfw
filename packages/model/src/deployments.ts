@@ -28,6 +28,7 @@ const summary = badge.extend({
   committedAt: z.string(),
   totalWrites: z.int(),
   confirmedWrites: z.int(),
+  overwriteId: z.string().nullable().optional(),
 });
 const environment = z.object({
   environmentId: z.string(),
@@ -101,6 +102,7 @@ const driftDifference = z.object({
   azure: z.string(),
 });
 export const driftReportSchema = z.object({
+  overwriteMode: z.enum(["held", "normal", "recovery"]).optional(),
   unavailable: z.array(
     z.object({ environmentId: z.string(), environmentName: z.string() }),
   ),
@@ -110,6 +112,7 @@ export const driftReportSchema = z.object({
       environmentName: z.string(),
       resourceId: z.string(),
       kind: z.enum(["nsg", "subnet"]),
+      canResolve: z.boolean().optional(),
       zones: z.array(z.string()),
       detectedAt: z.string(),
       checkedAt: z.string(),
