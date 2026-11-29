@@ -22,7 +22,7 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
   const data = proposal.data;
   if (!data) return <p role="status">{t("loading")}</p>;
   const references = Boolean(data.rules.length || data.groups.length);
-  async function remove() {
+  async function remove(resolution?: "remove" | "forget" | "rehome") {
     if (!data) return;
     setBusy(true);
     try {
@@ -31,6 +31,7 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           token: data.token,
+          resolution,
           removeReferences: references,
         }),
       }).then(afterDraftWrite);
@@ -48,7 +49,8 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
   }
   return (
     <>
-      <p>{t("retirementEffect")}</p>
+      <p>{t(data.flag ? data.flag.reason : "retirementEffect")}</p>
+      {data.flag?.reason === "subscriptionLeft" && <p>{t("forgetWarning")}</p>}
       {data.gateway && <p>{t("gatewayEgress")}</p>}
       {references && (
         <>
@@ -71,11 +73,39 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
       {error && <p role="alert">{t("removalUnavailable")}</p>}
       <button
         className="basic-button"
-        disabled={busy || proposal.isFetching}
-        onClick={() => void remove()}
+        disabled={
+          busy ||
+          proposal.isFetching ||
+          data.flag?.admin === false ||
+          !!data.flag?.unavailable
+        }
+        onClick={() =>
+          void remove(
+            data.flag
+              ? data.flag.reason === "subscriptionLeft"
+                ? "forget"
+                : "remove"
+              : undefined,
+          )
+        }
       >
-        {t(references ? "removeFromAll" : "stageRemoval")}
+        {t(
+          data.flag?.reason === "subscriptionLeft"
+            ? "forgetZone"
+            : references
+              ? "removeFromAll"
+              : "stageRemoval",
+        )}
       </button>
+      {data.flag?.destination && (
+        <button
+          className="basic-button"
+          disabled={busy || proposal.isFetching}
+          onClick={() => void remove("rehome")}
+        >
+          {t("rehomeZone")}
+        </button>
+      )}
     </>
   );
 }

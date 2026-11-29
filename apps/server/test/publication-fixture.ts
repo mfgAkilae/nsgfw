@@ -27,7 +27,13 @@ declare module "vitest" {
     from031?: boolean;
     from032?: boolean;
     from034?: boolean;
+    from036?: boolean;
   }
+}
+export function previous036Module(relative: string) {
+  const root = process.env.NSGFW_036_ROOT;
+  if (!root) throw Error("Missing built 036 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
 }
 export function previous034Module(relative: string) {
   const root = process.env.NSGFW_034_ROOT;
@@ -148,6 +154,7 @@ const inventory = {
   vnets: [{ id: zone.vnetId, addressSpaces: ["10.0.0.0/16"], peerings: [] }],
   privateEndpointSubnetIds: [],
 };
+const web = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
 export async function restartServer(
   which: "app" | "replica",
@@ -155,7 +162,7 @@ export async function restartServer(
   build = buildAppServer,
 ) {
   await (which === "app" ? app : replica).close();
-  const next = await build(undefined, { ...options, ...overrides });
+  const next = await build(web, { ...options, ...overrides });
   await next.ready();
   if (which === "app") app = next;
   else replica = next;
@@ -182,13 +189,15 @@ export function deploymentWorkerTest(
 
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  const previousModule = task.meta.from034
-    ? previous034Module
-    : task.meta.from032
-      ? previous032Module
-      : task.meta.from031
-        ? previous031Module
-        : undefined;
+  const previousModule = task.meta.from036
+    ? previous036Module
+    : task.meta.from034
+      ? previous034Module
+      : task.meta.from032
+        ? previous032Module
+        : task.meta.from031
+          ? previous031Module
+          : undefined;
   if (previousModule) {
     const previous = (await import(
       previousModule("packages/db/dist/index.js")
@@ -273,7 +282,6 @@ beforeEach(async ({ task }) => {
     build = api.buildAppServer;
     preUpgradeDb = database.openDatabase(address.href);
   }
-  const web = fileURLToPath(new URL("../../web/dist/", import.meta.url));
   const serving = { ...options, db: preUpgradeDb ?? db };
   app = await build(web, serving);
   replica = await build(web, { ...serving, accessContact: "contact-two" });

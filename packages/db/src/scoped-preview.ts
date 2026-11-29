@@ -288,6 +288,18 @@ export function personalPreview(
       }
     }
     return {
+      openAdoptZones: (
+        await sql<{
+          id: string;
+          value: import("@nsgfw/model").Zone;
+        }>`select distinct z.id,z.value from change_set s join inventory_poll p on p.current_adopt=s.id join rule_base_value z
+        on z.kind='zone' and z.end_version is null and (s.inventory_adopt->'zones') ? z.id
+        where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit c where c.set_id=s.id) order by z.id`.execute(
+          trx,
+        )
+      ).rows
+        .filter((z) => access.canReadZone(z.value))
+        .map((z) => ({ id: z.id, name: z.value.name })),
       ...(changes.length && { approvalChanges: changes }),
       setId,
       revision,

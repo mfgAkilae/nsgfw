@@ -1,3 +1,4 @@
+import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
@@ -101,7 +102,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,result,summary) select set_id,revision,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,result,summary) select set_id,revision,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -230,7 +231,11 @@ export async function loadPreviewSource(
 ) {
   const set = await trx
     .selectFrom("change_set")
-    .select(["base_version", "tenant_id"])
+    .select([
+      "base_version",
+      "tenant_id",
+      sql<InventoryProposal | null>`inventory_adopt`.as("adopt"),
+    ])
     .where("id", "=", claim.set_id)
     .where("revision", "=", claim.revision)
     .where("discarded", "=", false)
@@ -289,6 +294,7 @@ export async function loadPreviewSource(
       deployment,
     ),
     baseVersion: set.base_version,
+    adopt: set.adopt,
     imports,
     folders: await folderOperations(trx, claim.set_id, claim.revision),
     folderBase: await versionFolders(trx, set.base_version),
@@ -354,6 +360,24 @@ export function materializePreview(source: PreviewSource): DraftInput {
     name: r.value.name,
     ...(r.folder_layout && { layoutOnly: true }),
   }));
+  if (source.adopt)
+    edits.push({
+      revision: 1,
+      kind: "inventory",
+      id: "inventory",
+      name: "Adopt Azure inventory",
+      verb: "edit",
+    });
+  const adoptedInventory = source.adopt
+    ? applyFacts(
+        stored?.inventory ?? {
+          applicationGatewayV2SubnetIds: [],
+          outsideZonePrefixes: [],
+        },
+        baseline.zones,
+        source.adopt.facts,
+      )
+    : undefined;
   for (const folder of source.folders)
     edits.push({
       revision: folder.revision,
@@ -384,9 +408,25 @@ export function materializePreview(source: PreviewSource): DraftInput {
     });
     applyObject(candidate, o.kind, o.object_id, o.value);
   }
+  const releases = source.zones.filter(
+    (z) => z.verb === "remove" && z.pins.resolution,
+  );
+  const forgotten = new Set(
+    releases.flatMap((z) => [
+      z.value.subnetId.toLowerCase(),
+      ...(z.pins.resolution?.action === "forget"
+        ? [z.value.managedNsgId.toLowerCase()]
+        : []),
+    ]),
+  );
+  const retainedResources = resources.filter(
+    (r) => !forgotten.has(r.resource_id.toLowerCase()),
+  );
   const deployed = {
-    nsgs: resources.flatMap((r) => (r.kind === "nsg" ? [r.value] : [])),
-    subnets: resources.flatMap((r) => (r.kind === "subnet" ? [r.value] : [])),
+    nsgs: retainedResources.flatMap((r) => (r.kind === "nsg" ? [r.value] : [])),
+    subnets: retainedResources.flatMap((r) =>
+      r.kind === "subnet" ? [r.value] : [],
+    ),
   };
   for (const op of source.zones) {
     edits.push({
@@ -433,9 +473,14 @@ export function materializePreview(source: PreviewSource): DraftInput {
     ...(source.imports.length && { imports: source.imports }),
     toolPaths: source.toolPaths,
     baseline,
+    ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
+    ...(adoptedInventory && {
+      candidateInventory: adoptedInventory,
+      inventoryAdopt: true,
+    }),
     ...(source.zones.some((op) => op.verb === "onboard") && {
       candidateInventory: pinnedInventory(
-        stored?.inventory,
+        adoptedInventory ?? stored?.inventory,
         baseline.zones,
         source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
       ),

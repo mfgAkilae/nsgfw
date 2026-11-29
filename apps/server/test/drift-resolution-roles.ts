@@ -39,6 +39,9 @@ export async function withDriftRoles(
         await sql`grant select on peer_write_confirmation to ${role}`.execute(
           db,
         );
+      await sql`grant select on inventory_poll,inventory_zone_flag to ${role}`.execute(
+        db,
+      );
       await sql`grant update(idle_until) on auth_session to ${role}`.execute(
         db,
       );
@@ -62,6 +65,9 @@ export async function withDriftRoles(
       db,
     );
     await sql`grant select,update,insert(environment_id,version) on arm_deployment to ${worker}`.execute(
+      db,
+    );
+    await sql`grant update(available) on inventory_poll to ${worker}`.execute(
       db,
     );
     await sql`grant select on nsgfw_instance to ${worker}`.execute(db);

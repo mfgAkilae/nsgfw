@@ -14,6 +14,7 @@ import {
 } from "./incremental.js";
 import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
+import { policyDeltas } from "./flow-space.js";
 import { frame } from "./frame.js";
 import { measureNsg, TranslationValidationError } from "./limits.js";
 import {
@@ -29,6 +30,52 @@ import type {
   PlacementInventory,
 } from "./types.js";
 
+/** ADR 0008 exempts only a proven closure. Evaluate both families over the full
+ * address space, including service tags, Azure defaults and first-match priorities. */
+export function closingAdoptEnvironments(
+  result: ReturnType<typeof translateDraft>,
+) {
+  const environments = new Set<string>();
+  let closed = false;
+  for (const change of result.preview.nsgs) {
+    const id = change.managedNsgId.toLowerCase();
+    const before = result.previous.nsgs.find(
+      (n) => n.managedNsgId.toLowerCase() === id,
+    );
+    const after = result.snapshot.nsgs.find(
+      (n) => n.managedNsgId.toLowerCase() === id,
+    );
+    const zone = result.snapshot.base.zones.find(
+      (z) => z.managedNsgId.toLowerCase() === id,
+    );
+    if (!before || !after || !zone) return;
+    for (const direction of ["inbound", "outbound"] as const) {
+      // Unknown external membership cannot prove that traffic only closes.
+      if (
+        [...before[direction], ...after[direction]].some(
+          (r) =>
+            ("sourcePartition" in r && r.sourcePartition[0] === "asg") ||
+            ("destinationPartition" in r &&
+              r.destinationPartition[0] === "asg"),
+        )
+      )
+        return;
+      const deltas = policyDeltas(
+        before,
+        after,
+        direction,
+        ["0.0.0.0/0", "::/0"],
+        { local: [], includeLoadBalancer: true },
+        [],
+      );
+      if (deltas.some((d) => d.access === "allow")) return;
+      if (deltas.length) closed = true;
+    }
+    environments.add(zone.environmentId);
+  }
+  return closed ? [...environments].sort() : undefined;
+}
+
 export interface PreviewEdit {
   revision: number;
   kind:
@@ -38,6 +85,7 @@ export interface PreviewEdit {
     | "services"
     | "serviceGroups"
     | "zone"
+    | "inventory"
     | "folder";
   verb: "create" | "edit" | "move" | "delete";
   id: string;
@@ -50,6 +98,8 @@ export interface PreviewEdit {
   };
 }
 export interface DraftInput {
+  releaseZoneIds?: readonly string[];
+  inventoryAdopt?: boolean;
   imports?: ReviewedImport[];
   toolPaths: { reviewKey: string; paths: readonly Flow[] };
   baseline: RuleBase;
@@ -67,7 +117,13 @@ export interface DraftInput {
 export function translateDraft(
   input: Pick<
     DraftInput,
-    "baseline" | "candidate" | "stored" | "candidateInventory" | "edits"
+    | "baseline"
+    | "candidate"
+    | "stored"
+    | "candidateInventory"
+    | "edits"
+    | "inventoryAdopt"
+    | "releaseZoneIds"
   >,
 ) {
   const { baseline, candidate, edits } = input;
@@ -86,6 +142,19 @@ export function translateDraft(
     moved.flatMap((edit) => (edit.layoutOnly ? [] : [edit.id])),
     moved.flatMap((edit) => (edit.layoutOnly ? [edit.id] : [])),
   );
+  if (input.inventoryAdopt) {
+    const changed = new Set(
+      translated.preview.nsgs.map((n) => n.managedNsgId.toLowerCase()),
+    );
+    translated.preview.affectedZoneIds = [
+      ...new Set([
+        ...translated.preview.affectedZoneIds,
+        ...candidate.zones
+          .filter((z) => changed.has(z.managedNsgId.toLowerCase()))
+          .map((z) => z.id),
+      ]),
+    ].sort();
+  }
   const active = new Set(
     candidate.zones.map((z) => z.managedNsgId.toLowerCase()),
   );
@@ -97,7 +166,11 @@ export function translateDraft(
     translated.snapshot.inventory.subnets?.map((s) => [s.id.toLowerCase(), s]),
   );
   for (const zone of baseline.zones) {
-    if (active.has(zone.managedNsgId.toLowerCase())) continue;
+    if (
+      active.has(zone.managedNsgId.toLowerCase()) ||
+      input.releaseZoneIds?.includes(zone.id)
+    )
+      continue;
     const pinned = subnets.get(zone.subnetId.toLowerCase());
     const retiredSubnet = {
       id: zone.subnetId,
