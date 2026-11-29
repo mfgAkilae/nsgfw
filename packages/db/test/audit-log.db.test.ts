@@ -353,6 +353,17 @@ beforeAll(async () => {
       ).rows,
     ).toEqual([]);
   });
+  // A 027 worker understands Recovery but still binds peers to a Version.
+  await owner.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),
+      set_config('nsgfw.recovery_worker','027',true)`.execute(trx);
+    const legacy =
+      await sql`insert into arm_environment_lease values(${leaseEnv},gen_random_uuid(),now()+interval '1 minute')
+      on conflict(environment_id) do update set owner=excluded.owner returning owner`.execute(
+        trx,
+      );
+    expect(legacy.rows).toEqual([]);
+  });
   expect(await hasRequiredSchema(owner)).toBe(true);
   const former = await sql<{
     owner: string;
@@ -411,7 +422,8 @@ beforeAll(async () => {
     has_table_privilege(current_user,'arm_environment_lease','UPDATE') as can_lease,
     has_column_privilege(current_user,'arm_resource_write','operation','SELECT') as can_read_operation,
     has_column_privilege(current_user,'arm_deployment','status','UPDATE') as can_complete,
-    has_column_privilege(current_user,'deployed_state','arm_state','INSERT') as can_confirm,
+    (has_column_privilege(current_user,'deployed_state','arm_state','INSERT') or
+     has_column_privilege(current_user,'deployed_state','confirmed_at','INSERT')) as can_confirm,
     has_table_privilege(current_user,'internal_space_operation','DELETE') as can_resolve_space,
     has_column_privilege(current_user,'deployed_state','value','INSERT') as can_onboard`.execute(
     writer,
@@ -647,7 +659,24 @@ it("upgrades schema-019 Crossing deadlines and redacts legacy cycle errors", asy
       db,
     );
 
+    await migrateThrough("028-security-layers", db, crossingSchema);
+    await sql`update arm_resource_write set engine_value='{"managedNsgId":"closing"}'
+      where version=1 and id=${closer}`.execute(db);
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value) values
+      (${env},'nsg','closing','{"managedNsgId":"closing"}'),(${env},'nsg','opening','{"managedNsgId":"opening"}')`.execute(
+      db,
+    );
     await migrate(db);
+    expect(
+      (
+        await sql`select resource_id,confirmed_at from deployed_state where environment_id=${env} order by resource_id`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([
+      { resource_id: "closing", confirmed_at: confirmedAt },
+      { resource_id: "opening", confirmed_at: null },
+    ]);
 
     const deploymentDefaults = {
       settle_from: null,

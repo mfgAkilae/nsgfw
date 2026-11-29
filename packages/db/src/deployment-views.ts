@@ -61,7 +61,7 @@ function visibility(tenant: string, grants: AccessGrant[]) {
         and (lower(s.key)=any(e.scopes) or ('subscription:'||lower(split_part(s.key,'/',3)))=any(e.scopes))
     ) or ('subscription:'||lower(split_part(w.resource_id,'/',3)))=any(e.scopes)
   ), jobs as not materialized (
-    select d.environment_id,d.version,d.status,case
+    select d.environment_id,d.version,d.plan_version,d.status,case
       when not e.whole then null
       -- A legacy cycle message can contain tenant-wide flows without peer Scope keys.
       when d.error like 'Not orderable.%' and not ${hasRole(grants, "viewer", ["instance"])} then 'Not orderable.'
@@ -221,15 +221,20 @@ export async function deploymentDetail(
     key.version,
     sql`array(select id from visible_writes where environment_id=${key.environmentId} and version=${key.version})`,
   );
+  const consumerWaits = writeWaitQuery(
+    tenant,
+    sql`consumer.environment_id`,
+    sql`consumer.version`,
+    sql`array[consumer.id]`,
+  );
   const { rows } = await sql<
     Omit<DeploymentDetail, "retryQueued" | "canRetry"> & { retry: RetryState }
   >`with ${visible}, active_waits as materialized (${waits}), visible_zones as (
-      select z.id,z.first_version,z.end_version from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
-      where z.kind='zone' and z.first_version<=${key.version}
-        and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
+      select z.id,z.first_version,z.end_version,e.id environment_id,z.value from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
+      where z.kind='zone' and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
-    select ${summaryColumns}, to_jsonb(retry) as retry, coalesce((
+    select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry, coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
             where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'
@@ -239,22 +244,33 @@ export async function deploymentDetail(
             'id',prior.id,'environmentId',prior.environment_id,'resourceId',prior.resource_id,
             'status',prior.status,'seconds',dep.seconds) ||
             case when prior.version<>w.version then jsonb_build_object('version',prior.version) else '{}'::jsonb end order by dep.id,dep.version)
-            from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer)
-            left join visible_writes prior on (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
+            from jsonb_to_recordset(w.dependencies) dep(id text,seconds integer,version integer,"peerEnvironment" uuid)
+            left join visible_writes prior on (prior.version,prior.id)=(case when dep."peerEnvironment" is null then coalesce(dep.version,w.version)
+              else (select max(p.version) from arm_resource_write p where p.environment_id=dep."peerEnvironment" and p.id=dep.id) end,dep.id)
           ),'[]'::jsonb) as dependencies,
           coalesce((select jsonb_agg(jsonb_build_object(
-            'resourceId',peer.resource_id,'version',peer.version,'kind',a.wait,'seconds',a.seconds,
+            'resourceId',coalesce(peer.resource_id,known.resource),'version',peer.version,'environmentId',coalesce(peer.environment_id,known.environment_id),'kind',a.wait,'seconds',a.seconds,
             'readyAt',a."readyAt",'error',peer.error,'crossings',coalesce((
               select jsonb_agg(jsonb_build_object('sourceZone',c->>'sourceZone','destinationZone',c->>'destinationZone',
                 'source',c#>>'{witness,source}','destination',c#>>'{witness,destination}',
                 'protocol',c#>>'{witness,protocol}','destinationPort',c#>'{witness,destinationPort}'))
               from jsonb_array_elements(a.crossings) c
-              where peer.id is not null and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
+              where (peer.id is not null or known.resource is not null) and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
                 and exists(select from visible_zones z where z.id=c->>'destinationZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
             ),'[]'::jsonb)) order by a."dependencyVersion",a."dependencyId")
             from active_waits a left join visible_writes peer on (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
+            left join lateral (select a."peerResource" as resource,e.id as environment_id from envs e
+              where e.id=a."peerEnvironment" and a."dependencyVersion" is null and (e.whole or exists(
+                select from visible_zones z where z.environment_id=e.id and z.end_version is null
+                  and a."peerResource" in (lower(z.value->>'managedNsgId'),lower(z.value->>'subnetId'))))) known on true
             where a."writeId"=w.id
-          ),'[]'::jsonb) as waits
+          ),'[]'::jsonb) as waits,
+          coalesce((select jsonb_agg(jsonb_build_object('resourceId',consumer.resource_id,'environmentId',consumer.environment_id,
+            'version',consumer.version) order by consumer.version,consumer.id) from visible_writes consumer
+            where consumer.environment_id<>w.environment_id and consumer.status='pending'
+            and consumer.dependencies @> jsonb_build_array(jsonb_build_object('id',w.id))
+            and exists(select from (${consumerWaits}) barrier where barrier."dependencyId"=w.id and barrier."dependencyVersion"=w.version)
+          ),'[]'::jsonb) as "waitingWrites"
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item
     ),'[]'::jsonb) as writes

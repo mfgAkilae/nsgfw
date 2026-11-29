@@ -30,6 +30,8 @@ export interface PreviewTables {
     environment_id: string;
     resource_id: string;
     kind: "subnet" | "nsg";
+    /** Dispatcher readback of value. Set atomically after observing the target. */
+    confirmed_at: Date | null;
     arm_state: JSONColumnType<
       ArmTarget | null,
       string | null | undefined,

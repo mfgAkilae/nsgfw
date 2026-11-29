@@ -21,7 +21,12 @@ import {
   managedDeployedResource,
   type DeployedArmCheckpoint,
 } from "./deployed-arm-checkpoint.js";
-import { armWriteWaits } from "./arm-write-waits.js";
+import {
+  armWriteWaits,
+  onlyPeerWork,
+  pendingPeerReplan,
+  writeWaitQuery,
+} from "./arm-write-waits.js";
 
 import { regionalWriteBudget } from "./write-budget.js";
 import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
@@ -48,6 +53,7 @@ export interface ArmWrite {
   previous: ArmBaseline | null;
   superseded: boolean;
   expired: boolean;
+  readOnlyProbe?: boolean;
   observationStamp?: string;
   sourcePolicy?: { id: string; baseline: ArmBaseline | null };
   onboarding?: {
@@ -113,6 +119,14 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
+    or exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan}
+      and (d.replan_hold is not null or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id)
+        or not ${onlyPeerWork(tenant)}))
+    or exists(select from arm_deployment d join arm_resource_write w using(environment_id,version)
+      where d.environment_id=e.id and d.status='failed' and w.status='uncertain'
+      and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version)
+      and exists(select from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id
+        and c.number>coalesce(w.rechecked_for,d.version)))
     or exists(select from arm_deployment_retry r where r.environment_id=e.id)
     or exists(select from arm_resource_write w where w.environment_id=e.id and w.status='inflight')) order by e.id`.execute(
     db,
@@ -274,7 +288,7 @@ async function runWrites(
       legacy_policy: PlanPolicy | null;
     }
   >`select w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
-    d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+    w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
@@ -312,6 +326,12 @@ async function runWrites(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;
+      const stale =
+        await sql`select from arm_deployment d where d.environment_id=${env} and d.version=${step.version}
+        and (d.plan_version is null or exists(select from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}
+        and c.number>d.plan_version))`.execute(trx);
+      if (step.readOnlyProbe) return "busy" as const;
+      if (stale.rows.length) return "precheckRequired" as const;
       const membership =
         await sql`select from environment_member m join environment e on m.environment_id=e.id where e.id=${env} and e.tenant_id=${tenant}
           and e.inventory='verified' and m.resource=${step.resource_id.split("/").slice(0, 3).join("/").toLowerCase()}`.execute(
@@ -534,14 +554,16 @@ async function runWrites(
             : outcome.status;
       const reason =
         outcome.status === "retry"
-          ? ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
+          ? step.readOnlyProbe
+            ? "Previous ARM operation remains unresolved: " + step.resource_id
+            : ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
           : outcome.reason;
       if (outcome.status === "confirmed") {
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
         if (step.target)
-          await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
-          values(${env},${kind},${step.previous_id ?? step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(outcome.observed ?? step.target)}::jsonb)
-          on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state`.execute(
+          await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+          values(${env},${kind},${step.previous_id ?? step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(outcome.observed ?? step.target)}::jsonb,clock_timestamp())
+          on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
             trx,
           );
         else
@@ -575,13 +597,24 @@ async function runWrites(
   }
   // A failure ends the local Deployment after independent work has finished.
   // Descendants stay pending; a retry of their predecessor can release them.
+  const pendingWaits = writeWaitQuery(
+    tenant,
+    env,
+    sql`failed_job.version`,
+    sql`array(select pending.id from arm_resource_write pending where pending.environment_id=${env}
+        and pending.version=failed_job.version and pending.status='pending')`,
+  );
   const { rows: ready } = await sql<{
     version: number;
     failure: string | null;
     expired: boolean;
-  }>`with recursive blocked(version,id) as (
+  }>`with recursive failures(version,id) as (
       select w.version,w.id from arm_resource_write w join arm_deployment d using(environment_id,version)
       where w.environment_id=${env} and d.status='running' and w.status in ('failed','uncertain')
+    ), blocked(version,id) as (
+      select version,id from failures
+      union select failed_job.version,barrier."writeId" from (select distinct version from failures) failed_job
+        cross join lateral (${pendingWaits}) barrier where barrier."peerEnvironment" is not null and barrier."readyAt" is null
       union select w.version,w.id from blocked b join arm_resource_write w on w.version=b.version
         and w.environment_id=${env} and w.status='pending'
         and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
@@ -644,6 +677,15 @@ async function runWrites(
       });
     }
   }
+  await auditTransaction(db, async (trx, record) => {
+    await publicationLock.execute(trx);
+    await guard(trx);
+    const parked =
+      await sql<DeploymentChange>`update arm_deployment d set status='waiting'
+      where environment_id=${env} and status='running' and prechecked and ${onlyPeerWork(tenant)}
+      returning environment_id,version,status`.execute(trx);
+    await auditDeployment(trx, record, tenant, parked.rows);
+  });
   await checkpoint(sql`update arm_deployment set settle_sweep_active=false
     where environment_id=${env} and settle_sweep_active`);
 }

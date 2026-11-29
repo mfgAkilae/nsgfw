@@ -5,6 +5,7 @@ import * as instanceRecovery from "./migrations/027-instance-recovery.js";
 export * from "./instance-recovery.js";
 import * as instance from "./migrations/001-instance.js";
 import * as driftDetection from "./migrations/026-drift-detection.js";
+import * as peerOrder from "./migrations/032-peer-write-order.js";
 import * as securityLayers from "./migrations/028-security-layers.js";
 export * from "./drift.js";
 import * as adminSettings from "./migrations/018-admin-settings.js";
@@ -184,6 +185,7 @@ const migrations = {
   "026-drift-detection": driftDetection,
   "027-instance-recovery": instanceRecovery,
   "028-security-layers": securityLayers,
+  "032-peer-write-order": peerOrder,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

@@ -206,6 +206,8 @@ async function deliver(
       return retry("Waiting for terminal resource provisioning state.");
     const confirmed = confirmedReadback(step, live);
     if (confirmed) return confirmed;
+    if (step.readOnlyProbe)
+      return retry("Previous ARM operation remains unresolved.");
     if (!armMatches(live, step.previous))
       return {
         status: "failed",
