@@ -7654,7 +7654,10 @@ it("deploys the V2 closer while an unrelated NSG PUT is in flight in the opener'
   });
 }, 30000);
 
-it("materializes the V2 opener after an independent Overwrite completes during the initial peer wait", async () => {
+async function verifyParkedOverwrite(
+  outcome: "success" | "retry" | "changed evidence",
+) {
+  const retry = outcome !== "success";
   const peer = randomUUID();
   const {
     owner,
@@ -7726,25 +7729,60 @@ it("materializes the V2 opener after an independent Overwrite completes during t
         url: "/api/deployments/drift/overwrite",
         cookies: owner,
         headers: { origin },
-        payload: { environmentId: peer, resourceId: sideId, checkedAt: stamp },
+        payload: {
+          environmentId: peer,
+          resourceId: sideId,
+          checkedAt: stamp,
+        },
       });
       expect(response.statusCode, response.body).toBe(202);
       fake.control.synchronous = true;
+      if (retry) delete side.etag;
+      const overwrite = () =>
+        sql<{
+          id: string;
+          status: string;
+          error: string | null;
+        }>`select id,status,error from arm_resource_write
+        where environment_id=${peer} and version=2 and id like 'overwrite/%'`.execute(
+          worker,
+        );
       await expect
         .poll(async () => {
           await jobs.deploy(tenantId, peer);
-          return (
-            await sql`select from arm_resource_write where environment_id=${peer} and version=2 and id like 'overwrite/%' and status='confirmed'`.execute(
-              worker,
-            )
-          ).rows.length;
+          return (await overwrite()).rows.map((w) => w.status);
         })
-        .toBe(1);
+        .toEqual([retry ? "failed" : "confirmed"]);
       expect(await jobFor(peer)).toMatchObject({
         status: "waiting",
         write_order_recorded: false,
       });
-      expect(fake.writes).toEqual([sideId, closingId, sideId]);
+      const [original] = (await overwrite()).rows;
+      assert.isDefined(original);
+      const queued = () =>
+        sql<{
+          write_ids: string[];
+        }>`select write_ids from arm_deployment_retry where environment_id=${peer} and version=2`.execute(
+          worker,
+        );
+      if (retry) {
+        expect(original.error).toBe("Missing or invalid ARM resource ETag.");
+        side.etag = '"repaired"';
+        const accepted = await runtime.inject({
+          method: "POST",
+          url: `/api/deployments/${peer}/2/retry`,
+          headers: { origin },
+          cookies: owner,
+        });
+        expect(accepted.statusCode, accepted.body).toBe(202);
+        await jobs.deploy(tenantId, peer);
+        expect((await queued()).rows).toEqual([{ write_ids: [original.id] }]);
+        expect(fake.writes).toEqual([sideId, closingId]);
+        if (outcome === "changed evidence")
+          delete side.tags["nsgfw-managed-by"];
+      } else {
+        expect(fake.writes).toEqual([sideId, closingId, sideId]);
+      }
       fake.control.completed = true;
       await expect
         .poll(
@@ -7757,6 +7795,17 @@ it("materializes the V2 opener after an independent Overwrite completes during t
         .toBe("deployed");
       // Resume first materializes the opener, which inherits the pinned deadline.
       await jobs.deploy(tenantId, peer);
+      if (retry) {
+        expect((await queued()).rows).toEqual([]);
+        if (outcome === "changed evidence") {
+          expect((await overwrite()).rows).toMatchObject([
+            { id: original.id, status: "failed", error: "Drift: " + sideId },
+          ]);
+          expect(fake.writes).toEqual([sideId, closingId]);
+          return;
+        }
+        expect((await overwrite()).rows[0]?.status).not.toBe("failed");
+      }
       expect(await jobFor(peer)).toMatchObject({
         status: "running",
         write_order_recorded: true,
@@ -7791,7 +7840,10 @@ it("materializes the V2 opener after an independent Overwrite completes during t
             resourceId: openingId,
             status: "confirmed",
           }),
-          expect.objectContaining({ resourceId: sideId, status: "confirmed" }),
+          expect.objectContaining({
+            resourceId: sideId,
+            status: "confirmed",
+          }),
         ]),
       );
       expect(fake.writes).toEqual([sideId, closingId, sideId, openingId]);
@@ -7804,12 +7856,34 @@ it("materializes the V2 opener after an independent Overwrite completes during t
       expect(receipt.rows[0]?.started.getTime()).toBeGreaterThanOrEqual(
         barrier.readyAt.getTime(),
       );
+      expect((await overwrite()).rows).toMatchObject([
+        { id: original.id, status: "confirmed" },
+      ]);
+      await expectPublishedNsg(worker, fake.resources, sideId, 1);
       await expectPublishedNsg(worker, fake.resources, openingId, 2);
     } finally {
       await runtime.close();
     }
   });
-}, 30000);
+}
+
+it(
+  "materializes the V2 opener after an independent Overwrite completes during the initial peer wait",
+  () => verifyParkedOverwrite("success"),
+  30000,
+);
+
+it(
+  "honors the accepted Overwrite retry when a parked V2 resumes its initial plan",
+  () => verifyParkedOverwrite("retry"),
+  30000,
+);
+
+it(
+  "rejects changed Overwrite evidence at dispatch after a parked V2 retry",
+  () => verifyParkedOverwrite("changed evidence"),
+  30000,
+);
 
 it("runs independent local work and fences replanning while a paired older PUT is in flight", async () => {
   const peer = randomUUID();
