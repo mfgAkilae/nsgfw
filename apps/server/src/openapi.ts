@@ -3,6 +3,8 @@ import { environmentInput } from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
 import {
+  zoneFlowsQuery,
+  zoneFlowsResponses,
   zoneOverviewResponse,
   zoneRemovalResponse,
   zoneRulesResponse,
@@ -234,14 +236,19 @@ export async function registerOpenApi(app: FastifyInstance) {
         route.method === "OPTIONS"
       )
         return { url, schema: { hide: true } };
+      const zoneFlows = url === "/api/zones/:id/flows";
       return {
         url,
         schema: {
           ...schema,
-          response: {
-            ...(schema.response ?? successResponses(url, String(route.method))),
-            ...deniedResponses,
-          },
+          response: zoneFlows
+            ? { ...deniedResponses, ...zoneFlowsResponses }
+            : {
+                ...(schema.response ??
+                  successResponses(url, String(route.method))),
+                ...deniedResponses,
+              },
+          ...(zoneFlows && { querystring: zoneFlowsQuery }),
           ...(route.method === "POST" &&
             ["/api/environments", "/api/environments/check"].includes(url) && {
               body: environmentInput.toJSONSchema({ io: "input" }),

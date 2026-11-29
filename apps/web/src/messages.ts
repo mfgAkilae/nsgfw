@@ -3,6 +3,7 @@ import { useIntl } from "react-intl";
 import { accessMessages } from "./access-messages.js";
 import { auditMessages } from "./audit-messages.js";
 import { rebaseMessages } from "./rebase-messages.js";
+import { flowMessages } from "./flow-messages.js";
 import { zoneMessages } from "./zone-messages.js";
 import { previewMessages } from "./preview-messages.js";
 import { versionMessages } from "./version-messages.js";
@@ -29,6 +30,20 @@ const en = {
     "Azure ICMPv6 matching is unconfirmed for this dual-stack Zone.",
   writesNothing: "This enabled Rule writes no NSG rules.",
   allowsEverything: "This Rule allows everything.",
+  switchSet: "Switch Change set",
+  editAuthor: "Author",
+  newSet: "New Change set",
+  makeCurrent: "Make current",
+  openSet: "Open",
+  setOwner: "Change set owner",
+  coeditors: "Co-editors",
+  coeditorId: "Co-editor Entra object ID",
+  addCoeditor: "Add co-editor",
+  removeCoeditor: "Remove co-editor",
+  draftDetails: "Change set details",
+  saveSetDetails: "Save details",
+  setFailure: "Could not update the Change sets. Refresh and try again.",
+  descriptionMissing: "Description missing",
   ...environmentMessages.en,
   ...deploymentMessages.en,
   ...accessMessages.en,
@@ -125,6 +140,7 @@ const en = {
   pathConfirm: "I confirm the listed Tool path closures.",
   pathReason: "Reason for closing these Tool paths",
 
+  ...flowMessages.en,
   ...auditMessages.en,
   ...previewMessages.en,
   ...versionMessages.en,
@@ -216,6 +232,21 @@ const de: Record<keyof typeof en, string> = {
     "Für diese Dual-Stack-Zone ist die ICMPv6-Auswertung durch Azure nicht bestätigt.",
   writesNothing: "Diese aktivierte Rule schreibt keine NSG-Regeln.",
   allowsEverything: "Diese Rule erlaubt alles.",
+  switchSet: "Change set wechseln",
+  editAuthor: "Author",
+  newSet: "Neues Change set",
+  makeCurrent: "Aktuell machen",
+  openSet: "Offen",
+  setOwner: "Change-set-Owner",
+  coeditors: "Co-Editors",
+  coeditorId: "Entra Object ID des Co-Editors",
+  addCoeditor: "Co-Editor hinzufügen",
+  removeCoeditor: "Co-Editor entfernen",
+  draftDetails: "Change-set-Details",
+  saveSetDetails: "Details speichern",
+  setFailure:
+    "Change sets konnten nicht aktualisiert werden. Bitte neu laden und erneut versuchen.",
+  descriptionMissing: "Beschreibung fehlt",
   ...environmentMessages.de,
   ...deploymentMessages.de,
   ...accessMessages.de,
@@ -312,6 +343,7 @@ const de: Record<keyof typeof en, string> = {
   pathConfirm: "Ich bestätige das Schließen der aufgeführten Tool Paths.",
   pathReason: "Begründung für das Schließen dieser Tool Paths",
 
+  ...flowMessages.de,
   ...auditMessages.de,
   ...previewMessages.de,
   ...versionMessages.de,

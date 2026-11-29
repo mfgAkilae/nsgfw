@@ -166,6 +166,33 @@ it("publishes the registered script operations and cookie-only operations", asyn
     ],
     expect.arrayContaining(["token", "rules", "changeSet"]),
   );
+  expect(doc).toHaveProperty(
+    ["paths", "/api/zones/{id}/flows", "get", "parameters"],
+    expect.arrayContaining([
+      {
+        name: "id",
+        in: "path",
+        required: true,
+        schema: { type: "string" },
+      },
+      {
+        name: "direction",
+        in: "query",
+        required: false,
+        schema: {
+          type: "string",
+          enum: ["inbound", "outbound"],
+          default: "inbound",
+        },
+      },
+      expect.objectContaining({
+        name: "days",
+        in: "query",
+        required: false,
+        schema: { type: "string", enum: ["1", "7", "30"], default: "1" },
+      }),
+    ]),
+  );
   expect(doc).toMatchObject({
     openapi: "3.1.0",
     security: [{ bearer: [] }, { session: [] }],
@@ -206,6 +233,71 @@ it("publishes the registered script operations and cookie-only operations", asyn
               },
             },
             "404": {},
+          },
+        },
+      },
+      "/api/zones/{id}/flows": {
+        get: {
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: {
+                    oneOf: [
+                      {
+                        properties: {
+                          status: { enum: ["ready"] },
+                          newest: { type: ["string", "null"] },
+                          rows: {
+                            items: {
+                              properties: {
+                                decider: {
+                                  oneOf: [
+                                    {
+                                      required: [
+                                        "kind",
+                                        "id",
+                                        "name",
+                                        "number",
+                                        "emittedName",
+                                      ],
+                                    },
+                                    { required: ["kind", "element"] },
+                                    { required: ["kind"] },
+                                  ],
+                                },
+                                port: { type: ["integer", "null"] },
+                                layer: { enum: ["nic", "avnm", null] },
+                              },
+                            },
+                          },
+                        },
+                      },
+                      { properties: { status: { enum: ["noAccess"] } } },
+                      { properties: { status: { enum: ["unconfigured"] } } },
+                    ],
+                  },
+                },
+              },
+            },
+            "400": {},
+            "404": { description: "Zone absent or outside the granted Scope" },
+            "409": {},
+            "429": {
+              headers: { "Retry-After": { schema: { type: "integer" } } },
+              content: {
+                "application/json": {
+                  schema: { properties: { status: { enum: ["busy"] } } },
+                },
+              },
+            },
+            "503": {
+              content: {
+                "application/json": {
+                  schema: { properties: { status: { enum: ["unavailable"] } } },
+                },
+              },
+            },
           },
         },
       },
@@ -891,4 +983,28 @@ it("projects cross-Zone draft overlap only for its script author and rechecks a 
   const [response, projected] = await pending;
   expect(response.status).toBe(403);
   expect(projected.status).toBe(403);
+});
+
+it("creates the first explicit Change set for a script principal without a cookie login", async () => {
+  const id = randomUUID(),
+    token = signed(id, { idtyp: "app" });
+  await grant(id, "servicePrincipal", "editor");
+  const listing = await call(token, "/api/change-sets");
+  expect(listing.status).toBe(200);
+  const before = (await listing.json()) as { token: string };
+  expect(
+    await db
+      .selectFrom("user_preferences")
+      .select("object_id")
+      .where("object_id", "=", id)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    (await call(token, "/api/change-sets", 1, "POST", { token: before.token }))
+      .status,
+  ).toBe(204);
+  const sets = await call(token, "/api/change-sets");
+  expect(await sets.json()).toMatchObject({
+    sets: [{ ownerId: id, current: true }],
+  });
 });

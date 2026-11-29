@@ -18,13 +18,7 @@ import {
 import type { MessageId } from "./messages.js";
 import "./rules.css";
 
-export function RuleWorkspace({
-  changes,
-  readOnly,
-}: {
-  changes: boolean;
-  readOnly: boolean;
-}) {
+export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
   const t = useText();
   const [data, setData] = useState<Workspace>(),
     [failure, setFailure] = useState<"workspaceFailure" | "stale" | null>(null),
@@ -130,46 +124,21 @@ export function RuleWorkspace({
   return (
     <>
       <div className="sheet" inert={busy}>
-        {!changes && (
-          <>
-            {editError && (
-              <p role="alert" className="feedback">
-                {t(editError)}
-              </p>
-            )}
-            <RuleGrid
-              data={data}
-              readOnly={readOnly}
-              update={setData}
-              busy={busy}
-              create={create}
-              open={open}
-              edit={(r) => void update(r)}
-              action={(a) => void update(a)}
-            />
-          </>
+        {editError && (
+          <p role="alert" className="feedback">
+            {t(editError)}
+          </p>
         )}
-        {changes && data.changeSet ? (
-          <div className="rules-toolbar current-set">
-            <div>
-              <strong>{t("currentSet")}</strong>
-              <small>
-                {t("changedRules", {
-                  count: String(data.changeSet.changedRuleIds.length),
-                })}
-              </small>
-              {data.changeSet.changedObjectIds.length > 0 && (
-                <small>
-                  {t("changedObjects", {
-                    count: String(data.changeSet.changedObjectIds.length),
-                  })}
-                </small>
-              )}
-            </div>
-          </div>
-        ) : (
-          changes && <p className="rules-toolbar">{t("noSet")}</p>
-        )}
+        <RuleGrid
+          data={data}
+          readOnly={readOnly}
+          update={setData}
+          busy={busy}
+          create={create}
+          open={open}
+          edit={(r) => void update(r)}
+          action={(a) => void update(a)}
+        />
       </div>
       {!readOnly && draft && (
         <RuleEditor
