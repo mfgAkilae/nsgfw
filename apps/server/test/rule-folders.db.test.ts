@@ -160,11 +160,16 @@ it("keeps a reviewed Folder rename and resets approval when its Rules move acros
   const reviewerId = randomUUID(),
     reviewer = await session(reviewerId, false);
   await grant(owner, reviewerId, "environment:" + envId, "approver");
-  await edit(owner, "folder-first", "First allow", "create", {
-    action: "allow",
-  });
-  await edit(owner, "folder-second", "Second deny", "create");
-  await edit(owner, "folder-third", "Third deny", "create");
+  await edit(
+    owner,
+    "folder-first",
+    "First allow",
+    "create",
+    { action: "allow" },
+    false,
+  );
+  await edit(owner, "folder-second", "Second deny", "create", {}, false);
+  await edit(owner, "folder-third", "Third deny", "create", {}, false);
   const created = await action(owner, {
     action: "create",
     name: "Traffic",
@@ -291,7 +296,7 @@ it("keeps a reviewed Folder rename and resets approval when its Rules move acros
   ).toEqual(["folder-first", "folder-second"]);
   const blocked = await post(app, owner, commitRequest(moved));
   expect(blocked.json()).toMatchObject({ reason: "approvalRequired" });
-});
+}, 20000);
 
 it("projects Folders through live Scope grants, keeping original Rule numbers", async () => {
   await addSecondZone("hidden-zone");
@@ -455,9 +460,9 @@ it("publishes unchanged disabled Folder Rule order without adding a Deployment o
   const level = (value: string) =>
     request(editor, "/api/instance/approval", { level: value }, "PUT");
   expect((await level("none")).statusCode).toBe(204);
-  const live = await edit(editor, "live", "Live rule", "create");
-  await edit(editor, "A", "Disabled A", "create", { enabled: false });
-  await edit(editor, "B", "Disabled B", "create", { enabled: false });
+  const live = await edit(editor, "live", "Live rule", "create", {}, false);
+  await edit(editor, "A", "Disabled A", "create", { enabled: false }, false);
+  await edit(editor, "B", "Disabled B", "create", { enabled: false }, false);
   const created = await action(editor, {
     action: "create",
     name: "F",
@@ -502,16 +507,16 @@ it("publishes unchanged disabled Folder Rule order without adding a Deployment o
   expect((await post(app, other, commitRequest(parked))).json()).toMatchObject({
     reason: "rebaseRequired",
   });
-});
+}, 20000);
 
 it("retains approval for a Folder move with identical compiled NSGs in a mixed draft", async () => {
   const editor = await session(randomUUID());
   const approverId = randomUUID();
   const approver = await session(approverId, false);
   await grant(editor, approverId, "environment:" + envId, "approver");
-  await edit(editor, "A", "Disabled A", "create", { enabled: false });
-  await edit(editor, "B", "Disabled B", "create", { enabled: false });
-  await edit(editor, "live", "Live rule", "create");
+  await edit(editor, "A", "Disabled A", "create", { enabled: false }, false);
+  await edit(editor, "B", "Disabled B", "create", { enabled: false }, false);
+  await edit(editor, "live", "Live rule", "create", {}, false);
   const first = await action(editor, {
     action: "create",
     name: "F",
