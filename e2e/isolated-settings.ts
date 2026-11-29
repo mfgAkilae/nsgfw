@@ -8,13 +8,21 @@ import { test as browserTest, expect } from "@playwright/test";
 export const test = browserTest.extend<{
   instanceSchema: string;
   recoveryDeployment: boolean;
+  detachedNsg: boolean;
   recoveryOnboarding: boolean;
 }>({
+  detachedNsg: [false, { option: true }],
   recoveryOnboarding: [false, { option: true }],
   recoveryDeployment: [false, { option: true }],
   instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
   baseURL: async (
-    { playwright, instanceSchema, recoveryDeployment, recoveryOnboarding },
+    {
+      playwright,
+      instanceSchema,
+      recoveryDeployment,
+      recoveryOnboarding,
+      detachedNsg,
+    },
     use,
     info,
   ) => {
@@ -31,6 +39,7 @@ export const test = browserTest.extend<{
             ? "--onboarding"
             : "--settings",
         "--recovery-fixture",
+        ...(detachedNsg ? ["--detached-nsg"] : []),
       ],
       {
         env: {

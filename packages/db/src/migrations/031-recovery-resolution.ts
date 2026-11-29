@@ -1,6 +1,19 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // The original 030 ledger entry predates automatic-request replacement.
+  await sql`do $$ declare principal name; begin
+    if not exists(select from pg_attribute where attrelid='drift_overwrite'::regclass
+        and attname='replaces' and not attisdropped) then
+      alter table drift_overwrite add column replaces uuid unique references drift_overwrite(id);
+      drop index drift_overwrite_pending;
+      create unique index drift_overwrite_pending on drift_overwrite(environment_id,resource_id,automatic) where not consumed;
+      for principal in select distinct grantee from information_schema.column_privileges
+        where table_schema=current_schema() and table_name='drift_overwrite' and column_name='automatic'
+          and privilege_type='INSERT' and grantee not in (current_user,'PUBLIC')
+      loop execute format('grant insert(replaces) on drift_overwrite to %I',principal); end loop;
+    end if;
+  end $$`.execute(db);
   await sql`alter table instance_recovery add column acknowledged_version integer`.execute(
     db,
   );

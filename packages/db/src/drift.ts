@@ -451,7 +451,12 @@ export async function driftReport(
       : [];
   });
   for (const item of resources) {
-    if (!item.canResolve || !canReadEnvironment(item.environmentId)) continue;
+    if (
+      !item.canResolve ||
+      !canReadEnvironment(item.environmentId) ||
+      unavailable.some((e) => e.environmentId === item.environmentId)
+    )
+      continue;
     const owners = (byResource.get(item.resourceId) ?? []).filter(
       (z) => z.environmentId === item.environmentId,
     );
@@ -462,13 +467,25 @@ export async function driftReport(
     } = await sql<{
       checkpoint: DeployedArmCheckpoint;
       network: import("@nsgfw/model/inventory").NetworkObservation | null;
-    }>`select d.baseline checkpoint,n.snapshot network from resource_drift d left join network_observation n on n.environment_id=d.environment_id and n.complete and n.next_read_at>now() where d.environment_id=${item.environmentId} and d.resource_id=${item.resourceId} and d.checked_at=${item.checkedAt}::timestamptz`.execute(
+      binding: { nsgId: string | null; prefixes: string[] } | null;
+    }>`select d.baseline checkpoint,n.snapshot network,s.facts->'binding' binding
+      from resource_drift d
+      join environment e on e.id=d.environment_id
+      join network_observation n on n.environment_id=e.id and n.complete
+        and n.next_read_at>now() and n.observed_at>now()-interval '24 hours'
+      join security_layer_read s on s.environment_id=e.id and s.environment_revision=e.revision
+        and s.layer='nic' and s.resource_id=lower(${zone.subnetId})
+        and s.complete and s.facts->>'evidence'='arm' and s.observed_at>now()-interval '24 hours'
+      where d.environment_id=${item.environmentId} and d.resource_id=${item.resourceId}
+        and d.checked_at=${item.checkedAt}::timestamptz and d.checked_at>now()-interval '24 hours'`.execute(
       db,
     );
     if (facts) {
       const preview = driftFlowPreview(
         zone,
+        item.resourceId,
         facts.network,
+        facts.binding,
         armBaseline(facts.checkpoint),
         item.differences,
       );

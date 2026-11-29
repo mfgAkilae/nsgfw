@@ -211,6 +211,21 @@ test("confirms one drifted resource and follows its Overwrite to the Deployment 
     .locator('a[href="#/deployments"]')
     .click();
   await page.getByRole("link", { name: "Drift (1)" }).click();
+  const report = await page.request.get("/api/deployments/drift");
+  expect(report.ok()).toBe(true);
+  expect(await report.json()).toMatchObject({
+    resources: expect.arrayContaining([
+      expect.objectContaining({
+        resourceId: expect.stringMatching(/\/networksecuritygroups\/app-nsg$/),
+        flowPreview: expect.arrayContaining([
+          expect.objectContaining({
+            opens: true,
+            flow: expect.stringMatching(/inbound .* → 10\.67\.0\./),
+          }),
+        ]),
+      }),
+    ]),
+  });
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("/networksecuritygroups/app-nsg");
     expect(dialog.message()).toContain("securityRules/");

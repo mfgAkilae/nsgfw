@@ -137,33 +137,6 @@ export async function observeBrowserDrift(
       },
     ],
   });
-  await saveNetworkRead(db, environmentId, 1, {
-    vnets: [
-      {
-        id: zone.vnetId,
-        name: "Spoke",
-        region: "eastus",
-        addressSpaces: zone.prefixes,
-        peerings: [],
-      },
-    ],
-    subnets: [
-      {
-        id: subnet,
-        vnetId: zone.vnetId,
-        name: "app-subnet",
-        region: "eastus",
-        prefixes: zone.prefixes,
-        nsgId: id,
-        privateEndpointNetworkPolicies: "Enabled",
-        privateEndpointIps: [],
-        reasons: [],
-      },
-    ],
-    networkInterfaces: [],
-    privateEndpoints: [],
-    privateEndpointSubnetIds: [],
-  });
   const snapshot = createTranslationSnapshot(base, {
     applicationGatewayV2SubnetIds: [],
     outsideZonePrefixes: [],
@@ -193,10 +166,14 @@ export async function observeBrowserDrift(
       })),
     )
     .execute();
+  const { id: owner } = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
   const target = {
     kind: "nsg",
     location: "eastus",
-    tags: { "nsgfw-zone": zone.id },
+    tags: { "nsgfw-zone": zone.id, "nsgfw-managed-by": owner },
     rules: armSecurityRules(policy),
     flushConnection: false,
   };
@@ -246,7 +223,58 @@ export async function observeBrowserDrift(
   });
   const resource = fake.resources.get(subnet);
   if (!resource) throw new Error("Missing test subnet.");
-  resource.properties.networkSecurityGroup = { id: id + "-old" };
+  const attached = process.argv.includes("--detached-nsg")
+    ? null
+    : process.argv.includes("--recovery-fixture")
+      ? id + "-old"
+      : id;
+  resource.properties.networkSecurityGroup = attached ? { id: attached } : null;
+  resource.properties.addressPrefix = zone.prefixes[0];
+  const live = fake.resources.get(id);
+  if (!live) throw Error("Missing fixture NSG");
+  live.properties.subnets = attached === id ? [{ id: subnet }] : [];
+  await saveNetworkRead(db, environmentId, 1, {
+    managedNsgs: [
+      {
+        owner,
+        snapshot: {
+          recoveryMarkers: target.tags,
+          id,
+          name: "app-nsg",
+          subnetIds: attached === id ? [subnet] : [],
+          nicIds: [],
+          rules: (live.properties.securityRules as typeof target.rules).map(
+            (r) => ({ ...r, id: id + "/securityRules/" + r.name }),
+          ),
+        },
+      },
+    ],
+    vnets: [
+      {
+        id: zone.vnetId,
+        name: "Spoke",
+        region: "eastus",
+        addressSpaces: zone.prefixes,
+        peerings: [],
+      },
+    ],
+    subnets: [
+      {
+        id: subnet,
+        vnetId: zone.vnetId,
+        name: "app-subnet",
+        region: "eastus",
+        prefixes: zone.prefixes,
+        nsgId: attached,
+        privateEndpointNetworkPolicies: "Enabled",
+        privateEndpointIps: [],
+        reasons: [],
+      },
+    ],
+    networkInterfaces: [],
+    privateEndpoints: [],
+    privateEndpointSubnetIds: [],
+  });
   fake.changes(id + "/securityRules/allow-app");
   const credential = {
     getToken: () =>
