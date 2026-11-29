@@ -1,3 +1,12 @@
+import { auditTransaction, publishVersion } from "@nsgfw/db";
+import {
+  readToolPaths,
+  reviewToolPaths,
+} from "../../../packages/db/src/tool-paths.js";
+import {
+  ruleBaseValues,
+  translationValues,
+} from "../../../packages/db/src/version-values.js";
 import { seedCoverage } from "../../../e2e/coverage-fixture.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
@@ -17,6 +26,7 @@ import {
   edit,
   envId,
   inventory,
+  options,
   origin,
   post,
   readyPreview,
@@ -102,36 +112,49 @@ it("a VNet Editor retires only the selected Zone through the current Change set"
     ],
   };
   const initial = createTranslationSnapshot(
-    { ...base, zones: [zone, peer], addresses: [external, group], rules },
+    {
+      ...base,
+      zones: [zone, peer],
+      addresses: [external, group],
+      rules: rules.toSorted((a, b) => a.id.localeCompare(b.id)),
+    },
     pinned,
   );
-  await db
-    .insertInto("rule_base_value")
-    .values(
-      [
-        { kind: "zone" as const, id: peer.id, value: JSON.stringify(peer) },
-        ...[group, external].map((o) => ({
-          kind: "address" as const,
-          id: o.id,
-          value: JSON.stringify(o),
-        })),
-        ...rules.map((r) => ({
-          kind: "rule" as const,
-          id: r.id,
-          value: JSON.stringify(r),
-        })),
-      ].map((v) => ({ ...v, first_version: 0, end_version: null })),
-    )
-    .execute();
-  await db
-    .updateTable("legacy_version_translation")
-    .set({
-      inventory: JSON.stringify(pinned),
-      nsgs: JSON.stringify(initial.nsgs),
-      usage: JSON.stringify(initial.usage),
+  const fixtureVersion = 1;
+  const seedSet = await db
+    .insertInto("change_set")
+    .values({
+      tenant_id: tenantId,
+      owner_id: "setup",
+      base_version: 0,
+      revision: 1,
     })
-    .where("version", "=", 0)
-    .execute();
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await auditTransaction(db, async (trx, record) => {
+    const review = reviewToolPaths(
+      seedSet.id,
+      1,
+      await readToolPaths(trx, tenantId),
+      options.paths,
+    );
+    await publishVersion(
+      trx,
+      fixtureVersion,
+      { id: "setup", name: "Setup" },
+      {
+        setId: seedSet.id,
+        revision: 1,
+        token: randomUUID(),
+        description: "Retirement fixture",
+      },
+      ruleBaseValues(initial.base),
+      translationValues(initial),
+      review.reviewKey,
+      initial,
+      record,
+    );
+  });
   const deployed = versionWriteState(initial);
   for (const [kind, entries] of [
     ["nsg", deployed.nsgs],
@@ -304,7 +327,7 @@ it("a VNet Editor retires only the selected Zone through the current Change set"
   const { nsgs } = await db
     .selectFrom("version_translation")
     .select("nsgs")
-    .where("version", "=", 2)
+    .where("version", "=", fixtureVersion + 2)
     .executeTakeFirstOrThrow();
   expect(nsgs.find((n) => n.zoneId === peer.id)).toEqual(
     initial.nsgs.find((n) => n.zoneId === peer.id),
