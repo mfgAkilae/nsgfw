@@ -70,7 +70,7 @@ from an allowed CIDR and verify access is denied from an unlisted CIDR.
 Both profiles expose app port 8080 behind HTTPS. Container Apps probes
 `/livez` and `/readyz` on port 8081 inside the environment. Verify the serving
 revision reports healthy, and verify the probe port is unreachable through
-public ingress. Record client location, origin, revision and result.
+public ingress. Record client location, origin, revision and result. The [protected nightly runbook](../../docs/runbooks/nightly-azure.md#hosting-fixture-and-protected-runner-routes) describes the three network perspectives and the required reports.
 
 The installer writes a portable access handoff next to the Instance inputs.
 An Environment owner runs `./access.sh HANDOFF production.tfvars.json` in the
