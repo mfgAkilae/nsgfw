@@ -14,7 +14,11 @@ import {
   azureRead,
   deploymentArm,
 } from "../packages/azure/dist/index.js";
-import { sharedReadBudget, openDatabase } from "../packages/db/dist/index.js";
+import {
+  saveNetworkRead,
+  sharedReadBudget,
+  openDatabase,
+} from "../packages/db/dist/index.js";
 import { driftJobs } from "../apps/server/dist/drift-worker.js";
 import type { Zone } from "../packages/model/dist/index.js";
 import {
@@ -132,6 +136,33 @@ export async function observeBrowserDrift(
         ticketReference: "",
       },
     ],
+  });
+  await saveNetworkRead(db, environmentId, 1, {
+    vnets: [
+      {
+        id: zone.vnetId,
+        name: "Spoke",
+        region: "eastus",
+        addressSpaces: zone.prefixes,
+        peerings: [],
+      },
+    ],
+    subnets: [
+      {
+        id: subnet,
+        vnetId: zone.vnetId,
+        name: "app-subnet",
+        region: "eastus",
+        prefixes: zone.prefixes,
+        nsgId: id,
+        privateEndpointNetworkPolicies: "Enabled",
+        privateEndpointIps: [],
+        reasons: [],
+      },
+    ],
+    networkInterfaces: [],
+    privateEndpoints: [],
+    privateEndpointSubnetIds: [],
   });
   const snapshot = createTranslationSnapshot(base, {
     applicationGatewayV2SubnetIds: [],

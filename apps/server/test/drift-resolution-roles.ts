@@ -30,7 +30,7 @@ export async function withDriftRoles(
       await sql`grant ${role} to current_user`.execute(db);
       await sql`grant usage on schema ${sql.id(schema)} to ${role}`.execute(db);
       await sql`grant select on instance_recovery,auth_session,scope_assignment,access_scope,environment,environment_member,permission_check,
-      resource_drift,drift_check,deployed_state,arm_deployment,rule_base_value,version_translation,version_fact,version_commit,
+      security_layer_read,resource_drift,drift_check,deployed_state,arm_deployment,rule_base_value,version_translation,version_fact,version_commit,
       change_set,user_preferences,audit_entry,audit_stdout,bearer_membership to ${role}`.execute(
         db,
       );
@@ -39,11 +39,11 @@ export async function withDriftRoles(
       );
       await sql`grant insert on audit_entry to ${role}`.execute(db);
       await sql`grant update(delivered) on audit_stdout to ${role}`.execute(db);
-      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic) on drift_overwrite to ${role}`.execute(
+      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces) on drift_overwrite to ${role}`.execute(
         db,
       );
     }
-    await sql`grant select(environment_id,id,version,status,resource_id,confirmed_at,retry_started_at) on arm_resource_write to ${api}`.execute(
+    await sql`grant select(environment_id,id,version,status,resource_id,attempts,confirmed_at,retry_started_at) on arm_resource_write to ${api}`.execute(
       db,
     );
     await sql`grant select,update(consumed) on drift_overwrite to ${worker}`.execute(
@@ -56,10 +56,12 @@ export async function withDriftRoles(
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(
       db,
     );
-    await sql`grant insert,update,delete on deployed_state,resource_drift to ${worker}`.execute(
+    await sql`grant insert,update,delete on security_layer_read,deployed_state,resource_drift to ${worker}`.execute(
       db,
     );
-    await sql`grant select on network_observation to ${worker}`.execute(db);
+    await sql`grant select on network_observation to ${api}, ${worker}`.execute(
+      db,
+    );
     const [apiConnection, workerConnection] = connections;
     if (!apiConnection || !workerConnection)
       throw Error("Missing serving connections");

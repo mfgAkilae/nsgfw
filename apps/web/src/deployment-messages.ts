@@ -17,6 +17,12 @@ export const deploymentMessages = {
     driftOverwrite: "Overwrite",
     driftRecoveryConfirm:
       "Authorize one Recovery Overwrite as InstanceAdmin for {resource}?",
+    driftFlowLimited:
+      "Flow comparison unavailable with the current scoped evidence.",
+    driftFlowSame: "Subnet NSG traffic is unchanged.",
+    driftFlowExamples: "Representative flows at the subnet NSG",
+    driftFlowOpen: "Opens",
+    driftFlowClose: "Closes",
     driftOverwriteConfirm:
       "Restore the Deployed state of {resource}? Review the Azure values and the values that will replace them.",
     driftQueued: "Overwrite queued",
@@ -90,6 +96,12 @@ export const deploymentMessages = {
     driftOverwrite: "Overwrite",
     driftRecoveryConfirm:
       "Als InstanceAdmin einen einzelnen Recovery Overwrite für {resource} autorisieren?",
+    driftFlowLimited:
+      "Die verfügbaren Beobachtungen reichen für den Flow-Vergleich in diesem Scope nicht aus.",
+    driftFlowSame: "Der Verkehr am Subnetz-NSG bleibt unverändert.",
+    driftFlowExamples: "Beispielflows am Subnetz-NSG",
+    driftFlowOpen: "Öffnet",
+    driftFlowClose: "Schließt",
     driftOverwriteConfirm:
       "Deployed State von {resource} wiederherstellen? Prüfe die Azure-Werte und die Werte, die sie ersetzen.",
     driftQueued: "Overwrite in der Queue",

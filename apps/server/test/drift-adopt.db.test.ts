@@ -17,6 +17,10 @@ import {
 } from "./publication-fixture.js";
 
 it("maps a foreign rule into a private scoped Change set and retains the peer Zone Handover", async () => {
+  await db
+    .updateTable("instance_commit_policy")
+    .set({ approval_level: "none" })
+    .execute();
   await addSecondZone("peer");
   const translation = await db
     .selectFrom("version_translation")

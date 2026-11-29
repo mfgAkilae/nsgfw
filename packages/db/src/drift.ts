@@ -1,3 +1,4 @@
+import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
 import { isDeepStrictEqual } from "node:util";
@@ -449,6 +450,31 @@ export async function driftReport(
       ? [{ ...row, canResolve, zones: scoped.map((zone) => zone.name) }]
       : [];
   });
+  for (const item of resources) {
+    if (!item.canResolve || !canReadEnvironment(item.environmentId)) continue;
+    const owners = (byResource.get(item.resourceId) ?? []).filter(
+      (z) => z.environmentId === item.environmentId,
+    );
+    const zone = owners[0];
+    if (owners.length !== 1 || !zone) continue;
+    const {
+      rows: [facts],
+    } = await sql<{
+      checkpoint: DeployedArmCheckpoint;
+      network: import("@nsgfw/model/inventory").NetworkObservation | null;
+    }>`select d.baseline checkpoint,n.snapshot network from resource_drift d left join network_observation n on n.environment_id=d.environment_id and n.complete and n.next_read_at>now() where d.environment_id=${item.environmentId} and d.resource_id=${item.resourceId} and d.checked_at=${item.checkedAt}::timestamptz`.execute(
+      db,
+    );
+    if (facts) {
+      const preview = driftFlowPreview(
+        zone,
+        facts.network,
+        armBaseline(facts.checkpoint),
+        item.differences,
+      );
+      if (preview) item.flowPreview = preview;
+    }
+  }
   if (!resources.length) return { unavailable, resources };
   const recovery = await recoveryStatus(db);
   return {

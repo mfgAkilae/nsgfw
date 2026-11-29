@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { sql } from "kysely";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
 import {
+  dispatchOverwrites,
   sharedReadBudget,
   openDatabase,
   startInstanceWorker,
@@ -857,7 +858,7 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
   expect((await visibleAudit()).some((row) => row.subject === nsg)).toBe(false);
 });
 
-it.each(["automatic", "recovery"] as const)(
+it.each(["automatic", "recovery", "promotion", "materialized"] as const)(
   "fences %s Overwrite at ARM dispatch under serving roles",
   async (mode) => {
     const { fake, jobs, live } = await setup();
@@ -871,15 +872,15 @@ it.each(["automatic", "recovery"] as const)(
     await sql`update arm_resource_write set status='confirmed',region='eastus' where environment_id=${envId}`.execute(
       db,
     );
-    await sql`update environment set automatic_overwrite=${mode === "automatic"} where id=${envId}`.execute(
+    await sql`update environment set automatic_overwrite=${mode !== "recovery"} where id=${envId}`.execute(
       db,
     );
     const cookies = await session(randomUUID());
-    const id = mode === "automatic" ? subnet : nsg;
+    const id = mode !== "recovery" ? subnet : nsg;
     const resource = live(id);
     resource.location = "eastus";
     resource.etag = '"before"';
-    if (mode === "automatic") resource.properties.networkSecurityGroup = null;
+    if (mode !== "recovery") resource.properties.networkSecurityGroup = null;
     else resource.properties.securityRules = [];
     fake.control.synchronous = true;
     await withDriftRoles(async (api, worker) => {
@@ -922,13 +923,34 @@ it.each(["automatic", "recovery"] as const)(
           ),
           deploymentArm(credential, budget, fake.writer),
         );
+        if (mode === "materialized")
+          await dispatchOverwrites(
+            worker,
+            envId,
+            () => Promise.resolve(),
+            false,
+          );
         await sql`update instance_recovery set since=now(), reason='test'`.execute(
           db,
         );
-        if (mode === "recovery") {
+        if (mode !== "automatic") {
           expect((await send(false)).statusCode).toBe(409);
-          const admitted = await send(true);
-          expect(admitted.statusCode, admitted.body).toBe(202);
+          if (mode === "materialized") {
+            for (const status of ["inflight", "uncertain", "pending"]) {
+              await sql`update arm_resource_write set status=${status},attempts=1 where environment_id=${envId} and id like 'overwrite/%'`.execute(
+                db,
+              );
+              expect((await send(true)).statusCode).toBe(409);
+            }
+            await sql`update arm_resource_write set status='pending',attempts=0 where environment_id=${envId} and id like 'overwrite/%'`.execute(
+              db,
+            );
+          }
+          const admissions = await Promise.all([send(true), send(true)]);
+          expect(admissions.map((r) => r.statusCode).sort()).toEqual([
+            202, 409,
+          ]);
+          expect((await send(true)).statusCode).toBe(409);
         }
         if (mode === "automatic") {
           await deployment.deploy(tenantId, envId);
@@ -952,7 +974,10 @@ it.each(["automatic", "recovery"] as const)(
           id: envId,
           tenant_id: tenantId,
         });
-        await deployment.deploy(tenantId, envId);
+        await Promise.all([
+          deployment.deploy(tenantId, envId),
+          deployment.deploy(tenantId, envId),
+        ]);
         expect(fake.writes).toEqual([id]);
         await sql`update arm_resource_write set due_at=now() where environment_id=${envId} and id like 'overwrite/%'`.execute(
           db,

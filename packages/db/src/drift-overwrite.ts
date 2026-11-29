@@ -85,18 +85,20 @@ export async function requestOverwrite(
     const scopes = [...new Set(zoneScopes(zones))];
     const result = await sql<{
       id: string;
-    }>`insert into drift_overwrite(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic)
-      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${actor?.name ?? "nsgfw"},${JSON.stringify(principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor}
+    }>`insert into drift_overwrite(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces)
+      select e.id,j.version,d.resource_id,d.baseline,d.differences,${JSON.stringify(scopes)}::jsonb,${actor?.name ?? "nsgfw"},${JSON.stringify(principal)}::jsonb,${!!actor && selection.recoveryConfirmed === true},${!actor},pending.id
       from environment e join drift_check c on c.environment_id=e.id join resource_drift d on d.environment_id=e.id
       join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
       cross join lateral(select version,status from arm_deployment where environment_id=e.id order by version desc limit 1) j
-      where e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
+      left join drift_overwrite pending on pending.environment_id=e.id and pending.resource_id=d.resource_id and (not pending.consumed or (pending.automatic and exists(select from arm_resource_write waiting where waiting.environment_id=e.id and waiting.id='overwrite/'||pending.id and waiting.status='pending' and waiting.attempts=0)))
+      where (pending.id is null or (pending.automatic and ${!!actor && selection.recoveryConfirmed === true})) and e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
       and j.status in ('deployed','failed') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
       and ${deployedArmCheckpoint}=d.baseline and d.baseline->>'kind' in ('subnet','nsg')
       and (d.kind<>'subnet' or d.differences->0->>'field'='networkSecurityGroup')
       and (${!!actor} or (e.automatic_overwrite and (d.kind='subnet' or not exists(select from jsonb_array_elements(d.differences) diff where diff->>'field' not like 'tags/%' or diff->>'azure'<>'null')) and not exists(select from drift_overwrite old
         where old.environment_id=e.id and old.resource_id=d.resource_id and old.automatic and old.requested_at>now()-interval '24 hours')))
-      and not exists(select from arm_resource_write w where w.environment_id=e.id and lower(w.resource_id)=d.resource_id and w.status in ('pending','inflight','uncertain'))
+      and not exists(select from arm_resource_write w where w.environment_id=e.id and lower(w.resource_id)=d.resource_id and w.status in ('pending','inflight','uncertain') and not coalesce(w.id='overwrite/'||pending.id and w.status='pending' and w.attempts=0,false))
+      and not exists(select from drift_overwrite used where used.environment_id=e.id and used.resource_id=d.resource_id and not used.automatic and used.consumed and used.requested_at>=d.checked_at)
       on conflict do nothing returning id`.execute(trx);
     if (!result.rows.length) return 409;
     record({
@@ -123,6 +125,14 @@ export async function dispatchOverwrites(
   await auditTransaction(db, async (trx, record) => {
     await publicationLock.execute(trx);
     await guard(trx);
+    // The manual request carries fresh evidence and principal. Retire the unsent
+    // automatic request under the same publication lock, even during Recovery.
+    await sql`update drift_overwrite old set consumed=true from drift_overwrite replacement where old.environment_id=${env} and replacement.replaces=old.id and old.automatic and not old.consumed`.execute(
+      trx,
+    );
+    await sql`update arm_resource_write w set status='superseded' from drift_overwrite replacement where replacement.environment_id=${env} and not replacement.consumed and replacement.replaces is not null and w.environment_id=replacement.environment_id and w.id='overwrite/'||replacement.replaces and w.status='pending' and w.attempts=0`.execute(
+      trx,
+    );
     const pending = await sql<{
       id: string;
       tenant: string;

@@ -1,3 +1,4 @@
+import { driftFlowText } from "./drift-flow-preview.js";
 import { draftChanged } from "./draft-events.js";
 import { historyReviewEvent } from "./HistoryDialog.js";
 import { useState } from "react";
@@ -37,6 +38,8 @@ export function Drift({
             : "driftOverwriteConfirm",
           { resource: item.resourceId },
         ) +
+          "\n" +
+          driftFlowText(item.flowPreview, t) +
           "\n" +
           item.differences
             .map((d) => d.field + ": " + d.azure + " → " + d.deployed)

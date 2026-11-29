@@ -214,6 +214,7 @@ test("confirms one drifted resource and follows its Overwrite to the Deployment 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("/networksecuritygroups/app-nsg");
     expect(dialog.message()).toContain("securityRules/");
+    expect(dialog.message()).toContain("Opens · inbound");
     await dialog.accept();
   });
   const queued = page.waitForResponse((response) =>

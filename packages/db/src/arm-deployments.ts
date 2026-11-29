@@ -342,6 +342,15 @@ async function runWrites(
       }
       await publicationLock.execute(trx);
       await guard(trx);
+      if (
+        step.overwrite &&
+        (
+          await sql`select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id}`.execute(
+            trx,
+          )
+        ).rows.length
+      )
+        return "superseded" as const;
       const newer =
         await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
           trx,
@@ -373,7 +382,8 @@ async function runWrites(
       const permit = await auditTransaction(db, async (trx, record) => {
         const held = await sendBarrier(trx);
         if (held) return held;
-        if (!step.prechecked) return "precheckRequired" as const;
+        if (!step.prechecked && !step.overwrite)
+          return "precheckRequired" as const;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
