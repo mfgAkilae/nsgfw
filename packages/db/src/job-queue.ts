@@ -11,6 +11,7 @@ import {
 } from "./inventory-jobs.js";
 const permissionQueue = "environment-permissions";
 const approvalQueue = "approved-expiries";
+const scheduledQueue = "scheduled-commits";
 const expiryQueue = "rule-expiry";
 const hitsQueue = "environment-rule-hits";
 const tagQueue = "regional-service-tags";
@@ -50,6 +51,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       hitsQueue,
       recoveryQueue,
       approvalQueue,
+      scheduledQueue,
     ]) {
       await boss.createQueue(name, {
         policy: "exclusive",
@@ -64,6 +66,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     await boss.schedule(recoveryQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(tagQueue, "0 0 * * *", {}, { tz: "UTC" });
     await boss.schedule(hitsQueue, "* * * * *", {}, { tz: "UTC" });
+    await boss.schedule(scheduledQueue, "* * * * *");
     await boss.schedule(approvalQueue, "* * * * *");
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
@@ -88,6 +91,7 @@ export async function startInstanceWorker(
     permissions: () => Promise<void>;
     recoveryCheck?: () => Promise<void>;
     auditVerification?: () => Promise<void>;
+    scheduledCommits?: () => Promise<void>;
     approvedExpiries?: () => Promise<void>;
     expiry?: () => Promise<void>;
     ruleHits?: () => Promise<void>;
@@ -109,6 +113,8 @@ export async function startInstanceWorker(
     ];
     if (jobs.ruleHits) handlers.push([hitsQueue, jobs.ruleHits]);
     if (jobs.recoveryCheck) handlers.push([recoveryQueue, jobs.recoveryCheck]);
+    if (jobs.scheduledCommits)
+      handlers.push([scheduledQueue, jobs.scheduledCommits]);
     if (jobs.approvedExpiries)
       handlers.push([approvalQueue, jobs.approvedExpiries]);
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);

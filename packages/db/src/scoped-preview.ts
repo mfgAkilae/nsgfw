@@ -1,14 +1,15 @@
+import { projectPreview, reviewedProjection } from "./preview-projection.js";
 import { folderOperations } from "./folder-layout.js";
-import { isDeepStrictEqual } from "node:util";
-import { approvalRequirements } from "./approval-review.js";
 import {
+  approvalRequirements,
+  approvalViewKey,
+  type Requirements,
+} from "./approval-review.js";
+import {
+  armSecurityRules,
   translateDraft,
-  addressRange,
-  addressUnion,
-  firstOverlap,
   previewSummary,
   type DraftPreview,
-  type WriteEdge,
 } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
 import { type Zone } from "@nsgfw/model";
@@ -19,7 +20,7 @@ import { isChangeSetAuthor } from "./change-sets.js";
 import { visibleDraftEdits } from "./draft-visibility.js";
 import { readConflicts } from "./conflict-resolution.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
-import { scopedRead, type CoverageAccess } from "./coverage-access.js";
+import { scopedRead } from "./coverage-access.js";
 import {
   currentPreview,
   readDraftPreview,
@@ -30,214 +31,44 @@ import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
 
-async function projectPreview(
-  db: Db,
-  access: CoverageAccess,
-  owner: { tenant: string; id: string },
-  setId: string,
-  revision: number,
-  artifact: DraftPreview,
-): Promise<DraftPreview> {
-  if (
-    "imports" in artifact &&
-    artifact.imports.length &&
-    !hasRole(access.grants, "editor", ["instance"])
-  ) {
-    const missing = await missingEditorScopes(
-      db,
-      owner.tenant,
-      access.grants,
-      artifact.imports.map((i) => i.zoneId),
-      { setId, revision },
-    );
-    artifact = {
-      ...artifact,
-      imports: artifact.imports.map((entry) => ({
-        ...entry,
-        canResolve: !missing.includes("zone:" + entry.zoneId),
-      })),
-    };
-  }
-  if (access.instance) return artifact;
-  // Include both sides of a removal or replacement when mapping resource IDs.
-  const {
-    rows: [snapshot],
-  } = await sql<{
-    version: number;
-  }>`select coalesce((p.summary->>'readBaseVersion')::integer,
-    case when s.revision=${revision} then s.base_version else (
-      select max(c.number) from version_commit c where c.number<=s.base_version and c.committed_at<=p.computed_at
-    ) end,0) as version from change_set s join change_set_preview p on p.set_id=s.id and p.revision=${revision}
-    where s.id=${setId}`.execute(db);
-  if (!snapshot) throw new Error("Missing stored Preview revision");
-  const { rows } = await sql<{
-    value: Zone;
-  }>`select v.value from rule_base_value v where v.kind='zone'
-    and v.first_version<=${snapshot.version} and (v.end_version is null or v.end_version>${snapshot.version})
-    union all select value from zone_operation where set_id=${setId} and revision<=${revision}
-    union all select operation->'value' from superseded_operation where set_id=${setId} and kind='zone'
-      and revision<=${revision} and superseded_at_revision>${revision}`.execute(
-    db,
-  );
-  const zones = new Set<string>(),
-    resources = new Set<string>(),
-    denied = new Set<string>();
-  const hiddenPrefixes: string[] = [];
-  for (const { value } of rows) {
-    if (!access.canReadZone(value)) {
-      denied.add(value.subnetId.toLowerCase());
-      denied.add(value.managedNsgId.toLowerCase());
-      hiddenPrefixes.push(...value.prefixes, ...value.settings.extraPrefixes);
-      continue;
-    }
-    zones.add(value.id);
-    resources.add(value.subnetId.toLowerCase());
-    resources.add(value.managedNsgId.toLowerCase());
-  }
-  for (const id of denied) resources.delete(id);
-  const swappedSources = new Map<string, string>();
-  if ("imports" in artifact) {
-    const imports = artifact.imports
-      .filter((entry) => zones.has(entry.zoneId))
-      .map((entry) => {
-        if (entry.disposition === "swap") {
-          const zone = rows.find((z) => z.value.id === entry.zoneId)?.value;
-          if (zone)
-            swappedSources.set(
-              zone.subnetId.toLowerCase(),
-              entry.nsgId.toLowerCase(),
-            );
-        }
-        const visibleNotes = entry.notes
-          .map((note, index) => ({ note, index }))
-          .filter(({ note }) => !("zoneId" in note) || zones.has(note.zoneId));
-        const noteIndices = visibleNotes.map((n) => n.index);
-        return {
-          ...entry,
-          notes: visibleNotes.map((n) => n.note),
-          noteIndices,
-          acknowledgments: entry.acknowledgments.filter((ack) =>
-            noteIndices.includes(ack.index),
-          ),
-        };
-      });
-    artifact = { ...artifact, imports };
-  }
-  const resource = (id: string) => resources.has(id.toLowerCase());
-  const { visible, readableZoneEdits } = await visibleDraftEdits(
-    db,
-    access,
-    owner,
-    {
-      id: setId,
-      base_version: snapshot.version,
-      revision,
-    },
-  );
-  const edits = artifact.edits
-    .filter((e) => visible.has(e.revision))
-    .map((e) => {
-      if (e.pins && !readableZoneEdits.has(e.revision)) {
-        return {
-          id: e.id,
-          revision: e.revision,
-          name: e.name,
-          kind: e.kind,
-          verb: e.verb,
-        };
-      }
-      return e;
-    });
-  if (
-    artifact.status === "blocked" &&
-    (artifact.reason === "validation" || artifact.reason === "invalidInputs")
-  ) {
-    if (artifact.reason === "validation")
-      return {
-        ...artifact,
-        edits,
-        findings: artifact.findings.filter((f) => resource(f.managedNsgId)),
-      };
-    return { ...artifact, edits };
-  }
-  const p = artifact.preview;
-  const preview = {
-    nsgs: p.nsgs.filter((n) => resource(n.managedNsgId)),
-    affectedZoneIds: p.affectedZoneIds.filter((id) => zones.has(id)),
-    usage: p.usage.filter((u) => resource(u.managedNsgId)),
+type ReadyPreview = Extract<DraftPreview, { status: "ready" }>["preview"];
+export function scopePreview(
+  p: ReadyPreview,
+  zone: Requirements[number]["zone"],
+  scope: string,
+): Pick<ReadyPreview, "nsgs" | "associations"> {
+  if (!zone && scope !== "instance") return { nsgs: [], associations: [] };
+  return {
+    nsgs: p.nsgs.filter(
+      (n) =>
+        !zone ||
+        n.managedNsgId.toLowerCase() === zone.managedNsgId.toLowerCase(),
+    ),
     associations: p.associations.filter(
-      (c) =>
-        (!("before" in c) ||
-          (resource(c.before.subnetId) &&
-            (resource(c.before.managedNsgId) ||
-              swappedSources.get(c.before.subnetId.toLowerCase()) ===
-                c.before.managedNsgId.toLowerCase()))) &&
-        (!("after" in c) ||
-          (resource(c.after.subnetId) && resource(c.after.managedNsgId))),
+      (a) =>
+        !zone ||
+        ("after" in a ? a.after : a.before).subnetId.toLowerCase() ===
+          zone.subnetId.toLowerCase(),
     ),
   };
-  function edges(
-    list: readonly WriteEdge[],
-    permitted: (id: string) => boolean,
-  ) {
-    return list
-      .filter((e) => permitted(e.before) && permitted(e.after))
-      .map((e) => ({
-        ...e,
-        crossings: e.crossings.filter(
-          (c) => zones.has(c.sourceZone) && zones.has(c.destinationZone),
-        ),
-      }));
-  }
-  if (artifact.status === "ready") {
-    const writes = artifact.plan.writes.filter((w) => resource(w.resourceId));
-    const ids = new Set(writes.map((w) => w.id));
-    const hidden = addressUnion(hiddenPrefixes);
-    return {
-      ...artifact,
-      ...(artifact.toolPaths && {
-        toolPaths: {
-          ...artifact.toolPaths,
-          results: artifact.toolPaths.results.filter(({ path }) =>
-            [path.source, path.destination].every((endpoint) =>
-              endpoint.managedNsgId
-                ? resource(endpoint.managedNsgId)
-                : !firstOverlap(addressRange(endpoint.address), hidden),
-            ),
-          ),
-        },
-      }),
-      edits,
-      preview,
-      plan: {
-        writes,
-        edges: edges(artifact.plan.edges, (id) => ids.has(id)),
-        steps: artifact.plan.steps
-          .map((s) => s.filter((id) => ids.has(id)))
-          .filter((s) => s.length),
-      },
-    };
-  }
-  if (artifact.reason === "notOrderable") {
-    const ids = new Set(
-      [...resources].flatMap((id) => ["nsg:" + id, "subnet:" + id]),
-    );
-    return {
-      ...artifact,
-      edits,
-      preview,
-      cycle: edges(artifact.cycle, (id) => ids.has(id)),
-    };
-  }
-  if (!("resources" in artifact)) return { ...artifact, edits, preview };
-  return {
-    ...artifact,
-    edits,
-    preview,
-    resources: artifact.resources.filter(resource),
-  };
 }
-
+interface ApprovalComparison {
+  scope: string;
+  revision: number;
+  approver: string;
+  at: string;
+  legacyPreviewOnly?: boolean;
+  before: object;
+  after: object;
+  beforePreview: ReturnType<typeof scopePreview>;
+  afterPreview: ReturnType<typeof scopePreview>;
+  beforeRules?: Requirements[number]["rules"];
+  afterRules?: Requirements[number]["rules"];
+  description?: string;
+  ticket?: string;
+  currentDescription: string;
+  currentTicket: string;
+}
 export function personalPreview(
   db: Db,
   tenant: string,
@@ -264,7 +95,14 @@ export function personalPreview(
         trx,
       );
       const submitted = submission.rows[0];
-      if (submitted) {
+      if (
+        submitted &&
+        !(
+          submitted.result.status === "blocked" &&
+          (submitted.result.reason === "validation" ||
+            submitted.result.reason === "invalidInputs")
+        )
+      ) {
         const source = await loadPreviewSource(trx, {
           set_id: setId,
           revision,
@@ -289,62 +127,162 @@ export function personalPreview(
       }
     }
     if (!row) return;
-    let projection = access;
-    if (
-      !access.instance &&
+    const artifact =
       row.result &&
-      "preview" in row.result &&
-      (await isChangeSetAuthor(trx, setId, actor.id))
-    ) {
-      const submitted =
-        await sql`select from change_set_submission where set_id=${setId} and revision=${revision} and not policy_pending`.execute(
-          trx,
-        );
-      if (submitted.rows.length) {
-        const affected = new Set(row.result.preview.affectedZoneIds);
-        projection = {
-          ...access,
-          canReadZone: (zone) =>
-            access.canReadZone(zone) || affected.has(zone.id),
-        };
-      }
-    }
+      (await reviewedProjection(
+        trx,
+        tenant,
+        actor.id,
+        setId,
+        revision,
+        row.result,
+        access,
+      ));
+    const metadata = (
+      await sql<{
+        description: string;
+        ticket: string;
+        submission: string | null;
+      }>`select s.description,s.ticket,u.xmin::text as submission
+      from change_set s left join change_set_submission u on u.set_id=s.id and u.revision=${revision} and not u.policy_pending where s.id=${setId}`.execute(
+        trx,
+      )
+    ).rows[0];
+    let approvalKey: string | undefined;
     const prior = await sql<{
       scope: string;
       revision: number;
+      approver: string;
+      at: string;
+      digest: string | null;
+      seen: {
+        zone?: Zone;
+        rules: Requirements[number]["rules"];
+        description: string;
+        ticket: string;
+      } | null;
       artifact: object;
-    }>`select distinct on(a.scope) a.scope,a.revision,a.artifact-'handoverConfirmationId' as artifact from change_set_approval a
+    }>`select distinct on(a.scope,a.revision,a.approver_id) a.scope,a.revision,a.approver_id as approver,a.approved_at::text as at,
+      a.seen,a.preview_digest as digest,a.artifact-'handoverConfirmationId' as artifact
+      from change_set_approval a
       join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
-      where a.set_id=${setId} and a.revision<${revision} and a.invalidated_at is not null order by a.scope,a.approved_at desc,a.id desc`.execute(
+      where a.set_id=${setId} and (a.revision<${revision} or a.invalidated_at is null)
+      order by a.scope,a.revision,a.approver_id,a.approved_at desc,a.id desc`.execute(
       trx,
     );
-    const changes = [];
-    if (prior.rows.length) {
+    const changes: ApprovalComparison[] = [];
+    if (
+      metadata?.submission &&
+      artifact?.status === "ready" &&
+      (prior.rows.length || hasRole(access.grants, "approver"))
+    ) {
       const source = await loadPreviewSource(trx, { set_id: setId, revision });
       if (source) {
-        const draft = materializePreview(source),
-          requirements = await approvalRequirements(
-            trx,
-            tenant,
-            draft,
-            translateDraft(draft),
+        const draft = materializePreview(source);
+        const translation = translateDraft(draft);
+        const requirements = await approvalRequirements(
+          trx,
+          tenant,
+          draft,
+          translation,
+        );
+        if (hasRole(access.grants, "approver")) {
+          const author = await isChangeSetAuthor(trx, setId, actor.id);
+          const covered = requirements.filter(
+            (r) =>
+              r.level !== "none" &&
+              hasRole(access.grants, "approver", r.path) &&
+              (!author || r.level !== "four-eyes"),
           );
-        for (const r of requirements) {
-          const previous = prior.rows.find((a) => a.scope === r.scope);
+          approvalKey = approvalViewKey(
+            actor.id,
+            setId,
+            revision,
+            createHash("sha256").update(JSON.stringify(artifact)).digest("hex"),
+            metadata.submission,
+            metadata.description,
+            metadata.ticket,
+            covered,
+          );
+        }
+        const views = new Map<string, DraftPreview>();
+        for (const previous of prior.rows) {
+          const r = requirements.find(
+            (entry) => entry.scope === previous.scope,
+          );
+          const previousZone = previous.seen?.zone;
+          const currentZone =
+            r?.zone ??
+            draft.candidate.zones.find(
+              (z) => "zone:" + z.id === previous.scope,
+            );
           if (
-            !previous ||
-            !hasRole(access.grants, "viewer", r.path) ||
-            isDeepStrictEqual(
-              previous.artifact,
-              JSON.parse(JSON.stringify(r.artifact)),
-            )
+            (r && !hasRole(access.grants, "viewer", r.path)) ||
+            (!r && !previousZone && !access.instance) ||
+            (previousZone && !access.canReadZone(previousZone)) ||
+            (currentZone && !access.canReadZone(currentZone))
           )
             continue;
+          // Reproject the immutable revision with today's read Scope, then
+          // expose only the Zone covered by this particular Approval.
+          const key = previous.digest ?? String(previous.revision);
+          let old = views.get(key);
+          if (!old) {
+            const snapshot = (
+              await sql<{
+                result: DraftPreview;
+              }>`select coalesce(v.result,p.result) as result from change_set_preview p
+              left join approved_preview v on v.set_id=p.set_id and v.revision=p.revision and v.digest=${previous.digest}
+              where p.set_id=${setId} and p.revision=${previous.revision}`.execute(
+                trx,
+              )
+            ).rows[0];
+            if (!snapshot) continue;
+            old = await projectPreview(
+              trx,
+              access,
+              { tenant, id: actor.id },
+              setId,
+              previous.revision,
+              snapshot.result,
+            );
+            views.set(key, old);
+          }
+          if (old.status !== "ready") continue;
+          const beforePreview = scopePreview(
+            old.preview,
+            previousZone ?? currentZone,
+            previous.scope,
+          );
+          const afterPreview = scopePreview(
+            artifact.preview,
+            currentZone,
+            previous.scope,
+          );
+          const nsg =
+            !r &&
+            translation.snapshot.nsgs.find(
+              (n) => "zone:" + n.zoneId === previous.scope,
+            );
           changes.push({
-            scope: r.scope,
+            scope: previous.scope,
             revision: previous.revision,
-            before: previous.artifact,
-            after: r.artifact,
+            approver: previous.approver,
+            at: previous.at,
+            before: previous.seen || access.instance ? previous.artifact : {},
+            after: previous.seen || access.instance ? (r?.artifact ?? {}) : {},
+            ...(!previous.seen &&
+              !access.instance && { legacyPreviewOnly: true }),
+            beforePreview,
+            afterPreview,
+            ...(previous.seen && {
+              beforeRules: previous.seen.rules,
+              afterRules: r?.rules ?? (nsg ? armSecurityRules(nsg) : []),
+              description: previous.seen.description,
+              ticket: previous.seen.ticket,
+            }),
+            currentDescription: metadata.description,
+            currentTicket: metadata.ticket,
           });
         }
       }
@@ -353,16 +291,8 @@ export function personalPreview(
       ...(changes.length && { approvalChanges: changes }),
       setId,
       revision,
-      artifact:
-        row.result &&
-        (await projectPreview(
-          trx,
-          projection,
-          { tenant, id: actor.id },
-          setId,
-          revision,
-          row.result,
-        )),
+      artifact,
+      ...(approvalKey && { approvalKey }),
     };
   });
 }

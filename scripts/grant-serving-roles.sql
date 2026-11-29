@@ -24,7 +24,8 @@ grant select, insert, delete on auth_session, login_attempt to :"worker_role", :
 grant update(idle_until,group_ids,group_checked_at) on auth_session to :"worker_role", :"api_role";
 grant select on service_tag_catalog to :"worker_role", :"api_role";
 grant insert on change_set, current_change_set to :"worker_role", :"api_role";
-grant select,insert,delete on change_set_coeditor to :"worker_role",:"api_role";
+grant select on change_set_coeditor to :"worker_role",:"api_role";
+grant insert,delete on change_set_coeditor to :"api_role";
 grant update(description,ticket) on change_set to :"worker_role",:"api_role";
 grant update(discarded) on change_set to :"worker_role", :"api_role";
 grant select, insert on zone_import_snapshot, zone_operation, zone_pin_revision to :"worker_role", :"api_role";
@@ -66,6 +67,8 @@ grant select,update(checked_at,check_pending,since,reason,object_id,client_id,id
 grant select,insert,delete,update(level) on scope_approval_level to :"worker_role",:"api_role";
 grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review,handover) on change_set_submission to :"worker_role",:"api_role";
 grant select,insert,update(invalidated_at) on change_set_approval to :"worker_role",:"api_role";
+-- Derive schedule privileges from co-editor and Version publication grants, just as migration 035 does.
+select grant_commit_schedule_roles();
 grant usage on sequence folder_id_seq to :"worker_role",:"api_role";
 grant select,insert on folder_operation to :"worker_role",:"api_role";
 grant select,insert,delete on closed_folder to :"worker_role",:"api_role";

@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
@@ -26,7 +26,13 @@ declare module "vitest" {
   interface TaskMeta {
     from031?: boolean;
     from032?: boolean;
+    from034?: boolean;
   }
+}
+export function previous034Module(relative: string) {
+  const root = process.env.NSGFW_034_ROOT;
+  if (!root) throw Error("Missing built 034 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
 }
 export function previous032Module(relative: string) {
   const root = process.env.NSGFW_032_ROOT;
@@ -146,9 +152,10 @@ let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
 export async function restartServer(
   which: "app" | "replica",
   overrides: Partial<NonNullable<Parameters<typeof buildAppServer>[1]>>,
+  build = buildAppServer,
 ) {
   await (which === "app" ? app : replica).close();
-  const next = await buildAppServer(undefined, { ...options, ...overrides });
+  const next = await build(undefined, { ...options, ...overrides });
   await next.ready();
   if (which === "app") app = next;
   else replica = next;
@@ -157,6 +164,7 @@ export async function restartServer(
 // These scenarios drive workers directly, outside Fastify's onClose hooks.
 // Vitest can time out a test while its awaited PostgreSQL transaction is still running.
 let workerScenario: Promise<void> | undefined;
+let preUpgradeDb: typeof db | undefined;
 export function deploymentWorkerTest(
   name: string,
   run: () => Promise<void>,
@@ -174,11 +182,16 @@ export function deploymentWorkerTest(
 
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  if (task.meta.from031 || task.meta.from032) {
+  const previousModule = task.meta.from034
+    ? previous034Module
+    : task.meta.from032
+      ? previous032Module
+      : task.meta.from031
+        ? previous031Module
+        : undefined;
+  if (previousModule) {
     const previous = (await import(
-      (task.meta.from032 ? previous032Module : previous031Module)(
-        "packages/db/dist/index.js",
-      )
+      previousModule("packages/db/dist/index.js")
     )) as { migrate: typeof migrate };
     await previous.migrate(db);
   } else await migrate(db);
@@ -246,11 +259,24 @@ beforeEach(async ({ task }) => {
         value: JSON.stringify(value),
       })
       .execute();
-  app = await buildAppServer(undefined, options);
-  replica = await buildAppServer(undefined, {
-    ...options,
-    accessContact: "contact-two",
-  });
+  // A rolling upgrade begins with the released API serving its own schema.
+  // Each compiled Commit worker resolves the pool in that build's WeakMap.
+  let build = buildAppServer;
+  if (previousModule) {
+    const previous = previousModule;
+    const api = (await import(previous("apps/server/dist/http.js"))) as {
+      buildAppServer: typeof buildAppServer;
+    };
+    const database = (await import(previous("packages/db/dist/index.js"))) as {
+      openDatabase: typeof openDatabase;
+    };
+    build = api.buildAppServer;
+    preUpgradeDb = database.openDatabase(address.href);
+  }
+  const web = fileURLToPath(new URL("../../web/dist/", import.meta.url));
+  const serving = { ...options, db: preUpgradeDb ?? db };
+  app = await build(web, serving);
+  replica = await build(web, { ...serving, accessContact: "contact-two" });
   await Promise.all([app.ready(), replica.ready()]);
 });
 afterEach(async () => {
@@ -260,6 +286,8 @@ afterEach(async () => {
     workerScenario = undefined;
   }
   await Promise.all([app.close(), replica.close()]);
+  await preUpgradeDb?.destroy();
+  preUpgradeDb = undefined;
   await root.schema.dropSchema(schema).cascade().execute();
 }, 60000);
 afterAll(async () => {
@@ -288,6 +316,20 @@ async function session(id: string, admin = true, groups?: string[]) {
   return { "__Host-nsgfw-session": token };
 }
 type Cookies = Awaited<ReturnType<typeof session>>;
+export async function approvalKey(
+  cookies: Cookies,
+  path: string,
+  revision: number,
+  server = app,
+) {
+  const read = await server.inject({
+    url: path + "/previews/" + String(revision),
+    cookies,
+  });
+  return read.statusCode === 200 && read.body
+    ? read.json<{ approvalKey?: string }>().approvalKey
+    : undefined;
+}
 async function readyPreview(cookies: Cookies) {
   await expect
     .poll(

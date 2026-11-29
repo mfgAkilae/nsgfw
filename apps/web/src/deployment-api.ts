@@ -20,6 +20,11 @@ interface VersionRow {
   ticket: string | null;
 }
 interface Reads {
+  "/api/change-sets/schedule-notices": {
+    setId: string;
+    at: string;
+    reason: string;
+  }[];
   "/api/versions": VersionRow[];
   "/api/deployments": DeploymentSummary[];
   "/api/deployments/overview": DeploymentEnvironment[];

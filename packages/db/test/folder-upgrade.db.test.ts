@@ -78,7 +78,9 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
       ('placement','rule-a',0,'{"position":0,"folderId":"42"}')`.execute(db);
     await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision)
       values(${set},'upgrade','editor',0,1)`.execute(db);
-    await migrate(db);
+    const upgraded = await legacy.migrateTo("034-rule-folders");
+    if (upgraded.error)
+      throw new Error("Migration to 034 failed", { cause: upgraded.error });
     expect(
       (
         await db
@@ -188,6 +190,43 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
         await sql`reset role`.execute(connection);
       }
     });
+    // The same runtime principals continue across 035. A legacy Approval
+    // retains its exact worker result and no retrospective metadata is invented.
+    const reviewed = randomUUID(),
+      snapshot = {
+        status: "ready",
+        edits: [],
+        preview: { nsgs: [], associations: [], usage: [], affectedZoneIds: [] },
+      };
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${reviewed},'upgrade','editor',0,1)`.execute(
+      db,
+    );
+    await sql`insert into change_set_preview(set_id,revision,result,summary) values(${reviewed},1,${JSON.stringify(snapshot)}::jsonb,'{"status":"ready"}')`.execute(
+      db,
+    );
+    await sql`insert into change_set_approval(set_id,revision,scope,approver_id,artifact) values(${reviewed},1,'instance','prior','{}')`.execute(
+      db,
+    );
+    await migrate(db);
+    const saved =
+      await sql`select p.result,a.seen,a.preview_digest from change_set_approval a join change_set_preview p using(set_id,revision) where set_id=${reviewed}`.execute(
+        db,
+      );
+    expect(saved.rows).toEqual([
+      { result: snapshot, seen: null, preview_digest: null },
+    ]);
+    expect(
+      (
+        await sql`select has_table_privilege(${role},'approved_preview','INSERT') as capture,
+      has_table_privilege(${reader},'approved_preview','UPDATE') as rewrites,
+      has_table_privilege(${role},'scheduled_commit','DELETE') as cancel,
+      has_table_privilege(${reader},'scheduled_commit','INSERT') as schedule`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([
+      { capture: true, rewrites: false, cancel: true, schedule: false },
+    ]);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

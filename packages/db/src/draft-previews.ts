@@ -118,6 +118,7 @@ export async function currentPreview(
 ) {
   const { rows } = await sql<{
     setId: string;
+    schedule: { id: string; at: string } | null;
     revision: number;
     token: string;
     base: number;
@@ -132,7 +133,7 @@ export async function currentPreview(
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.description,s.ticket,(select case when action='reject' then reason end from audit_entry where "setId"=s.id and "tenantId"=s.tenant_id and action in ('reject','submit') and result='success' order by id desc limit 1) as rejection,s.owner_id=${author} as owned,s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+    select s.id as "setId",s.description,s.ticket,(select jsonb_build_object('id',q.id,'at',q.due_at) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action='reject' then reason end from audit_entry where "setId"=s.id and "tenantId"=s.tenant_id and action in ('reject','submit') and result='success' order by id desc limit 1) as rejection,s.owner_id=${author} as owned,s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(
@@ -150,6 +151,7 @@ export async function currentPreview(
     ? {
         setId: row.setId,
         base: row.base,
+        ...(row.schedule && { schedule: row.schedule }),
         revision: row.revision,
         ...(row.historyAction &&
           row.historyVersion !== null && {

@@ -1,6 +1,12 @@
-import { versionWriteState } from "@nsgfw/engine";
+import {
+  approvalRequirements,
+  missingApprovals,
+} from "../../../packages/db/src/approval-review.js";
+import { translateDraft, versionWriteState } from "@nsgfw/engine";
 import { randomUUID } from "node:crypto";
 import {
+  loadPreview,
+  materializePreview,
   submitPreparedExpiries,
   publishApprovedExpiries,
   runRuleExpiry,
@@ -12,6 +18,7 @@ import {
   addSecondZone,
   readyPreview,
   replica,
+  workspace,
   db,
   edit,
   envId,
@@ -23,6 +30,7 @@ import {
   post,
   session,
   zone,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -74,13 +82,19 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
       })
     ).statusCode,
   ).toBe(204);
-  const decision = (cookies: Cookies, decision: string) =>
+  const decision = async (cookies: Cookies, decision: string) =>
     app.inject({
       method: "POST",
       url: path + "/decision",
       cookies,
       headers: { origin },
-      payload: { revision: draft.revision, decision },
+      payload: {
+        revision: draft.revision,
+        decision,
+        ...(decision === "approve" && {
+          approvalKey: await approvalKey(cookies, path, draft.revision),
+        }),
+      },
     });
   await restartServer("app", {
     checkPlannedPolicies: (writes) => {
@@ -195,6 +209,19 @@ it("inherits scoped levels, checks parent authority to loosen, and rechecks the 
   expect((await post(app, admin, request)).json()).toEqual({
     reason: "approvalRequired",
   });
+  const rejected = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: positive,
+    headers: { origin },
+    payload: {
+      revision: draft.revision,
+      decision: "reject",
+      comment: "Needs another review",
+    },
+  });
+  expect(rejected.statusCode).toBe(403);
+  expect(await state()).toBe("submitted");
   const restored = await session(id, false, [group]);
   expect(await state()).toBe("approved");
   for (const cookies of [reviewer, fresh, positive, restored])
@@ -422,13 +449,21 @@ it.each([false, true])(
       ).statusCode,
     ).toBe(204);
     const reviewer = await session(reviewerId, false, [group]);
-    const approve = () =>
+    const approve = async () =>
       app.inject({
         method: "POST",
         url: "/api/change-sets/" + row.id + "/decision",
         cookies: reviewer,
         headers: { origin },
-        payload: { decision: "approve", revision: row.revision },
+        payload: {
+          decision: "approve",
+          revision: row.revision,
+          approvalKey: await approvalKey(
+            reviewer,
+            "/api/change-sets/" + row.id,
+            row.revision,
+          ),
+        },
       });
     await expect.poll(async () => (await approve()).statusCode).toBe(204);
     const notice =
@@ -561,6 +596,65 @@ it.each([false, true])(
   30000,
 );
 
+it("offers Review for a refreshed submission once the matching Preview is readable", async () => {
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  const draft = await edit(owner, "pending-review", "Pending review", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const list = await app.inject({ url: "/api/change-sets", cookies: owner });
+  expect(
+    (
+      await put(owner, path + "/details", {
+        token: list.json<{ token: string }>().token,
+        description: "Pending review",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const submitted = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: owner,
+    headers: { origin },
+    payload: { decision: "submit", revision: draft.revision },
+  });
+  expect(submitted.statusCode, submitted.body).toBe(204);
+  // Pause the real Preview worker between the revision change and artifact creation.
+  await db.transaction().execute(async (trx) => {
+    await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
+      trx,
+    );
+    await sql`update change_set set revision=revision+1 where id=${draft.setId}`.execute(
+      trx,
+    );
+    await sql`update preview_request set due_at=clock_timestamp()+interval '1 hour' where set_id=${draft.setId}`.execute(
+      trx,
+    );
+  });
+  const revision = draft.revision + 1;
+  const inbox = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
+    ).json<unknown[]>();
+  const detail = () =>
+    app.inject({
+      url: path + "/previews/" + String(revision),
+      cookies: reviewer,
+    });
+  expect(await inbox()).toMatchObject([
+    { id: draft.setId, revision, state: "submitted", canReview: false },
+  ]);
+  expect((await detail()).statusCode).toBe(404);
+  await sql`update preview_request set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await readyPreview(owner);
+  expect(await inbox()).toMatchObject([
+    { id: draft.setId, revision, canReview: true },
+  ]);
+  expect((await detail()).statusCode).toBe(200);
+}, 30000);
+
 it("invalidates an approval on a clean rebase that changes reviewed traffic and reopens on an authored edit", async () => {
   const owner = await session(randomUUID()),
     other = await session(randomUUID());
@@ -578,13 +672,23 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
       })
     ).statusCode,
   ).toBe(204);
-  const decision = (cookies: Cookies, decision: string, revision: number) =>
+  const decision = async (
+    cookies: Cookies,
+    decision: string,
+    revision: number,
+  ) =>
     app.inject({
       method: "POST",
       url: path + "/decision",
       cookies,
       headers: { origin },
-      payload: { decision, revision },
+      payload: {
+        decision,
+        revision,
+        ...(decision === "approve" && {
+          approvalKey: await approvalKey(cookies, path, revision),
+        }),
+      },
     });
   expect((await decision(owner, "submit", draft.revision)).statusCode).toBe(
     204,
@@ -626,9 +730,19 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
     url: path + "/previews/" + String(rebased.revision),
     cookies: other,
   });
-  expect(changedPreview.json()).toMatchObject({
-    approvalChanges: [{ scope: "zone:" + zone.id, revision: draft.revision }],
-  });
+  const changes = changedPreview.json<{
+    approvalChanges: {
+      scope: string;
+      revision: number;
+      beforeRules: unknown[];
+      afterRules: unknown[];
+    }[];
+  }>();
+  const changed = changes.approvalChanges.find(
+    (c) => c.scope === "zone:" + zone.id && c.revision === draft.revision,
+  );
+  expect(changed).toBeDefined();
+  expect(changed?.afterRules).not.toEqual(changed?.beforeRules);
   expect(await inbox()).toMatchObject([{ state: "approved" }]);
   const backup = await session(randomUUID());
   expect((await decision(backup, "approve", rebased.revision)).statusCode).toBe(
@@ -703,7 +817,13 @@ it("audits only the Zones where the author actually approved", async () => {
           method: "POST",
           cookies: owner,
           headers: { origin },
-          payload: { revision: draft.revision, decision },
+          payload: {
+            revision: draft.revision,
+            decision,
+            ...(decision === "approve" && {
+              approvalKey: await approvalKey(owner, path, draft.revision),
+            }),
+          },
         })
       ).statusCode,
     ).toBe(204);
@@ -728,5 +848,296 @@ it("audits only the Zones where the author actually approved", async () => {
       ).statusCode,
     ).toBe(204);
     expect(await entries(reader)).toHaveLength(scope === "zone:other" ? 1 : 0);
+    const preview = () =>
+      app.inject({
+        url: path + "/previews/" + String(draft.revision),
+        cookies: reader,
+      });
+    const view = (await preview()).json<{
+      artifact: object;
+      approvalKey: string;
+      approvalChanges?: { scope: string }[];
+    }>();
+    expect((view.approvalChanges ?? []).map((c) => c.scope)).toEqual(
+      scope === "zone:other" ? ["zone:other"] : [],
+    );
+    const decide = (approvalKey?: string) =>
+      app.inject({
+        method: "POST",
+        url: path + "/decision",
+        cookies: reader,
+        headers: { origin },
+        payload: { revision: draft.revision, decision: "approve", approvalKey },
+      });
+    if (scope === "zone:edge") {
+      const details = (
+        await app.inject({ url: "/api/change-sets", cookies: owner })
+      ).json<{ token: string }>();
+      expect(
+        (
+          await put(owner, path + "/details", {
+            token: details.token,
+            description: "Revised review",
+            ticket: "OPS-1",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect((await decide(view.approvalKey)).statusCode).toBe(409);
+      expect((await decide()).statusCode).toBe(409);
+    }
+    const shown = (await preview()).json<{
+      artifact: object;
+      approvalKey: string;
+    }>();
+    expect((await decide(shown.approvalKey)).statusCode).toBe(204);
+    const stored = await sql<{
+      result: object;
+    }>`select p.result from approved_preview p join change_set_approval a
+      on (a.set_id,a.revision,a.preview_digest)=(p.set_id,p.revision,p.digest) where a.set_id=${draft.setId} and a.approver_id=${id}`.execute(
+      db,
+    );
+    expect(stored.rows).toEqual([{ result: shown.artifact }]);
   }
+});
+
+it("retains the unaffected Zone's Approval through a clean Rebase", async () => {
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  const draft = await edit(owner, "both", "Both Zones", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const { token } = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  await put(owner, path + "/details", {
+    token,
+    description: "Reviewed policy",
+    ticket: "",
+  });
+  for (const [cookies, decision] of [
+    [owner, "submit"],
+    [reviewer, "approve"],
+  ] as const)
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: path + "/decision",
+          cookies,
+          headers: { origin },
+          payload: {
+            revision: draft.revision,
+            decision,
+            ...(decision === "approve" && {
+              approvalKey: await approvalKey(cookies, path, draft.revision),
+            }),
+          },
+        })
+      ).statusCode,
+    ).toBe(204);
+  // Exercise the publication comparison with compiler-generated identities and
+  // numeric priority gaps changed on every NSG, preserving first-match order.
+  const source = await loadPreview(
+    db,
+    { set_id: draft.setId, revision: draft.revision },
+    options.paths,
+  );
+  if (!source) throw Error("Missing reviewed source");
+  const input = materializePreview(source),
+    translation = translateDraft(input);
+  const renamed = structuredClone(translation);
+  for (const nsg of renamed.snapshot.nsgs)
+    for (const direction of ["inbound", "outbound"] as const) {
+      nsg[direction].forEach((r, index) => {
+        r.name = "renamed-" + direction + "-" + String(index);
+        r.priority += 1;
+      });
+    }
+  const required = await approvalRequirements(db, tenantId, input, renamed);
+  expect(
+    await missingApprovals(db, tenantId, draft.setId, draft.revision, required),
+  ).toEqual([]);
+  await put(reviewer, "/api/instance/approval", { level: "none" });
+  const remote = await edit(reviewer, "edge-only", "Edge only", "create", {
+    source: [zone.id],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(replica, reviewer, remote)).statusCode).toBe(201);
+  await put(reviewer, "/api/instance/approval", { level: "four-eyes" });
+  const inbox = (
+    await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
+  ).json<
+    {
+      id: string;
+      state: string;
+      scopes: {
+        scope: string;
+        missing: boolean;
+        approvals: { revision: number }[];
+      }[];
+    }[]
+  >();
+  const row = inbox.find((x) => x.id === draft.setId);
+  expect(row?.state).toBe("submitted");
+  expect(row?.scopes.find((x) => x.scope === "zone:other")).toMatchObject({
+    missing: false,
+    approvals: [{ revision: draft.revision }],
+  });
+  expect(row?.scopes.find((x) => x.scope === "zone:edge")).toMatchObject({
+    missing: true,
+    approvals: [],
+  });
+}, 30000);
+
+const call = (
+  who: Cookies,
+  url: string,
+  payload?: object,
+  method: "GET" | "POST" | "PUT" = payload ? "POST" : "GET",
+) =>
+  app.inject({
+    cookies: who,
+    url,
+    method,
+    headers: { origin },
+    ...(payload && { payload }),
+  });
+async function submit(
+  owner: Cookies,
+  draft: { setId: string; revision: number },
+) {
+  const path = "/api/change-sets/" + draft.setId;
+  const token = (await call(owner, "/api/change-sets")).json<{
+    token: string;
+  }>().token;
+  expect(
+    (
+      await call(
+        owner,
+        path + "/details",
+        { token, description: "Originally reviewed", ticket: "A" },
+        "PUT",
+      )
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await call(owner, path + "/decision", {
+        decision: "submit",
+        revision: draft.revision,
+      })
+    ).statusCode,
+  ).toBe(204);
+  return path;
+}
+it("blocked rebased preview invalidates Approval", async () => {
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  const draft = await edit(owner, "pending", "Pending", "create"),
+    path = await submit(owner, draft);
+  const displayed = await approvalKey(reviewer, path, draft.revision);
+  expect(
+    (
+      await call(reviewer, path + "/decision", {
+        decision: "approve",
+        revision: draft.revision,
+        approvalKey: displayed,
+      })
+    ).statusCode,
+  ).toBe(204);
+  await db.deleteFrom("deployed_state").execute();
+  const folder = (
+    await call(reviewer, "/api/folders/actions", {
+      action: "create",
+      name: "Layout",
+      token: (await workspace(reviewer)).token,
+    })
+  ).json<{ changeSet: { id: string; revision: number }; token: string }>();
+  await readyPreview(reviewer);
+  const published = await post(app, reviewer, {
+    setId: folder.changeSet.id,
+    revision: folder.changeSet.revision,
+    token: folder.token,
+    description: "Folder",
+  });
+  expect(published.statusCode, published.body).toBe(201);
+  const rebased = await db
+    .selectFrom("change_set")
+    .select("revision")
+    .where("id", "=", draft.setId)
+    .executeTakeFirstOrThrow();
+  expect(rebased.revision).toBeGreaterThan(draft.revision);
+  const poll = async () =>
+    (await call(owner, "/api/change-sets/current/preview")).json<{
+      setId: string;
+      revision: number;
+      summary: { status: string; reason?: string } | null;
+    }>();
+  await expect.poll(poll, { timeout: 10000 }).toMatchObject({
+    setId: draft.setId,
+    revision: rebased.revision,
+    summary: { status: "blocked", reason: "missingDeployedState" },
+  });
+  const inbox = (await call(reviewer, "/api/change-sets/reviews")).json<
+    { id: string; state: string }[]
+  >();
+  expect(inbox.find((e) => e.id === draft.setId)?.state).toBe("submitted");
+  expect(
+    (
+      await sql`select from change_set_approval where set_id=${draft.setId} and invalidated_at is null`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(0);
+}, 30000);
+
+it("scope expansion at the same revision requires a new read before approving another zone", async () => {
+  const owner = await session(randomUUID()),
+    id = randomUUID(),
+    reviewer = await session(id, false);
+  await addSecondZone("other", "strict", true);
+  const grant = async (scope: string) => {
+    expect(
+      (
+        await call(
+          owner,
+          "/api/access/assignments",
+          { scope, principalId: id, kind: "user", role: "approver" },
+          "PUT",
+        )
+      ).statusCode,
+    ).toBe(204);
+  };
+  await grant("zone:edge");
+  const draft = await edit(owner, "pending", "Pending", "create"),
+    path = await submit(owner, draft);
+  const seen = (
+    await call(reviewer, path + "/previews/" + String(draft.revision))
+  ).json<{
+    approvalKey: string;
+    artifact: { preview: { affectedZoneIds: string[] } };
+  }>();
+  await grant("zone:other");
+  expect(
+    (
+      await call(reviewer, path + "/decision", {
+        decision: "approve",
+        revision: draft.revision,
+        approvalKey: seen.approvalKey,
+      })
+    ).statusCode,
+  ).toBe(409);
+  const response = await call(reviewer, path + "/decision", {
+    decision: "approve",
+    revision: draft.revision,
+  });
+  const rows = (
+    await sql`select scope from change_set_approval where set_id=${draft.setId} order by scope`.execute(
+      db,
+    )
+  ).rows;
+  expect(seen.artifact.preview.affectedZoneIds).toEqual(["edge"]);
+  expect(rows).toEqual([]);
+  expect(response.statusCode).toBe(409);
 });

@@ -416,9 +416,15 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
   await expect(review).toContainText("Handover confirmed by");
   await review.getByRole("button").first().click();
   await page.getByRole("button", { name: "Commit", exact: true }).click();
-  await expect(page.getByRole("dialog")).toContainText("Handover confirmed by");
-  await expect(page.getByRole("dialog").getByRole("checkbox")).toHaveCount(0);
-  await page.getByRole("button", { name: "Create Version" }).click();
+  const commit = page.getByRole("dialog");
+  await expect(commit).toContainText("Handover confirmed by");
+  const handover = commit.getByRole("group", { name: /^Adopt in place/ });
+  await expect(handover).toContainText("network/legacy.tf");
+  await expect(handover.getByRole("checkbox")).toHaveCount(0);
+  await expect(
+    commit.getByRole("checkbox", { name: "Schedule Commit" }),
+  ).not.toBeChecked();
+  await commit.getByRole("button", { name: "Create Version" }).click();
   await expect(page).toHaveURL(/#\/versions$/);
 });
 

@@ -118,6 +118,49 @@ function successResponses(url: string, method: string) {
       },
     };
   }
+  if (url === "/api/versions" && method === "POST") {
+    const version = {
+      type: "object",
+      required: ["number"],
+      properties: { number: { type: "integer" } },
+    };
+    return {
+      200: { ...version, description: "Previously published Version" },
+      201: { ...version, description: "Published Version" },
+      409: { description: "The draft, schedule or pre-check changed" },
+    };
+  }
+  if (url === "/api/versions/schedule")
+    return {
+      202: {
+        description: "Scheduled Commit accepted",
+        type: "object",
+        required: ["reason"],
+        properties: { reason: { const: "scheduled" } },
+      },
+      409: { description: "The draft or schedule changed" },
+    };
+  if (url === "/api/change-sets/:id/schedule/:schedule")
+    return {
+      204: empty("Schedule cancelled or already absent"),
+      409: empty("Schedule replaced or Recovery active"),
+    };
+  if (url === "/api/change-sets/schedule-notices")
+    return {
+      200: {
+        description: "Scheduled Commit failures addressed to this principal",
+        type: "array",
+        items: {
+          type: "object",
+          required: ["setId", "reason", "at"],
+          properties: {
+            setId: { type: "string", format: "uuid" },
+            reason: { type: "string" },
+            at: { type: "string" },
+          },
+        },
+      },
+    };
   if (url === "/api/instance/recovery") {
     if (method === "POST")
       return {

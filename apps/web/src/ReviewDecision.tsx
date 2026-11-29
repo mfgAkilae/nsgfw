@@ -78,6 +78,7 @@ export function ReviewDecision({
   id,
   revision,
   owned,
+  approvalKey,
   description: initialDescription,
   ticket,
   closing,
@@ -85,6 +86,7 @@ export function ReviewDecision({
   id: string;
   revision: number;
   owned: boolean;
+  approvalKey: string | undefined;
   description: string;
   ticket: string;
   closing: boolean;
@@ -110,6 +112,7 @@ export function ReviewDecision({
   const [description, setDescription] = useState(initialDescription);
   const [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
+    [previewChanged, setPreviewChanged] = useState(false),
     [evidenceChanged, setEvidenceChanged] = useState(false),
     [failed, setFailed] = useState(false),
     [policyDenied, setPolicyDenied] = useState(false),
@@ -124,6 +127,7 @@ export function ReviewDecision({
   ) {
     setBusy(true);
     setEvidenceChanged(false);
+    setPreviewChanged(false);
     setPolicyDenied(false);
     setFailed(false);
     try {
@@ -141,6 +145,7 @@ export function ReviewDecision({
         headers: { "content-type": "application/json", prefer: "interactive" },
         body: JSON.stringify({
           decision,
+          ...(decision === "approve" && { approvalKey }),
           revision,
           comment,
           ...(decision === "approve" &&
@@ -165,7 +170,10 @@ export function ReviewDecision({
           reason?: string;
         } | null;
         if (error?.reason === "policyDenied") setPolicyDenied(true);
-        else if (error?.reason === "writerHandoverChanged") {
+        else if (error?.reason === "previewChanged") {
+          setPreviewChanged(true);
+          window.dispatchEvent(new Event(draftChanged));
+        } else if (error?.reason === "writerHandoverChanged") {
           setEvidenceChanged(true);
           setChecks(undefined);
           refresh();
@@ -189,6 +197,7 @@ export function ReviewDecision({
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
       {policyDenied && <p role="alert">{t("submitPolicyDenied")}</p>}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
+      {previewChanged && <p role="alert">{t("commitStale")}</p>}
       {evidenceChanged && !handover?.stale && (
         <p role="alert">{t("writerHandoverChanged")}</p>
       )}
@@ -329,7 +338,9 @@ export function ReviewDecision({
           {entry.canApprove && !handover?.stale && (
             <button
               className="primary-button"
-              disabled={busy || loadingHandover || handoverFailed}
+              disabled={
+                busy || !approvalKey || loadingHandover || handoverFailed
+              }
               onClick={() => void decide("approve")}
             >
               {t("approveReview")}
