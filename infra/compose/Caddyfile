@@ -1,0 +1,8 @@
+{
+	auto_https disable_redirects
+}
+
+:443 {
+	tls /run/web-tls/web.crt /run/web-tls/web.key
+	reverse_proxy api:8080
+}

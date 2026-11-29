@@ -1,0 +1,125 @@
+x-tool: &tool
+  image: ${NSGFW_IMAGE:-ghcr.io/mfgakilae/nsgfw@sha256:516527ef767b4cab073ef6f0a64547c0fc65a9c5f17581b3859eed38c3055ef8}
+  entrypoint: ["/bin/sh", "/opt/nsgfw/start.sh"]
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/readyz').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+    interval: 5s
+    timeout: 4s
+    retries: 12
+
+x-serving: &serving
+  <<: *tool
+  environment: &identity
+    PGUSER: nsgfw_runtime
+    ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+    ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:?Set ENTRA_CLIENT_ID}
+    ENTRA_CERTIFICATE_PATH: /run/tool-identity/tool.pem
+    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN}
+    ACCESS_CONTACT: ${ACCESS_CONTACT:?Set ACCESS_CONTACT}
+    NSGFW_TOOL_PATHS: ${NSGFW_TOOL_PATHS:-}
+    NSGFW_TOOL_SUBNET_IDS: ${NSGFW_TOOL_SUBNET_IDS:-}
+  volumes:
+    - ./start.sh:/opt/nsgfw/start.sh:ro
+    - ${NSGFW_SECRETS_DIR:?Set NSGFW_SECRETS_DIR}/tool-identity:/run/tool-identity:ro
+    - ${NSGFW_SECRETS_DIR}/db-ca.crt:/run/db-ca.crt:ro
+  depends_on:
+    grants:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/db-tls/db.crt", "-c", "ssl_key_file=/run/db-tls/db.key", "-c", "password_encryption=scram-sha-256", "-c", "hba_file=/etc/postgresql/nsgfw-hba.conf"]
+    environment:
+      POSTGRES_DB: nsgfw
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_password
+    secrets: [admin_password, owner_password, api_password, runtime_password]
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./pg_hba.conf:/etc/postgresql/nsgfw-hba.conf:ro
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-nsgfw.sh:ro
+      - ${NSGFW_SECRETS_DIR}/db-tls:/run/db-tls:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "db", "-U", "nsgfw_migrator", "-d", "nsgfw"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *tool
+    command: ["--role", "migrate"]
+    healthcheck:
+      disable: true
+    environment:
+      PGUSER: nsgfw_migrator
+    secrets:
+      - source: owner_password
+        target: db_password
+    volumes:
+      - ./start.sh:/opt/nsgfw/start.sh:ro
+      - ${NSGFW_SECRETS_DIR}/db-ca.crt:/run/db-ca.crt:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  grants:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "/opt/nsgfw/grants.sh"]
+    environment:
+      PGHOST: db
+      PGDATABASE: nsgfw
+      PGUSER: nsgfw_migrator
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /run/db-ca.crt
+    secrets: [owner_password]
+    volumes:
+      - ./grants.sh:/opt/nsgfw/grants.sh:ro
+      - ../../scripts:/opt/nsgfw/sql:ro
+      - ${NSGFW_SECRETS_DIR}/db-ca.crt:/run/db-ca.crt:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *serving
+    command: ["--role", "api"]
+    environment:
+      <<: *identity
+      PGUSER: nsgfw_api
+    secrets:
+      - source: api_password
+        target: db_password
+
+  worker:
+    <<: *serving
+    command: ["--role", "worker"]
+    secrets:
+      - source: runtime_password
+        target: db_password
+
+  proxy:
+    image: caddy:2-alpine
+    ports:
+      - "${NSGFW_BIND:-127.0.0.1}:${NSGFW_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${NSGFW_SECRETS_DIR}/web-tls:/run/web-tls:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+secrets:
+  admin_password:
+    file: ${NSGFW_SECRETS_DIR}/admin-password
+  owner_password:
+    file: ${NSGFW_SECRETS_DIR}/owner-password
+  api_password:
+    file: ${NSGFW_SECRETS_DIR}/api-password
+  runtime_password:
+    file: ${NSGFW_SECRETS_DIR}/runtime-password
+
+volumes:
+  data:
