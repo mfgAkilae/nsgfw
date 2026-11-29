@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { sql } from "kysely";
 import { saveNetworkRead, type CommitRequest } from "@nsgfw/db";
 import type { HandoverReview, ReadWriterEvidence } from "@nsgfw/model";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
 import {
   importFixture,
@@ -14,6 +15,7 @@ import {
   app,
   db,
   envId,
+  edit,
   tenantId,
   options,
   zone,
@@ -25,7 +27,15 @@ import {
   type Cookies,
 } from "./publication-fixture.js";
 
-it("binds foreign ownership and incomplete evidence to an authorized Author, rechecks both, and audits the exact confirmation", async () => {
+const scenarios = ["original", "same evidence", "changed evidence"] as const;
+
+it.each(scenarios)(
+  "binds verified writer handover to the reviewed Change set (%s)",
+  checkHandover,
+  30000,
+);
+
+async function checkHandover(scenario: (typeof scenarios)[number]) {
   const admin = await session("writer-admin");
   const authorId = randomUUID(),
     approverId = randomUUID();
@@ -143,7 +153,10 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
       })
     ).statusCode,
   ).toBe(204);
-  const target = { environmentId: envId, subnetId: vnetId + "/subnets/adopt" };
+  const target = {
+    environmentId: envId,
+    subnetId: vnetId + "/subnets/adopt",
+  };
   const proposal = await request(
     author,
     "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
@@ -173,10 +186,18 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
     ).statusCode,
   ).toBe(200);
   expect(reads).toBe(2);
+  if (scenario === "same evidence")
+    await edit(author, "unrelated", "Unrelated disabled Rule", "create", {
+      enabled: false,
+      source: [zone.id],
+      destination: [zone.id],
+    });
   await readyPreview(author);
-  const { setId, revision } = (
+  const initial = (
     await request(author, "/api/change-sets/current/preview")
   ).json<CommitRequest>();
+  const { setId } = initial;
+  let { revision } = initial;
   const description = "Adopt existing NSG";
   const list = (await request(author, "/api/change-sets")).json<{
     token: string;
@@ -234,7 +255,7 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
   const second = (await review(author)).json<HandoverReview>();
   expect(second.key).not.toBe(first.key);
   await sql`update auth_session set expires_at=clock_timestamp()+interval '2 seconds'
-    where session_hash=${sessionHash(author)}`.execute(db);
+  where session_hash=${sessionHash(author)}`.execute(db);
   const readsBeforeExpiry = reads;
   holdRead = true;
   expect((await decide(author, "submit", second.key)).statusCode).toBe(403);
@@ -248,7 +269,7 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
     ).rows,
   ).toHaveLength(0);
   await sql`update auth_session set expires_at=clock_timestamp()+interval '1 hour'
-    where session_hash=${sessionHash(author)}`.execute(db);
+  where session_hash=${sessionHash(author)}`.execute(db);
   expect((await decide(author, "submit", second.key)).statusCode).toBe(204);
   const bound = (await review(approver)).json<HandoverReview>().confirmation;
   expect(bound).toMatchObject({
@@ -258,16 +279,85 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
     evidence: second.evidence,
   });
   if (!bound?.id) throw new Error("Missing bound handover ID");
-  expect((await grant(approverId, "viewer")).statusCode).toBe(204);
-  const authorizedReads = reads;
-  expect((await review(approver)).statusCode).toBe(404);
-  expect((await decide(approver, "approve")).statusCode).toBe(403);
-  expect(reads).toBe(authorizedReads);
-  expect((await grant(approverId, "approver")).statusCode).toBe(204);
+  if (scenario !== "same evidence") {
+    expect((await grant(approverId, "viewer")).statusCode).toBe(204);
+    const authorizedReads = reads;
+    expect((await review(approver)).statusCode).toBe(404);
+    expect((await decide(approver, "approve")).statusCode).toBe(403);
+    expect(reads).toBe(authorizedReads);
+    expect((await grant(approverId, "approver")).statusCode).toBe(204);
+  }
   expect((await decide(approver, "approve")).statusCode).toBe(409);
   expect(
     (await decide(approver, "approve", undefined, bound.id)).statusCode,
   ).toBe(204);
+  if (scenario !== "original") {
+    if (scenario === "changed evidence") markerPresent = false;
+    const workspace = (
+      await request(author, "/api/rule-base")
+    ).json<RuleWorkspace>();
+    const layout = await request(author, "/api/folders/actions", "POST", {
+      token: workspace.token,
+      action: "create",
+      name: "Imported applications",
+    });
+    expect(layout.statusCode, layout.body).toBe(200);
+    const after = layout.json<RuleWorkspace>();
+    if (!after.changeSet) throw new Error("Missing Folder Change set");
+    revision = after.changeSet.revision;
+    await readyPreview(author);
+    const inspected = (await review(author)).json<HandoverReview>();
+    const publish = (id: string) =>
+      post(app, author, {
+        setId,
+        revision,
+        token: after.token,
+        description,
+        handoverConfirmationId: id,
+      });
+    if (scenario === "same evidence") {
+      const approvals = await sql<{
+        scope: string;
+        artifact: { handoverConfirmationId?: string };
+      }>`select scope,artifact from change_set_approval
+        where set_id=${setId} and invalidated_at is null`.execute(db);
+      expect(
+        approvals.rows.find((row) => row.scope === "zone:" + zone.id)?.artifact,
+      ).toBeDefined();
+      expect(
+        approvals.rows.find((row) => row.scope === "zone:" + zone.id)?.artifact,
+      ).not.toHaveProperty("handoverConfirmationId");
+      for (const { zoneId } of bound.evidence)
+        expect(
+          approvals.rows.find((row) => row.scope === "zone:" + zoneId)?.artifact
+            .handoverConfirmationId,
+        ).toBe(bound.id);
+      expect(inspected.confirmation).toEqual({
+        ...bound,
+        revision,
+        key: inspected.key,
+      });
+      expect(inspected.key).not.toBe(second.key);
+      const committed = await publish(bound.id);
+      expect(committed.statusCode, committed.body).toBe(201);
+      return;
+    }
+    expect(inspected.confirmation).toBeUndefined();
+    expect((await publish(bound.id)).statusCode).toBe(403);
+    expect((await decide(author, "submit", inspected.key)).statusCode).toBe(
+      204,
+    );
+    const renewed = (await review(author)).json<HandoverReview>().confirmation;
+    if (!renewed) throw new Error("Missing new review");
+    expect(renewed.id).not.toBe(bound.id);
+    expect((await publish(renewed.id)).statusCode).toBe(403);
+    expect(
+      (await decide(approver, "approve", undefined, renewed.id)).statusCode,
+    ).toBe(204);
+    const committed = await publish(renewed.id);
+    expect(committed.statusCode, committed.body).toBe(201);
+    return;
+  }
   const current = await request(author, "/api/change-sets/current/preview");
   const commitRequest = {
     setId,
@@ -347,9 +437,9 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
   expect(plannedOwner).toBe(currentInstance.id);
   const baseline = (
     await sql<{ owner: string }>`
-    select value#>>'{importBaseline,recoveryMarkers,nsgfw-managed-by}' as owner
-    from deployed_state where lower(resource_id)=${foreign.id.toLowerCase()}
-  `.execute(db)
+  select value#>>'{importBaseline,recoveryMarkers,nsgfw-managed-by}' as owner
+  from deployed_state where lower(resource_id)=${foreign.id.toLowerCase()}
+`.execute(db)
   ).rows[0];
   expect(baseline?.owner).toBe(instance);
   const { rows } = await sql<{
@@ -357,8 +447,8 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
     timestamp: Date;
     reason: string;
   }>`
-    select "actorId",timestamp,reason from audit_entry where action='confirmWriterHandover' order by id
-  `.execute(db);
+  select "actorId",timestamp,reason from audit_entry where action='confirmWriterHandover' order by id
+`.execute(db);
   expect(rows).toHaveLength(2);
   expect(rows[1]?.actorId).toBe(authorId);
   expect(rows[1]?.timestamp instanceof Date).toBe(true);
@@ -371,4 +461,4 @@ it("binds foreign ownership and incomplete evidence to an authorized Author, rec
   expect(
     Date.parse((audit as { confirmedAt: string }).confirmedAt),
   ).toBeGreaterThan(Date.parse(bound.at));
-}, 30000);
+}

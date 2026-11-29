@@ -145,6 +145,11 @@ export function CommitDialog({
   published,
 }: {
   draft: {
+    folderEditsSinceApproval?: {
+      revision: number;
+      name: string;
+      verb: "create" | "edit" | "move" | "delete";
+    }[];
     token: string;
     revision: number;
     setId: string;
@@ -237,6 +242,30 @@ export function CommitDialog({
         }}
       >
         <h2 id="version-commit-title">{t("commitDialog")}</h2>
+        {!!draft.folderEditsSinceApproval?.length && (
+          <section>
+            <h3>{t("folderEditsSinceApproval")}</h3>
+            <ul>
+              {draft.folderEditsSinceApproval.map(
+                ({ revision, name, verb }) => (
+                  <li key={revision}>
+                    {t(
+                      (
+                        {
+                          create: "previewAdded",
+                          edit: "previewChanged",
+                          move: "previewMoved",
+                          delete: "previewRemoved",
+                        } as const
+                      )[verb],
+                    )}{" "}
+                    · {name || t("outsideFolders")}
+                  </li>
+                ),
+              )}
+            </ul>
+          </section>
+        )}
         <label>
           {t("commitDescription")}
           <textarea

@@ -16,6 +16,7 @@ import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { baseline } from "./rule-edits.js";
 import { participant } from "./change-sets.js";
+import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
 import { applyObject } from "./object-edits.js";
 import {
@@ -100,7 +101,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,result,summary) select set_id,revision,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,result,summary) select set_id,revision,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -136,6 +137,7 @@ export async function currentPreview(
         (select count(*) from zone_operation where set_id=s.id)+
         (select count(*) from rule_operation where set_id=s.id)+
         (select count(*) from internal_space_operation where set_id=s.id)+
+        (select count(*) from folder_operation where set_id=s.id)+
         (select count(*) from object_operation where set_id=s.id))::integer) as "editCount" from current_change_set c
     join change_set s on s.id=c.set_id left join change_set_preview p on p.set_id=s.id and p.revision=s.revision
     where c.tenant_id=${tenant} and c.owner_id=${author} and not s.discarded and ${participant({ tenant, id: author }, allowShared)}`.execute(
@@ -145,6 +147,7 @@ export async function currentPreview(
   return row
     ? {
         setId: row.setId,
+        base: row.base,
         revision: row.revision,
         ...(row.historyAction &&
           row.historyVersion !== null && {
@@ -285,6 +288,8 @@ export async function loadPreviewSource(
     ),
     baseVersion: set.base_version,
     imports,
+    folders: await folderOperations(trx, claim.set_id, claim.revision),
+    folderBase: await versionFolders(trx, set.base_version),
     base,
     zones,
     rules,
@@ -345,7 +350,16 @@ export function materializePreview(source: PreviewSource): DraftInput {
     verb: r.verb,
     id: r.value.id,
     name: r.value.name,
+    ...(r.folder_layout && { layoutOnly: true }),
   }));
+  for (const folder of source.folders)
+    edits.push({
+      revision: folder.revision,
+      kind: "folder",
+      verb: folder.verb,
+      id: folder.folder_id,
+      name: folder.name || "—",
+    });
   for (const { revision } of source.spaceEdits)
     edits.push({
       revision,

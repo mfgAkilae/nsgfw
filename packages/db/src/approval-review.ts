@@ -2,10 +2,14 @@ import { recoveryStatus } from "./instance-recovery.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { type Transaction, type Kysely, sql } from "kysely";
-import { hasRole } from "@nsgfw/model/access";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import {
   computeDraftPreview,
+  versionWriteState,
+  TranslationValidationError,
+  type PreviewEdit,
   translateDraft,
+  isLayoutOnlyDraft,
   type DraftInput,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
@@ -26,11 +30,17 @@ import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
 import { scopedRead } from "./coverage-access.js";
 
-import type { HandoverConfirmation, ReadWriterEvidence } from "@nsgfw/model";
+import type {
+  HandoverConfirmation,
+  HandoverEvidence,
+  ReadWriterEvidence,
+  Rule,
+} from "@nsgfw/model";
 import {
   boundHandover,
   handoverMatches,
   handoverState,
+  type StoredHandover,
 } from "./writer-handover.js";
 
 type Db = Kysely<Database>;
@@ -48,6 +58,7 @@ export async function approvalRequirements(
   draft: DraftInput,
   translated: ReturnType<typeof translateDraft>,
 ): Promise<Requirements> {
+  if (isLayoutOnlyDraft(draft.edits, translated.preview)) return [];
   const nodes = await scopeNodes(db, tenant);
   const levels = await scopeApprovalLevels(db, tenant);
   const ids = new Set([
@@ -165,7 +176,7 @@ async function validApprovals(
       on a.scope=r.scope and a.artifact=r.artifact and a.invalidated_at is null
     join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
     where u.set_id=${setId}
-  ), authors as (${contributions(sql`${setId}::uuid`)}),
+  ), authors as (${contributions(sql`${setId}::uuid`, false)}),
   active as materialized (
     select object_id,instance_admin,group_ids,group_checked_at from auth_session
       where tenant_id=${tenant} and object_id in (select approver_id from reviewed)
@@ -655,6 +666,131 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
     }
     return result;
   });
+}
+
+/** The caller holds the Change set lock and has not advanced the revision. */
+export async function reviewFolderEdit(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  grants: AccessGrant[],
+  set: { id: string; revision: number },
+  rules: Rule[],
+  moved: Rule[],
+  reader?: ReadWriterEvidence,
+): Promise<{
+  layoutOnly: boolean;
+  retain: boolean;
+  evidence?: HandoverEvidence[];
+  forbidden?: true;
+}> {
+  const reset = { layoutOnly: !moved.length, retain: false };
+  const submission = (
+    await sql<{ handover: StoredHandover | null }>`
+    select handover from change_set_submission where set_id=${set.id}
+      and revision=${set.revision} and not policy_pending for update
+  `.execute(db)
+  ).rows[0];
+  if (!moved.length && !submission) return reset;
+  const source = await loadPreviewSource(db, {
+    set_id: set.id,
+    revision: set.revision,
+  });
+  if (!source) return reset;
+  const before = materializePreview(source);
+  const moves = moved.map(({ id, name }, index): PreviewEdit => ({
+    kind: "rule",
+    verb: "move",
+    revision: set.revision + index + 1,
+    id,
+    name,
+  }));
+  const candidate = { ...before.candidate, rules };
+  let original: ReturnType<typeof translateDraft>;
+  try {
+    original = translateDraft(before);
+    if (moves.length) {
+      const reordered = translateDraft({
+        ...before,
+        candidate,
+        edits: [...before.edits, ...moves],
+      });
+      if (
+        !isDeepStrictEqual(
+          versionWriteState(original.snapshot),
+          versionWriteState(reordered.snapshot),
+        )
+      )
+        return reset;
+    }
+  } catch (error) {
+    if (error instanceof TranslationValidationError) return reset;
+    throw error;
+  }
+  const layoutOnly = { layoutOnly: true, retain: false };
+  if (!submission) return layoutOnly;
+  const after = {
+    ...before,
+    candidate,
+    edits: [
+      ...before.edits,
+      ...moves.map((move) => ({ ...move, layoutOnly: true as const })),
+    ],
+  };
+  const next = translateDraft(after);
+  const stored = (
+    await sql<{ preview: unknown }>`select result->'preview' as preview
+    from change_set_preview where set_id=${set.id} and revision=${set.revision}
+      and summary->>'status'='ready'`.execute(db)
+  ).rows[0];
+  const computed = computeDraftPreview(before, original);
+  if (
+    !stored ||
+    computed.status !== "ready" ||
+    !isDeepStrictEqual(
+      stored.preview,
+      JSON.parse(JSON.stringify(computed.preview)) as unknown,
+    )
+  )
+    return layoutOnly;
+  const requirements = await approvalRequirements(db, tenant, before, original);
+  const updated = await approvalRequirements(db, tenant, after, next);
+  if (!isDeepStrictEqual(requirements, updated)) return layoutOnly;
+  const artifacts = Object.fromEntries(
+    handoverApprovalArtifacts(updated, set.revision, submission.handover).map(
+      ({ scope, artifact }) => [scope, artifact],
+    ),
+  );
+  const mismatched =
+    await sql`select from change_set_approval where set_id=${set.id}
+    and invalidated_at is null and artifact is distinct from (${JSON.stringify(artifacts)}::jsonb -> scope)`.execute(
+      db,
+    );
+  if (mismatched.rows.length) return layoutOnly;
+  const state = await handoverState(
+    db,
+    tenant,
+    set.id,
+    set.revision,
+    grants,
+    "editor",
+    reader,
+  );
+  const refreshed = await sessionGrants(db, tenant, actor);
+  if (!hasRole(refreshed, "editor")) return { ...layoutOnly, forbidden: true };
+  if (
+    state.restricted ||
+    state.paths.some((path) => !hasRole(refreshed, "editor", path)) ||
+    !handoverMatches(state, submission.handover, set.revision)
+  )
+    return layoutOnly;
+  if (submission.handover) {
+    if (!isDeepStrictEqual(submission.handover.evidence, state.evidence))
+      return layoutOnly;
+    return { layoutOnly: true, retain: true, evidence: state.evidence };
+  }
+  // A 033 submission without a confirmation has no bound evidence to compare.
+  return { layoutOnly: true, retain: state.evidence.length === 0 };
 }
 
 export async function invalidateRebasedApprovals(

@@ -2,7 +2,7 @@ import type { ReferenceCell } from "./GridObjectPicker.js";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import type { Rule, TableAction } from "@nsgfw/model";
 import type { RuleWorkspace } from "./rule-api.js";
-import type { TableRow } from "./rule-table-rows.js";
+import type { GridRow } from "./rule-table-rows.js";
 import type { MessageId } from "./messages.js";
 
 export interface GridControls {
@@ -13,7 +13,7 @@ export interface GridControls {
   edit: (rule: Rule) => void;
 }
 type Text = (id: MessageId) => string;
-type Renderer = ICellRendererParams<TableRow>;
+type Renderer = ICellRendererParams<GridRow>;
 function button(label: string, caption: string, click: () => void) {
   const b = document.createElement("button");
   b.type = "button";
@@ -32,8 +32,8 @@ export function columns(
   t: Text,
   controls: () => GridControls,
   pick: (cell: ReferenceCell) => void,
-): ColDef<TableRow>[] {
-  const columns: ColDef<TableRow>[] = [
+): ColDef<GridRow>[] {
+  const columns: ColDef<GridRow>[] = [
     {
       field: "number",
       headerName: "#",
@@ -42,7 +42,7 @@ export function columns(
       rowDrag: true,
       sortable: true,
       cellRenderer: ({ data }: Renderer) =>
-        data &&
+        data?.rule &&
         button(
           t("details") + " · " + data.rule.name,
           String(data.number),
@@ -58,9 +58,9 @@ export function columns(
       sortable: true,
       editable: true,
       cellEditor: "agTextCellEditor",
-      valueGetter: (p) => p.data?.rule.name,
+      valueGetter: (p) => p.data?.rule?.name,
       cellRenderer: ({ data }: Renderer) => {
-        if (!data) return "";
+        if (!data?.rule) return "";
         const cell = document.createElement("div");
         cell.className = "rule-name";
         const title = document.createElement("strong"),
@@ -81,15 +81,15 @@ export function columns(
       },
     },
     ...(["source", "destination", "service"] as const).map(
-      (field): ColDef<TableRow> => ({
+      (field): ColDef<GridRow> => ({
         colId: field,
         headerName: t(field),
         cellDataType: false,
-        valueGetter: (p) => p.data?.rule[field],
+        valueGetter: (p) => p.data?.rule?.[field],
         valueFormatter: (p) => p.data?.[field] ?? "",
         onCellDoubleClicked: (p) => {
           const target = p.event?.target;
-          if (p.data && target instanceof Element)
+          if (p.data?.rule && target instanceof Element)
             pick({
               rule: p.data.rule,
               field,
@@ -102,7 +102,7 @@ export function columns(
           if (
             !["Enter", "F2"].includes(p.event.key) ||
             !(p.event.target instanceof Element) ||
-            !p.data
+            !p.data?.rule
           )
             return false;
           p.event.preventDefault();
@@ -121,11 +121,11 @@ export function columns(
       editable: true,
       sortable: true,
       minWidth: 110,
-      valueGetter: (p) => p.data?.rule.action,
+      valueGetter: (p) => p.data?.rule?.action,
       valueFormatter: ({ value: input, data }) => {
         const value: unknown = input;
         if (value !== "allow" && value !== "deny") return "";
-        return data?.rule.enabled === false
+        return data?.rule?.enabled === false
           ? value + " · " + t("disabledRule")
           : value;
       },
@@ -159,7 +159,7 @@ export function columns(
       headerName: t("comment"),
       editable: true,
       minWidth: 145,
-      valueGetter: (p) => p.data?.rule.comment,
+      valueGetter: (p) => p.data?.rule?.comment,
       cellEditor: "agTextCellEditor",
     },
     {
@@ -168,7 +168,7 @@ export function columns(
       minWidth: 130,
       maxWidth: 145,
       cellRenderer: ({ data }: Renderer) => {
-        if (!data) return "";
+        if (!data?.rule) return "";
         const actions = document.createElement("div");
         actions.className = "grid-actions";
         for (const [verb, symbol] of [

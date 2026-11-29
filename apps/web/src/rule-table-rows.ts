@@ -1,5 +1,5 @@
 import type { Rule, RuleHit } from "@nsgfw/model";
-import type { RuleWorkspace } from "./rule-api.js";
+import type { Folder, RuleWorkspace } from "./rule-api.js";
 
 export const filters = ["deny", "disabled", "expiring", "changed"] as const;
 export type RuleFilter = (typeof filters)[number];
@@ -15,6 +15,15 @@ export interface TableRow {
   search: string;
   signature: string;
 }
+
+export type FolderRow = {
+  folder: Folder;
+  closed: boolean;
+  members: TableRow[];
+};
+export type GridRow =
+  | (TableRow & { folder?: undefined })
+  | (FolderRow & { [K in keyof TableRow]?: undefined });
 
 export function tableRows(
   data: RuleWorkspace,

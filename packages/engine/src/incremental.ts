@@ -65,6 +65,7 @@ export function translateIncremental(
   base: RuleBase,
   inventory: PlacementInventory,
   movedRuleIds: readonly string[] = [],
+  layoutMoveIds: readonly string[] = [],
 ) {
   const read = rangeReader();
   const before = versionContext(previous.base, previous.inventory, read);
@@ -73,7 +74,7 @@ export function translateIncremental(
     affected,
     targets: editTargets,
     candidateRuleIds,
-  } = dependencies(before, after, movedRuleIds);
+  } = dependencies(before, after, movedRuleIds, layoutMoveIds);
   // Neither the placement index nor the retained rows prove what a different
   // engine would emit. Rebuild every active target from the pinned inputs.
   const sameEngine = previous.engineVersion === engineVersion;
@@ -124,7 +125,7 @@ export function translateIncremental(
     ],
   };
   const resources = previewResources(previous, snapshot);
-  if (!sameEngine) {
+  if (!sameEngine || layoutMoveIds.length) {
     const changedNsgs = new Set(
       resources.nsgs.map((n) => n.managedNsgId.toLowerCase()),
     );
