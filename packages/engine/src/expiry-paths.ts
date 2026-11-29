@@ -156,9 +156,11 @@ export function evaluateToolPaths(
   after: TranslationSnapshot,
   paths: readonly Flow[],
 ) {
-  const previous = before && pathVerdict(before, after);
-  const candidate = pathVerdict(after, before ?? after);
+  let previous: ReturnType<typeof pathVerdict> | undefined;
+  let candidate: ReturnType<typeof pathVerdict> | undefined;
   const results = paths.map((path) => {
+    if (before) previous ??= pathVerdict(before, after);
+    candidate ??= pathVerdict(after, before ?? after);
     const from = new Set<Verdict>(),
       to = new Set<Verdict>();
     let closingSource: string | undefined;
