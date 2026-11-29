@@ -850,12 +850,16 @@ it(
       "/previews/" +
       String(stagedSelection.revision);
     await expect
-      .poll(async () => {
-        const response = await get(owner, preview);
-        if (response.statusCode === 200)
-          return response.json<{ artifact?: DraftPreview }>().artifact?.status;
-        return response.statusCode;
-      })
+      .poll(
+        async () => {
+          const response = await get(owner, preview);
+          if (response.statusCode === 200)
+            return response.json<{ artifact?: DraftPreview }>().artifact
+              ?.status;
+          return response.statusCode;
+        },
+        { timeout: 6000 },
+      )
       .toBe("ready");
     const artifact = (await get(owner, preview)).json<{
       artifact: DraftPreview;

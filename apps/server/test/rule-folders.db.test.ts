@@ -13,6 +13,7 @@ import {
   readyPreview,
   session,
   zone,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -212,6 +213,7 @@ it("keeps a reviewed Folder rename and resets approval when its Rules move acros
   const approval = await request(reviewer, path + "/decision", {
     revision: prior.revision,
     decision: "approve",
+    approvalKey: await approvalKey(reviewer, path, prior.revision),
   });
   expect(approval.statusCode, approval.body).toBe(204);
   const nsGChanges = async (revision: number) => {
@@ -558,6 +560,7 @@ it("retains approval for a Folder move with identical compiled NSGs in a mixed d
       await request(approver, path + "/decision", {
         revision,
         decision: "approve",
+        approvalKey: await approvalKey(approver, path, revision),
       })
     ).statusCode,
   ).toBe(204);

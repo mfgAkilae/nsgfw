@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import {
   app,
   addSecondZone,
+  approvalKey,
   db,
   edit,
   options,
@@ -257,13 +258,22 @@ it("publishes the reviewed emergency once, binds each waiver, and prepares one r
     Promise.resolve({ blocked: false, findings: [] }),
   );
   const [waiting] = (await review()).json<{ id: string; revision: number }[]>();
-  expect(waiting?.id).toBe(id);
+  if (!waiting) throw new Error("Expected a Revert to review");
+  expect(waiting.id).toBe(id);
   const approve = await app.inject({
     url: `/api/change-sets/${id}/decision`,
     method: "POST",
     headers: { origin },
     cookies: reviewer,
-    payload: { decision: "approve", revision: waiting?.revision },
+    payload: {
+      decision: "approve",
+      revision: waiting.revision,
+      approvalKey: await approvalKey(
+        reviewer,
+        "/api/change-sets/" + id,
+        waiting.revision,
+      ),
+    },
   });
   expect(approve.statusCode, approve.body).toBe(204);
   await publishApprovedExpiries(db, options, () => Promise.resolve(null));
@@ -422,13 +432,19 @@ it("keeps an already approved Zone outside the emergency admin's visible Scope a
       })
     ).statusCode,
   ).toBe(204);
-  const decide = (cookies: Cookies, decision: string) =>
+  const decide = async (cookies: Cookies, decision: string) =>
     app.inject({
       url: path + "/decision",
       method: "POST",
       cookies,
       headers: { origin },
-      payload: { revision: draft.revision, decision },
+      payload: {
+        revision: draft.revision,
+        decision,
+        ...(decision === "approve" && {
+          approvalKey: await approvalKey(cookies, path, draft.revision),
+        }),
+      },
     });
   expect((await decide(author, "submit")).statusCode).toBe(204);
   expect((await decide(other, "approve")).statusCode).toBe(204);

@@ -4,6 +4,8 @@ export const versionMessages = {
     scheduleRole: "The committer no longer has the required Role.",
     seenPreview: "Approved Preview",
     freshPreview: "Current Preview",
+    legacyPreviewOnly:
+      "Only the recorded Preview changes can be compared for this earlier approval.",
     scheduleCommit: "Schedule Commit",
     scheduleTime: "Commit time (UTC)",
     saveSchedule: "Save schedule",
@@ -84,6 +86,8 @@ export const versionMessages = {
     scheduleRole: "Dem Committer fehlt die erforderliche Role.",
     seenPreview: "Genehmigte Preview",
     freshPreview: "Aktuelle Preview",
+    legacyPreviewOnly:
+      "Für diese frühere Freigabe lassen sich nur die aufgezeichneten Preview-Änderungen vergleichen.",
     scheduleCommit: "Commit planen",
     scheduleTime: "Commit-Zeitpunkt (UTC)",
     saveSchedule: "Zeitplan speichern",
