@@ -248,3 +248,22 @@ dialog.grid-picker {
 .rule-warnings .layer-severity-medium {
   color: light-dark(#825400, #ffcc79);
 }
+
+.rule-folder {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  height: 100%;
+  padding-inline: 0.85rem;
+  background: var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+
+.folder-grip {
+  cursor: grab;
+  padding: 0.4rem;
+}
+
+.rule-folder [aria-expanded] {
+  font-weight: 600;
+}

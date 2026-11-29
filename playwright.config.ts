@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 const appPort = "18080";
 const healthPort = "18081";
+const folderCommitPort = process.env.FOLDER_COMMIT_PORT ?? "18118";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -97,6 +98,14 @@ export default defineConfig({
         "http://127.0.0.1:" +
         (process.env.VERSIONS_PORT ?? "18084") +
         "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
+      // Folder commits need their own Version history and Approval settings.
+      command: "node e2e/identity-server.ts --versions",
+      env: { VERSIONS_PORT: folderCommitPort },
+      url: `http://127.0.0.1:${folderCommitPort}/api/session`,
       reuseExistingServer: false,
       stderr: "pipe",
     },

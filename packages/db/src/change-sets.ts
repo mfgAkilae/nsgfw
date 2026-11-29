@@ -18,10 +18,14 @@ export function participant(person: Person, allowShared = true) {
 }
 const open = sql<boolean>`not s.discarded and not exists(select from version_commit v where v.set_id=s.id)`;
 
-export function contributions(setId: RawBuilder<unknown>) {
+export function contributions(
+  setId: RawBuilder<unknown>,
+  includeLayout = true,
+) {
   // Superseded operations still establish authorship. Only operations
   // in the current revision contribute to the displayed Edit count.
-  return sql`select author_id,1 as edits from rule_operation where set_id=${setId}
+  return sql`select author_id,1 as edits from rule_operation where set_id=${setId} and (${includeLayout} or not folder_layout)
+    union all select author_id,1 from folder_operation where set_id=${setId} and ${includeLayout}
     union all select author_id,1 from object_operation where set_id=${setId}
     union all select author_id,1 from zone_operation where set_id=${setId}
     union all select author_id,1 from internal_space_operation where set_id=${setId}
@@ -30,13 +34,15 @@ export function contributions(setId: RawBuilder<unknown>) {
     union all select "actorId",0 from audit_entry where "setId"=${setId} and action='claimExpiredDeny' and result='success'`;
 }
 
+// A layout-only contribution does not make an approver the author of the
+// reviewed rule changes or grant the review's expanded Scope projection.
 export async function isChangeSetAuthor(
   db: Db,
   setId: string,
   actorId: string,
 ) {
   const result =
-    await sql`select from (${contributions(sql`${setId}::uuid`)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
+    await sql`select from (${contributions(sql`${setId}::uuid`, false)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
       db,
     );
   return result.rows.length > 0;

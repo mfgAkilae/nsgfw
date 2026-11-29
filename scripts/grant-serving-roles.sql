@@ -66,6 +66,9 @@ grant select,update(checked_at,check_pending,since,reason,object_id,client_id,id
 grant select,insert,delete,update(level) on scope_approval_level to :"worker_role",:"api_role";
 grant select,insert,delete,update(revision,submitted_by,submitted_at,policy_pending,policy_review,handover) on change_set_submission to :"worker_role",:"api_role";
 grant select,insert,update(invalidated_at) on change_set_approval to :"worker_role",:"api_role";
+grant usage on sequence folder_id_seq to :"worker_role",:"api_role";
+grant select,insert on folder_operation to :"worker_role",:"api_role";
+grant select,insert,delete on closed_folder to :"worker_role",:"api_role";
 grant select on recovery_handover to :"worker_role",:"api_role";
 grant insert,update on recovery_handover to :"api_role";
 grant update(id) on nsgfw_instance to :"api_role";

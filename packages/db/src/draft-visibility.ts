@@ -1,3 +1,4 @@
+import { folderOperations } from "./folder-layout.js";
 import { readableRules } from "@nsgfw/engine";
 import { defaultInternalAddressSpace } from "@nsgfw/model";
 import { authoredRules, type CoverageAccess } from "./coverage-access.js";
@@ -146,5 +147,12 @@ export async function visibleDraftEdits(
     .where("author_id", "=", reader.id)
     .execute();
   for (const op of space) visible.set(op.revision, op.author_id);
+  for (const op of await folderOperations(db, set.id, set.revision))
+    if (
+      access.instance ||
+      !op.members.length ||
+      op.members.some((id) => view.visible.has(id))
+    )
+      visible.set(op.revision, op.author_id);
   return { visible, readableZoneEdits };
 }

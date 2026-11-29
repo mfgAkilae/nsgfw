@@ -1,0 +1,583 @@
+import { randomUUID } from "node:crypto";
+import { assert, expect, it } from "vitest";
+import { sql } from "kysely";
+import type { RuleWorkspace } from "../../web/src/rule-api.js";
+import {
+  addSecondZone,
+  app,
+  db,
+  edit,
+  envId,
+  origin,
+  post,
+  readyPreview,
+  session,
+  zone,
+  type Cookies,
+} from "./publication-fixture.js";
+
+function request(
+  cookies: Cookies,
+  url: string,
+  payload?: object,
+  method: "GET" | "POST" | "PUT" | "DELETE" = payload ? "POST" : "GET",
+) {
+  return app.inject({
+    method,
+    url,
+    cookies,
+    headers: { origin },
+    ...(payload && { payload }),
+  });
+}
+async function workspace(cookies: Cookies) {
+  const response = await request(cookies, "/api/rule-base");
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json<RuleWorkspace>();
+}
+function action(cookies: Cookies, edit: object): Promise<RuleWorkspace>;
+function action(cookies: Cookies, edit: object, status: number): Promise<void>;
+async function action(
+  cookies: Cookies,
+  edit: object,
+  status = 200,
+): Promise<RuleWorkspace | void> {
+  const { token } = await workspace(cookies);
+  const response = await request(cookies, "/api/folders/actions", {
+    ...edit,
+    token,
+  });
+  expect(response.statusCode, response.body).toBe(status);
+  if (status === 200) return response.json<RuleWorkspace>();
+}
+async function grant(
+  owner: Cookies,
+  id: string,
+  scope: string,
+  role: string | null,
+) {
+  const result = await request(
+    owner,
+    "/api/access/assignments",
+    { scope, principalId: id, kind: "user", ...(role && { role }) },
+    role ? "PUT" : "DELETE",
+  );
+  expect(result.statusCode, result.body).toBe(204);
+}
+function commitRequest(state: RuleWorkspace) {
+  if (!state.changeSet) throw new Error("Missing Change set");
+  return {
+    token: state.token,
+    setId: state.changeSet.id,
+    revision: state.changeSet.revision,
+    description: "Folder layout test",
+  };
+}
+
+it("commits empty Folders as a scoped editor and persists a personal close state", async () => {
+  const owner = await session(randomUUID());
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  await grant(owner, editorId, "zone:" + zone.id, "editor");
+  await db.deleteFrom("deployed_state").execute();
+  const state = await action(editor, {
+    action: "create",
+    name: "  Maintenance  ",
+  });
+  const [empty] = state.folders ?? [];
+  assert(empty);
+  expect(empty.name).toBe("Maintenance");
+  expect((await workspace(owner)).folders).toEqual([]);
+  await action(editor, { action: "create", name: "maintenance" }, 422);
+  const closed = await request(
+    editor,
+    "/api/folders/view",
+    { id: empty.id, closed: true },
+    "PUT",
+  );
+  expect(closed.json()).toMatchObject({
+    token: state.token,
+    closedFolders: [empty.id],
+  });
+  await readyPreview(editor);
+  expect(
+    (await request(editor, "/api/change-sets/current/preview")).json(),
+  ).toMatchObject({
+    summary: { layoutOnly: true, nsgs: 0, steps: 0 },
+  });
+  const result = await post(app, editor, commitRequest(state));
+  expect(result.statusCode, result.body).toBe(201);
+  expect((await workspace(owner)).folders).toEqual([empty]);
+  const exported = await request(owner, "/api/versions/1/export");
+  expect(exported.json()).toMatchObject({ folders: [empty] });
+  expect((await workspace(owner)).closedFolders).toEqual([]);
+  expect((await workspace(editor)).closedFolders).toEqual([empty.id]);
+  expect((await sql`select from arm_deployment`.execute(db)).rows).toHaveLength(
+    0,
+  );
+  const secondState = await action(editor, {
+    action: "create",
+    name: "Services",
+  });
+  const second = secondState.folders?.at(-1);
+  assert(second);
+  const reordered = await action(editor, {
+    action: "move",
+    id: second.id,
+    before: { kind: "folder", id: empty.id },
+  });
+  expect(reordered.folders?.map((folder) => folder.id)).toEqual([
+    second.id,
+    empty.id,
+  ]);
+  const removed = await action(editor, { action: "remove", id: second.id });
+  await readyPreview(editor);
+  expect((await post(app, editor, commitRequest(removed))).statusCode).toBe(
+    201,
+  );
+  expect((await workspace(editor)).folders).toEqual([empty]);
+  await grant(owner, editorId, "zone:" + zone.id, "viewer");
+  expect(
+    (
+      await request(
+        editor,
+        "/api/folders/view",
+        { id: empty.id, closed: false },
+        "PUT",
+      )
+    ).statusCode,
+  ).toBe(200);
+  await action(editor, { action: "remove", id: empty.id }, 403);
+  await sql`update instance_recovery set since=clock_timestamp()`.execute(db);
+  const next = await sql<{
+    id: string;
+  }>`select nextval('folder_id_seq')::text as id`.execute(db);
+  expect(Number(next.rows[0]?.id)).toBeGreaterThan(Number(empty.id) + 10000);
+});
+
+it("keeps a reviewed Folder rename and resets approval when its Rules move across an overlapping Rule", async () => {
+  const owner = await session(randomUUID());
+  const reviewerId = randomUUID(),
+    reviewer = await session(reviewerId, false);
+  await grant(owner, reviewerId, "environment:" + envId, "approver");
+  await edit(
+    owner,
+    "folder-first",
+    "First allow",
+    "create",
+    { action: "allow" },
+    false,
+  );
+  await edit(owner, "folder-second", "Second deny", "create", {}, false);
+  await edit(owner, "folder-third", "Third deny", "create", {}, false);
+  const created = await action(owner, {
+    action: "create",
+    name: "Traffic",
+    before: { kind: "rule", id: "folder-first" },
+  });
+  const [folder] = created.folders ?? [];
+  assert(folder);
+  const id = folder.id;
+  const placed = await action(owner, {
+    action: "place",
+    folderId: id,
+    ids: ["folder-second", "folder-first"],
+  });
+  expect(placed.rules.map((rule) => rule.id)).toEqual([
+    "folder-first",
+    "folder-second",
+    "folder-third",
+  ]);
+  const prior = commitRequest(placed);
+  await readyPreview(owner);
+  const path = "/api/change-sets/" + prior.setId;
+  const list = (await request(owner, "/api/change-sets")).json<{
+    token: string;
+  }>();
+  expect(
+    (
+      await request(
+        owner,
+        path + "/details",
+        { token: list.token, description: "Traffic order", ticket: "" },
+        "PUT",
+      )
+    ).statusCode,
+  ).toBe(204);
+  const submit = await request(owner, path + "/decision", {
+    revision: prior.revision,
+    decision: "submit",
+  });
+  expect(submit.statusCode, submit.body).toBe(204);
+  const approval = await request(reviewer, path + "/decision", {
+    revision: prior.revision,
+    decision: "approve",
+  });
+  expect(approval.statusCode, approval.body).toBe(204);
+  const nsGChanges = async (revision: number) => {
+    const response = await request(
+      owner,
+      path + "/previews/" + String(revision),
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ artifact: { preview: { nsgs: unknown[] } } }>()
+      .artifact.preview.nsgs;
+  };
+  const before = await nsGChanges(prior.revision);
+  const renamed = await action(owner, {
+    action: "rename",
+    id,
+    name: "Reviewed traffic",
+  });
+  await readyPreview(owner);
+  expect(
+    (await request(owner, "/api/change-sets/current/preview")).json(),
+  ).toMatchObject({
+    folderEditsSinceApproval: [{ name: "Reviewed traffic", verb: "edit" }],
+  });
+  const retained =
+    await sql`select from change_set_approval where set_id=${prior.setId} and invalidated_at is null`.execute(
+      db,
+    );
+  expect(retained.rows.length).toBeGreaterThan(0);
+  const submitted = await sql<{
+    revision: number;
+  }>`select revision from change_set_submission
+    where set_id=${prior.setId} and not policy_pending`.execute(db);
+  expect(submitted.rows).toEqual([
+    { revision: commitRequest(renamed).revision },
+  ]);
+  expect(commitRequest(renamed).revision).toBeGreaterThan(prior.revision);
+  expect(await nsGChanges(commitRequest(renamed).revision)).toEqual(before);
+  const outside = await action(owner, {
+    action: "place",
+    folderId: null,
+    ids: ["folder-second"],
+  });
+  expect(outside.rules.map((rule) => rule.id)).toEqual([
+    "folder-first",
+    "folder-second",
+    "folder-third",
+  ]);
+  expect(outside.ruleFolders).toEqual({ "folder-first": id });
+  await action(owner, {
+    action: "place",
+    folderId: id,
+    ids: ["folder-second"],
+  });
+  const moved = await action(owner, { action: "move", id });
+  expect(moved.rules.map((rule) => rule.id)).toEqual([
+    "folder-third",
+    "folder-first",
+    "folder-second",
+  ]);
+  expect(moved.ruleNumbers).toEqual({
+    "folder-third": 1,
+    "folder-first": 2,
+    "folder-second": 3,
+  });
+  await readyPreview(owner);
+  expect(await nsGChanges(commitRequest(moved).revision)).not.toEqual(before);
+  const artifact = await request(
+    owner,
+    path + "/previews/" + String(commitRequest(moved).revision),
+  );
+  const result = artifact.json<{
+    artifact: {
+      preview: { affectedZoneIds: string[] };
+      edits: { kind: string; id: string; verb: string }[];
+    };
+  }>().artifact;
+  expect(result.preview.affectedZoneIds).toEqual([zone.id]);
+  expect(
+    result.edits
+      .filter(({ kind, verb }) => kind === "rule" && verb === "move")
+      .map(({ id }) => id),
+  ).toEqual(["folder-first", "folder-second"]);
+  const blocked = await post(app, owner, commitRequest(moved));
+  expect(blocked.json()).toMatchObject({ reason: "approvalRequired" });
+}, 20000);
+
+it("projects Folders through live Scope grants, keeping original Rule numbers", async () => {
+  await addSecondZone("hidden-zone");
+  const owner = await session(randomUUID());
+  const id = randomUUID(),
+    reader = await session(id, false);
+  await grant(owner, id, "zone:" + zone.id, "editor");
+  await grant(owner, id, "zone:" + "hidden-zone", "viewer");
+  await edit(owner, "hidden-rule", "Hidden rule", "create", {
+    source: ["hidden-zone"],
+    destination: ["hidden-zone"],
+  });
+  await edit(owner, "visible-rule", "Visible rule", "create", {
+    destination: [zone.id],
+  });
+  const firstFolderState = await action(owner, {
+    action: "create",
+    name: "First folder",
+    before: { kind: "rule", id: "hidden-rule" },
+  });
+  const [a] = firstFolderState.folders ?? [];
+  assert(a);
+  await action(owner, {
+    action: "place",
+    folderId: a.id,
+    ids: ["hidden-rule"],
+  });
+  const emptyFolderState = await action(owner, {
+    action: "create",
+    name: "Empty folder",
+  });
+  const b = emptyFolderState.folders?.at(-1);
+  assert(b);
+  const state = await workspace(owner);
+  // Test the covering projection against the published layout without enqueuing
+  // Azure work for the independent scope fixture.
+  await db
+    .insertInto("rule_base_value")
+    .values([
+      ...(state.folders ?? []).map((folder) => ({
+        id: folder.id,
+        kind: "folder" as const,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(folder),
+      })),
+      ...state.rules.flatMap((rule, position) => [
+        {
+          id: rule.id,
+          kind: "rule" as const,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify(rule),
+        },
+        {
+          id: rule.id,
+          kind: "placement" as const,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify({
+            position,
+            folderId: state.ruleFolders?.[rule.id],
+          }),
+        },
+      ]),
+    ])
+    .execute();
+  expect((await workspace(reader)).folders?.map((folder) => folder.id)).toEqual(
+    [a.id, b.id],
+  );
+  await grant(owner, id, "zone:" + "hidden-zone", null);
+  const restricted = await workspace(reader);
+  expect(restricted.folders?.map((folder) => folder.id)).toEqual([b.id]);
+  expect(restricted.ruleNumbers).toEqual({ "visible-rule": 2 });
+  expect(restricted.ruleFolders).toEqual({});
+  await action(
+    reader,
+    { action: "rename", id: a.id, name: "Unavailable" },
+    404,
+  );
+  expect(
+    (
+      await request(
+        reader,
+        "/api/folders/view",
+        { id: a.id, closed: true },
+        "PUT",
+      )
+    ).statusCode,
+  ).toBe(404);
+});
+
+it("keeps Folders contiguous after a legacy bulk move and inserts under the last member", async () => {
+  const editor = await session(randomUUID());
+  for (const id of ["A", "B", "X"])
+    await edit(editor, id, id, "create", { enabled: false });
+  const first = await action(editor, {
+    action: "create",
+    name: "F",
+    before: { kind: "rule", id: "A" },
+  });
+  const [folder] = first.folders ?? [];
+  assert(folder);
+  await action(editor, {
+    action: "place",
+    ids: ["A", "B"],
+    folderId: folder.id,
+  });
+  const state = await action(editor, {
+    action: "create",
+    name: "E",
+    before: { kind: "rule", id: "X" },
+  });
+  const empty = state.folders?.at(-1);
+  assert(empty);
+  async function move(ids: string[], target: string) {
+    const response = await request(editor, "/api/rules/actions", {
+      token: (await workspace(editor)).token,
+      verb: "move",
+      side: "after",
+      ids,
+      target,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<RuleWorkspace>();
+  }
+  await move(["X"], "A");
+  const moved = await move(["B", "A"], "X");
+  expect(moved.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+  expect(moved.folders).toEqual([
+    { ...folder, position: 0 },
+    { ...empty, position: 4 },
+  ]);
+  expect(moved.ruleFolders).toEqual({
+    A: folder.id,
+    B: folder.id,
+    X: folder.id,
+  });
+  const last = moved.rules.at(-1);
+  assert(last);
+  const created = await request(
+    editor,
+    "/api/rules/C",
+    {
+      token: moved.token,
+      verb: "create",
+      after: "B",
+      rule: { ...last, id: "C", name: "C" },
+    },
+    "PUT",
+  );
+  expect(created.statusCode, created.body).toBe(200);
+  const fresh = await workspace(editor);
+  expect(fresh.ruleFolders).toMatchObject({ C: folder.id });
+  expect(fresh.folders?.at(-1)?.position).toBe(5);
+});
+
+it("publishes unchanged disabled Folder Rule order without adding a Deployment or rebasing another private Folder draft", async () => {
+  const editor = await session(randomUUID()),
+    other = await session(randomUUID());
+  const level = (value: string) =>
+    request(editor, "/api/instance/approval", { level: value }, "PUT");
+  expect((await level("none")).statusCode).toBe(204);
+  const live = await edit(editor, "live", "Live rule", "create", {}, false);
+  await edit(editor, "A", "Disabled A", "create", { enabled: false }, false);
+  await edit(editor, "B", "Disabled B", "create", { enabled: false }, false);
+  const created = await action(editor, {
+    action: "create",
+    name: "F",
+    before: { kind: "rule", id: "A" },
+  });
+  const [folder] = created.folders ?? [];
+  assert(folder);
+  const placed = await action(editor, {
+    action: "place",
+    folderId: folder.id,
+    ids: ["A"],
+  });
+  await readyPreview(editor);
+  const first = await post(app, editor, { ...live, ...commitRequest(placed) });
+  expect(first.statusCode, first.body).toBe(201);
+  expect((await level("four-eyes")).statusCode).toBe(204);
+  const parked = await action(other, {
+    action: "create",
+    name: "Private parked",
+  });
+  const moved = await action(editor, { action: "move", id: folder.id });
+  expect(moved.rules.map(({ id }) => id)).toEqual(["live", "B", "A"]);
+  await readyPreview(editor);
+  expect(
+    (await request(editor, "/api/change-sets/current/preview")).json(),
+  ).toMatchObject({
+    summary: { layoutOnly: true, nsgs: 0, steps: 0 },
+  });
+  const committed = await post(app, editor, commitRequest(moved));
+  expect(committed.statusCode, committed.body).toBe(201);
+  const jobs =
+    await sql`select version,status from arm_deployment order by version`.execute(
+      db,
+    );
+  expect(jobs.rows).toEqual([{ version: 1, status: "queued" }]);
+  expect(await workspace(other)).toMatchObject({
+    token: parked.token,
+    folders: parked.folders,
+    changeSet: parked.changeSet,
+  });
+  await readyPreview(other);
+  expect((await post(app, other, commitRequest(parked))).json()).toMatchObject({
+    reason: "rebaseRequired",
+  });
+}, 20000);
+
+it("retains approval for a Folder move with identical compiled NSGs in a mixed draft", async () => {
+  const editor = await session(randomUUID());
+  const approverId = randomUUID();
+  const approver = await session(approverId, false);
+  await grant(editor, approverId, "environment:" + envId, "approver");
+  await edit(editor, "A", "Disabled A", "create", { enabled: false }, false);
+  await edit(editor, "B", "Disabled B", "create", { enabled: false }, false);
+  await edit(editor, "live", "Live rule", "create", {}, false);
+  const first = await action(editor, {
+    action: "create",
+    name: "F",
+    before: { kind: "rule", id: "A" },
+  });
+  const [folder] = first.folders ?? [];
+  assert(folder);
+  const placed = await action(editor, {
+    action: "place",
+    folderId: folder.id,
+    ids: ["A"],
+  });
+  await readyPreview(editor);
+  const { setId, revision, description } = commitRequest(placed);
+  const path = "/api/change-sets/" + setId;
+  const list = (await request(editor, "/api/change-sets")).json<{
+    token: string;
+  }>();
+  expect(
+    (
+      await request(
+        editor,
+        path + "/details",
+        { token: list.token, description, ticket: "" },
+        "PUT",
+      )
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await request(editor, path + "/decision", {
+        revision,
+        decision: "submit",
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await request(approver, path + "/decision", {
+        revision,
+        decision: "approve",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const moved = await action(editor, {
+    action: "move",
+    id: folder.id,
+    before: { kind: "rule", id: "live" },
+  });
+  expect(moved.rules.map(({ id }) => id)).toEqual(["B", "A", "live"]);
+  await readyPreview(editor);
+  const published = await post(app, editor, commitRequest(moved));
+  expect(published.statusCode, published.body).toBe(201);
+  const rows =
+    await sql`select a.revision as "approvedRevision",u.revision as "submittedRevision"
+    from change_set_approval a join change_set_submission u using(set_id)
+    where a.set_id=${setId} and a.invalidated_at is null`.execute(db);
+  expect(rows.rows).toEqual([
+    {
+      approvedRevision: revision,
+      submittedRevision: commitRequest(moved).revision,
+    },
+  ]);
+});

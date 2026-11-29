@@ -4,7 +4,13 @@ import type { Rule } from "@nsgfw/model";
 export interface RuleTables {
   rule_base_value: {
     kind:
-      "rule" | "zone" | "address" | "service" | "serviceGroup" | "placement";
+      | "rule"
+      | "zone"
+      | "address"
+      | "service"
+      | "serviceGroup"
+      | "folder"
+      | "placement";
     id: string;
     first_version: number;
     end_version: number | null;
@@ -47,6 +53,8 @@ export interface RuleTables {
     author_tenant: string;
     author_id: string;
     verb: "create" | "edit" | "move" | "delete";
+    folder_layout: Generated<boolean>;
+    placement_folder_id: string | null;
     value: JSONColumnType<Rule>;
     previous_id: string | null;
     next_id: string | null;

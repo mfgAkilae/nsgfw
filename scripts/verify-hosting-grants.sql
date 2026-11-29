@@ -1,6 +1,8 @@
 -- Evaluate effective privileges, including inherited grants, for the combined login.
 \set ON_ERROR_STOP on
 select audit_runtime_is_safe(:'runtime_role') and
+  has_sequence_privilege(:'runtime_role','folder_id_seq','USAGE') and
+  not has_table_privilege(:'runtime_role','folder_operation','DELETE') and
   has_table_privilege(:'runtime_role', 'instance_recovery', 'SELECT') and
   not has_table_privilege(:'runtime_role', 'instance_recovery', 'DELETE') and
   not exists (
@@ -17,7 +19,8 @@ select audit_runtime_is_safe(:'runtime_role') and
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
-      ('peer_write_confirmation','SELECT')) as needed(tbl,priv)
+      ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),
+      ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok

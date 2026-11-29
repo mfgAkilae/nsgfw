@@ -7,7 +7,26 @@ export interface Option {
   id: string;
   name: string;
 }
+export interface Folder extends Option {
+  position: number;
+}
+export type FolderTarget = { kind: "folder" | "rule"; id: string };
+export type FolderAction =
+  | { action: "create"; name: string; before?: FolderTarget }
+  | { action: "rename"; id: string; name: string }
+  | { action: "remove"; id: string }
+  | { action: "move"; id: string; before?: FolderTarget }
+  | {
+      action: "place";
+      ids: string[];
+      folderId: string | null;
+      before?: FolderTarget;
+    }
+  | { action: "view"; id: string; closed: boolean };
 export interface RuleWorkspace {
+  folders?: Folder[];
+  ruleFolders?: Record<string, string>;
+  closedFolders?: string[];
   rules: Rule[];
   ruleHits?: Record<string, RuleHit | null>;
   ruleNumbers: Record<string, number>;
@@ -70,4 +89,16 @@ export function writeTableAction(action: TableAction, token: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...action, token }),
   }).then(afterDraftWrite);
+}
+
+export function writeFolderAction(action: FolderAction, token: string) {
+  const view = action.action === "view";
+  const response = fetch(view ? "/api/folders/view" : "/api/folders/actions", {
+    method: view ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(
+      view ? { id: action.id, closed: action.closed } : { ...action, token },
+    ),
+  });
+  return view ? response : response.then(afterDraftWrite);
 }
