@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
@@ -157,6 +157,7 @@ export async function restartServer(
 // These scenarios drive workers directly, outside Fastify's onClose hooks.
 // Vitest can time out a test while its awaited PostgreSQL transaction is still running.
 let workerScenario: Promise<void> | undefined;
+let preUpgradeDb: typeof db | undefined;
 export function deploymentWorkerTest(
   name: string,
   run: () => Promise<void>,
@@ -246,11 +247,24 @@ beforeEach(async ({ task }) => {
         value: JSON.stringify(value),
       })
       .execute();
-  app = await buildAppServer(undefined, options);
-  replica = await buildAppServer(undefined, {
-    ...options,
-    accessContact: "contact-two",
-  });
+  // A rolling upgrade begins with the released API serving its own schema.
+  // Each compiled Commit worker resolves the pool in that build's WeakMap.
+  let build = buildAppServer;
+  if (task.meta.from031 || task.meta.from032) {
+    const previous = task.meta.from032 ? previous032Module : previous031Module;
+    const api = (await import(previous("apps/server/dist/http.js"))) as {
+      buildAppServer: typeof buildAppServer;
+    };
+    const database = (await import(previous("packages/db/dist/index.js"))) as {
+      openDatabase: typeof openDatabase;
+    };
+    build = api.buildAppServer;
+    preUpgradeDb = database.openDatabase(address.href);
+  }
+  const web = fileURLToPath(new URL("../../web/dist/", import.meta.url));
+  const serving = { ...options, db: preUpgradeDb ?? db };
+  app = await build(web, serving);
+  replica = await build(web, { ...serving, accessContact: "contact-two" });
   await Promise.all([app.ready(), replica.ready()]);
 });
 afterEach(async () => {
@@ -260,6 +274,8 @@ afterEach(async () => {
     workerScenario = undefined;
   }
   await Promise.all([app.close(), replica.close()]);
+  await preUpgradeDb?.destroy();
+  preUpgradeDb = undefined;
   await root.schema.dropSchema(schema).cascade().execute();
 });
 afterAll(async () => {

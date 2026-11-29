@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
+  publishScheduledCommits,
   changeAssignment,
   migrate,
   openDatabase,
@@ -41,36 +42,40 @@ import {
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const layerWarnings = process.argv.includes("--layer-warnings");
-const versionFixture = layerWarnings || process.argv.includes("--versions");
+const scheduleFixture = process.argv.includes("--scheduled-commits");
+const versionFixture =
+  scheduleFixture || layerWarnings || process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
 const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const appPort = policyFixture
-  ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
-  : health
-    ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
-    : layerWarnings
-      ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
-      : settings
-        ? Number(process.env.SETTINGS_PORT ?? 18102)
-        : deploymentFixture
-          ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-          : adminSetup
-            ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-            : coverage
-              ? Number(process.env.COVERAGE_PORT ?? 18090)
-              : onboarding
-                ? Number(process.env.ONBOARDING_PORT ?? 18086)
-                : versionFixture
-                  ? Number(process.env.VERSIONS_PORT ?? 18084)
-                  : Number(
-                      process.env.NSGFW_ACCESS_TEST_PORT ??
-                        process.env.IDENTITY_FIXTURE_PORT ??
-                        18082,
-                    );
+const appPort = scheduleFixture
+  ? Number(process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
+  : policyFixture
+    ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
+    : health
+      ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+      : layerWarnings
+        ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
+        : settings
+          ? Number(process.env.SETTINGS_PORT ?? 18102)
+          : deploymentFixture
+            ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+            : adminSetup
+              ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+              : coverage
+                ? Number(process.env.COVERAGE_PORT ?? 18090)
+                : onboarding
+                  ? Number(process.env.ONBOARDING_PORT ?? 18086)
+                  : versionFixture
+                    ? Number(process.env.VERSIONS_PORT ?? 18084)
+                    : Number(
+                        process.env.NSGFW_ACCESS_TEST_PORT ??
+                          process.env.IDENTITY_FIXTURE_PORT ??
+                          18082,
+                      );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -771,6 +776,14 @@ const plannedPolicies =
     },
     { get: () => Promise.resolve({ properties: {} }) },
   );
+const fixturePaths = [
+  {
+    source: { address: "192.0.2.4" },
+    destination: { address: "198.51.100.53" },
+    protocol: "udp" as const,
+    port: 53,
+  },
+];
 let writerEvidenceVersion = 1;
 const app = await buildAppServer(undefined, {
   ...(onboarding && {
@@ -830,14 +843,7 @@ const app = await buildAppServer(undefined, {
               },
             ],
     ),
-  paths: [
-    {
-      source: { address: "192.0.2.4" },
-      destination: { address: "198.51.100.53" },
-      protocol: "udp" as const,
-      port: 53,
-    },
-  ],
+  paths: fixturePaths,
   commitPrecheck: plannedPolicies
     ? policyGate(plannedPolicies)
     : () => Promise.resolve(null),
@@ -962,6 +968,32 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+if (scheduleFixture)
+  app.post<{ Params: { id: string } }>(
+    "/fixture/scheduled-stage-one/:id",
+    async (req) => {
+      // Advance this fixture's deadline, then run the production worker with a
+      // local Stage 1 reader. No real clock delay or external reads are needed.
+      let checks = 0;
+      await db
+        .$extendTables<{ scheduled_commit: { set_id: string; due_at: Date } }>()
+        .updateTable("scheduled_commit")
+        .set({ due_at: new Date(0) })
+        .where("set_id", "=", req.params.id)
+        .execute();
+      await publishScheduledCommits(
+        db,
+        { tenantId, paths: fixturePaths },
+        (_resources, context) => {
+          if (context.stage === "commit" && context.setId === req.params.id)
+            checks++;
+          return Promise.resolve("Fixture Stage 1 denial");
+        },
+      );
+      return { checks };
+    },
+  );
 
 if (onboarding)
   app.post("/fixture/change-writer-evidence", () => {

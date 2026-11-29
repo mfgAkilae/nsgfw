@@ -1,4 +1,4 @@
-import { useReviews, type ReviewEntry } from "./ReviewDecision.js";
+import { useReviews } from "./ReviewDecision.js";
 import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
@@ -266,7 +266,10 @@ export function ChangeSets({
   const t = useText(),
     { list, busy, select } = management;
   const { entries } = useReviews(),
-    [review, setReview] = useState<ReviewEntry>();
+    [reviewId, setReviewId] = useState<string>();
+  const review = entries.find(
+    (entry) => entry.id === reviewId && entry.canReview,
+  );
   const [claimError, setClaimError] = useState(false);
   async function claim(id: string) {
     try {
@@ -307,7 +310,7 @@ export function ChangeSets({
                 <button
                   className="basic-button"
                   onClick={() => {
-                    setReview(entry);
+                    setReviewId(entry.id);
                   }}
                 >
                   {t("reviewDraft")}
@@ -319,9 +322,10 @@ export function ChangeSets({
       )}
       {review && (
         <Review
+          key={review.id + ":" + String(review.revision)}
           set={{ setId: review.id, revision: review.revision, owned: false }}
           close={() => {
-            setReview(undefined);
+            setReviewId(undefined);
           }}
         />
       )}

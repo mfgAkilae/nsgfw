@@ -12,6 +12,15 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/identity-server.ts --scheduled-commits",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.SCHEDULE_FIXTURE_PORT ?? "18126") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --health",
       url:
         "http://127.0.0.1:" +

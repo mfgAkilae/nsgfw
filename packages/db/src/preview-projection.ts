@@ -1,0 +1,261 @@
+import {
+  addressRange,
+  addressUnion,
+  firstOverlap,
+  type DraftPreview,
+  type WriteEdge,
+} from "@nsgfw/engine";
+import { hasRole } from "@nsgfw/model/access";
+import type { Zone } from "@nsgfw/model";
+import { sql, type Kysely } from "kysely";
+import type { Database } from "./index.js";
+import { isChangeSetAuthor } from "./change-sets.js";
+import { visibleDraftEdits } from "./draft-visibility.js";
+import { missingEditorScopes } from "./access.js";
+import type { CoverageAccess } from "./coverage-access.js";
+type Db = Kysely<Database>;
+export async function projectPreview(
+  db: Db,
+  access: CoverageAccess,
+  owner: { tenant: string; id: string },
+  setId: string,
+  revision: number,
+  artifact: DraftPreview,
+): Promise<DraftPreview> {
+  if (
+    "imports" in artifact &&
+    artifact.imports.length &&
+    !hasRole(access.grants, "editor", ["instance"])
+  ) {
+    const missing = await missingEditorScopes(
+      db,
+      owner.tenant,
+      access.grants,
+      artifact.imports.map((i) => i.zoneId),
+      { setId, revision },
+    );
+    artifact = {
+      ...artifact,
+      imports: artifact.imports.map((entry) => ({
+        ...entry,
+        canResolve: !missing.includes("zone:" + entry.zoneId),
+      })),
+    };
+  }
+  if (access.instance) return artifact;
+  // Include both sides of a removal or replacement when mapping resource IDs.
+  const {
+    rows: [snapshot],
+  } = await sql<{
+    version: number;
+  }>`select coalesce((p.summary->>'readBaseVersion')::integer,
+    case when s.revision=${revision} then s.base_version else (
+      select max(c.number) from version_commit c where c.number<=s.base_version and c.committed_at<=p.computed_at
+    ) end,0) as version from change_set s join change_set_preview p on p.set_id=s.id and p.revision=${revision}
+    where s.id=${setId}`.execute(db);
+  if (!snapshot) throw new Error("Missing stored Preview revision");
+  const { rows } = await sql<{
+    value: Zone;
+  }>`select v.value from rule_base_value v where v.kind='zone'
+    and v.first_version<=${snapshot.version} and (v.end_version is null or v.end_version>${snapshot.version})
+    union all select value from zone_operation where set_id=${setId} and revision<=${revision}
+    union all select operation->'value' from superseded_operation where set_id=${setId} and kind='zone'
+      and revision<=${revision} and superseded_at_revision>${revision}`.execute(
+    db,
+  );
+  const zones = new Set<string>(),
+    resources = new Set<string>(),
+    denied = new Set<string>();
+  const hiddenPrefixes: string[] = [];
+  for (const { value } of rows) {
+    if (!access.canReadZone(value)) {
+      denied.add(value.subnetId.toLowerCase());
+      denied.add(value.managedNsgId.toLowerCase());
+      hiddenPrefixes.push(...value.prefixes, ...value.settings.extraPrefixes);
+      continue;
+    }
+    zones.add(value.id);
+    resources.add(value.subnetId.toLowerCase());
+    resources.add(value.managedNsgId.toLowerCase());
+  }
+  for (const id of denied) resources.delete(id);
+  const swappedSources = new Map<string, string>();
+  if ("imports" in artifact) {
+    const imports = artifact.imports
+      .filter((entry) => zones.has(entry.zoneId))
+      .map((entry) => {
+        if (entry.disposition === "swap") {
+          const zone = rows.find((z) => z.value.id === entry.zoneId)?.value;
+          if (zone)
+            swappedSources.set(
+              zone.subnetId.toLowerCase(),
+              entry.nsgId.toLowerCase(),
+            );
+        }
+        const visibleNotes = entry.notes
+          .map((note, index) => ({ note, index }))
+          .filter(({ note }) => !("zoneId" in note) || zones.has(note.zoneId));
+        const noteIndices = visibleNotes.map((n) => n.index);
+        return {
+          ...entry,
+          notes: visibleNotes.map((n) => n.note),
+          noteIndices,
+          acknowledgments: entry.acknowledgments.filter((ack) =>
+            noteIndices.includes(ack.index),
+          ),
+        };
+      });
+    artifact = { ...artifact, imports };
+  }
+  const resource = (id: string) => resources.has(id.toLowerCase());
+  const { visible, readableZoneEdits } = await visibleDraftEdits(
+    db,
+    access,
+    owner,
+    {
+      id: setId,
+      base_version: snapshot.version,
+      revision,
+    },
+  );
+  const edits = artifact.edits
+    .filter((e) => visible.has(e.revision))
+    .map((e) => {
+      if (e.pins && !readableZoneEdits.has(e.revision)) {
+        return {
+          id: e.id,
+          revision: e.revision,
+          name: e.name,
+          kind: e.kind,
+          verb: e.verb,
+        };
+      }
+      return e;
+    });
+  if (
+    artifact.status === "blocked" &&
+    (artifact.reason === "validation" || artifact.reason === "invalidInputs")
+  ) {
+    if (artifact.reason === "validation")
+      return {
+        ...artifact,
+        edits,
+        findings: artifact.findings.filter((f) => resource(f.managedNsgId)),
+      };
+    return { ...artifact, edits };
+  }
+  const p = artifact.preview;
+  const preview = {
+    nsgs: p.nsgs.filter((n) => resource(n.managedNsgId)),
+    affectedZoneIds: p.affectedZoneIds.filter((id) => zones.has(id)),
+    usage: p.usage.filter((u) => resource(u.managedNsgId)),
+    associations: p.associations.filter(
+      (c) =>
+        (!("before" in c) ||
+          (resource(c.before.subnetId) &&
+            (resource(c.before.managedNsgId) ||
+              swappedSources.get(c.before.subnetId.toLowerCase()) ===
+                c.before.managedNsgId.toLowerCase()))) &&
+        (!("after" in c) ||
+          (resource(c.after.subnetId) && resource(c.after.managedNsgId))),
+    ),
+  };
+  function edges(
+    list: readonly WriteEdge[],
+    permitted: (id: string) => boolean,
+  ) {
+    return list
+      .filter((e) => permitted(e.before) && permitted(e.after))
+      .map((e) => ({
+        ...e,
+        crossings: e.crossings.filter(
+          (c) => zones.has(c.sourceZone) && zones.has(c.destinationZone),
+        ),
+      }));
+  }
+  if (artifact.status === "ready") {
+    const writes = artifact.plan.writes.filter((w) => resource(w.resourceId));
+    const ids = new Set(writes.map((w) => w.id));
+    const hidden = addressUnion(hiddenPrefixes);
+    return {
+      ...artifact,
+      ...(artifact.toolPaths && {
+        toolPaths: {
+          ...artifact.toolPaths,
+          results: artifact.toolPaths.results.filter(({ path }) =>
+            [path.source, path.destination].every((endpoint) =>
+              endpoint.managedNsgId
+                ? resource(endpoint.managedNsgId)
+                : !firstOverlap(addressRange(endpoint.address), hidden),
+            ),
+          ),
+        },
+      }),
+      edits,
+      preview,
+      plan: {
+        writes,
+        edges: edges(artifact.plan.edges, (id) => ids.has(id)),
+        steps: artifact.plan.steps
+          .map((s) => s.filter((id) => ids.has(id)))
+          .filter((s) => s.length),
+      },
+    };
+  }
+  if (artifact.reason === "notOrderable") {
+    const ids = new Set(
+      [...resources].flatMap((id) => ["nsg:" + id, "subnet:" + id]),
+    );
+    return {
+      ...artifact,
+      edits,
+      preview,
+      cycle: edges(artifact.cycle, (id) => ids.has(id)),
+    };
+  }
+  if (!("resources" in artifact)) return { ...artifact, edits, preview };
+  return {
+    ...artifact,
+    edits,
+    preview,
+    resources: artifact.resources.filter(resource),
+  };
+}
+
+export async function reviewedProjection(
+  trx: Db,
+  tenant: string,
+  id: string,
+  setId: string,
+  revision: number,
+  result: DraftPreview,
+  access: CoverageAccess,
+) {
+  let projection = access;
+  if (
+    !access.instance &&
+    "preview" in result &&
+    (await isChangeSetAuthor(trx, setId, id))
+  ) {
+    const submitted =
+      await sql`select from change_set_submission where set_id=${setId} and revision=${revision} and not policy_pending`.execute(
+        trx,
+      );
+    if (submitted.rows.length) {
+      const affected = new Set(result.preview.affectedZoneIds);
+      projection = {
+        ...access,
+        canReadZone: (zone) =>
+          access.canReadZone(zone) || affected.has(zone.id),
+      };
+    }
+  }
+  return projectPreview(
+    trx,
+    projection,
+    { tenant, id },
+    setId,
+    revision,
+    result,
+  );
+}

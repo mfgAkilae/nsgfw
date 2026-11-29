@@ -24,6 +24,7 @@ try {
             port.postMessage({ writerTarget });
           })
       : undefined,
+    job.schedule,
   );
   port.postMessage(result);
 } finally {

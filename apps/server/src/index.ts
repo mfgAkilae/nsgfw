@@ -12,6 +12,7 @@ import {
   runRuleExpiry,
   submitPreparedExpiries,
   publishApprovedExpiries,
+  publishScheduledCommits,
   startInstanceWorker,
   sharedReadBudget,
   openDatabase,
@@ -232,6 +233,34 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
           policies &&
           azure && {
             drift: driftJobs(db, identity.tenantId, azure, read, arm),
+            scheduledCommits: async () => {
+              const objectId = await toolWriterObjectId(db);
+              await publishScheduledCommits(
+                db,
+                {
+                  tenantId: identity.tenantId,
+                  toolClientId: identity.clientId,
+                  toolSubnetIds: ownSubnets,
+                  ...(paths && { paths }),
+                  ...(process.env.PUBLIC_ORIGIN && {
+                    publicOrigin: process.env.PUBLIC_ORIGIN,
+                  }),
+                  ...(process.env.ACCESS_CONTACT && {
+                    accessContact: process.env.ACCESS_CONTACT,
+                  }),
+                },
+                (await import("./deployment-precheck.js")).commitPrecheck(
+                  db,
+                  identity.tenantId,
+                  arm,
+                  policyGate,
+                ),
+                writerEvidence(read, arm, [
+                  identity.clientId,
+                  ...(objectId ? [objectId] : []),
+                ]),
+              );
+            },
             approvedExpiries: async () => {
               await submitPreparedExpiries(
                 db,

@@ -24,6 +24,12 @@ export interface BearerActor {
   expiresAt: number;
 }
 export type SessionActor = { id: string; sessionHash: string };
+export type ScheduledActor = {
+  scheduleId: string;
+  id: string;
+  name: string;
+  kind: "user" | "servicePrincipal";
+};
 export type AccessActor = SessionActor | BearerActor;
 
 // Every access mutation and publication takes the same transaction-scoped lock.
@@ -45,7 +51,17 @@ export async function scopeNodes(db: Db, tenant: string) {
   return new Map(rows.map((row) => [row.key, row]));
 }
 
-export function activePrincipal(tenant: string, actor: AccessActor) {
+export function activePrincipal(
+  tenant: string,
+  actor: AccessActor | ScheduledActor,
+) {
+  if ("scheduleId" in actor)
+    return sql`select ${actor.id}::text as object_id,${actor.kind}::text as kind,
+      exists(select from auth_session where tenant_id=${tenant} and object_id=${actor.id}
+        and ${actor.kind}='user' and instance_admin and least(expires_at,idle_until)>clock_timestamp() for share) as instance_admin,
+      (select groups from bearer_membership where tenant_id=${tenant} and object_id::text=lower(${actor.id})
+        and checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() for share) as groups`;
+
   return "sessionHash" in actor
     ? sql`
       select object_id,instance_admin,'user' as kind,
@@ -61,7 +77,7 @@ export function activePrincipal(tenant: string, actor: AccessActor) {
 }
 function grantsQuery(
   tenant: string,
-  actor: AccessActor,
+  actor: AccessActor | ScheduledActor,
   currentMembership = false,
 ) {
   const groups =
@@ -81,7 +97,7 @@ function grantsQuery(
 export async function sessionGrants(
   db: Db,
   tenant: string,
-  actor: AccessActor,
+  actor: AccessActor | ScheduledActor,
   currentMembership = false,
 ) {
   return (await grantsQuery(tenant, actor, currentMembership).execute(db)).rows;

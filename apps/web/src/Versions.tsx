@@ -1,3 +1,8 @@
+import {
+  ApprovalComparison,
+  useApprovalComparison,
+} from "./ApprovalComparison.js";
+import { draftChanged } from "./draft-events.js";
 import { useWriterHandover, WriterHandover } from "./WriterHandover.js";
 import {
   StepUpDialog,
@@ -145,6 +150,7 @@ export function CommitDialog({
   published,
 }: {
   draft: {
+    schedule?: { id: string; at: string };
     folderEditsSinceApproval?: {
       revision: number;
       name: string;
@@ -162,6 +168,12 @@ export function CommitDialog({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null),
+    [later, setLater] = useState(!!draft.schedule),
+    [when, setWhen] = useState(
+      draft.schedule
+        ? new Date(draft.schedule.at).toISOString().slice(0, 16)
+        : "",
+    ),
     [confirmed, setConfirmed] = useState(false),
     [pathReason, setPathReason] = useState(""),
     [description, setDescription] = useState(draft.description),
@@ -172,11 +184,15 @@ export function CommitDialog({
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  const comparisons = useApprovalComparison(draft.setId, draft.revision);
   const handover = useWriterHandover(draft.setId, draft.revision);
   const review = draft.summary?.toolPaths;
   const closing = review?.hold === "closingToolPath";
   const incomplete =
     !description.trim() ||
+    !comparisons ||
+    comparisons.failed ||
+    (later && (!when || !(Date.parse(when + "Z") > Date.now()))) ||
     (closing && (!confirmed || !pathReason.trim())) ||
     handover.loading ||
     handover.failed ||
@@ -187,27 +203,36 @@ export function CommitDialog({
     setBusy(true);
     setReason("");
     try {
-      const response = await fetch("/api/versions", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          setId: draft.setId,
-          token: draft.token,
-          revision: draft.revision,
-          description,
-          ticket,
-          ...(handover.review?.confirmation?.id && {
-            handoverConfirmationId: handover.review.confirmation.id,
+      const response = await fetch(
+        later ? "/api/versions/schedule" : "/api/versions",
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            setId: draft.setId,
+            token: draft.token,
+            revision: draft.revision,
+            description,
+            ticket,
+            ...(later && {
+              schedule: {
+                at: new Date(when + "Z").toISOString(),
+                ...(draft.schedule && { previousId: draft.schedule.id }),
+              },
+            }),
+            ...(handover.review?.confirmation?.id && {
+              handoverConfirmationId: handover.review.confirmation.id,
+            }),
+            ...(closing && {
+              toolPathConfirmation: {
+                reviewKey: review.reviewKey,
+                reason: pathReason.trim(),
+              },
+            }),
           }),
-          ...(closing && {
-            toolPathConfirmation: {
-              reviewKey: review.reviewKey,
-              reason: pathReason.trim(),
-            },
-          }),
-        }),
-      });
+        },
+      );
       if (!response.ok) {
         const result = (await response.json()) as {
           reason?: string;
@@ -218,7 +243,10 @@ export function CommitDialog({
         if (result.reason === "writerHandoverChanged") handover.refresh();
         return;
       }
-      published();
+      if (response.status === 202) {
+        close();
+        window.dispatchEvent(new Event(draftChanged));
+      } else published();
     } catch {
       setReason("unknown");
     } finally {
@@ -242,6 +270,38 @@ export function CommitDialog({
         }}
       >
         <h2 id="version-commit-title">{t("commitDialog")}</h2>
+        {comparisons?.failed && <p role="alert">{t("previewUnavailable")}</p>}
+        {comparisons && (
+          <ApprovalComparison
+            changes={comparisons.changes}
+            description={description}
+            ticket={ticket}
+            compact
+          />
+        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={later}
+            onChange={(e) => {
+              setLater(e.target.checked);
+            }}
+          />
+          {t("scheduleCommit")}
+        </label>
+        {later && (
+          <label>
+            {t("scheduleTime")}
+            <input
+              type="datetime-local"
+              required
+              value={when}
+              onChange={(e) => {
+                setWhen(e.target.value);
+              }}
+            />
+          </label>
+        )}
         {!!draft.folderEditsSinceApproval?.length && (
           <section>
             <h3>{t("folderEditsSinceApproval")}</h3>
@@ -347,7 +407,13 @@ export function CommitDialog({
             {t("cancel")}
           </button>
           <button className="basic-button" disabled={busy || incomplete}>
-            {t(busy ? "publishingVersion" : "publishVersion")}
+            {t(
+              busy
+                ? "publishingVersion"
+                : later
+                  ? "saveSchedule"
+                  : "publishVersion",
+            )}
           </button>
         </footer>
       </form>
