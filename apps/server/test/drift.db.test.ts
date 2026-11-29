@@ -1,0 +1,398 @@
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import { sql } from "kysely";
+import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
+import {
+  sharedReadBudget,
+  openDatabase,
+  startInstanceWorker,
+  migrateJobQueue,
+} from "@nsgfw/db";
+import type { DriftReport } from "@nsgfw/model/deployments";
+import { seedDeploymentView } from "../../../packages/db/test/deployment-view-fixture.js";
+import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import { driftJobs } from "../src/drift-worker.js";
+import {
+  address,
+  app,
+  db,
+  envId,
+  restartServer,
+  root,
+  schema,
+  session,
+  subscriptionId,
+  tenantId,
+  zone,
+} from "./publication-fixture.js";
+
+const nsg = zone.vnetId.replace(
+  "/virtualnetworks/estate",
+  "/networksecuritygroups/edge",
+);
+const subnet = zone.vnetId + "/subnets/edge";
+const sibling = nsg + "-sibling";
+const pending = nsg + "-pending";
+const endpoint = "/api/deployments/drift";
+const markers = {
+  "nsgfw-version": "1",
+  "nsgfw-zone": zone.id,
+  "nsgfw-managed-by": "nsgfw",
+};
+const rules = [
+  { name: "allow-test", properties: { priority: 100, access: "Allow" } },
+];
+const target = {
+  kind: "nsg",
+  location: "eastus",
+  rules,
+  tags: markers,
+  flushConnection: false,
+};
+
+async function setup() {
+  // This test replaces the publication fixture's placeholder IDs with ARM IDs.
+  await sql`delete from deployed_state where environment_id=${envId}
+    and resource_id in (${zone.managedNsgId},${zone.subnetId})`.execute(db);
+  for (const [id, managedNsgId, subnetId] of [
+    [zone.id, nsg, subnet],
+    ["sibling", sibling, subnet + "-sibling"],
+    ["pending", pending, subnet + "-pending"],
+  ] as const) {
+    const value = JSON.stringify({
+      ...zone,
+      id,
+      name: id,
+      managedNsgId,
+      subnetId,
+    });
+    await sql`insert into rule_base_value(kind,id,value,first_version) values('zone',${id},${value}::jsonb,0)
+      on conflict(kind,id,first_version) do update set value=excluded.value`.execute(
+      db,
+    );
+    for (const [kind, resourceId, state] of [
+      ["nsg", managedNsgId, target],
+      ["subnet", subnetId, { kind: "subnet", nsgId: managedNsgId }],
+    ] as const)
+      await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+        values(${envId},${kind},${resourceId},'{}',${id === "pending" ? null : JSON.stringify(state)}::jsonb)`.execute(
+        db,
+      );
+  }
+  const fake = driftFixture(subnet);
+  for (const id of [nsg, sibling, pending]) {
+    fake.resources.set(id, {
+      id,
+      location: "eastus",
+      tags: { ...markers, owner: "outside" },
+      properties: {
+        provisioningState: "Succeeded",
+        securityRules: structuredClone(rules),
+      },
+    });
+    const subnetId = id.replace(
+      "/networksecuritygroups/",
+      "/virtualnetworks/estate/subnets/",
+    );
+    fake.resources.set(subnetId, {
+      id: subnetId,
+      properties: {
+        provisioningState: "Succeeded",
+        networkSecurityGroup: { id },
+      },
+    });
+  }
+  function jobs(conn = db) {
+    const credential = {
+      getToken: () =>
+        Promise.resolve({
+          token: "offline",
+          expiresOnTimestamp: Date.now() + 60000,
+        }),
+    };
+    const budget = sharedReadBudget(conn);
+    const read = azureRead(credential, budget, fake.transport);
+    return driftJobs(
+      conn,
+      tenantId,
+      azureEnvironmentAccess(tenantId, read),
+      read,
+      deploymentArm(credential, budget, fake.transport),
+    );
+  }
+  function live(id: string) {
+    const resource = fake.resources.get(id);
+    if (!resource) throw new Error("Missing mock resource " + id);
+    return resource;
+  }
+  return { fake, jobs, live };
+}
+
+async function advance(minutes = 6) {
+  await sql`update drift_check set polled_through=now()-make_interval(mins=>${minutes})`.execute(
+    db,
+  );
+}
+
+it("detects only verified checkpoint differences and applies current REST scope on every read", async () => {
+  const { fake, jobs, live } = await setup();
+  const worker = jobs();
+  const actor = randomUUID();
+  const admin = await session(randomUUID());
+  const grant = async () =>
+    sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${actor},'viewer','fixture')`.execute(
+      db,
+    );
+  await grant();
+  const cookies = await session(actor, false);
+  const report = async (as = cookies) => {
+    const response = await app.inject({ url: endpoint, cookies: as });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    return response.json<DriftReport>();
+  };
+
+  expect(await worker.due()).toEqual([{ id: envId, tenant_id: tenantId }]);
+  await worker.observe(tenantId, envId);
+  expect(fake.batches[0]?.subscriptions).toEqual([subscriptionId]);
+  expect(fake.reads).toContain(subnet + "-pending");
+  expect(fake.reads).toContain(pending);
+  expect((await report()).resources).toEqual([]);
+  expect(await worker.due()).toEqual([]);
+  await sql`update environment set drift_poll_minutes=10 where id=${envId}`.execute(
+    db,
+  );
+  await advance();
+  expect(await worker.due()).toEqual([]);
+  await sql`update environment set drift_poll_minutes=5 where id=${envId}`.execute(
+    db,
+  );
+
+  live(nsg).properties.securityRules = [
+    { name: "outside-rule", properties: { priority: 110, access: "Deny" } },
+  ];
+  delete live(sibling).tags?.["nsgfw-version"];
+  live(pending).properties.securityRules = [];
+  fake.changes(
+    nsg.toUpperCase() + "/securityRules/outside-rule",
+    sibling,
+    pending,
+  );
+  await worker.observe(tenantId, envId);
+  expect(fake.batches.at(-1)?.options.$skipToken).toBe("2");
+  const drifted = (await report()).resources;
+  expect(drifted).toEqual([
+    expect.objectContaining({
+      resourceId: nsg,
+      source: "poll",
+      zones: [zone.id],
+      differences: [
+        {
+          field: "securityRules/allow-test",
+          deployed: JSON.stringify({ access: "allow", priority: 100 }),
+          azure: "null",
+        },
+        {
+          field: "securityRules/outside-rule",
+          deployed: "null",
+          azure: JSON.stringify({ access: "deny", priority: 110 }),
+        },
+      ],
+    }),
+  ]);
+  expect((await report(admin)).resources).toHaveLength(2);
+
+  fake.changes();
+  live(subnet).properties.networkSecurityGroup = { id: sibling };
+  live(subnet + "-pending").properties.networkSecurityGroup = {
+    id: sibling,
+  };
+  await advance();
+  await worker.observe(tenantId, envId);
+  expect((await report()).resources).toContainEqual(
+    expect.objectContaining({
+      resourceId: subnet,
+      differences: [
+        {
+          field: "networkSecurityGroup",
+          deployed: JSON.stringify(nsg),
+          azure: JSON.stringify(sibling),
+        },
+      ],
+    }),
+  );
+  expect(
+    (await report(admin)).resources.map((r) => r.resourceId),
+  ).not.toContain(subnet + "-pending");
+
+  // A failed Graph read leaves the cursor due but still checks subnet associations.
+  fake.flags.graph = false;
+  const before = fake.reads.length;
+  await advance();
+  await worker.observe(tenantId, envId);
+  expect(fake.reads.slice(before)).toContain(subnet);
+  expect((await report()).unavailable).toHaveLength(1);
+  expect(await worker.due()).toHaveLength(1);
+  fake.flags.graph = true;
+
+  await sql`delete from scope_assignment where principal_id=${actor}::uuid`.execute(
+    db,
+  );
+  expect((await app.inject({ url: endpoint, cookies })).statusCode).toBe(403);
+  await grant();
+  fake.flags.reader = false;
+  await advance();
+  const reads = fake.history.length;
+  await worker.observe(tenantId, envId);
+  expect(fake.history).toHaveLength(reads);
+  const unavailable = await report();
+  expect(unavailable.unavailable).toEqual([
+    { environmentId: envId, environmentName: "Versions" },
+  ]);
+  expect(unavailable.resources).toContainEqual(drifted[0]);
+
+  await restartServer("app", {});
+  const restarted = openDatabase(address.href);
+  try {
+    const resumed = jobs(restarted);
+    expect(await resumed.due()).toHaveLength(1);
+    expect((await report()).resources).toHaveLength(2);
+    fake.flags.reader = true;
+    live(subnet).properties.networkSecurityGroup = { id: nsg };
+    live(nsg).properties.securityRules = structuredClone(rules);
+    fake.resources.delete(sibling);
+    await sql`update drift_check set reconciled_through=now()-interval '25 hours'`.execute(
+      db,
+    );
+    await resumed.observe(tenantId, envId);
+    expect(await report()).toEqual({ unavailable: [], resources: [] });
+    expect((await report(admin)).resources).toEqual([
+      expect.objectContaining({
+        resourceId: sibling,
+        source: "reconcile",
+        differences: [{ field: "resource", deployed: "true", azure: "false" }],
+      }),
+    ]);
+    // A subsequent confirmed checkpoint invalidates older findings on read.
+    await sql`update deployed_state set arm_state=jsonb_set(arm_state,'{tags,nsgfw-version}','"2"')
+      where environment_id=${envId} and resource_id=${sibling}`.execute(db);
+    expect((await report(admin)).resources).toEqual([]);
+    expect(await resumed.due()).toEqual([]);
+    expect(fake.writes).toEqual([]);
+    const audit = await sql<{
+      subject: string;
+      result: string;
+    }>`select subject,result from audit_entry where action='resourceDrift' order by id`.execute(
+      db,
+    );
+    expect(
+      audit.rows.filter((row) => row.subject === nsg).map((row) => row.result),
+    ).toEqual(["detected", "cleared"]);
+    expect(
+      audit.rows
+        .filter((row) => row.subject === subnet)
+        .map((row) => row.result),
+    ).toEqual(["detected", "cleared"]);
+    expect(
+      audit.rows
+        .filter((row) => row.subject === sibling)
+        .map((row) => row.result),
+    ).toEqual(["detected", "detected"]);
+  } finally {
+    await restarted.destroy();
+  }
+}, 30_000);
+
+it("reconciles legacy confirmed checkpoints and excludes initial Import and pending targets", async () => {
+  const { fake, jobs, live } = await setup();
+  await seedDeploymentView(db, tenantId, envId, "pending", zone.vnetId, {
+    nsg: pending,
+    subnet: subnet + "-pending",
+  });
+  await sql`update rule_base_value set first_version=1 where kind='zone' and id='pending'`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='pending' where resource_id=${subnet + "-pending"}`.execute(
+    db,
+  );
+  const legacy = async (resourceId: string, value: object) =>
+    sql`update deployed_state set arm_state=null,value=${JSON.stringify(value)}::jsonb
+      where environment_id=${envId} and resource_id=${resourceId}`.execute(db);
+  await legacy(nsg, { managedNsgId: nsg, inbound: [], outbound: [] });
+  await legacy(subnet, { nsgId: nsg });
+  await legacy(sibling, {
+    inbound: [],
+    outbound: [],
+    importBaseline: { kind: "adoptedNsg", rules: [] },
+  });
+  await legacy(subnet + "-sibling", { nsgId: null, importSource: sibling });
+  await legacy(subnet + "-pending", { nsgId: null });
+  live(nsg).tags = { owner: "outside" };
+  live(subnet).properties.networkSecurityGroup = null;
+  const cookies = await session(randomUUID());
+  const resources = async () => {
+    const response = await app.inject({ url: endpoint, cookies });
+    expect(response.statusCode).toBe(200);
+    return response.json<DriftReport>().resources;
+  };
+
+  const worker = jobs();
+  await worker.observe(tenantId, envId);
+  const found = await resources();
+  expect(found.map((r) => r.resourceId).sort()).toEqual([nsg, subnet].sort());
+  expect(found.find((r) => r.resourceId === nsg)?.differences).toEqual([
+    {
+      field: "securityRules/allow-test",
+      deployed: "null",
+      azure: JSON.stringify({ access: "allow", priority: 100 }),
+    },
+  ]);
+  expect(found.find((r) => r.resourceId === subnet)?.differences).toEqual([
+    {
+      field: "networkSecurityGroup",
+      deployed: JSON.stringify(nsg),
+      azure: "null",
+    },
+  ]);
+  expect(found.every((r) => r.source === "reconcile")).toBe(true);
+  expect(fake.reads).toContain(subnet + "-pending");
+  expect(fake.reads).toContain(subnet + "-sibling");
+
+  await advance();
+  await worker.observe(tenantId, envId);
+  expect((await resources()).map((r) => r.resourceId).sort()).toEqual(
+    [nsg, subnet].sort(),
+  );
+  await legacy(subnet, { nsgId: null });
+  expect((await resources()).map((r) => r.resourceId)).toEqual([nsg]);
+  await advance();
+  await worker.observe(tenantId, envId);
+  const observed = await sql<{
+    resource_id: string;
+  }>`select resource_id from resource_drift
+    where environment_id=${envId}`.execute(db);
+  expect(observed.rows).toEqual([{ resource_id: nsg }]);
+  expect(fake.writes).toEqual([]);
+}, 30_000);
+
+it("dispatches a due poll and reconcile on pg-boss worker startup", async () => {
+  const { fake, jobs } = await setup();
+  const queue = schema + "_boss";
+  await migrateJobQueue(address.href, queue);
+  const stop = await startInstanceWorker(
+    address.href,
+    { permissions: async () => {}, drift: jobs() },
+    queue,
+  );
+  try {
+    await expect
+      .poll(async () => (await jobs().due()).length, { timeout: 12_000 })
+      .toBe(0);
+    expect(fake.batches).toHaveLength(1);
+    expect(fake.reads).toContain(subnet);
+  } finally {
+    await stop();
+    await root.schema.dropSchema(queue).cascade().execute();
+  }
+}, 25_000);

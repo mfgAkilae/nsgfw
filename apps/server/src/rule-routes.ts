@@ -263,6 +263,7 @@ export function ruleRoutes(
         },
         edit,
         options.toolSubnetIds,
+        options.flowIdentity,
       );
     }
     for (const path of [

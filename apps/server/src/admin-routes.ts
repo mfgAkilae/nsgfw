@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   permissionHealth,
+  jobHealth,
   instanceSettings,
   updateInstanceSettings,
   updateEnvironmentSettings,
@@ -19,6 +20,7 @@ import {
   subscriptionId,
 } from "@nsgfw/model/environments";
 import type { SessionOptions } from "./session-routes.js";
+import { certificateHealth } from "./certificate-health.js";
 
 // Registered inside the signed-in API scope. Writes repeat the Scope check under the Access lock.
 export function adminRoutes(
@@ -68,16 +70,24 @@ export function adminRoutes(
       )
       .send();
   });
-  app.get("/api/health/readiness", async (req) => {
+  app.get("/api/health/readiness", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
     const { grants } = actor(req);
     const problems = await permissionHealth(db, tenantId, grants);
+    if (!hasRole(grants, "viewer", ["instance"])) return { problems };
+    const [settings, jobs, certificate] = await Promise.all([
+      instanceSettings(db, tenantId, accessContact),
+      jobHealth(db).catch(() => {
+        req.log.warn("Job health unavailable.");
+        return null;
+      }),
+      certificateHealth(options.certificatePath),
+    ]);
     return {
       problems,
-      ...(hasRole(grants, "viewer", ["instance"]) && {
-        alertConfigured:
-          (await instanceSettings(db, tenantId, accessContact)).alertChannel !==
-          null,
-      }),
+      alertConfigured: settings.alertChannel !== null,
+      jobs,
+      certificate,
     };
   });
   app.get("/api/admin/setup", async (req, reply) => {

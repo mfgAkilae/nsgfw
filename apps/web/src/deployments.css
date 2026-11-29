@@ -115,3 +115,59 @@
 .dep-version-link {
   display: block;
 }
+
+.deployment-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 0.5rem);
+}
+
+.deployment-tabs a[aria-current="page"],
+.drift-list button[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.drift-layout {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);
+  gap: 1rem;
+}
+
+.drift-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.drift-list li + li {
+  margin-top: 0.5rem;
+}
+
+.drift-list button {
+  display: grid;
+  width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.drift-id {
+  overflow-wrap: anywhere;
+}
+
+.drift-detail td {
+  vertical-align: top;
+}
+
+.drift-detail pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .drift-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

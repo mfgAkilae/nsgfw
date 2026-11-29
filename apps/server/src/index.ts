@@ -65,6 +65,7 @@ async function main(): Promise<void> {
       armCredential,
       azureRead,
       trafficAnalytics,
+      trafficRuleHits,
       deploymentArm,
       azureEnvironmentAccess,
       readNetworkInventory,
@@ -98,6 +99,9 @@ async function main(): Promise<void> {
         origin: entra.origin,
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
+        ...("certificatePath" in entra.credential && {
+          certificatePath: entra.credential.certificatePath,
+        }),
         toolClientId: entra.clientId,
         toolSubnetIds: ownSubnets,
         ...(paths && { paths }),
@@ -133,7 +137,16 @@ async function main(): Promise<void> {
       const { refreshDuePermissions, refreshEnvironmentServiceTags } =
         await import("./environment-service.js");
       const { armDeploymentJobs } = await import("./arm-deployment.js");
+      const { refreshRuleHits } = await import("@nsgfw/db");
+      const hits = credential && read && trafficRuleHits(credential, read);
+      const { driftJobs } = await import("./drift-worker.js");
+      const arm = credential && deploymentArm(credential, budget);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        ...(identity &&
+          hits && {
+            ruleHits: () =>
+              refreshRuleHits(db, identity.tenantId, identity.clientId, hits),
+          }),
         auditVerification: () => verifyAuditIfDue(db),
         expiry: () =>
           runRuleExpiry(db, {
@@ -153,14 +166,10 @@ async function main(): Promise<void> {
             ...(paths && { paths }),
           }),
         ...(identity &&
-          credential &&
+          arm &&
           azure && {
-            deployments: armDeploymentJobs(
-              db,
-              identity.tenantId,
-              azure,
-              deploymentArm(credential, budget),
-            ),
+            drift: driftJobs(db, identity.tenantId, azure, read, arm),
+            deployments: armDeploymentJobs(db, identity.tenantId, azure, arm),
           }),
         inventory: inventoryJobs(
           db,

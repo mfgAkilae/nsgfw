@@ -31,27 +31,32 @@ export async function cachedZoneFlows(
       trx,
     );
     if (existing.rows[0]) return existing.rows[0].result;
-    for (let slot = 0; slot < 5; slot++) {
-      const {
-        rows: [permit],
-      } = await sql<{
-        ok: boolean;
-      }>`select pg_try_advisory_xact_lock(1314080592,${slot}) as ok`.execute(
-        trx,
-      );
-      if (!permit?.ok) continue;
-      const result = await read();
-      await sql`delete from zone_flow_cache where expires_at<=clock_timestamp()`.execute(
-        trx,
-      );
-      if (result.status === "ready")
-        await sql`insert into zone_flow_cache(cache_key,expires_at,result)
+    const result = await withFlowQuerySlot(trx, read);
+    if (!result) return { status: "busy" };
+    await sql`delete from zone_flow_cache where expires_at<=clock_timestamp()`.execute(
+      trx,
+    );
+    if (result.status === "ready")
+      await sql`insert into zone_flow_cache(cache_key,expires_at,result)
         values(${key},clock_timestamp()+interval '10 minutes',${JSON.stringify(result)}::jsonb)
         on conflict(cache_key) do update set result=excluded.result,expires_at=excluded.expires_at`.execute(
-          trx,
-        );
-      return result;
-    }
-    return { status: "busy" };
+        trx,
+      );
+    return result;
   });
+}
+
+export async function withFlowQuerySlot<T>(
+  trx: Kysely<Database>,
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  for (let slot = 0; slot < 5; slot++) {
+    const {
+      rows: [permit],
+    } = await sql<{
+      ok: boolean;
+    }>`select pg_try_advisory_xact_lock(1314080592,${slot}) as ok`.execute(trx);
+    if (!permit?.ok) continue;
+    return read();
+  }
 }

@@ -1,11 +1,19 @@
+import { confirmHitBindings } from "./rule-hit-fixture.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
+  changeAssignment,
   migrate,
   openDatabase,
+  replaceSession,
   saveNetworkRead,
   zoneRules,
+  refreshRuleHits,
 } from "../packages/db/dist/index.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
 import {
@@ -22,23 +30,26 @@ const versionFixture = process.argv.includes("--versions");
 const onboarding = process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
-const appPort = settings
-  ? Number(process.env.SETTINGS_PORT ?? 18102)
-  : deploymentFixture
-    ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-    : adminSetup
-      ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-      : coverage
-        ? Number(process.env.COVERAGE_PORT ?? 18090)
-        : onboarding
-          ? Number(process.env.ONBOARDING_PORT ?? 18086)
-          : versionFixture
-            ? Number(process.env.VERSIONS_PORT ?? 18084)
-            : Number(
-                process.env.NSGFW_ACCESS_TEST_PORT ??
-                  process.env.IDENTITY_FIXTURE_PORT ??
-                  18082,
-              );
+const health = process.argv.includes("--health");
+const appPort = health
+  ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+  : settings
+    ? Number(process.env.SETTINGS_PORT ?? 18102)
+    : deploymentFixture
+      ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+      : adminSetup
+        ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+        : coverage
+          ? Number(process.env.COVERAGE_PORT ?? 18090)
+          : onboarding
+            ? Number(process.env.ONBOARDING_PORT ?? 18086)
+            : versionFixture
+              ? Number(process.env.VERSIONS_PORT ?? 18084)
+              : Number(
+                  process.env.NSGFW_ACCESS_TEST_PORT ??
+                    process.env.IDENTITY_FIXTURE_PORT ??
+                    18082,
+                );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
@@ -115,7 +126,8 @@ const isolated =
     adminSetup ||
     coverage ||
     deploymentFixture ||
-    settings)
+    settings ||
+    health)
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema = "browser_versions_" + randomUUID().replaceAll("-", "");
@@ -131,6 +143,31 @@ if (versionFixture)
     .updateTable("instance_commit_policy")
     .set({ sharing_enabled: true })
     .execute();
+const certificateDir = health
+  ? await mkdtemp(join(tmpdir(), "nsgfw-health-"))
+  : undefined;
+const certificatePath =
+  certificateDir && join(certificateDir, "certificate.pem");
+if (certificatePath) {
+  const pem = execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-noenc",
+      "-days",
+      "10",
+      "-subj",
+      "/CN=HealthFixture",
+      "-keyout",
+      "-",
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await writeFile(certificatePath, pem, { mode: 0o600 });
+}
 // Inventory and ARM observations for the picker, kept local to the browser fixture.
 const subscription = "aaa00000-0000-4000-8000-000000000002";
 const network =
@@ -141,23 +178,26 @@ const zone: Zone = {
   id: "fixture-zone",
   name: "App subnet",
   environmentId: "aaa00000-0000-4000-8000-000000000001",
-  vnetId: deploymentFixture
-    ? network + "virtualNetworks/fixture"
-    : coverage || settings
-      ? homeVnet
+  vnetId:
+    deploymentFixture || health
+      ? network + "virtualNetworks/fixture"
+      : coverage || settings
+        ? homeVnet
+        : onboarding
+          ? vnetId
+          : "vnet-a",
+  subnetId:
+    deploymentFixture || health
+      ? network + "virtualNetworks/fixture/subnets/app-subnet"
       : onboarding
-        ? vnetId
-        : "vnet-a",
-  subnetId: deploymentFixture
-    ? network + "virtualNetworks/fixture/subnets/app-subnet"
-    : onboarding
-      ? vnetId + "/subnets/subnet-a"
-      : "subnet-a",
-  managedNsgId: deploymentFixture
-    ? network + "networkSecurityGroups/app-nsg"
-    : onboarding
-      ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
-      : "nsg-a",
+        ? vnetId + "/subnets/subnet-a"
+        : "subnet-a",
+  managedNsgId:
+    deploymentFixture || health
+      ? network + "networkSecurityGroups/app-nsg"
+      : onboarding
+        ? group + "/providers/Microsoft.Network/networkSecurityGroups/nsg-a"
+        : "nsg-a",
   prefixes: ["10.0.0.0/24"],
   settings: {
     egressPosture: "destination-enforced",
@@ -220,6 +260,46 @@ if (!adminSetup) {
       oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
     )
     .execute();
+  if (health) {
+    await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: zone.environmentId,
+        resource: "/subscriptions/" + subscription,
+      })
+      .execute();
+    const peers = [
+      { ...zone, id: "fixture-second", name: "Second subnet" },
+      { ...zone, id: "fixture-hidden", name: "Hidden peer" },
+    ];
+    await db
+      .insertInto("rule_base_value")
+      .values(
+        peers.map((peer) => ({
+          kind: "zone",
+          id: peer.id,
+          first_version: 0,
+          value: JSON.stringify({
+            ...peer,
+            subnetId: zone.vnetId + "/subnets/" + peer.id,
+            managedNsgId: network + "networkSecurityGroups/" + peer.id,
+          }),
+        })),
+      )
+      .execute();
+    await db
+      .insertInto("permission_check")
+      .values(
+        (["Reader", "Writer"] as const).map((role) => ({
+          environment_id: zone.environmentId,
+          scope: "/subscriptions/" + subscription,
+          role,
+          missing: ["Microsoft.Network/networkSecurityGroups/write"],
+          unverified: [],
+        })),
+      )
+      .execute();
+  }
   await db
     .insertInto("rule_base_value")
     .values({
@@ -231,6 +311,38 @@ if (!adminSetup) {
     })
     .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
     .execute();
+  if (health) {
+    const actor = {
+      id: randomUUID(),
+      name: "Fixture bootstrap",
+      sessionHash: randomUUID(),
+    };
+    await replaceSession(
+      db,
+      undefined,
+      {
+        tenant_id: tenantId,
+        object_id: actor.id,
+        display_name: actor.name,
+        instance_admin: true,
+        session_hash: actor.sessionHash,
+        auth_time: new Date(),
+      },
+      [],
+    );
+    for (const id of [zone.id, "fixture-second"]) {
+      const result = await changeAssignment(db, tenantId, actor, {
+        scope: "zone:" + id,
+        kind: "group",
+        principalId: viewerGroup,
+        role: "viewer",
+      });
+      if (result.status !== 204)
+        throw new Error(
+          "Failed to seed Health viewer scope: " + String(result.status),
+        );
+    }
+  }
   if (
     (versionFixture || onboarding || deploymentFixture) &&
     !coverage &&
@@ -396,6 +508,68 @@ if (deploymentFixture) {
     subscription,
     offlineAccess,
   );
+  const { observeBrowserDrift } = await import("./drift-fixture.ts");
+  await observeBrowserDrift(
+    db,
+    tenantId,
+    zone,
+    process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
+  );
+}
+if (coverage) {
+  const baseline = new Date(Date.now() - 86400000);
+  const resources = await db
+    .selectFrom("deployed_state")
+    .select("value")
+    .where("environment_id", "=", zone.environmentId)
+    .execute();
+  await confirmHitBindings(
+    db,
+    tenantId,
+    zone.environmentId,
+    1,
+    baseline,
+    baseline,
+    resources.map(({ value }) => value),
+  );
+  const access = { instance: true, grants: [], canReadZone: () => true };
+  const targets = [
+    { zone: "fixture-zone", rule: "local-a", count: 23 },
+    { zone: "remote", rule: "prod-https", count: 999 },
+  ];
+  const readings = await Promise.all(
+    targets.map(async (target) => {
+      const detail = await zoneRules(db, tenantId, access, target.zone);
+      const name = detail?.directions?.inbound.find(
+        ({ origin }) => origin.kind === "rule" && origin.ruleId === target.rule,
+      )?.name;
+      if (!detail || !name) throw new Error("Missing fixture Rule");
+      return {
+        aclGroup: detail.zone.managedNsgId.toLowerCase(),
+        aclRule: name,
+        count: target.count,
+      };
+    }),
+  );
+  await refreshRuleHits(
+    db,
+    tenantId,
+    "fixture-tool",
+    (_targets, _days, now) => {
+      const seen = new Date(now.getTime() - 22 * 60000).toISOString();
+      return Promise.resolve({
+        completeGroups: readings.map(({ aclGroup }) => aclGroup),
+        rows: readings.map((row) => ({
+          ...row,
+          oldest: seen,
+          newest: seen,
+          intervalStart: seen,
+          intervalEnd: seen,
+          workspace: "fixture",
+        })),
+      });
+    },
+  );
 }
 const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
 const app = await buildAppServer(undefined, {
@@ -409,8 +583,10 @@ const app = await buildAppServer(undefined, {
   ],
   commitPrecheck: () => Promise.resolve(null),
   db: runtime,
+  ...(certificatePath && { certificatePath }),
   origin,
   tenantId,
+  ...(coverage && { flowIdentity: "fixture-tool" }),
   flows: {
     async read(target, direction, days) {
       if (days === 7) return { status: "noAccess" };
@@ -575,6 +751,7 @@ async function stop() {
   await app.close();
   if (runtime !== db) await runtime.destroy();
   await db.destroy();
+  if (certificateDir) await rm(certificateDir, { recursive: true });
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();
     await isolated.destroy();

@@ -7,11 +7,8 @@ import { isAccessFailure, request } from "./session.js";
 
 const key = ["audit-chain"] as const;
 
-export function AuditChain() {
-  const client = useQueryClient(),
-    t = useText(),
-    intl = useIntl();
-  const health = useQuery({
+export function useAuditChain(enabled = true) {
+  return useQuery({
     queryKey: key,
     queryFn: async ({ signal }) =>
       (await request("/api/health/audit-chain", { signal })).json() as Promise<
@@ -20,7 +17,15 @@ export function AuditChain() {
     refetchInterval: (query) => (query.state.data?.pending ? 2000 : 60000),
     gcTime: 0,
     retry: false,
+    enabled,
   });
+}
+
+export function AuditChain() {
+  const client = useQueryClient(),
+    t = useText(),
+    intl = useIntl();
+  const health = useAuditChain();
   const verify = useMutation({
     mutationFn: () => request("/api/audit-log/verify", { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: key }),

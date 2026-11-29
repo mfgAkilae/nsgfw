@@ -77,6 +77,8 @@ if [[ -n "$previous" ]]; then
   fi
 fi
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image-roles.sql
+docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_api < scripts/grant-drift-runtime.sql
+docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_runtime -v drift_worker=true < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
 # The fixture imports the released server, packages and web bundle through the
 # same relative paths as the local E2E. PostgreSQL and the fake IdP use loopback.
