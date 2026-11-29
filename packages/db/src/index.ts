@@ -77,6 +77,8 @@ export { refreshServiceTagCatalog } from "./service-tag-catalog.js";
 export { refreshImport, type ImportChoice } from "./import-refresh.js";
 export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
+export { flowTuple } from "./flow-rule.js";
+export { flowImpactInput } from "./flow-impact.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
