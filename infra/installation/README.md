@@ -36,13 +36,41 @@ Assign InstanceAdmin on the enterprise application to the bootstrap operator.
 Use the role_definition_ids and tool_principal_id outputs with the existing
 environment-access module under each Environment owner's authority.
 
-For a point-in-time restore, stop serving traffic, retain the source server and
-set restore.new_name, restore.source_server_id and restore.time_utc. Review the
-new server, endpoint, DNS, administrator and migration in the plan. Verify
-the restored Instance ID and Azure state before reopening traffic. The module
-passes NSGFW_RESTORE_MARKER to the application. This application revision has
-no automatic restore-marker recovery interlock. Keep traffic and workers
-isolated until the operator reconciles the restored state.
+### Restore and verify
+
+Quiesce writes and ingress. Record the Instance ID, image digest, migration
+level and UTC restore time. In Azure verify that the source server has a backup
+covering that time and that its retention window has not expired. Use a
+versioned, access-controlled backend and reserve the workspace during cutover.
+
+For the first PITR set `restore` to the new name, source ARM ID and UTC time.
+For the second PITR **append the entire previous restore object** to
+`previous_restores` and put the new restore in `restore`. Keep creation order.
+The first server keeps its state address `restored[0]` and the second gets
+`restored[1]`. Each retains deletion protection. Use the previous server's
+ARM ID as the source to recover changes made after the first cutover.
+
+Run `./plan-restore.sh instance.tfvars.json /secure/path/new-backup-dir` in
+the initialized Instance workspace. It saves a private state snapshot, checks
+lineage, serial, source membership and checksum, then checks the saved plan
+for the new PITR server and rejects a server deletion. Store the snapshot and
+checksum in the protected backup store and verify the copy with
+`sha256sum -c state.sha256`. State and saved plans may contain sensitive data.
+Review the endpoint, DNS, Entra admin, migration and revision in the plan and
+apply that exact plan from this module directory. Keep the old server and
+snapshot until recovery is accepted. The application records the source and UTC
+time during startup. Check the Recovery reason, Instance ID and Azure evidence
+before reopening writes. Follow the [Recovery runbook](../../docs/runbooks/backup-recovery-exit.md).
+
+### Ingress and health
+
+From a client on the VNet, resolve the private origin to the environment's
+internal address and request the console over HTTPS. For public ingress, repeat
+from an allowed CIDR and verify access is denied from an unlisted CIDR.
+Both profiles expose app port 8080 behind HTTPS. Container Apps probes
+`/livez` and `/readyz` on port 8081 inside the environment. Verify the serving
+revision reports healthy, and verify the probe port is unreachable through
+public ingress. Record client location, origin, revision and result.
 
 The installer writes a portable access handoff next to the Instance inputs.
 An Environment owner runs `./access.sh HANDOFF production.tfvars.json` in the

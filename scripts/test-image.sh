@@ -69,14 +69,20 @@ docker run --rm "${options[@]}" "$image" --role migrate
 
 # Exercise the combined grants used after an Azure migration against real PostgreSQL.
 sql 'create role nsgfw_tool login'
-for grants in test-image-roles grant-audit-runtime grant-drift-runtime grant-pgboss-runtime; do
+for grants in test-image-roles grant-audit-runtime grant-drift-runtime grant-pgboss-runtime verify-hosting-grants; do
   docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -d postgres -U nsgfw_migrate \
     -v combined_role=nsgfw_tool -v runtime_role=nsgfw_tool -v audit_worker=true -v drift_worker=true \
     < "$script_dir/$grants.sql"
 done
+sql 'create database hosting_restore template postgres'
+marker='fixture-backup 2026-11-01T10:00:00Z'
 app=$(docker run --detach --network "container:$db" \
-  --env DATABASE_URL=postgresql://nsgfw_tool@127.0.0.1/postgres "$image" --role all)
+  --env DATABASE_URL=postgresql://nsgfw_tool@127.0.0.1/hosting_restore \
+  --env NSGFW_RESTORE_MARKER="$marker" --env NSGFW_IMAGE_FIXTURE=1 \
+  --mount "type=bind,src=$script_dir/test-recovery-probe.ts,dst=/tmp/test-recovery-probe.ts,readonly" \
+  --entrypoint node "$image" /tmp/test-recovery-probe.ts --role all)
 await_ready "$app" 8081
+[[ $(docker exec "$db" psql -X -At -d hosting_restore -U nsgfw_tool -c "select reason from instance_recovery") == "Database restore: $marker" ]]
 docker stop "$app" >/dev/null
 docker rm "$app" >/dev/null
 app=

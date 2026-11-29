@@ -19,5 +19,5 @@ else
   export PGOPTIONS='-c role=nsgfw_migrator'
   psql -X -v ON_ERROR_STOP=1 -v combined_role=nsgfw_tool -v runtime_role=nsgfw_tool -v audit_worker=true -v drift_worker=true \
     -f "$scripts/test-image-roles.sql" -f "$scripts/grant-audit-runtime.sql" \
-    -f "$scripts/grant-drift-runtime.sql" -f "$scripts/grant-pgboss-runtime.sql"
+    -f "$scripts/grant-drift-runtime.sql" -f "$scripts/grant-pgboss-runtime.sql" -f "$scripts/verify-hosting-grants.sql"
 fi

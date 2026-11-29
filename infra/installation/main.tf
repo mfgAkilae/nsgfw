@@ -84,11 +84,11 @@ resource "azurerm_postgresql_flexible_server" "instance" {
 }
 
 resource "azurerm_postgresql_flexible_server" "restored" {
-  count                             = var.restore == null ? 0 : 1
-  name                              = var.restore.new_name
+  count                             = length(local.restore_generations)
+  name                              = local.restore_generations[count.index].new_name
   create_mode                       = "PointInTimeRestore"
-  source_server_id                  = try(var.restore.source_server_id, null)
-  point_in_time_restore_time_in_utc = try(var.restore.time_utc, null)
+  source_server_id                  = local.restore_generations[count.index].source_server_id
+  point_in_time_restore_time_in_utc = local.restore_generations[count.index].time_utc
   lifecycle { prevent_destroy = true }
   resource_group_name           = var.resource_group_name
   location                      = var.location
@@ -106,7 +106,8 @@ resource "azurerm_postgresql_flexible_server" "restored" {
 }
 
 locals {
-  database_server = var.restore == null ? azurerm_postgresql_flexible_server.instance : azurerm_postgresql_flexible_server.restored[0]
+  restore_generations = concat(var.previous_restores, var.restore[*])
+  database_server     = var.restore == null ? azurerm_postgresql_flexible_server.instance : azurerm_postgresql_flexible_server.restored[length(var.previous_restores)]
   endpoints = {
     postgres = { zone = "privatelink.postgres.database.azure.com", target = local.database_server.id, service = "postgresqlServer" }
     vault    = { zone = "privatelink.vaultcore.azure.net", target = azurerm_key_vault.instance.id, service = "vault" }
@@ -199,4 +200,10 @@ resource "azurerm_private_dns_zone_virtual_network_link" "ingress" {
   resource_group_name   = var.resource_group_name
   virtual_network_id    = var.vnet_id
   private_dns_zone_name = azurerm_private_dns_zone.ingress[0].name
+}
+
+variable "previous_restores" {
+  description = "Earlier restore generations in creation order. Append the prior active restore when selecting a new one."
+  type        = list(object({ new_name = string, source_server_id = string, time_utc = string }))
+  default     = []
 }

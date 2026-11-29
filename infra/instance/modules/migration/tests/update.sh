@@ -14,6 +14,7 @@ module "migration" {
   image = var.image
   job_id = "/subscriptions/sub/resourceGroups/fixture/providers/Microsoft.App/jobs/migrate"
   database_generation = "fixture"
+  database_url = "postgresql://fixture/db"
 }
 resource "terraform_data" "serving_revision" {
   input = var.image
@@ -31,7 +32,7 @@ set -eu
 case "$*" in
   'containerapp job start '*) echo run-42 ;;
   'containerapp job execution show '*'--job-execution-name run-42 -o json')
-    jq -n '{properties:{status:env.FIXTURE_STATUS,template:{containers:[{image:env.TF_VAR_image}]}}}' ;;
+    jq -n '{properties:{status:env.FIXTURE_STATUS,template:{containers:[{image:env.TF_VAR_image,name:"migrate",env:[{name:"DATABASE_URL",value:env.EXPECTED_DATABASE},{name:"NSGFW_DATABASE_GENERATION",value:env.EXPECTED_GENERATION}]}]}}}' ;;
   *) exit 1 ;;
 esac
 MOCK

@@ -39,6 +39,10 @@ resource "azurerm_container_app_job" "migrate" {
       memory = "1Gi"
       args   = ["--role", "migrate"]
       env {
+        name  = "NSGFW_DATABASE_GENERATION"
+        value = terraform_data.db_logins.id
+      }
+      env {
         name  = "DATABASE_URL"
         value = local.database_url["migrator"]
       }
@@ -52,6 +56,7 @@ resource "azurerm_container_app_job" "migrate" {
 
 module "migration" {
   source              = "../instance/modules/migration"
+  database_url        = local.database_url["migrator"]
   database_generation = terraform_data.db_logins.id
   image               = var.image
   job_id              = azurerm_container_app_job.migrate.id
@@ -78,6 +83,7 @@ resource "azurerm_container_app" "instance" {
       cpu    = 0.5
       dynamic "env" {
         for_each = merge({
+          NSGFW_DATABASE_GENERATION           = terraform_data.db_logins.id
           ACCESS_CONTACT                      = var.access_contact
           DATABASE_URL                        = local.database_url["tool"]
           DATABASE_MANAGED_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.instance["tool"].client_id
@@ -108,8 +114,9 @@ resource "azurerm_container_app" "instance" {
     }
   }
   ingress {
-    external_enabled = true
-    target_port      = 8080
+    external_enabled           = true
+    allow_insecure_connections = false
+    target_port                = 8080
     dynamic "ip_security_restriction" {
       for_each = var.public_ingress_cidrs
       content {
@@ -126,3 +133,6 @@ resource "azurerm_container_app" "instance" {
 }
 
 output "origin" { value = local.origin }
+
+output "database_generation" { value = terraform_data.db_logins.id }
+output "database_host" { value = local.database_server.fqdn }

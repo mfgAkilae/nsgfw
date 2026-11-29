@@ -76,3 +76,21 @@ terraform() {
 export -f terraform
 echo '{"environment":{"environment_scopes":["/subscriptions/fixture"]}}' > "$scratch/production.tfvars.json"
 bash "$module/access.sh" "$scratch/instance.tfvars.json.access.tfvars.json" "$scratch/production.tfvars.json"
+
+# Preserve the independent snapshot on refusal, expose only a checked plan.
+terraform() {
+  case "$2" in
+    state) echo '{"version":4,"lineage":"fixture","serial":7,"resources":[{"mode":"managed","type":"azurerm_postgresql_flexible_server","instances":[{"attributes":{"id":"source"}}]}]}' ;;
+    plan) touch "${4#-out=}" ;;
+    show) jq -n --arg action "$ACTION" '{resource_changes:[
+      {type:"azurerm_postgresql_flexible_server",change:{actions:[$action]}},
+      {type:"azurerm_postgresql_flexible_server",change:{actions:["create"],after:{name:"second",create_mode:"PointInTimeRestore",source_server_id:"source"}}}]}' ;;
+    *) return 2 ;;
+  esac
+}
+export -f terraform
+echo '{"restore":{"new_name":"second","source_server_id":"source"}}' > "$scratch/restore.tfvars.json"
+ACTION=no-op bash "$module/plan-restore.sh" "$scratch/restore.tfvars.json" "$scratch/accepted"
+(cd "$scratch/accepted" && sha256sum -c state.sha256 && test -f restore.plan)
+if ACTION=delete bash "$module/plan-restore.sh" "$scratch/restore.tfvars.json" "$scratch/refused"; then exit 1; fi
+[[ ! -e $scratch/refused/restore.plan && ! -e $scratch/refused/unchecked.plan ]]

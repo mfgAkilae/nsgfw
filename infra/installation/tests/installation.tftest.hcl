@@ -58,6 +58,11 @@ variables {
   geo_redundant_backup_enabled = true
 }
 run "private_install" {
+  assert {
+    condition     = azurerm_container_app.instance.ingress[0].external_enabled && azurerm_container_app.instance.ingress[0].target_port == 8080 && !azurerm_container_app.instance.ingress[0].allow_insecure_connections && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].path == "/readyz" && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].port == 8081 && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].path == "/livez" && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].port == 8081
+    error_message = "Both profiles route HTTPS to 8080 and reserve 8081 for health probes."
+  }
+
   command = plan
   assert {
     condition     = azurerm_container_app_environment.instance.internal_load_balancer_enabled && !azurerm_postgresql_flexible_server.instance.public_network_access_enabled && !azurerm_key_vault.instance.public_network_access_enabled
@@ -100,6 +105,11 @@ run "restore_and_privileged_consent" {
   }
 }
 run "filtered_ingress" {
+  assert {
+    condition     = azurerm_container_app.instance.ingress[0].external_enabled && azurerm_container_app.instance.ingress[0].target_port == 8080 && !azurerm_container_app.instance.ingress[0].allow_insecure_connections && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].path == "/readyz" && azurerm_container_app.instance.template[0].container[0].readiness_probe[0].port == 8081 && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].path == "/livez" && azurerm_container_app.instance.template[0].container[0].liveness_probe[0].port == 8081
+    error_message = "Both profiles route HTTPS to 8080 and reserve 8081 for health probes."
+  }
+
   command = plan
   variables { public_ingress_cidrs = ["192.0.2.0/24"] }
   assert {
@@ -112,4 +122,20 @@ run "reject_unrestricted_cidr" {
   command = plan
   variables { public_ingress_cidrs = ["0.0.0.0/0"] }
   expect_failures = [var.public_ingress_cidrs]
+}
+
+run "second_restore_retains_first_server" {
+  command = plan
+  variables {
+    previous_restores = [{
+      new_name = "restore-one", source_server_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture/providers/Microsoft.DBforPostgreSQL/flexibleServers/fixture", time_utc = "2026-01-01T12:00:00Z"
+    }]
+    restore = {
+      new_name = "restore-two", source_server_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture/providers/Microsoft.DBforPostgreSQL/flexibleServers/restore-one", time_utc = "2026-01-02T12:00:00Z"
+    }
+  }
+  assert {
+    condition     = azurerm_postgresql_flexible_server.restored[0].name == "restore-one" && azurerm_postgresql_flexible_server.restored[1].name == "restore-two" && local.database_server.name == "restore-two" && one([for env in azurerm_container_app.instance.template[0].container[0].env : env.value if env.name == "NSGFW_RESTORE_MARKER"]) == "${var.restore.source_server_id} ${var.restore.time_utc}"
+    error_message = "A second restore must retain the prior server and point the workload at the new restore and marker."
+  }
 }

@@ -1,40 +1,86 @@
 import { expect, it } from "vitest";
-import { checkHosting } from "./hosting-fixture.js";
+import { checkHosting, type HostingResource } from "./hosting-fixture.js";
 
-async function fixture(status: string, jobImage: string) {
-  const name = "fixture";
-  const image = "release";
-  const template = { containers: [{ image }] };
-  return checkHosting(
-    (path) => {
-      switch (path) {
-        case "jobs/fixture-migrate/executions/fixture-run":
-          return Promise.resolve({
-            status,
-            template: { containers: [{ image: jobImage }] },
-            endTime: "2026-01-01T00:01:00Z",
-          });
-        case "containerApps/fixture":
-          return Promise.resolve({
-            latestReadyRevisionName: "revision",
-            latestRevisionName: "revision",
-          });
-        case "containerApps/fixture/revisions/revision":
-          return Promise.resolve({
-            template,
-            createdTime: "2026-01-01T00:02:00Z",
-          });
-        default:
-          throw new Error(path);
-      }
-    },
-    name,
-    "fixture-run",
-    image,
-  );
+const host = "fixture.postgres.database.azure.com";
+function template(
+  role: string,
+  image: string,
+  generation = "first",
+  server = host,
+) {
+  return {
+    containers: [
+      {
+        name: role === "tool" ? "nsgfw" : "migrate",
+        image,
+        env: [
+          {
+            name: "DATABASE_URL",
+            value: `postgresql://nsgfw_${role}@${server}/postgres?sslmode=verify-full`,
+          },
+          { name: "NSGFW_DATABASE_GENERATION", value: generation },
+        ],
+      },
+    ],
+  };
 }
-it("checks the named release execution before accepting the ready revision", async () => {
-  await fixture("Succeeded", "release");
-  await expect(fixture("Failed", "release")).rejects.toThrow();
-  await expect(fixture("Succeeded", "previous")).rejects.toThrow();
+function revision(image: string, weight: number) {
+  return {
+    name: image,
+    properties: {
+      active: true,
+      healthState: "Healthy",
+      trafficWeight: weight,
+      createdTime: "2026-01-02",
+      template: template("tool", image),
+    },
+  };
+}
+function job(image: string): HostingResource {
+  return {
+    status: "Succeeded",
+    endTime: "2026-01-01",
+    template: template("migrator", image),
+  };
+}
+it("checks every revision receiving traffic, including both sides of a split", () => {
+  const revisions = [revision("old", 30), revision("new", 70)];
+  const runs = new Map([
+    ["old", job("old")],
+    ["new", job("new")],
+  ]);
+  checkHosting(revisions, runs, host, "first");
+  runs.delete("old");
+  expect(() => {
+    checkHosting(revisions, runs, host, "first");
+  }).toThrow();
+});
+it("rejects an inactive serving revision and unaccounted traffic", () => {
+  const item = revision("image", 100);
+  const runs = new Map([["image", job("image")]]);
+  item.properties.active = false;
+  expect(() => {
+    checkHosting([item], runs, host, "first");
+  }).toThrow();
+  item.properties.active = true;
+  item.properties.trafficWeight = 0;
+  expect(() => {
+    checkHosting([item], runs, host, "first");
+  }).toThrow();
+});
+it("rejects a migration against another server, generation or release", () => {
+  for (const resource of [
+    { template: template("migrator", "image", "first", "other.example") },
+    { template: template("migrator", "image", "older") },
+    { template: template("migrator", "other") },
+    { status: "Failed" },
+    { template: undefined },
+  ]) {
+    const runs = new Map([
+      ["image", { ...job("image"), ...resource } as HostingResource],
+    ]);
+    expect(() => {
+      checkHosting([revision("image", 100)], runs, host, "first");
+    }).toThrow();
+  }
 });

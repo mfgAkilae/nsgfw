@@ -14,10 +14,16 @@ If a runner stops during a write, inspect its dedicated resource group for `nsgf
 
 The baseline NSG test uses only the nightly principal. The [linked-resource permission fixture](../../infra/tests/linked-access/README.md) requires separate setup and Tool identities to exercise its Writer checks. The [Terraform Data contract matrix](../../packages/contract/test/nightly/README.md) has its own opt-in and per-run resource groups.
 
-The hosting check reads an operator-installed Instance in the fixture group. Set
-`NSGFW_HOSTING_NAME`, `NSGFW_HOSTING_IMAGE` (the full GHCR digest reference)
-and `NSGFW_HOSTING_EXECUTION` (the migrate execution name for that release) in
-the protected Environment. Grant the nightly principal read access to the app,
-its revisions and that job's executions. Update the execution and digest together
-on upgrade. The check compares the successful execution with the latest ready
-revision and verifies that migration finished before revision creation.
+The hosting check reads an operator-installed Instance in the fixture group.
+Set NSGFW_HOSTING_NAME and copy database_host and database_generation from
+the accepted Instance outputs into NSGFW_HOSTING_DATABASE_HOST and
+NSGFW_HOSTING_DATABASE_GENERATION in the protected Environment. Record these
+again after each restore. Set NSGFW_HOSTING_IMAGE and NSGFW_HOSTING_EXECUTION
+to the verified GHCR digest reference and the specific successful execution.
+For a traffic split, supply matching comma-separated image and execution lists
+covering every served image. The nightly principal needs read access to revisions
+and job executions. The check accounts for 100 percent of revision traffic and
+compares each serving workload's image, database URL and generation against the
+execution template and operator inputs. Missing template evidence fails the check.
+Run the private and filtered-public client checks in the [installation
+runbook](../../infra/installation/README.md) from their documented network locations.

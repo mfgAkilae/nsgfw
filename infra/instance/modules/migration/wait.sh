@@ -13,7 +13,12 @@ for ((attempt=0; attempt<120; attempt++)); do
   status=$(jq -er '.properties.status' <<<"$result")
   case "$status" in
     Succeeded)
-      jq -e --arg image "$EXPECTED_IMAGE" '.properties.template.containers | length == 1 and .[0].image == $image' <<<"$result" >/dev/null
+      jq -e '
+        .properties.template.containers | length == 1 and (.[0] |
+          .name == "migrate" and .image == env.EXPECTED_IMAGE and
+          ([.env[] | select(.name=="DATABASE_URL").value] == [env.EXPECTED_DATABASE]) and
+          ([.env[] | select(.name=="NSGFW_DATABASE_GENERATION").value] == [env.EXPECTED_GENERATION]))
+      ' <<<"$result" >/dev/null
       echo "Migration execution $execution succeeded for $EXPECTED_IMAGE"
       exit 0 ;;
     Processing|Running|Pending) sleep 5 ;;

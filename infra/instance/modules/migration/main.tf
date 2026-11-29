@@ -16,11 +16,15 @@ resource "terraform_data" "execution" {
   provisioner "local-exec" {
     command = "bash \"$MIGRATION_SCRIPT\""
     environment = {
-      MIGRATION_SCRIPT = "${path.module}/wait.sh"
-      JOB_ID           = var.job_id
-      EXPECTED_IMAGE   = var.image
+      MIGRATION_SCRIPT    = "${path.module}/wait.sh"
+      EXPECTED_GENERATION = var.database_generation
+      EXPECTED_DATABASE   = var.database_url
+      JOB_ID              = var.job_id
+      EXPECTED_IMAGE      = var.image
     }
   }
 }
 
 variable "database_generation" { type = string }
+
+variable "database_url" { type = string }
