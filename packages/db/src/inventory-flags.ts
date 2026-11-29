@@ -22,10 +22,12 @@ export async function flagOptions(
     destination: string | null;
     fresh: boolean;
   }>`select f.reason, (source.inventory='verified' and (f.reason='subscriptionLeft' or exists(
-        select from inventory_poll p where p.environment_id=f.environment_id and p.available and p.revision=source.revision))) fresh,
+        select from inventory_poll p join network_observation n on n.environment_id=p.environment_id and n.complete where p.environment_id=f.environment_id and p.available and p.revision=source.revision))) fresh,
     (select d.id from environment_member m join environment d on d.id=m.environment_id and d.tenant_id=f.tenant_id and d.inventory='verified'
       join inventory_poll p on p.environment_id=d.id and p.revision=d.revision and p.available
+      join network_observation n on n.environment_id=d.id and n.complete
       where d.id<>f.environment_id and d.deployment_mode=source.deployment_mode and m.resource='/subscriptions/'||lower(split_part(f.value->>'subnetId','/',3))
+        and exists(select from jsonb_array_elements(n.snapshot->'subnets') subnet where lower(subnet->>'id')=lower(f.value->>'subnetId') and lower(subnet->>'nsgId')=lower(f.value->>'managedNsgId'))
         and lower(p.facts->'bindings'->>lower(f.value->>'subnetId'))=lower(f.value->>'managedNsgId')) destination
     from inventory_zone_flag f join environment source on source.id=f.environment_id where f.tenant_id=${tenant} and f.zone=${zone.id} and f.environment_id=${zone.environmentId}`.execute(
     db,
@@ -53,6 +55,10 @@ export async function resolutionAllowed(
   resolution: FlagResolution,
   grants: AccessGrant[],
 ) {
+  // The independent inventory sweep can finish while a resolution is in Review.
+  await sql`select environment_id from network_observation
+    where environment_id in (${resolution.source}::uuid,${resolution.destination ?? resolution.source}::uuid)
+    order by environment_id for share`.execute(db);
   const flag = await flagOptions(
     db,
     tenant,

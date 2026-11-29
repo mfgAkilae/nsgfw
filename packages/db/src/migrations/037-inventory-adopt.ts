@@ -1,12 +1,23 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
   // Only a complete, membership-verified Drift read can establish absence.
   await sql`create table inventory_poll (
     environment_id uuid primary key references environment on delete cascade,
     revision integer not null, facts jsonb not null, available boolean not null default true,
     current_adopt uuid references change_set(id) on delete set null
   )`.execute(db);
+  // An older inventory worker can still complete a read during rollout.
+  // A capable reader restores availability when it reconciles the new snapshot.
+  await sql`create function invalidate_inventory_poll() returns trigger language plpgsql as $$
+    begin
+      update inventory_poll set available=false where environment_id=new.environment_id and available;
+      return null;
+    end $$`.execute(db);
+  await sql`create trigger invalidate_inventory_poll after update of attempted_at on network_observation
+    for each row when (not new.complete or old.snapshot is distinct from new.snapshot)
+    execute function invalidate_inventory_poll()`.execute(db);
   await sql`alter table arm_deployment add column inventory_skipped text[] not null default array[]::text[]`.execute(
     db,
   );
@@ -14,10 +25,12 @@ export async function up(db: Kysely<unknown>) {
     select e.tenant_id,e.id environment_id,z.id zone,z.value,case when m.resource is null then 'subscriptionLeft' else 'subnetDeleted' end reason
     from rule_base_value z join environment e on e.id::text=z.value->>'environmentId'
     left join inventory_poll p on p.environment_id=e.id
+    left join network_observation latest on latest.environment_id=e.id
     left join environment_member m on m.environment_id=e.id and m.resource='/subscriptions/'||lower(split_part(z.value->>'subnetId','/',3))
     where z.kind='zone' and z.end_version is null and lower(z.value->>'subnetId') like '/subscriptions/%/subnets/%'
       and ((m.resource is null and (e.inventory='verified' or p.environment_id is not null)) or
-        ((p.facts->'members') ? lower(split_part(z.value->>'subnetId','/',3)) and not ((p.facts->'bindings') ? lower(z.value->>'subnetId'))))`.execute(
+        ((p.facts->'members') ? lower(split_part(z.value->>'subnetId','/',3)) and not ((p.facts->'bindings') ? lower(z.value->>'subnetId'))
+          and not exists(select from jsonb_array_elements(latest.snapshot->'subnets') subnet where lower(subnet->>'id')=lower(z.value->>'subnetId'))))`.execute(
     db,
   );
   // Check the released resource pair on the same Version boundary as ordinary retirement.
@@ -99,7 +112,11 @@ export async function up(db: Kysely<unknown>) {
   );
   await sql`create function require_inventory_adopt_reader() returns trigger language plpgsql as $$
     begin
-      if exists(select from change_set where id=new.set_id and inventory_adopt is not null)
+      if (tg_table_name='version_commit' and exists(
+          select from change_set s join environment e on e.tenant_id=s.tenant_id
+          join inventory_poll p on p.environment_id=e.id and p.revision=e.revision and p.available
+          where s.id=new.set_id and e.inventory='verified'))
+         or exists(select from change_set where id=new.set_id and inventory_adopt is not null)
          or exists(select from zone_operation where set_id=new.set_id and pins ? 'resolution') then
         if tg_table_name='version_commit' then
           if current_setting('nsgfw.inventory_publication',true) is distinct from new.set_id::text then
@@ -118,10 +135,13 @@ export async function up(db: Kysely<unknown>) {
     );
   await sql`create function inventory_flag_lease_guard() returns trigger language plpgsql as $$
     begin
-      if current_setting('nsgfw.inventory_worker',true) is distinct from '037' and exists(select from inventory_zone_flag where environment_id=new.environment_id) then return null; end if;
+      if current_setting('nsgfw.inventory_worker',true) is distinct from '037' then return null; end if;
       return new;
     end $$`.execute(db);
   await sql`create trigger inventory_flag_lease before insert on arm_environment_lease for each row execute function inventory_flag_lease_guard()`.execute(
+    db,
+  );
+  await sql`update arm_environment_lease set expires_at=clock_timestamp() where owner is not null and expires_at>clock_timestamp()`.execute(
     db,
   );
   await sql`do $$ declare p record; begin

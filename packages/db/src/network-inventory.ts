@@ -1,5 +1,8 @@
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
-import { scopeNodes, committedZonePath } from "./access.js";
+import { publicationLock } from "./deployment-plan.js";
+import { pollFacts } from "./inventory-delta.js";
+import { reconcileInventory } from "./inventory-adopt.js";
+import { lockAccess, scopeNodes, committedZonePath } from "./access.js";
 import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
@@ -52,9 +55,35 @@ export async function saveNetworkRead(
   revision: number,
   snapshot: NetworkObservation | null,
 ) {
-  return auditTransaction(db, (trx, record) =>
-    storeNetworkRead(trx, envId, revision, snapshot, record),
-  );
+  return auditTransaction(db, async (trx, record) => {
+    await lockAccess(trx);
+    await publicationLock.execute(trx);
+    const env = await storeNetworkRead(trx, envId, revision, snapshot, record);
+    if (!env) return;
+    if (!snapshot || env.inventory !== "verified") {
+      await sql`update inventory_poll set available=false where environment_id=${envId} and available`.execute(
+        trx,
+      );
+      return;
+    }
+    const members = await trx
+      .selectFrom("environment_member")
+      .select("resource")
+      .where("environment_id", "=", envId)
+      .where("resource", "like", "/subscriptions/%")
+      .execute();
+    await reconcileInventory(
+      trx,
+      env.tenant_id,
+      envId,
+      revision,
+      pollFacts(
+        snapshot,
+        members.map((m) => m.resource.slice("/subscriptions/".length)),
+      ),
+      record,
+    );
+  });
 }
 export async function storeNetworkRead(
   trx: Kysely<Database>,
@@ -65,7 +94,7 @@ export async function storeNetworkRead(
 ) {
   const env = await trx
     .selectFrom("environment")
-    .select(["revision", "tenant_id", "name"])
+    .select(["revision", "tenant_id", "name", "inventory"])
     .where("id", "=", envId)
     .forUpdate()
     .executeTakeFirst();
@@ -115,6 +144,7 @@ export async function storeNetworkRead(
       c.column("environment_id").doUpdateSet({ ...attempt, ...observed }),
     )
     .execute();
+  return env;
 }
 
 function inventoryRows(db: Kysely<Database>, tenantId: string) {
