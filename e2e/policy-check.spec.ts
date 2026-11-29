@@ -1,7 +1,14 @@
-import { expect, test, type Page } from "@playwright/test";
-test.use({
-  baseURL: "http://127.0.0.1:" + (process.env.POLICY_FIXTURE_PORT ?? "18106"),
+import { expect, test as base, type Page } from "@playwright/test";
+const baseURL =
+  "http://127.0.0.1:" + (process.env.POLICY_FIXTURE_PORT ?? "18106");
+const test = base.extend<{ editor: Page }>({
+  editor: async ({ browser }, use) => {
+    const context = await browser.newContext({ baseURL });
+    await use(await context.newPage());
+    await context.close();
+  },
 });
+test.use({ baseURL });
 test("shows the Azure assignment, effective Deny and reason in Review", async ({
   page,
 }) => {
@@ -81,7 +88,7 @@ async function openPolicyReview(page: Page) {
 
 test("shows scoped Policy evidence to the selected co-editor and withdraws access on removal", async ({
   page,
-  browser,
+  editor,
 }) => {
   await page.goto("/auth/login");
   await page.getByRole("link", { name: "Test administrator" }).click();
@@ -103,61 +110,69 @@ test("shows scoped Policy evidence to the selected co-editor and withdraws acces
     },
   });
   expect(grant.status()).toBe(204);
-  const context = await browser.newContext({ baseURL: origin });
-  try {
-    const editor = await context.newPage();
-    await editor.goto("/auth/login");
-    await editor.getByRole("link", { name: "Scoped viewer" }).click();
-    await expect(
-      editor.getByRole("link", { name: "Zones", exact: true }),
-    ).toBeVisible();
-    const { authorId } = (await (
-      await editor.request.get("/api/rule-base")
-    ).json()) as { authorId: string };
-    await openPolicyReview(page);
-    const { setId, revision } = (await (
-      await page.request.get("/api/change-sets/current/preview")
-    ).json()) as { setId: string; revision: number };
-    const url =
-      "/api/change-sets/" +
-      setId +
-      "/previews/" +
-      String(revision) +
-      "/policy-check";
-    expect(
-      (await editor.request.post(url, { headers: { origin } })).status(),
-    ).toBe(404);
-    const selection = async (p: Page) =>
-      (
-        (await (await p.request.get("/api/change-sets")).json()) as {
-          token: string;
-        }
-      ).token;
-    const member = "/api/change-sets/" + setId + "/co-editors/" + authorId;
-    expect(
-      (
-        await page.request.put(member, {
-          headers: { origin },
-          data: { token: await selection(page) },
-        })
-      ).status(),
-    ).toBe(204);
-    expect(
-      (
-        await editor.request.put("/api/change-sets/" + setId + "/current", {
-          headers: { origin },
-          data: { token: await selection(editor) },
-        })
-      ).status(),
-    ).toBe(204);
+  await editor.goto("/auth/login");
+  await editor.getByRole("link", { name: "Scoped viewer" }).click();
+  await expect(
+    editor.getByRole("link", { name: "Zones", exact: true }),
+  ).toBeVisible();
+  const { authorId } = (await (
+    await editor.request.get("/api/rule-base")
+  ).json()) as { authorId: string };
+  await openPolicyReview(page);
+  const { setId, revision } = (await (
+    await page.request.get("/api/change-sets/current/preview")
+  ).json()) as { setId: string; revision: number };
+  const url =
+    "/api/change-sets/" +
+    setId +
+    "/previews/" +
+    String(revision) +
+    "/policy-check";
+  expect(
+    (await editor.request.post(url, { headers: { origin } })).status(),
+  ).toBe(404);
+  const selection = async (p: Page) =>
+    (
+      (await (await p.request.get("/api/change-sets")).json()) as {
+        token: string;
+      }
+    ).token;
+  const member = "/api/change-sets/" + setId + "/co-editors/" + authorId;
+  expect(
+    (
+      await page.request.put(member, {
+        headers: { origin },
+        data: { token: await selection(page) },
+      })
+    ).status(),
+  ).toBe(204);
+  expect(
+    (
+      await editor.request.put("/api/change-sets/" + setId + "/current", {
+        headers: { origin },
+        data: { token: await selection(editor) },
+      })
+    ).status(),
+  ).toBe(204);
+  await test.step("Check Azure Policy as the selected co-editor", async () => {
     await editor.reload();
     await editor.getByRole("button", { name: "Review", exact: true }).click();
     const review = editor.getByRole("dialog", { name: "Review" });
-    const pending = editor.waitForResponse((r) =>
-      r.url().endsWith("/policy-check"),
-    );
-    await review.getByRole("button", { name: "Check Azure Policy" }).click();
-    const response = await pending;
+    const check = review.getByRole("button", { name: "Check Azure Policy" });
+    await expect(check).toBeEnabled();
+    const policyUrl = new URL(url, origin).href;
+    const [submitted] = await Promise.all([
+      editor.waitForRequest(
+        (r) => r.method() === "POST" && r.url() === policyUrl,
+      ),
+      check.click(),
+    ]);
+    const response = await submitted.response();
+    if (!response)
+      throw new Error(
+        "Co-editor Policy check received no response: " +
+          (submitted.failure()?.errorText ?? policyUrl),
+      );
     expect(response.status()).toBe(200);
     const result = (await response.json()) as {
       findings: { effect: string; resourceId: string }[];
@@ -175,21 +190,19 @@ test("shows scoped Policy evidence to the selected co-editor and withdraws acces
     await expect(review).not.toContainText(
       "Management access requires an exception.",
     );
-    expect(
-      (
-        await page.request.delete(member, {
-          headers: { origin },
-          data: { token: await selection(page) },
-        })
-      ).status(),
-    ).toBe(204);
-    const removed = await editor.request.post(url, { headers: { origin } });
-    expect(removed.status()).toBe(404);
-    expect(await removed.text()).toBe("");
-    const owned = await page.request.post(url, { headers: { origin } });
-    expect(owned.status()).toBe(200);
-    expect(await owned.text()).toContain("Subnet guardrail");
-  } finally {
-    await context.close();
-  }
+  });
+  expect(
+    (
+      await page.request.delete(member, {
+        headers: { origin },
+        data: { token: await selection(page) },
+      })
+    ).status(),
+  ).toBe(204);
+  const removed = await editor.request.post(url, { headers: { origin } });
+  expect(removed.status()).toBe(404);
+  expect(await removed.text()).toBe("");
+  const owned = await page.request.post(url, { headers: { origin } });
+  expect(owned.status()).toBe(200);
+  expect(await owned.text()).toContain("Subnet guardrail");
 });
