@@ -1,3 +1,4 @@
+import { vnetId as onboardingVnetId } from "../../../e2e/onboarding-fixture.js";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkRecovery } from "@nsgfw/db";
@@ -57,9 +58,14 @@ export async function attemptIncompleteOnboarding(
   draft: Pick<CommitRequest, "setId" | "revision" | "token">,
   version: number,
   reviewKey?: string,
+  readsInventoryAdopt = false,
 ) {
   const toolPathReview = reviewKey ? JSON.stringify({ reviewKey }) : null;
   await db.transaction().execute(async (trx) => {
+    if (readsInventoryAdopt)
+      await sql`select set_config('nsgfw.inventory_publication',${draft.setId},true)`.execute(
+        trx,
+      );
     await trx
       .insertInto("rule_base_version")
       .values({ number: version })
@@ -185,6 +191,30 @@ export function deploymentWorkerTest(
     },
     timeout,
   );
+}
+
+export async function addOnboardingMembership() {
+  const subscription = onboardingVnetId.split("/")[2];
+  if (!subscription) throw new Error("Missing onboarding subscription");
+
+  await db
+    .updateTable("environment")
+    .set({
+      scope: JSON.stringify({
+        kind: "subscriptions",
+        subscriptionIds: [subscriptionId, subscription],
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: envId,
+      resource: "/subscriptions/" + subscription,
+    })
+    .onConflict((conflict) => conflict.doNothing())
+    .execute();
 }
 
 beforeEach(async ({ task }) => {

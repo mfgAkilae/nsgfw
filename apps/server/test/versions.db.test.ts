@@ -116,6 +116,7 @@ import {
   options,
   restartServer,
   type Cookies,
+  addOnboardingMembership,
 } from "./publication-fixture.js";
 const ownerGroup = randomUUID(),
   editorId = randomUUID();
@@ -376,6 +377,7 @@ it("reads only the selected Zone's committed NSG rules and global Rule numbers a
     name: "current subnet",
     vnetId: zone.vnetId,
   };
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, { ...snapshot, subnets: [observed] });
   const overview = () => app.inject({ url: "/api/zones", cookies: viewer });
   expect((await overview()).json()).toEqual([
@@ -472,6 +474,7 @@ it("reads Gateway and private endpoint exceptions from the published Version aft
   await allowCommit(owner);
   const request = await edit(owner, "new", "Publish Version", "create");
   expect((await post(app, owner, request)).statusCode).toBe(201);
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, { ...onboardingFixture(), subnets: [] });
   const response = await app.inject({
     url: "/api/zones/" + zone.id + "/rules",
@@ -879,7 +882,14 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   const observed = onboardingFixture(),
     blue = onboardingVnetId + "/subnets/blue",
     green = onboardingVnetId + "/subnets/green";
+  const gateway = observed.subnets.find((s) => s.id === green);
+  if (!gateway) throw new Error("Missing gateway subnet");
+  observed.subnets = observed.subnets.filter((s) => s.id !== green);
   const observe = () => saveNetworkRead(db, envId, 1, observed);
+  await expect(observe()).rejects.toThrow(
+    "Ambiguous or out-of-scope inventory observation",
+  );
+  await addOnboardingMembership();
   await db
     .updateTable("environment")
     .set({
@@ -1213,9 +1223,7 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
   ]);
   expect((await historical(0)).subnets?.some((s) => s.id === blue)).toBe(false);
   blueSubnet.prefixes = ["10.26.11.0/24"];
-  const gateway = observed.subnets.find((s) => s.id === green);
-  if (!gateway) throw new Error("Missing gateway subnet");
-  gateway.applicationGatewayV2 = true;
+  observed.subnets.push({ ...gateway, applicationGatewayV2: true });
   await observe();
   const second = await send(
     payload(
@@ -1225,7 +1233,7 @@ it("onboards from authoritative inventory, revises changed pins, and preserves t
       false,
     ),
   );
-  expect(second.statusCode).toBe(200);
+  expect(second.statusCode, second.body).toBe(200);
   expect(second.json<RuleWorkspace>().rules).toHaveLength(1);
   expect((await publish(await ready())).statusCode).toBe(201);
   expect(await historical(1)).toEqual(pinned);
@@ -1269,6 +1277,7 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
     "/providers/Microsoft.Network/networkSecurityGroups/eastus-networks-spoke-blue";
   observed.naming.resourceGroups.push(destinationGroup);
   observed.naming.nsgIds.push(occupied);
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, observed);
   await db
     .updateTable("legacy_version_translation")
@@ -1355,10 +1364,13 @@ it("uses the base Version's existing subnet and DNS facts, validates naming coll
     token: draft.token,
   };
   await expect(attemptIncompleteOnboarding(publication, 1)).rejects.toThrow(
-    "Onboarding requires a writer handover aware publisher",
+    "Commit requires inventory Adopt support",
   );
   await expect(
-    attemptIncompleteOnboarding(publication, 1, "0".repeat(64)),
+    attemptIncompleteOnboarding(publication, 1, undefined, true),
+  ).rejects.toThrow("Onboarding requires a writer handover aware publisher");
+  await expect(
+    attemptIncompleteOnboarding(publication, 1, "0".repeat(64), true),
   ).rejects.toThrow("Onboarding requires a writer handover aware publisher");
   expect(
     await db.selectFrom("rule_base_version").select("number").execute(),
@@ -3645,6 +3657,7 @@ it("rechecks configured own subnets at listing, proposal, staging and publicatio
     .set({ resource_group_pattern: "{vnetResourceGroup}" })
     .where("id", "=", envId)
     .execute();
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, onboardingFixture());
   expect(
     (
@@ -4554,6 +4567,7 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
   // Tool subnet exclusions at selection and again in the publication transaction.
   const reinstateUrl = "/api/versions/5/revert";
   const observed = onboardingFixture();
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, {
     ...observed,
     subnets: observed.subnets.map((s, i) =>
@@ -4778,6 +4792,7 @@ it("keeps a known unfiltered endpoint usable through onboarding and a later Comm
   subnet.privateEndpointNetworkPolicies = "Disabled";
   subnet.privateEndpointIps = [dependency.destination.address];
   observed.privateEndpointSubnetIds = [subnet.id];
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, observed);
   const query = new URLSearchParams({
     environmentId: envId,
@@ -6836,7 +6851,19 @@ async function crossingDeployment(
     for (const z of [web, api])
       await saveNetworkRead(db, z.environmentId, 1, {
         vnets: peerVnets.filter((v) => v.id === z.vnetId),
-        subnets: [],
+        subnets: initial.zones
+          .filter((subnet) => subnet.environmentId === z.environmentId)
+          .map((subnet) => ({
+            id: subnet.subnetId,
+            vnetId: subnet.vnetId,
+            name: subnet.id,
+            region: "eastus",
+            prefixes: subnet.prefixes,
+            nsgId: subnet.managedNsgId,
+            privateEndpointNetworkPolicies: "Enabled",
+            privateEndpointIps: [],
+            reasons: [],
+          })),
         networkInterfaces: [],
         privateEndpoints: [],
         privateEndpointSubnetIds: [],
@@ -10044,6 +10071,7 @@ it("reports the winning changed flow when an existing Rule opens traffic despite
     })
     .where("id", "=", envId)
     .execute();
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, observation);
   await edit(
     owner,
@@ -10133,14 +10161,8 @@ it("retains one shared snapshot while two subnets choose independent Import sett
     })
     .where("id", "=", envId)
     .execute();
+  await addOnboardingMembership();
   await saveNetworkRead(db, envId, 1, observation);
-  await db
-    .insertInto("environment_member")
-    .values({
-      environment_id: envId,
-      resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
-    })
-    .execute();
   const previewAccess = async (method: "PUT" | "DELETE") => {
     expect(
       (
@@ -10279,6 +10301,7 @@ it.each(["keep", "reimport"] as const)(
       })
       .where("id", "=", envId)
       .execute();
+    await addOnboardingMembership();
     await saveNetworkRead(db, envId, 1, observation);
     await edit(owner, "independent", "Independent Rule", "create", {}, false);
     const { added, request } = await stageDeploymentZone(

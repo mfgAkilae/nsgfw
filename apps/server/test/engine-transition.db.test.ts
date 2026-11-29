@@ -921,7 +921,7 @@ it.each(["overlap", "disjoint", "stale"] as const)(
       tenantId,
       zone.environmentId,
       () => Promise.reject(new Error("Fixture must hold before dispatch")),
-      () => Promise.resolve(null),
+      () => Promise.reject(new Error("Fixture must hold before verification")),
       (resources) => {
         planned.push(...resources);
         return Promise.resolve("Fixture hold");
