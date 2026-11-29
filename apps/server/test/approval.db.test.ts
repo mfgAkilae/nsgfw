@@ -378,6 +378,35 @@ it("submits a Deny prepared by a pre-029 worker once and respects rejection", as
       db,
     );
   expect(open.rows).toHaveLength(0);
+  const dismissal = (reason: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + proposal.id + "/dismiss-expiry",
+      cookies: owner,
+      headers: { origin },
+      payload: { reason },
+    });
+  expect((await dismissal("   ")).statusCode).toBe(422);
+  expect((await dismissal("Keep the existing Deny")).statusCode).toBe(204);
+  await sweep();
+  const history = await app.inject({
+    url: "/api/change-sets?all=true",
+    cookies: owner,
+  });
+  expect(history.statusCode, history.body).toBe(200);
+  expect(history.json<{ all: unknown[] }>().all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "discarded",
+      takeOver: null,
+      canDismiss: false,
+    }),
+  );
+  const receipts = await sql<{
+    reason: string;
+  }>`select reason from audit_entry where "setId"=${proposal.id}
+    and action='dismissExpiredDeny' and result='success'`.execute(db);
+  expect(receipts.rows).toEqual([{ reason: "Keep the existing Deny" }]);
 }, 30000);
 
 it.each(["protected", "mixed", "rejected"] as const)(

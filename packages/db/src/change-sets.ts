@@ -1,9 +1,19 @@
 import { sql, type Kysely, type RawBuilder } from "kysely";
-import { hasRole } from "@nsgfw/model/access";
+import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type { Database } from "./index.js";
 import { scopedRead, withCoverage } from "./coverage-access.js";
 import { visibleDraftEdits } from "./draft-visibility.js";
-import { type AccessActor } from "./access.js";
+import { sessionGrants, type AccessActor } from "./access.js";
+import { waitingExpiryProposals } from "./rule-expiry.js";
+import { validInventoryProposal } from "./inventory-flags.js";
+import { inventoryActor } from "./inventory-delta.js";
+import { recoveryStatus } from "./instance-recovery.js";
+import { loadPreviewSource } from "./draft-previews.js";
+import {
+  approvalRequirements,
+  compileReview,
+  submittedReviews,
+} from "./approval-review.js";
 import { changeSetScopes } from "./audit-log.js";
 
 type Db = Kysely<Database>;
@@ -17,6 +27,18 @@ export function participant(person: Person, allowShared = true) {
       where m.set_id=s.id and m.tenant_id=s.tenant_id and m.editor_id=lower(${person.id}))))`;
 }
 const open = sql<boolean>`not s.discarded and not exists(select from version_commit v where v.set_id=s.id)`;
+const conflict = sql<boolean>`exists(select from rebase_conflict c where c.set_id=s.id and c.resolved_revision is null)`;
+const rejected = sql<boolean>`coalesce((select a.action='reject' from audit_entry a
+  where a."setId"=s.id and a."tenantId"=s.tenant_id and a.action in ('submit','reject') and a.result='success'
+  order by a.id desc limit 1),false)
+  and not exists(select from change_set_submission u where u.set_id=s.id and u.revision=s.revision)`;
+// A prepared Revert keeps its human owner on the draft while the tool owns
+// publication. A rejected tool submission has no submission row left.
+const toolRevert = sql<boolean>`exists(select from emergency_commit e where e.revert_id=s.id and (
+  exists(select from change_set_submission u where u.set_id=s.id and u.submitted_by='tool:emergency-revert')
+  or (${rejected} and not exists(select from audit_entry a where a."setId"=s.id and a."tenantId"=s.tenant_id
+    and a.action='takeOverToolChangeSet' and a.result='success'))
+))`;
 
 export function contributions(
   setId: RawBuilder<unknown>,
@@ -32,7 +54,7 @@ export function contributions(
     union all select author_id,1 from internal_space_operation where set_id=${setId}
     union all select distinct resolver_id,0 from rebase_conflict where set_id=${setId} and resolver_id is not null
     union all select distinct operation->>'author_id',0 from superseded_operation where set_id=${setId} and operation ? 'author_id'
-    union all select "actorId",0 from audit_entry where "setId"=${setId} and action='claimExpiredDeny' and result='success'`;
+    union all select "actorId",0 from audit_entry where "setId"=${setId} and action in ('claimExpiredDeny','claimInventoryAdopt','takeOverToolChangeSet') and result='success'`;
 }
 
 // A layout-only contribution does not make an approver the author of the
@@ -124,7 +146,23 @@ export async function selectRemainingDraft(db: Db, person: Person) {
   if (next) await selectDraft(db, person, next.id);
 }
 
+export type SetState =
+  | "draft"
+  | "submitted"
+  | "approved"
+  | "rejected"
+  | "conflict"
+  | "committed"
+  | "discarded";
 export interface DraftEntry {
+  yours: boolean;
+  selectable: boolean;
+  state: SetState;
+  tool: string | null;
+  takeOver: "managed" | "expiry" | null;
+  canHandOver: boolean;
+  canDismiss: boolean;
+
   id: string;
   ownerId: string;
   coeditors: string[];
@@ -136,7 +174,11 @@ export interface DraftEntry {
   description: string;
   ticket: string;
 }
-export function listChangeSets(db: Db, person: Person & AccessActor) {
+export function listChangeSets(
+  db: Db,
+  person: Person & AccessActor,
+  all = false,
+) {
   return scopedRead(
     db,
     person.tenant,
@@ -145,19 +187,113 @@ export function listChangeSets(db: Db, person: Person & AccessActor) {
     async (trx, access) => {
       const allowShared = hasRole(access.grants, "editor");
       const { token, set } = await selection(trx, person, allowShared);
+      const sharing =
+        all &&
+        allowShared &&
+        (
+          await trx
+            .selectFrom("instance_commit_policy")
+            .select("sharing_enabled")
+            .where("singleton", "=", true)
+            .executeTakeFirstOrThrow()
+        ).sharing_enabled;
+      const manageProposals =
+        all && allowShared && (await recoveryStatus(trx)).mode === "normal";
+      const scopedAdmin =
+        hasRole(access.grants, "admin") &&
+        !hasRole(access.grants, "admin", ["instance"]);
+      const reviews = new Map(
+        (all
+          ? await submittedReviews(trx, person.tenant, person, access)
+          : []
+        ).map((row) => [row.id, row]),
+      );
+      const expiry = new Map(
+        (all
+          ? await waitingExpiryProposals(
+              trx,
+              person.tenant,
+              access.grants,
+              new Set(),
+              true,
+            )
+          : []
+        ).map((row) => [row.id, row]),
+      );
+      const visible = [...new Set([...reviews.keys(), ...expiry.keys()])];
       const result = await sql<
         DraftEntry & { revision: number }
       >`select s.id,s.owner_id as "ownerId", s.owner_id=${person.id} as owned,
       s.id is not distinct from ${set?.id ?? null}::uuid as current,s.revision,s.base_version as "baseVersion",s.description,s.ticket,
       array(select m.editor_id from change_set_coeditor m where m.set_id=s.id order by m.editor_id) as coeditors,
+      (${participant(person, allowShared)} or exists(select from (${contributions(sql.ref("s.id"))}) a where a.author_id=${person.id})) as yours,
+      (${participant(person, allowShared)} and ${open} and ${allowShared}) as selectable,
+      case when s.owner_id like 'tool:%' then s.owner_id
+        when ${toolRevert} then 'tool:emergency-revert' end as tool,
+      case when s.discarded then 'discarded'
+        when exists(select from version_commit v where v.set_id=s.id) then 'committed'
+        when ${conflict} then 'conflict'
+        when ${rejected} then 'rejected'
+        else 'draft' end as state,
       stats."editCount", stats.authors from change_set s cross join lateral (
         select coalesce(sum(edits),0)::integer as "editCount", coalesce(jsonb_agg(to_jsonb(counts) order by id),'[]') as authors from
           (select author_id as id,sum(edits)::integer as edits from (${contributions(sql.ref("s.id"))}) e group by author_id) counts
-      ) stats where ${participant(person, allowShared)} and ${open} order by current desc,s.id`.execute(
-        trx,
-      );
+      ) stats where s.tenant_id=${person.tenant}
+        and ((not ${all} and ${participant(person, allowShared)} and ${open}) or (${all} and (${access.instance} or ${participant(person, allowShared)}
+          or exists(select from (${contributions(sql.ref("s.id"))}) a where a.author_id=${person.id})
+          or s.id=any(${visible}::uuid[])
+          or ${open}))) order by current desc,s.id`.execute(trx);
       const sets: DraftEntry[] = [];
       for (const { revision, ...entry } of result.rows) {
+        const review = reviews.get(entry.id);
+        if (entry.state === "draft" && review)
+          entry.state = review.state === "approved" ? "approved" : "submitted";
+        const active =
+          entry.state !== "committed" && entry.state !== "discarded";
+        const managed =
+          entry.tool === inventoryActor ||
+          entry.tool === "tool:emergency-revert";
+        const needsScope =
+          scopedAdmin ||
+          (!access.instance &&
+            (managed || (!entry.yours && !review && !expiry.has(entry.id))));
+        const affected =
+          all && active && needsScope
+            ? await managementScopes(trx, person.tenant, entry.id, revision)
+            : [];
+        const admin = administers(access.grants, affected);
+        const visible = affected.some((r) =>
+          hasRole(access.grants, "viewer", r.path),
+        );
+        if (
+          !access.instance &&
+          !entry.yours &&
+          !review &&
+          !expiry.has(entry.id) &&
+          !visible
+        )
+          continue;
+        const escalated =
+          entry.state === "rejected" || entry.state === "conflict";
+        const canManage =
+          managed &&
+          active &&
+          allowShared &&
+          (escalated ? admin : access.instance || visible);
+        entry.takeOver =
+          manageProposals && expiry.has(entry.id)
+            ? "expiry"
+            : manageProposals &&
+                canManage &&
+                (entry.tool !== inventoryActor ||
+                  (await validInventoryProposal(trx, person.tenant, entry.id)))
+              ? "managed"
+              : null;
+        entry.canDismiss =
+          manageProposals &&
+          (expiry.get(entry.id)?.canDismiss ?? (canManage && escalated));
+        entry.canHandOver =
+          active && !entry.tool && sharing && (entry.owned || admin);
         if (!access.instance && entry.editCount > 0) {
           const { visible: edits } = await visibleDraftEdits(
             trx,
@@ -182,15 +318,126 @@ export function listChangeSets(db: Db, person: Person & AccessActor) {
         }
         sets.push(entry);
       }
-      return { token, sets };
+      return {
+        token,
+        sets: sets.filter((entry) => entry.selectable || entry.current),
+        ...(all && { all: sets }),
+      };
     },
+    { currentMembership: all },
   );
 }
 type Change =
   | { kind: "new" }
   | { kind: "select"; id: string }
   | { kind: "add" | "remove"; id: string; editor: string }
+  | { kind: "takeOver"; id: string }
+  | { kind: "dismiss"; id: string; reason: string }
+  | { kind: "handover"; id: string; editor: string; expectedOwner: string }
   | { kind: "details"; id: string; description: string; ticket: string };
+
+async function managementScopes(
+  db: Db,
+  tenant: string,
+  id: string,
+  revision: number,
+) {
+  const source = await loadPreviewSource(db, { set_id: id, revision });
+  const compiled = source && compileReview(source);
+  return compiled
+    ? approvalRequirements(db, tenant, compiled.draft, compiled.translation)
+    : [];
+}
+
+function administers(
+  grants: AccessGrant[],
+  affected: Awaited<ReturnType<typeof managementScopes>>,
+) {
+  return (
+    hasRole(grants, "admin", ["instance"]) ||
+    affected.some(
+      (r) => r.scope.startsWith("zone:") && hasRole(grants, "admin", r.path),
+    )
+  );
+}
+
+async function manageToolSet(
+  trx: Db,
+  author: Author,
+  id: string,
+  dismiss: string | undefined,
+  record: Parameters<Parameters<typeof withCoverage>[2]>[2],
+) {
+  if (dismiss !== undefined && !dismiss.trim()) return 422;
+  if ((await recoveryStatus(trx)).mode !== "normal") return 409;
+  const target = (
+    await sql<{ revision: number; inventory: boolean; escalated: boolean }>`
+    select s.revision, s.owner_id=${inventoryActor} as inventory,
+      (${rejected} or ${conflict}) as escalated
+    from change_set s
+    where s.tenant_id=${author.tenant} and s.id=${id} and ${open}
+      and (s.owner_id=${inventoryActor} or ${toolRevert}) for no key update of s`.execute(
+      trx,
+    )
+  ).rows[0];
+  if (!target) return 404;
+  const affected = await managementScopes(
+    trx,
+    author.tenant,
+    id,
+    target.revision,
+  );
+  const scope = await sessionGrants(trx, author.tenant, author, true);
+  if (!hasRole(scope, "editor")) return 403;
+  const visible =
+    hasRole(scope, "viewer", ["instance"]) ||
+    affected.some((r) => hasRole(scope, "viewer", r.path));
+  if (target.escalated ? !administers(scope, affected) : !visible) return 404;
+  if (dismiss !== undefined) {
+    if (!target.escalated) return 409;
+    await trx
+      .updateTable("change_set")
+      .set({ discarded: true })
+      .where("id", "=", id)
+      .execute();
+  } else {
+    if (
+      target.inventory &&
+      !(await validInventoryProposal(trx, author.tenant, id))
+    )
+      return 409;
+    await trx
+      .updateTable("change_set")
+      .set({ owner_id: author.id })
+      .where("id", "=", id)
+      .execute();
+    await sql`delete from change_set_coeditor where set_id=${id} and editor_id=lower(${author.id})`.execute(
+      trx,
+    );
+    if (!target.inventory)
+      await sql`update change_set_submission set submitted_by=${author.id} where set_id=${id}`.execute(
+        trx,
+      );
+    await sql`update current_change_set set set_id=null, token=gen_random_uuid() where set_id=${id} and owner_id<>${author.id}`.execute(
+      trx,
+    );
+    await selectDraft(trx, author, id);
+  }
+  record({
+    tenantId: author.tenant,
+    actorId: author.id,
+    actor: author.name,
+    kind: "changeSets",
+    action:
+      dismiss === undefined ? "takeOverToolChangeSet" : "dismissToolChangeSet",
+    subject: id,
+    setId: id,
+    result: "success",
+    reason: dismiss?.trim() ?? "Took over a tool Change set",
+    scopes: affected.map((r) => r.scope),
+  });
+  return 204;
+}
 
 export function manageChangeSets(
   db: Db,
@@ -199,16 +446,46 @@ export function manageChangeSets(
   change: Change,
 ) {
   return withCoverage(
-    { db, tenant: author.tenant, actor: author },
+    {
+      db,
+      tenant: author.tenant,
+      actor: author,
+      currentMembership:
+        change.kind === "handover" ||
+        change.kind === "takeOver" ||
+        change.kind === "dismiss",
+      lockRecovery: change.kind === "takeOver" || change.kind === "dismiss",
+    },
     "draft",
     async (trx, access, record) => {
       if (!hasRole(access.grants, "editor")) return 403;
-      const locked = await lockSelection(
-        trx,
-        author,
-        "id" in change ? { target: change.id } : {},
-      );
-      if ("id" in change && !locked.some((row) => row.id === change.id))
+      if (change.kind === "takeOver" || change.kind === "dismiss") {
+        if ("kind" in author && author.kind === "servicePrincipal") return 403;
+        return manageToolSet(
+          trx,
+          author,
+          change.id,
+          change.kind === "dismiss" ? change.reason : undefined,
+          record,
+        );
+      }
+      if (change.kind === "handover")
+        await sql`select id from change_set s where s.tenant_id=${author.tenant} and s.id=${change.id} and ${open} for no key update of s`.execute(
+          trx,
+        );
+      const locked =
+        change.kind === "handover"
+          ? []
+          : await lockSelection(
+              trx,
+              author,
+              "id" in change ? { target: change.id } : {},
+            );
+      if (
+        "id" in change &&
+        change.kind !== "handover" &&
+        !locked.some((row) => row.id === change.id)
+      )
         return 404;
       const current = await selection(trx, author);
       if (current.token !== token) return 409;
@@ -227,7 +504,11 @@ export function manageChangeSets(
               .selectFrom("change_set as s")
               .selectAll()
               .where("id", "=", change.id)
-              .where(participant(author))
+              .where(
+                change.kind === "handover"
+                  ? sql<boolean>`s.tenant_id=${author.tenant} and s.owner_id not like 'tool:%' and not ${toolRevert}`
+                  : participant(author),
+              )
               .where(open)
               .executeTakeFirst();
       if (!target) return 404;
@@ -240,8 +521,18 @@ export function manageChangeSets(
             ? "Created a private Change set"
             : "Selected the current Change set";
       } else {
-        if (target.id !== current.set?.id) return 409;
+        if (
+          change.kind !== "details" &&
+          change.kind !== "handover" &&
+          target.id !== current.set?.id
+        )
+          return 409;
         if (change.kind === "details") {
+          if (
+            target.description === change.description.trim() &&
+            target.ticket === change.ticket.trim()
+          )
+            return 204;
           await trx
             .updateTable("change_set")
             .set({
@@ -252,19 +543,82 @@ export function manageChangeSets(
             .execute();
           reason = "Changed description or ticket reference";
         } else {
-          if (target.owner_id !== author.id) return 403;
-          if (change.editor === author.id.toLowerCase()) return 422;
-          if (change.kind === "add") {
+          if (change.kind === "handover") {
+            const currentGrants = await sessionGrants(
+              trx,
+              author.tenant,
+              author,
+              true,
+            );
+            if (!hasRole(currentGrants, "editor")) return 403;
+            const isRetry =
+              target.owner_id === change.editor &&
+              target.owner_id.toLowerCase() !==
+                change.expectedOwner.toLowerCase();
+            if (
+              target.owner_id !== author.id &&
+              !administers(
+                currentGrants,
+                await managementScopes(
+                  trx,
+                  author.tenant,
+                  target.id,
+                  target.revision,
+                ),
+              )
+            ) {
+              const formerOwner =
+                isRetry &&
+                change.expectedOwner.toLowerCase() ===
+                  author.id.toLowerCase() &&
+                (await trx
+                  .selectFrom("change_set as s")
+                  .select("id")
+                  .where("id", "=", target.id)
+                  .where(participant(author))
+                  .executeTakeFirst());
+              return formerOwner ? 204 : 404;
+            }
+            if (
+              target.owner_id.toLowerCase() !==
+              change.expectedOwner.toLowerCase()
+            )
+              return isRetry ? 204 : 409;
+          } else if (target.owner_id !== author.id) return 403;
+          if (change.editor === target.owner_id.toLowerCase()) return 422;
+          if (change.kind === "add" || change.kind === "handover") {
             const gate = await sql<{
               enabled: boolean;
             }>`select sharing_enabled as enabled from instance_commit_policy where singleton`.execute(
               trx,
             );
             if (!gate.rows[0]?.enabled) return 409;
-            const result =
-              await sql`insert into change_set_coeditor(set_id,tenant_id,editor_id) values(${target.id},${author.tenant},${change.editor})
+            if (change.kind === "handover") {
+              await trx
+                .insertInto("user_preferences")
+                .values({ tenant_id: author.tenant, object_id: change.editor })
+                .onConflict((c) =>
+                  c.columns(["tenant_id", "object_id"]).doNothing(),
+                )
+                .execute();
+              await sql`insert into change_set_coeditor(set_id,tenant_id,editor_id)
+                values (${target.id},${author.tenant},lower(${target.owner_id})) on conflict do nothing`.execute(
+                trx,
+              );
+              await sql`delete from change_set_coeditor where set_id=${target.id} and editor_id=${change.editor}`.execute(
+                trx,
+              );
+              await trx
+                .updateTable("change_set")
+                .set({ owner_id: change.editor })
+                .where("id", "=", target.id)
+                .execute();
+            } else {
+              const result =
+                await sql`insert into change_set_coeditor(set_id,tenant_id,editor_id) values(${target.id},${author.tenant},${change.editor})
             on conflict do nothing returning editor_id`.execute(trx);
-            if (!result.rows.length) return 204;
+              if (!result.rows.length) return 204;
+            }
           } else {
             const result =
               await sql`delete from change_set_coeditor where set_id=${target.id} and editor_id=${change.editor} returning editor_id`.execute(
@@ -276,9 +630,11 @@ export function manageChangeSets(
             );
           }
           reason =
-            (change.kind === "add"
-              ? "Added co-editor "
-              : "Removed co-editor ") + change.editor;
+            (change.kind === "handover"
+              ? "Handed over to "
+              : change.kind === "add"
+                ? "Added co-editor "
+                : "Removed co-editor ") + change.editor;
         }
         await sql`update current_change_set set token=gen_random_uuid() where set_id=${target.id}`.execute(
           trx,
@@ -290,6 +646,7 @@ export function manageChangeSets(
         add: "addCoeditor",
         remove: "removeCoeditor",
         details: "updateChangeSet",
+        handover: "handOverChangeSet",
       };
       record({
         tenantId: author.tenant,

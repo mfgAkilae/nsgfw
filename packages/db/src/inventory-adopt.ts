@@ -8,6 +8,7 @@ import {
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
+import { inventoryActor } from "./inventory-delta.js";
 import { validInventoryProposal } from "./inventory-flags.js";
 import { baseline } from "./rule-edits.js";
 import {
@@ -33,7 +34,7 @@ import {
 } from "./inventory-delta.js";
 
 type Db = Kysely<Database>;
-export const inventoryActor = "tool:inventory-adopt";
+
 export async function currentPolls(db: Db, tenant: string) {
   return (
     await sql<{
@@ -163,6 +164,12 @@ export async function reconcileInventory(
     return;
   }
   if (!proposal) return;
+  const dismissed = await sql`select from change_set s
+    where s.tenant_id=${tenant} and s.discarded and s.inventory_adopt=${JSON.stringify(proposal)}::jsonb
+    and exists(select from audit_entry a where a."setId"=s.id and a.action='dismissToolChangeSet' and a.result='success')`.execute(
+    db,
+  );
+  if (dismissed.rows.length) return;
   await sql`insert into user_preferences(tenant_id,object_id) values(${tenant},${inventoryActor}) on conflict do nothing`.execute(
     db,
   );

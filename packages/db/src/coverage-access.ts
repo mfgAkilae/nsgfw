@@ -1,3 +1,4 @@
+import { recoveryStatus } from "./instance-recovery.js";
 import { hasRole, type AccessRole } from "@nsgfw/model/access";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { auditTransaction, type AuditEvent } from "./audit-log.js";
@@ -30,7 +31,7 @@ async function coverageAccess(
         .where("tenant_id", "=", tenant)
         .where("object_id", "=", actor.id);
       await (
-        mode === "read" ? preferences.forShare() : preferences.forUpdate()
+        mode === "read" ? preferences.forShare() : preferences.forNoKeyUpdate()
       ).executeTakeFirst();
     }
     await lockDraftPublication(db);
@@ -70,11 +71,13 @@ export function withCoverage<T>(
     tenant,
     actor,
     currentMembership = false,
+    lockRecovery = false,
   }: {
     db: Db;
     tenant: string;
     actor: AccessActor;
     currentMembership?: boolean;
+    lockRecovery?: boolean;
   },
   mode: CoverageMode,
   work: (
@@ -88,6 +91,7 @@ export function withCoverage<T>(
     auditTransaction(connection, async (trx, record) => {
       if (snapshot)
         await sql`set transaction isolation level repeatable read`.execute(trx);
+      if (lockRecovery) await recoveryStatus(trx, "share");
       const access = await coverageAccess(
         trx,
         tenant,

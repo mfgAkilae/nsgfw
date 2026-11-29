@@ -365,6 +365,7 @@ export function ConsoleShell({
                 management={management}
                 canEdit={canEdit}
                 inbox={inbox}
+                showAll={section.id === "changes"}
               />
               {section.id === "inbox" && <ScheduleInbox />}
             </>

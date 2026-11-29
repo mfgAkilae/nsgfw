@@ -9,6 +9,8 @@ import {
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Zone } from "@nsgfw/model";
 
+export const inventoryActor = "tool:inventory-adopt";
+
 export type Fact =
   | { kind: "vnet"; id: string; value: InventoryVnet | null }
   | {

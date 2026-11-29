@@ -1,13 +1,32 @@
 import { useReviews } from "./ReviewDecision.js";
 import { Inbox, type useInbox } from "./Inbox.js";
 import { Review } from "./DraftBar.js";
-import { useEffect, useState } from "react";
+import type { DirectoryPrincipal } from "@nsgfw/model/access";
+import { useEffect, useRef, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
 import { draftChanged, DraftWriteEvent } from "./draft-events.js";
 import "./change-sets.css";
 
+const states = [
+  "draft",
+  "submitted",
+  "approved",
+  "rejected",
+  "conflict",
+  "committed",
+  "discarded",
+] as const;
+type SetState = (typeof states)[number];
+type Filter = "yours" | "all" | "tool" | SetState;
 interface DraftEntry {
+  state: SetState;
+  yours: boolean;
+  selectable: boolean;
+  tool: string | null;
+  takeOver: "managed" | "expiry" | null;
+  canDismiss: boolean;
+  canHandOver: boolean;
   id: string;
   ownerId: string;
   coeditors: string[];
@@ -22,13 +41,19 @@ interface DraftEntry {
 interface List {
   token: string;
   sets: DraftEntry[];
+  all?: DraftEntry[];
 }
-export function useChangeSets(onSwitch: () => void) {
+export function useChangeSets(
+  onSwitch: () => void,
+  all = false,
+  enabled = true,
+) {
   const [list, setList] = useState<List | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(false),
     [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     let controller: AbortController | undefined;
     let expectedFirstDraft: string | undefined;
     let previousId: string | null | undefined;
@@ -38,9 +63,12 @@ export function useChangeSets(onSwitch: () => void) {
       const active = new AbortController();
       controller = active;
       try {
-        const result = await request("/api/change-sets", {
-          signal: active.signal,
-        });
+        const result = await request(
+          "/api/change-sets" + (all ? "?all=true" : ""),
+          {
+            signal: active.signal,
+          },
+        );
         const data = (await result.json()) as List;
         if (!active.signal.aborted) {
           const currentId = data.sets.find((s) => s.current)?.id ?? null;
@@ -83,7 +111,7 @@ export function useChangeSets(onSwitch: () => void) {
       clearInterval(timer);
       window.removeEventListener(draftChanged, refresh);
     };
-  }, [onSwitch]);
+  }, [onSwitch, all, enabled]);
   async function change(
     path: string,
     method: string,
@@ -151,6 +179,95 @@ export function DraftSwitcher({ management }: { management: DraftManagement }) {
     </select>
   );
 }
+function Handover({
+  draft,
+  management,
+}: {
+  draft: DraftEntry;
+  management: DraftManagement;
+}) {
+  const t = useText();
+  const [query, setQuery] = useState("");
+  const [people, setPeople] = useState<DirectoryPrincipal[]>([]);
+  const [recipient, setRecipient] = useState("");
+  const [failed, setFailed] = useState(false);
+  async function findPeople() {
+    setRecipient("");
+    setPeople([]);
+    setFailed(false);
+    try {
+      const result = await request(
+        "/api/change-sets/people?" +
+          new URLSearchParams({ q: query.trim() }).toString(),
+        {},
+      );
+      setPeople((await result.json()) as DirectoryPrincipal[]);
+    } catch {
+      setFailed(true);
+    }
+  }
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void findPeople();
+      }}
+    >
+      <label>
+        {t("personSearch")}
+        <input
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPeople([]);
+            setRecipient("");
+          }}
+        />
+      </label>
+      <button
+        className="basic-button"
+        disabled={query.trim().length < 2 || management.busy}
+      >
+        {t("findSetPeople")}
+      </button>
+      {failed && <p role="alert">{t("accessLookupFailed")}</p>}
+      {people.length > 0 && (
+        <>
+          <select
+            aria-label={t("setOwner")}
+            value={recipient}
+            onChange={(event) => {
+              setRecipient(event.target.value);
+            }}
+          >
+            <option value="">{t("setOwner")}</option>
+            {people
+              .filter((person) => person.id !== draft.ownerId)
+              .map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.name}
+                </option>
+              ))}
+          </select>
+          <button
+            type="button"
+            className="basic-button"
+            disabled={!recipient || management.busy}
+            onClick={() =>
+              void management.change("/" + draft.id + "/owner", "PUT", {
+                editor: recipient,
+                expectedOwner: draft.ownerId,
+              })
+            }
+          >
+            {t("handOverSet")}
+          </button>
+        </>
+      )}
+    </form>
+  );
+}
+
 function Details({
   draft,
   management,
@@ -208,7 +325,8 @@ function Details({
           {t("saveSetDetails")}
         </button>
       </form>
-      {draft.owned && (
+      {draft.canHandOver && <Handover draft={draft} management={management} />}
+      {draft.owned && draft.current && (
         <>
           <form
             onSubmit={(e) => {
@@ -257,14 +375,47 @@ function Details({
     </details>
   );
 }
+function RowTakeover({
+  close,
+  confirm,
+  busy,
+  failed,
+}: {
+  close: () => void;
+  confirm: () => void;
+  busy: boolean;
+  failed: boolean;
+}) {
+  const t = useText();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => dialog.current?.showModal(), []);
+  return (
+    <dialog ref={dialog} aria-labelledby="row-takeover-title" onCancel={close}>
+      <h2 id="row-takeover-title">{t("takeOverSet")}</h2>
+      <p>{t("inboxTakeoverDetails")}</p>
+      {failed && <p role="alert">{t("inboxClaimFailed")}</p>}
+      <button className="basic-button" disabled={busy} onClick={close}>
+        {t("closeReview")}
+      </button>
+      <button className="primary-button" disabled={busy} onClick={confirm}>
+        {t("takeOverSet")}
+      </button>
+    </dialog>
+  );
+}
+
+const ignoreSwitch = () => undefined;
+
 export function ChangeSets({
   management,
   canEdit,
   inbox,
+  showAll,
 }: {
   inbox: ReturnType<typeof useInbox>;
   management: DraftManagement;
   canEdit: boolean;
+  showAll: boolean;
 }) {
   const t = useText(),
     { list, busy, select } = management;
@@ -286,14 +437,42 @@ export function ChangeSets({
       );
       setClaimError(!response.ok);
       if (response.ok) window.dispatchEvent(new Event(draftChanged));
+      return response.ok;
     } catch {
       setClaimError(true);
+      return false;
     }
   }
   const listed = entries.filter(
     (entry) => !inbox.rows?.some((row) => row.id === entry.id),
   );
-  const states = new Map(entries.map((entry) => [entry.id, entry.state]));
+  const allManagement = useChangeSets(ignoreSwitch, true, showAll);
+  const [filter, setFilter] = useState<Filter>("yours");
+  const [search, setSearch] = useState("");
+  const [takeover, setTakeover] = useState<DraftEntry>();
+  const [takingOver, setTakingOver] = useState(false);
+  const [dismissal, setDismissal] = useState<{ id: string; reason: string }>();
+  const filters: Filter[] = ["yours", "all", ...states, "tool"];
+  const all = allManagement.list?.all ?? [];
+  const matches = (row: DraftEntry, value: Filter) =>
+    value === "all" ||
+    (value === "yours"
+      ? row.yours
+      : value === "tool"
+        ? Boolean(row.tool)
+        : row.state === value);
+  const labels = {
+    yours: "setFilterYours",
+    all: "setFilterAll",
+    tool: "setFilterTool",
+    draft: "openSet",
+    rejected: "setRejected",
+    conflict: "setConflict",
+    discarded: "setDiscarded",
+    committed: "setCommitted",
+    submitted: "submittedReview",
+    approved: "approvedReview",
+  } as const;
   return (
     <section className="sheet sets-page">
       <Inbox inbox={inbox} management={management} />
@@ -352,7 +531,29 @@ export function ChangeSets({
         />
       )}
 
-      {canEdit && (
+      {takeover && (
+        <RowTakeover
+          close={() => {
+            setTakeover(undefined);
+          }}
+          busy={takingOver}
+          failed={claimError || allManagement.error}
+          confirm={() => {
+            setTakingOver(true);
+            const action =
+              takeover.takeOver === "expiry" ? "take-over-expiry" : "take-over";
+            const pending = allManagement.change(
+              "/" + takeover.id + "/" + action,
+              "POST",
+            );
+            void pending.then((ok) => {
+              setTakingOver(false);
+              if (ok) setTakeover(undefined);
+            });
+          }}
+        />
+      )}
+      {showAll && canEdit && (
         <button
           className="primary-button"
           disabled={!list || busy}
@@ -361,54 +562,163 @@ export function ChangeSets({
           {t("newSet")}
         </button>
       )}
-      {!list ? (
-        <p role="status">{t("loadingRules")}</p>
-      ) : (
-        <>
-          {!list.sets.some((s) => s.current) && <p>{t("noSet")}</p>}
-          {list.sets.map((s) => (
-            <article className="set-row" key={s.id}>
-              <h2 title={s.id}>{label(s)}</h2>
-              <p>
-                {s.current ? t("currentSet") + " · " : ""}
-                {t(
-                  states.get(s.id) === "approved"
-                    ? "approvedReview"
-                    : states.get(s.id) === "submitted"
-                      ? "submittedReview"
-                      : "openSet",
-                )}{" "}
-                · V{s.baseVersion} · {t("previewEdits", { count: s.editCount })}
-              </p>
-              <p>
-                {t("setOwner")} · {s.ownerId}
-              </p>
-              {s.ticket && <p>{s.ticket}</p>}
-              {s.coeditors.length > 0 && (
-                <p>
-                  {t("coeditors")} · {s.coeditors.join(", ")}
-                </p>
-              )}
-              {canEdit &&
-                (s.current ? (
-                  <Details
-                    key={s.description + "\n" + s.ticket}
-                    draft={s}
-                    management={management}
-                  />
-                ) : (
-                  <button
-                    className="basic-button"
-                    disabled={busy}
-                    onClick={() => void select(s.id)}
-                  >
-                    {t("makeCurrent")}
-                  </button>
-                ))}
-            </article>
-          ))}
-        </>
-      )}
+      {showAll &&
+        (!list ? (
+          <p role="status">{t("loadingRules")}</p>
+        ) : (
+          <>
+            {!list.sets.some((s) => s.current) && <p>{t("noSet")}</p>}
+            <h2>{t("allChangeSets")}</h2>
+            {allManagement.error && <p role="alert">{t("workspaceFailure")}</p>}
+            <label>
+              {t("findChangeSets")}
+              <input
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                }}
+              />
+            </label>
+            <div>
+              {filters.map((value) => (
+                <button
+                  className="basic-button"
+                  key={value}
+                  aria-pressed={filter === value}
+                  onClick={() => {
+                    setFilter(value);
+                  }}
+                >
+                  {t(labels[value])} (
+                  {all.filter((row) => matches(row, value)).length})
+                </button>
+              ))}
+            </div>
+            {all
+              .filter(
+                (s) =>
+                  matches(s, filter) &&
+                  [
+                    s.id,
+                    s.description,
+                    s.ticket,
+                    s.ownerId,
+                    ...s.coeditors,
+                    ...s.authors.map((a) => a.id),
+                  ].some((field) =>
+                    field.toLowerCase().includes(search.trim().toLowerCase()),
+                  ),
+              )
+              .map((s) => (
+                <article className="set-row" key={s.id}>
+                  <h2 title={s.id}>{label(s)}</h2>
+                  <p>
+                    {s.current ? t("currentSet") + " · " : ""}
+                    {t(labels[s.state])} · V{s.baseVersion} ·{" "}
+                    {t("previewEdits", { count: s.editCount })}
+                  </p>
+                  <p>
+                    {t("setOwner")} · {s.ownerId}
+                  </p>
+                  {s.ticket && <p>{s.ticket}</p>}
+                  {s.coeditors.length > 0 && (
+                    <p>
+                      {t("coeditors")} · {s.coeditors.join(", ")}
+                    </p>
+                  )}
+                  {s.tool && (
+                    <p>
+                      {t("setFilterTool")} · {s.tool}
+                    </p>
+                  )}
+                  {s.takeOver && (
+                    <button
+                      className="basic-button"
+                      onClick={() => {
+                        setClaimError(false);
+                        setTakeover(s);
+                      }}
+                    >
+                      {t("takeOverSet")}
+                    </button>
+                  )}
+                  {s.canDismiss && (
+                    <button
+                      className="basic-button"
+                      onClick={() => {
+                        setDismissal({ id: s.id, reason: "" });
+                      }}
+                    >
+                      {t("dismissToolSet")}
+                    </button>
+                  )}
+                  {s.canDismiss && dismissal?.id === s.id && (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void allManagement
+                          .change(
+                            "/" +
+                              s.id +
+                              (s.takeOver === "expiry"
+                                ? "/dismiss-expiry"
+                                : "/dismiss"),
+                            "POST",
+                            { reason: dismissal.reason },
+                          )
+                          .then((ok) => {
+                            if (ok) setDismissal(undefined);
+                          });
+                      }}
+                    >
+                      <p>{t("dismissSetDetails")}</p>
+                      <label>
+                        {t("dismissSetReason")}
+                        <input
+                          required
+                          maxLength={2000}
+                          value={dismissal.reason}
+                          onChange={(event) => {
+                            setDismissal({
+                              id: s.id,
+                              reason: event.target.value,
+                            });
+                          }}
+                        />
+                      </label>
+                      <button
+                        className="basic-button"
+                        disabled={
+                          !dismissal.reason.trim() || allManagement.busy
+                        }
+                      >
+                        {t("dismissToolSet")}
+                      </button>
+                    </form>
+                  )}
+                  {canEdit && s.selectable && (
+                    <Details
+                      key={s.description + "\n" + s.ticket}
+                      draft={s}
+                      management={allManagement}
+                    />
+                  )}
+                  {s.canHandOver && !s.selectable && (
+                    <Handover draft={s} management={allManagement} />
+                  )}
+                  {canEdit && s.selectable && !s.current && (
+                    <button
+                      className="basic-button"
+                      disabled={busy}
+                      onClick={() => void select(s.id)}
+                    >
+                      {t("makeCurrent")}
+                    </button>
+                  )}
+                </article>
+              ))}
+          </>
+        ))}
     </section>
   );
 }

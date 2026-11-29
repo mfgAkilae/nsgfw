@@ -407,3 +407,31 @@ reviewTest(reviewTitle, async ({ page, browser }) => {
     await context.close();
   }
 });
+
+proposalsTest(
+  "filters All Change sets and takes over a tool row in German",
+  async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("link", { name: "Test administrator" }).click();
+    await page.goto("/#/changes");
+    await expect(
+      page.getByRole("heading", { name: "All Change sets" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /By the tool/ }).click();
+    const row = page
+      .locator("article.set-row")
+      .filter({ hasText: "tool:rule-expiry" });
+    await expect(row).toBeVisible();
+    await page.getByRole("button", { name: "Deutsch" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Alle Änderungspakete" }),
+    ).toBeVisible();
+    await row.getByRole("button", { name: "Übernehmen", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Übernehmen" })
+      .getByRole("button", { name: "Übernehmen", exact: true })
+      .click();
+    await expect(row).toHaveCount(0);
+  },
+);

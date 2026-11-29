@@ -14,7 +14,7 @@ import {
   findingKey,
 } from "./emergency.js";
 import { heldResourceIds } from "./inventory-flags.js";
-import { inventoryActor } from "./inventory-adopt.js";
+import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
 import {
   computeDraftPreview,

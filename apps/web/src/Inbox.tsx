@@ -13,6 +13,7 @@ type InboxRow =
       kind: "approval" | "commit" | "proposalCommit";
       revision: number;
     }
+  | { id: string; kind: "handover" }
   | { id: string; kind: "postCommit"; review: PostCommitReview }
   | { id: string; kind: "rejection"; revision: number; reason: string }
   | {
@@ -22,6 +23,7 @@ type InboxRow =
     };
 
 const labels = {
+  handover: "inboxHandedOver",
   inventoryAdopt: "claimInventoryReview",
   proposalCommit: "retranslation",
   postCommit: "approveAfterwards",
@@ -132,6 +134,10 @@ export function Inbox({
     setOpened(undefined);
   }
   async function open(row: InboxRow) {
+    if (row.kind === "handover") {
+      await management.select(row.id);
+      return;
+    }
     if (
       (row.kind === "commit" || row.kind === "rejection") &&
       !management.list?.sets.some((set) => set.id === row.id && set.current)
@@ -188,19 +194,27 @@ export function Inbox({
             {shown
               .filter((row) => row.kind !== "postCommit")
               .map((row) => (
-                <li key={row.id} className="set-row">
+                <li key={row.kind + "/" + row.id} className="set-row">
                   <span>
                     {t(labels[row.kind])} · {row.id.slice(0, 8)}
                   </span>{" "}
                   <button
                     className="basic-button"
                     disabled={
-                      (row.kind === "commit" || row.kind === "rejection") &&
+                      (row.kind === "commit" ||
+                        row.kind === "rejection" ||
+                        row.kind === "handover") &&
                       management.busy
                     }
                     onClick={() => void open(row)}
                   >
-                    {t("canTakeOver" in row ? claimLabel(row) : "reviewDraft")}
+                    {t(
+                      "canTakeOver" in row
+                        ? claimLabel(row)
+                        : row.kind === "handover"
+                          ? "makeCurrent"
+                          : "reviewDraft",
+                    )}
                   </button>
                   {row.kind === "rejection" && <p>{row.reason}</p>}
                 </li>
@@ -215,6 +229,7 @@ export function Inbox({
       )}
       {current &&
         current.kind !== "postCommit" &&
+        current.kind !== "handover" &&
         ("revision" in current ? (
           <Review
             key={current.id + "/" + String(current.revision)}

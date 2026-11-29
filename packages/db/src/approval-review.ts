@@ -1012,9 +1012,12 @@ export async function reviewFolderEdit(
 
 // Match the Preview worker's invalidInputs boundary around pure replay and
 // translation. Database errors still abort the surrounding publication.
-function compileReview(
+export function compileReview(
   source: NonNullable<Awaited<ReturnType<typeof loadPreviewSource>>>,
-) {
+): {
+  draft: DraftInput;
+  translation: ReturnType<typeof translateDraft>;
+} | null {
   try {
     const draft = materializePreview(source);
     return { draft, translation: translateDraft(draft) };
