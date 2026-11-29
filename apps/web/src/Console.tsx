@@ -29,7 +29,7 @@ import { ChangeSets, useChangeSets } from "./ChangeSets.js";
 import { RecoveryPanel } from "./RecoveryPanel.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions } from "./Versions.js";
-import { useDeploymentOverview } from "./deployment-api.js";
+import { useDeploymentRead, useDeploymentOverview } from "./deployment-api.js";
 import { Deployments, DeploymentIndicator } from "./Deployments.js";
 import { useText } from "./messages.js";
 export { useText } from "./messages.js";
@@ -113,6 +113,42 @@ function currentSection() {
 
 function sectionLink(id: string) {
   return id === "adminArea" ? "#/admin" : "#/" + id;
+}
+
+function ScheduleInbox() {
+  const t = useText();
+  const result = useDeploymentRead("/api/change-sets/schedule-notices");
+  return (
+    <section className="sheet">
+      <h2>{t("inbox")}</h2>
+      {result?.failed ? (
+        <p role="alert">{t("workspaceFailure")}</p>
+      ) : (
+        result?.data &&
+        (result.data.length ? (
+          <ul>
+            {result.data.map((n) => (
+              <li key={n.at + n.setId}>
+                <strong>{t("scheduleFailed")}</strong> · {n.setId} ·{" "}
+                {t(
+                  n.reason === "precheckFailed"
+                    ? "schedulePrecheck"
+                    : n.reason === "approvalRequired"
+                      ? "commitApproval"
+                      : n.reason === "editorRequired"
+                        ? "scheduleRole"
+                        : "commitStale",
+                )}{" "}
+                · <time dateTime={n.at}>{new Date(n.at).toLocaleString()}</time>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>{t("noScheduleFailures")}</p>
+        ))
+      )}
+    </section>
+  );
 }
 
 export function ConsoleShell({
@@ -353,12 +389,7 @@ export function ConsoleShell({
               canExport={hasRole(session.grants, "viewer", ["instance"])}
             />
           ) : (
-            <section className="sheet" aria-label={t(section.title)}>
-              <div className="empty-state">
-                <section.Icon aria-hidden="true" />
-                <p>{t(section.notice)}</p>
-              </div>
-            </section>
+            <ScheduleInbox />
           )}
         </main>
         {canEdit && (

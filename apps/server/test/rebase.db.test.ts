@@ -1100,3 +1100,73 @@ it("rechecks scoped Editor access when resolving and audits only committed Rebas
     { ...shared, name: "published" },
   ]);
 }, 30000);
+
+it("reopens a reviewed Change set and clears all Approvals when a Rule conflict is resolved", async () => {
+  const owner = await session(randomUUID()),
+    other = await session(randomUUID());
+  await policy(other);
+  const shared = baseRule("review-conflict");
+  await rule(other, shared, "create");
+  await commit(other);
+  const levels = async (level: string) =>
+    app.inject({
+      method: "PUT",
+      url: "/api/instance/approval",
+      cookies: owner,
+      headers: { origin },
+      payload: { level },
+    });
+  await levels("four-eyes");
+  await rule(owner, { ...shared, comment: "private" }, "edit");
+  const pending = await ready(owner),
+    path = "/api/change-sets/" + pending.setId;
+  const { token } = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: path + "/details",
+        cookies: owner,
+        headers: { origin },
+        payload: { token, description: "Reviewed change", ticket: "" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  for (const [cookies, decision] of [
+    [owner, "submit"],
+    [other, "approve"],
+  ] as const)
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: path + "/decision",
+          cookies,
+          headers: { origin },
+          payload: { revision: pending.revision, decision },
+        })
+      ).statusCode,
+    ).toBe(204);
+  await levels("none");
+  await rule(other, { ...shared, comment: "published" }, "edit");
+  await commit(other);
+  const conflict = await report(owner);
+  expect(
+    (await resolve(owner, conflict, firstConflict(conflict).id, "ours"))
+      .statusCode,
+  ).toBe(204);
+  const inbox = await app.inject({
+    url: "/api/change-sets/reviews",
+    cookies: owner,
+  });
+  expect(inbox.json()).toEqual([]);
+  expect(
+    (
+      await sql`select from change_set_approval where set_id=${pending.setId} and invalidated_at is null`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(0);
+}, 30000);

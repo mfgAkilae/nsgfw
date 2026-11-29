@@ -1,6 +1,12 @@
-import { versionWriteState } from "@nsgfw/engine";
+import {
+  approvalRequirements,
+  missingApprovals,
+} from "../../../packages/db/src/approval-review.js";
+import { translateDraft, versionWriteState } from "@nsgfw/engine";
 import { randomUUID } from "node:crypto";
 import {
+  loadPreview,
+  materializePreview,
   submitPreparedExpiries,
   publishApprovedExpiries,
   runRuleExpiry,
@@ -606,9 +612,19 @@ it("invalidates an approval on a clean rebase that changes reviewed traffic and 
     url: path + "/previews/" + String(rebased.revision),
     cookies: other,
   });
-  expect(changedPreview.json()).toMatchObject({
-    approvalChanges: [{ scope: "zone:" + zone.id, revision: draft.revision }],
-  });
+  const changes = changedPreview.json<{
+    approvalChanges: {
+      scope: string;
+      revision: number;
+      beforeRules: unknown[];
+      afterRules: unknown[];
+    }[];
+  }>();
+  const changed = changes.approvalChanges.find(
+    (c) => c.scope === "zone:" + zone.id && c.revision === draft.revision,
+  );
+  expect(changed).toBeDefined();
+  expect(changed?.afterRules).not.toEqual(changed?.beforeRules);
   expect(await inbox()).toMatchObject([{ state: "approved" }]);
   const backup = await session(randomUUID());
   expect((await decision(backup, "approve", rebased.revision)).statusCode).toBe(
@@ -708,5 +724,137 @@ it("audits only the Zones where the author actually approved", async () => {
       ).statusCode,
     ).toBe(204);
     expect(await entries(reader)).toHaveLength(scope === "zone:other" ? 1 : 0);
+    const preview = () =>
+      app.inject({
+        url: path + "/previews/" + String(draft.revision),
+        cookies: reader,
+      });
+    const view = (await preview()).json<{
+      artifact: object;
+      approvalKey: string;
+      approvalChanges?: { scope: string }[];
+    }>();
+    expect((view.approvalChanges ?? []).map((c) => c.scope)).toEqual(
+      scope === "zone:other" ? ["zone:other"] : [],
+    );
+    const decide = (approvalKey: string) =>
+      app.inject({
+        method: "POST",
+        url: path + "/decision",
+        cookies: reader,
+        headers: { origin },
+        payload: { revision: draft.revision, decision: "approve", approvalKey },
+      });
+    if (scope === "zone:edge") {
+      const details = (
+        await app.inject({ url: "/api/change-sets", cookies: owner })
+      ).json<{ token: string }>();
+      expect(
+        (
+          await put(owner, path + "/details", {
+            token: details.token,
+            description: "Revised review",
+            ticket: "OPS-1",
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect((await decide(view.approvalKey)).statusCode).toBe(409);
+    }
+    const shown = (await preview()).json<{
+      artifact: object;
+      approvalKey: string;
+    }>();
+    expect((await decide(shown.approvalKey)).statusCode).toBe(204);
+    const stored = await sql<{
+      result: object;
+    }>`select p.result from approved_preview p join change_set_approval a
+      on (a.set_id,a.revision,a.preview_digest)=(p.set_id,p.revision,p.digest) where a.set_id=${draft.setId} and a.approver_id=${id}`.execute(
+      db,
+    );
+    expect(stored.rows).toEqual([{ result: shown.artifact }]);
   }
 });
+
+it("retains the unaffected Zone's Approval through a clean Rebase", async () => {
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  const draft = await edit(owner, "both", "Both Zones", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const { token } = (
+    await app.inject({ url: "/api/change-sets", cookies: owner })
+  ).json<{ token: string }>();
+  await put(owner, path + "/details", {
+    token,
+    description: "Reviewed policy",
+    ticket: "",
+  });
+  for (const [cookies, decision] of [
+    [owner, "submit"],
+    [reviewer, "approve"],
+  ] as const)
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: path + "/decision",
+          cookies,
+          headers: { origin },
+          payload: { revision: draft.revision, decision },
+        })
+      ).statusCode,
+    ).toBe(204);
+  // Exercise the publication comparison with compiler-generated identities and
+  // numeric priority gaps changed on every NSG, preserving first-match order.
+  const source = await loadPreview(
+    db,
+    { set_id: draft.setId, revision: draft.revision },
+    options.paths,
+  );
+  if (!source) throw Error("Missing reviewed source");
+  const input = materializePreview(source),
+    translation = translateDraft(input);
+  const renamed = structuredClone(translation);
+  for (const nsg of renamed.snapshot.nsgs)
+    for (const direction of ["inbound", "outbound"] as const) {
+      nsg[direction].forEach((r, index) => {
+        r.name = "renamed-" + direction + "-" + String(index);
+        r.priority += 1;
+      });
+    }
+  const required = await approvalRequirements(db, tenantId, input, renamed);
+  expect(
+    await missingApprovals(db, tenantId, draft.setId, draft.revision, required),
+  ).toEqual([]);
+  await put(reviewer, "/api/instance/approval", { level: "none" });
+  const remote = await edit(reviewer, "edge-only", "Edge only", "create", {
+    source: [zone.id],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(replica, reviewer, remote)).statusCode).toBe(201);
+  await put(reviewer, "/api/instance/approval", { level: "four-eyes" });
+  const inbox = (
+    await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
+  ).json<
+    {
+      id: string;
+      state: string;
+      scopes: {
+        scope: string;
+        missing: boolean;
+        approvals: { revision: number }[];
+      }[];
+    }[]
+  >();
+  const row = inbox.find((x) => x.id === draft.setId);
+  expect(row?.state).toBe("submitted");
+  expect(row?.scopes.find((x) => x.scope === "zone:other")).toMatchObject({
+    missing: false,
+    approvals: [{ revision: draft.revision }],
+  });
+  expect(row?.scopes.find((x) => x.scope === "zone:edge")).toMatchObject({
+    missing: true,
+    approvals: [],
+  });
+}, 30000);

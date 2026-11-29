@@ -35,6 +35,11 @@ async function coverageAccess(
     await lockDraftPublication(db);
     grants = await sessionGrants(db, tenant, actor);
   }
+  return coverageFromGrants(grants);
+}
+export function coverageFromGrants(
+  grants: import("@nsgfw/model/access").AccessGrant[],
+) {
   const instance = hasRole(grants, "viewer", ["instance"]);
   return {
     grants,

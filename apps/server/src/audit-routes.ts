@@ -62,7 +62,8 @@ export async function recordFailedRequest(
   payload: unknown,
 ) {
   const body = fields(request.body);
-  const committing = path === "/api/versions";
+  const scheduling = path === "/api/versions/schedule";
+  const committing = path === "/api/versions" || scheduling;
   const pathSettings = path === "/api/instance/tool-paths";
   const onboarding = path === "/api/zones/onboarding";
   const sourceDecision = path === "/api/zones/onboarding/source-decision";
@@ -153,7 +154,9 @@ export async function recordFailedRequest(
                         : onboarding
                           ? "onboardZone"
                           : committing
-                            ? "commit"
+                            ? scheduling
+                              ? "scheduleCommit"
+                              : "commit"
                             : "attemptMutation",
       subject: history
         ? "V" +

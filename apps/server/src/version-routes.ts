@@ -1,7 +1,10 @@
 import { replyToCriticalChange, type PrepareStepUp } from "./step-up.js";
 import { Worker } from "node:worker_threads";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  cancelSchedule,
+  scheduleNotices,
+  type ScheduleTime,
   draftPolicyCheck,
   historyDraft,
   type HistoryAction,
@@ -38,6 +41,7 @@ export interface CommitJob {
   actor: AccessActor & { name: string };
   settings: CommitSettings;
   request: CommitRequest;
+  schedule?: ScheduleTime;
   readWriters: boolean;
 }
 type CommitResult = Awaited<ReturnType<typeof commitVersion>>;
@@ -218,6 +222,7 @@ export function versionRoutes(
   app.post<{
     Params: { id: string };
     Body: {
+      approvalKey?: string;
       decision: Decision;
       revision: number;
       comment?: string;
@@ -238,6 +243,7 @@ export function versionRoutes(
           additionalProperties: false,
           required: ["decision", "revision"],
           properties: {
+            approvalKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
             decision: { enum: ["submit", "approve", "reject", "withdraw"] },
             revision: integer,
             comment: { type: "string", maxLength: 2000 },
@@ -284,6 +290,7 @@ export function versionRoutes(
         options.readWriterEvidence,
         req.body.handoverKey,
         req.body.handoverConfirmationId,
+        req.body.approvalKey,
       );
       if ("body" in result) return reply.code(result.status).send(result.body);
       if (!("sessionHash" in who)) return reply.code(result.status).send();
@@ -395,117 +402,178 @@ export function versionRoutes(
       );
     },
   );
-  app.post<{ Body: CommitRequest }>(
+  app.get("/api/change-sets/schedule-notices", async (req, reply) =>
+    reply
+      .header("Cache-Control", "no-store")
+      .send(await scheduleNotices(db, tenantId, actor(req).id)),
+  );
+  app.delete<{ Params: { id: string; schedule: string } }>(
+    "/api/change-sets/:id/schedule/:schedule",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            schedule: { type: "string", format: "uuid" },
+          },
+          required: ["id", "schedule"],
+        },
+      },
+    },
+    async (req, reply) =>
+      reply
+        .code(
+          await cancelSchedule(
+            db,
+            tenantId,
+            actor(req),
+            req.params.id,
+            req.params.schedule,
+          ),
+        )
+        .send(),
+  );
+  const commitBody = {
+    type: "object",
+    additionalProperties: false,
+    required: ["setId", "token", "revision", "description"],
+    properties: {
+      schedule: {
+        type: "object",
+        additionalProperties: false,
+        required: ["at"],
+        properties: {
+          at: { type: "string", format: "date-time" },
+          previousId: { type: "string", format: "uuid" },
+        },
+      },
+      setId: { type: "string", format: "uuid" },
+      token: { type: "string", minLength: 1, maxLength: 512 },
+      revision: { ...integer, minimum: 1 },
+      description: {
+        type: "string",
+        minLength: 1,
+        maxLength: 2000,
+        pattern: "\\S",
+      },
+      ticket: { type: "string", maxLength: 256 },
+      handoverConfirmationId: { type: "string", format: "uuid" },
+      toolPathConfirmation: {
+        type: "object",
+        additionalProperties: false,
+        required: ["reviewKey", "reason"],
+        properties: {
+          reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
+          reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+        },
+      },
+    },
+  };
+  type PublicationBody = CommitRequest & { schedule?: ScheduleTime };
+  const publish = async (
+    req: FastifyRequest<{ Body: PublicationBody }>,
+    reply: FastifyReply,
+  ) => {
+    if ((await recoveryStatus(db)).mode !== "normal")
+      return reply.code(409).send({ reason: "recoveryGateClosed" });
+    if (running.size >= 2)
+      return reply
+        .header("Retry-After", "1")
+        .code(503)
+        .send({ reason: "busy" });
+    const { schedule, ...request } = req.body;
+    const job: CommitJob = {
+      url: databaseUrlForWorker(db),
+      actor: actor(req),
+      request,
+      ...(schedule && { schedule }),
+      readWriters: !!options.readWriterEvidence,
+      settings: {
+        tenantId,
+        accessContact: options.accessContact,
+        publicOrigin: options.origin,
+        ...(options.paths && { paths: options.paths }),
+        ...(options.toolClientId && { toolClientId: options.toolClientId }),
+        ...(options.toolSubnetIds && {
+          toolSubnetIds: options.toolSubnetIds,
+        }),
+      },
+    };
+    const worker = new Worker(
+      new URL("../dist/commit-worker.js", import.meta.url),
+      { execArgv: [], workerData: job },
+    );
+    running.add(worker);
+    worker.once("exit", () => running.delete(worker));
+    const result = await new Promise<CommitResult>((resolve, reject) => {
+      worker.on(
+        "message",
+        (
+          message:
+            | CommitResult
+            | { writerTarget: WriterTarget }
+            | { resources: PrecheckResource[]; context: PrecheckContext },
+        ) => {
+          if ("writerTarget" in message) {
+            void options.readWriterEvidence?.(message.writerTarget).then(
+              (evidence) => {
+                worker.postMessage(evidence);
+              },
+              () => {
+                worker.postMessage([]);
+              },
+            );
+            return;
+          }
+          if (!("resources" in message)) {
+            resolve(message);
+            return;
+          }
+          const check = options.commitPrecheck;
+          if (!check) {
+            worker.postMessage("Deployment read transport unavailable.");
+            return;
+          }
+          void check(message.resources, message.context).then(
+            (failure) => {
+              worker.postMessage(failure);
+            },
+            () => {
+              worker.postMessage("Deployment pre-check unavailable.");
+            },
+          );
+        },
+      );
+      worker.once("error", reject);
+      worker.once("exit", () => {
+        reject(new Error("Commit worker stopped before returning a Version."));
+      });
+    });
+    if (result.status === 503) reply.header("Retry-After", "1");
+    return reply.code(result.status).send(result.body);
+  };
+  // Use a distinct route so a replica that predates scheduling can never
+  // strip an unknown field and publish a future Commit immediately.
+  app.post<{ Body: PublicationBody }>(
     "/api/versions",
     {
       schema: {
         body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["setId", "token", "revision", "description"],
-          properties: {
-            setId: { type: "string", format: "uuid" },
-            token: { type: "string", minLength: 1, maxLength: 512 },
-            revision: { ...integer, minimum: 1 },
-            description: {
-              type: "string",
-              minLength: 1,
-              maxLength: 2000,
-              pattern: "\\S",
-            },
-            ticket: { type: "string", maxLength: 256 },
-            handoverConfirmationId: { type: "string", format: "uuid" },
-            toolPathConfirmation: {
-              type: "object",
-              additionalProperties: false,
-              required: ["reviewKey", "reason"],
-              properties: {
-                reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
-                reason: { type: "string", maxLength: 2000, pattern: "\\S" },
-              },
-            },
-          },
+          ...commitBody,
+          properties: { ...commitBody.properties, schedule: false },
         },
       },
     },
-    async (req, reply) => {
-      if ((await recoveryStatus(db)).mode !== "normal")
-        return reply.code(409).send({ reason: "recoveryGateClosed" });
-      if (running.size >= 2)
-        return reply
-          .header("Retry-After", "1")
-          .code(503)
-          .send({ reason: "busy" });
-      const job: CommitJob = {
-        url: databaseUrlForWorker(db),
-        actor: actor(req),
-        request: req.body,
-        readWriters: !!options.readWriterEvidence,
-        settings: {
-          tenantId,
-          accessContact: options.accessContact,
-          publicOrigin: options.origin,
-          ...(options.paths && { paths: options.paths }),
-          ...(options.toolClientId && { toolClientId: options.toolClientId }),
-          ...(options.toolSubnetIds && {
-            toolSubnetIds: options.toolSubnetIds,
-          }),
-        },
-      };
-      const worker = new Worker(
-        new URL("../dist/commit-worker.js", import.meta.url),
-        { execArgv: [], workerData: job },
-      );
-      running.add(worker);
-      worker.once("exit", () => running.delete(worker));
-      const result = await new Promise<CommitResult>((resolve, reject) => {
-        worker.on(
-          "message",
-          (
-            message:
-              | CommitResult
-              | { writerTarget: WriterTarget }
-              | { resources: PrecheckResource[]; context: PrecheckContext },
-          ) => {
-            if ("writerTarget" in message) {
-              void options.readWriterEvidence?.(message.writerTarget).then(
-                (evidence) => {
-                  worker.postMessage(evidence);
-                },
-                () => {
-                  worker.postMessage([]);
-                },
-              );
-              return;
-            }
-            if (!("resources" in message)) {
-              resolve(message);
-              return;
-            }
-            const check = options.commitPrecheck;
-            if (!check) {
-              worker.postMessage("Deployment read transport unavailable.");
-              return;
-            }
-            void check(message.resources, message.context).then(
-              (failure) => {
-                worker.postMessage(failure);
-              },
-              () => {
-                worker.postMessage("Deployment pre-check unavailable.");
-              },
-            );
-          },
-        );
-        worker.once("error", reject);
-        worker.once("exit", () => {
-          reject(
-            new Error("Commit worker stopped before returning a Version."),
-          );
-        });
-      });
-      if (result.status === 503) reply.header("Retry-After", "1");
-      return reply.code(result.status).send(result.body);
+    publish,
+  );
+  app.post<{ Body: PublicationBody }>(
+    "/api/versions/schedule",
+    {
+      schema: {
+        body: { ...commitBody, required: [...commitBody.required, "schedule"] },
+      },
     },
+    publish,
   );
 }

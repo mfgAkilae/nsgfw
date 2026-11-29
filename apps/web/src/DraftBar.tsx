@@ -1,3 +1,7 @@
+import {
+  ApprovalComparison,
+  type ApprovalChange,
+} from "./ApprovalComparison.js";
 import { ReviewDecision } from "./ReviewDecision.js";
 import { PathImpact } from "./ToolPaths.js";
 import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
@@ -16,6 +20,7 @@ import { formatPorts } from "./format-ports.js";
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
+  schedule?: { id: string; at: string };
   folderEditsSinceApproval?: {
     revision: number;
     name: string;
@@ -181,21 +186,6 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
     </section>
   );
 }
-type ReviewedRule = Pick<
-  PolicyRow,
-  | "access"
-  | "protocol"
-  | "source"
-  | "destination"
-  | "sourcePorts"
-  | "destinationPorts"
->;
-interface ApprovalChange {
-  scope: string;
-  revision: number;
-  before: Record<"inbound" | "outbound", ReviewedRule[]>;
-  after: Record<"inbound" | "outbound", ReviewedRule[]>;
-}
 export function Review({
   set,
   close,
@@ -205,6 +195,17 @@ export function Review({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null);
+  const [readRevision, refreshRead] = useState(0);
+  useEffect(() => {
+    const reload = () => {
+      refreshRead((n) => n + 1);
+    };
+    window.addEventListener(draftChanged, reload);
+    return () => {
+      window.removeEventListener(draftChanged, reload);
+    };
+  }, []);
+  const [approvalKey, setApprovalKey] = useState<string>();
   const [approvalChanges, setApprovalChanges] = useState<ApprovalChange[]>([]);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
@@ -245,12 +246,14 @@ export function Review({
         (r) =>
           r.json() as Promise<{
             artifact: DraftPreview | null;
+            approvalKey?: string;
             approvalChanges?: ApprovalChange[];
           }>,
       )
       .then((r) => {
         if (!controller.signal.aborted) {
           setArtifact(r.artifact);
+          setApprovalKey(r.approvalKey);
           setApprovalChanges(r.approvalChanges ?? []);
         }
       })
@@ -266,6 +269,7 @@ export function Review({
     set.scoped,
     set.reviewKey,
     Boolean(set.summary),
+    readRevision,
   ]);
   return (
     <dialog
@@ -282,6 +286,7 @@ export function Review({
       </header>
       {artifact?.status === "ready" && (
         <ReviewDecision
+          approvalKey={approvalKey}
           id={set.setId}
           revision={set.revision}
           owned={set.owned}
@@ -290,38 +295,7 @@ export function Review({
           closing={artifact.toolPaths?.hold === "closingToolPath"}
         />
       )}
-      {approvalChanges.map((change) => (
-        <details key={change.scope}>
-          <summary>
-            {t("approvalChanges", {
-              scope: change.scope,
-              revision: change.revision,
-            })}
-          </summary>
-          {(["inbound", "outbound"] as const).map((direction) => (
-            <section key={direction}>
-              <h4>{direction}</h4>
-              {(["before", "after"] as const).map((side) => (
-                <div key={side}>
-                  <strong>
-                    {t(side === "before" ? "previewBefore" : "previewAfter")}
-                  </strong>
-                  <ol>
-                    {change[side][direction].map((r, i) => (
-                      <li key={i}>
-                        {r.access} · {r.source.join(", ")} →{" "}
-                        {r.destination.join(", ")} · {r.protocol} ·{" "}
-                        {r.sourcePorts && formatPorts(r.sourcePorts) + " → "}
-                        {formatPorts(r.destinationPorts)}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              ))}
-            </section>
-          ))}
-        </details>
-      ))}
+      <ApprovalComparison changes={approvalChanges} />
       {set.rejection && (
         <p role="status">
           {t("reviewComment")} · {set.rejection}
@@ -738,6 +712,7 @@ export function DraftBar({
     ) : failed ? (
       <p role="alert">{t("previewUnavailable")}</p>
     ) : null;
+  const schedule = set.schedule;
   const summary = refreshing ? null : set.summary;
   const warningId =
     summary?.toolPaths?.hold === "closingToolPath"
@@ -796,6 +771,39 @@ export function DraftBar({
           </div>
         )}
       </div>
+      {schedule && (
+        <div>
+          <time dateTime={schedule.at}>
+            {t("scheduledAt", { at: new Date(schedule.at).toISOString() })}
+          </time>
+          <button
+            className="basic-button"
+            onClick={() => {
+              setCommit(set);
+            }}
+          >
+            {t("moveSchedule")}
+          </button>
+          <button
+            className="basic-button"
+            onClick={() => {
+              void request(
+                "/api/change-sets/" + set.setId + "/schedule/" + schedule.id,
+                { method: "DELETE" },
+              )
+                .then((r) => {
+                  if (!r.ok) setFailed(true);
+                  window.dispatchEvent(new Event(draftChanged));
+                })
+                .catch(() => {
+                  setFailed(true);
+                });
+            }}
+          >
+            {t("cancelSchedule")}
+          </button>
+        </div>
+      )}
       {warningId && (
         <p role="alert" id={warningId}>
           {t("closingToolPath")}

@@ -1,5 +1,18 @@
 export const versionMessages = {
   en: {
+    schedulePrecheck: "Stage 1 pre-check failed.",
+    scheduleRole: "The committer no longer has the required Role.",
+    seenPreview: "Approved Preview",
+    freshPreview: "Current Preview",
+    scheduleCommit: "Schedule Commit",
+    scheduleTime: "Commit time (UTC)",
+    saveSchedule: "Save schedule",
+    scheduledAt: "Scheduled Commit · {at}",
+    moveSchedule: "Move schedule",
+    cancelSchedule: "Cancel schedule",
+    scheduleFailed: "Scheduled Commit failed",
+    noScheduleFailures: "No scheduled Commit failures.",
+
     historyHandover:
       "The subnet is associated with a different NSG. A Handover is required.",
     historyRemoveGateway:
@@ -57,6 +70,19 @@ export const versionMessages = {
     versionCompareLoading: "Loading comparison…",
   },
   de: {
+    schedulePrecheck: "Stage 1 Pre-check fehlgeschlagen.",
+    scheduleRole: "Dem Committer fehlt die erforderliche Role.",
+    seenPreview: "Genehmigte Preview",
+    freshPreview: "Aktuelle Preview",
+    scheduleCommit: "Commit planen",
+    scheduleTime: "Commit-Zeitpunkt (UTC)",
+    saveSchedule: "Zeitplan speichern",
+    scheduledAt: "Geplanter Commit · {at}",
+    moveSchedule: "Zeitpunkt ändern",
+    cancelSchedule: "Zeitplan aufheben",
+    scheduleFailed: "Geplanter Commit fehlgeschlagen",
+    noScheduleFailures: "Keine fehlgeschlagenen geplanten Commits.",
+
     historyHandover:
       "Das Subnet ist mit einer anderen NSG verbunden. Ein Handover ist erforderlich.",
     historyRemoveGateway:

@@ -9,7 +9,14 @@ import {
   handoverMatches,
   handoverState,
 } from "./writer-handover.js";
-import { refreshImport } from "./import-refresh.js";
+import {
+  failSchedule,
+  runDueSchedules,
+  saveSchedule,
+  scheduledDraft,
+  type ScheduleTime,
+} from "./commit-schedules.js";
+import { importObservationChanged, refreshImport } from "./import-refresh.js";
 import { personalPreview } from "./scoped-preview.js";
 import { instanceSettings, approvalChosen } from "./admin-settings.js";
 import { materializeFolders } from "./folder-layout.js";
@@ -48,6 +55,7 @@ import {
   lockAccess,
   freshAdmin,
   type SessionActor,
+  type ScheduledActor,
   sessionGrants,
   type AccessActor,
 } from "./access.js";
@@ -407,7 +415,7 @@ export async function publishVersion(
     ${request.setId + ":" + String(request.revision) + ":" + (request.handoverConfirmationId ?? "")},true)`.execute(
     trx,
   );
-  await sql`select set_config('nsgfw.folder_publication',${request.setId},true)`.execute(
+  await sql`select set_config('nsgfw.approved_preview_publication',${request.setId},true),set_config('nsgfw.folder_publication',${request.setId},true)`.execute(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
@@ -485,7 +493,8 @@ const expiryPublisher = {
   id: "tool:rule-expiry",
   name: "Rule expiry",
 } as const;
-type Publisher = (AccessActor & { name: string }) | typeof expiryPublisher;
+type Publisher =
+  ScheduledActor | (AccessActor & { name: string }) | typeof expiryPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
   return "automatic" in actor
     ? Promise.resolve<AccessGrant[]>([])
@@ -564,7 +573,10 @@ async function withPublicationLocks<T>(
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
         await lockPublicationAuthors(trx, tenantId, actor.id);
-        if ("expiresAt" in actor)
+        if (
+          "expiresAt" in actor ||
+          ("scheduleId" in actor && /^[a-f0-9-]{36}$/i.test(actor.id))
+        )
           await sql`select from bearer_membership where tenant_id=${tenantId} and object_id=${actor.id}::uuid for share`.execute(
             trx,
           );
@@ -594,6 +606,7 @@ export async function commitVersion(
   request: CommitRequest,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
+  schedule?: ScheduleTime,
 ) {
   return publishReviewedVersion(
     db,
@@ -602,6 +615,18 @@ export async function commitVersion(
     request,
     check,
     readWriters,
+    schedule,
+  );
+}
+
+export function publishScheduledCommits(
+  db: Db,
+  settings: Omit<PublicationSettings, "approvalLevel">,
+  check: DeploymentPrecheck,
+  readWriters?: ReadWriterEvidence,
+) {
+  return runDueSchedules(db, settings.tenantId, (actor, request) =>
+    publishReviewedVersion(db, actor, settings, request, check, readWriters),
   );
 }
 async function publishReviewedVersion(
@@ -611,26 +636,36 @@ async function publishReviewedVersion(
   request: CommitRequest,
   check: DeploymentPrecheck,
   readWriters?: ReadWriterEvidence,
+  schedule?: ScheduleTime,
 ) {
   const { tenantId } = settings;
   const prior = await lockedReceipt(db, tenantId, actor.id, request);
   if (prior) return prior;
   if ((await recoveryStatus(db)).mode !== "normal")
     return { status: 409, body: { reason: "recoveryGateClosed" } } as const;
+  const scheduled =
+    "scheduleId" in actor
+      ? await scheduledDraft(db, tenantId, actor, request.setId)
+      : undefined;
   const current =
-    "automatic" in actor
-      ? (
-          await sql<{
-            setId: string;
-            revision: number;
-            token: string;
-            conflicts: number;
-            summary: { status: string; reason?: string } | null;
-          }>`select s.id as "setId",s.revision,
+    "scheduleId" in actor
+      ? scheduled && {
+          ...scheduled,
+          token: JSON.stringify([scheduled.token, scheduled.base]),
+        }
+      : "automatic" in actor
+        ? (
+            await sql<{
+              setId: string;
+              revision: number;
+              token: string;
+              conflicts: number;
+              summary: { status: string; reason?: string } | null;
+            }>`select s.id as "setId",s.revision,
     '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
     ${openExpiryProposal(tenantId, request.setId)}`.execute(db)
-        ).rows[0]
-      : await currentPreview(db, tenantId, actor.id);
+          ).rows[0]
+        : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
     return (
       (await lockedReceipt(db, tenantId, actor.id, request)) ??
@@ -638,10 +673,18 @@ async function publishReviewedVersion(
     );
   if (current.revision !== request.revision || current.token !== request.token)
     return { status: 409, body: { reason: "staleRevision" } } as const;
+  if (
+    "scheduleId" in actor &&
+    !hasRole(await publisherGrants(db, tenantId, actor), "editor")
+  )
+    return { status: 403, body: { reason: "editorRequired" } } as const;
+  if (!request.description.trim())
+    return { status: 422, body: { reason: "descriptionRequired" } } as const;
   if (current.conflicts)
     return { status: 409, body: { reason: "unresolvedConflicts" } } as const;
   if (
     !("automatic" in actor) &&
+    !("scheduleId" in actor) &&
     (await refreshImport(
       db,
       tenantId,
@@ -652,7 +695,16 @@ async function publishReviewedVersion(
     )) === 200
   )
     return { status: 409, body: { reason: "previewChanged" } } as const;
-  if (!("automatic" in actor) && current.summary?.reason === "notOrderable") {
+  if (
+    "scheduleId" in actor &&
+    (await importObservationChanged(db, tenantId, sql`${request.setId}::uuid`))
+  )
+    return { status: 409, body: { reason: "previewChanged" } } as const;
+  if (
+    !("automatic" in actor) &&
+    !("scheduleId" in actor) &&
+    current.summary?.reason === "notOrderable"
+  ) {
     const review = await personalPreview(
       db,
       tenantId,
@@ -669,6 +721,8 @@ async function publishReviewedVersion(
         body: { reason: artifact.reason, cycle: artifact.cycle },
       } as const;
   }
+  if ("scheduleId" in actor && !current.summary)
+    return { status: 503, body: { reason: "previewPending" } } as const;
   if (current.summary?.status !== "ready")
     return { status: 409, body: { reason: "previewRequired" } } as const;
   const source = await loadPreview(
@@ -706,7 +760,7 @@ async function publishReviewedVersion(
   const checkedIds = new Set<string>();
   const checkedFlush = new Map<string, boolean>();
   let precheckFailure: string | null = null;
-  if (reviewed.status === "ready" && reviewed.plan.writes.length) {
+  if (!schedule && reviewed.status === "ready" && reviewed.plan.writes.length) {
     const grants = await publisherGrants(db, tenantId, actor);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -816,7 +870,7 @@ async function publishReviewedVersion(
       setId: request.setId,
       revision: request.revision,
       baseVersion: source.baseVersion,
-    });
+    }).catch(() => "Deployment pre-check unavailable.");
   }
   const publish = async (
     trx: Transaction<Database>,
@@ -825,29 +879,31 @@ async function publishReviewedVersion(
     record: (event: AuditEvent) => void,
   ) => {
     const set =
-      "automatic" in actor
-        ? (
-            await sql<{
-              base: number;
-              revision: number;
-              token: string;
-              result: DraftPreview | null;
-            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId)}`.execute(
-              trx,
-            )
-          ).rows[0]
-        : (
-            await sql<{
-              base: number;
-              revision: number;
-              token: string;
-              result: DraftPreview | null;
-            }>`
+      "scheduleId" in actor
+        ? await scheduledDraft(trx, tenantId, actor, request.setId, true)
+        : "automatic" in actor
+          ? (
+              await sql<{
+                base: number;
+                revision: number;
+                token: string;
+                result: DraftPreview | null;
+              }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId)}`.execute(
+                trx,
+              )
+            ).rows[0]
+          : (
+              await sql<{
+                base: number;
+                revision: number;
+                token: string;
+                result: DraftPreview | null;
+              }>`
       select s.base_version as base,s.revision,c.token,p.result from current_change_set c
       join change_set s on s.id=c.set_id left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
       where c.tenant_id=${tenantId} and c.owner_id=${actor.id} and s.id=${request.setId} and not s.discarded
         and ${participant({ tenant: tenantId, id: actor.id })}`.execute(trx)
-          ).rows[0];
+            ).rows[0];
     if (
       !set ||
       set.revision !== request.revision ||
@@ -967,6 +1023,22 @@ async function publishReviewedVersion(
         JSON.parse(JSON.stringify(actual)) as unknown,
       )
     ) {
+      if ("scheduleId" in actor) {
+        const owner = await trx
+          .selectFrom("change_set")
+          .select("owner_id")
+          .where("id", "=", request.setId)
+          .executeTakeFirstOrThrow();
+        await failSchedule(
+          trx,
+          tenantId,
+          actor,
+          request.setId,
+          owner.owner_id,
+          "previewChanged",
+          record,
+        );
+      }
       // The deployed inputs can change after Review. Keep the artifact the
       // editor saw and enqueue a new revision using the same operations.
       await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
@@ -1076,6 +1148,25 @@ async function publishReviewedVersion(
       ).length
     )
       return { status: 403, body: { reason: "approvalRequired" } } as const;
+    if (schedule && !("automatic" in actor) && !("scheduleId" in actor)) {
+      const result = await saveSchedule(trx, actor, request, schedule);
+      if (result === "stale")
+        return { status: 409, body: { reason: "scheduleChanged" } } as const;
+      if (result === "changed")
+        record({
+          tenantId,
+          actorId: actor.id,
+          actor: actor.name,
+          kind: "commits",
+          action: "scheduleCommit",
+          setId: request.setId,
+          subject: request.setId,
+          reason: schedule.at,
+          result: "success",
+          scopes: await changeSetScopes(trx, request.setId),
+        });
+      return { status: 202, body: { reason: "scheduled" } } as const;
+    }
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
       draft.candidate.rules,
