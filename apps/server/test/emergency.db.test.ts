@@ -34,7 +34,9 @@ const post: typeof regularPost = (server, cookies, payload) =>
         payload,
       })
     : regularPost(server, cookies, payload);
-it("publishes the reviewed emergency once, binds each waiver, and prepares one regular Revert on rejection", async () => {
+async function rejectEmergency(
+  scenario: "current" | "later" | "parallel" | "conflict",
+) {
   const owner = randomUUID(),
     admin = await session(owner),
     reviewer = await session(randomUUID());
@@ -200,12 +202,96 @@ it("publishes the reviewed emergency once, binds each waiver, and prepares one r
   expect((await decide(reviewer, "reject", "", row.reviewKey)).statusCode).toBe(
     409,
   );
-  const rejected = await decide(
-    reviewer,
-    "reject",
-    "Undo this exception",
-    row.reviewKey,
-  );
+  const reject = () =>
+    decide(reviewer, "reject", "Undo this exception", row.reviewKey);
+  let head = number;
+  let rejected;
+  if (scenario === "current") {
+    rejected = await reject();
+  } else {
+    await restartServer("app", {});
+    const publisher = await session(randomUUID());
+    const next = await edit(
+      publisher,
+      scenario === "conflict" ? "emergency" : "independent",
+      "Later rule",
+      scenario === "conflict" ? "edit" : "create",
+    );
+    const path = `/api/change-sets/${next.setId}`;
+    const list = (
+      await app.inject({ url: "/api/change-sets", cookies: publisher })
+    ).json<{ token: string }>();
+    const details = await app.inject({
+      url: path + "/details",
+      method: "PUT",
+      cookies: publisher,
+      headers: { origin },
+      payload: {
+        token: list.token,
+        description: next.description,
+        ticket: next.ticket,
+      },
+    });
+    expect(details.statusCode, details.body).toBe(204);
+    const decision = async (
+      cookies: Cookies,
+      decision: "submit" | "approve",
+    ) => {
+      const response = await app.inject({
+        url: path + "/decision",
+        method: "POST",
+        headers: { origin },
+        cookies,
+        payload: {
+          decision,
+          revision: next.revision,
+          ...(decision === "approve" && {
+            approvalKey: await approvalKey(cookies, path, next.revision),
+          }),
+        },
+      });
+      expect(response.statusCode, response.body).toBe(204);
+    };
+    await decision(publisher, "submit");
+    await decision(reviewer, "approve");
+    const { token } = (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: publisher,
+      })
+    ).json<{ token: string }>();
+    const publish = () => regularPost(app, publisher, { ...next, token });
+    const waitingFor = (key: number) =>
+      expect
+        .poll(
+          async () =>
+            (
+              await sql`select from pg_locks where locktype='advisory'
+        and classid=1314080582 and objid=${key} and not granted`.execute(db)
+            ).rows.length,
+        )
+        .toBeGreaterThan(0);
+    if (scenario === "parallel") {
+      let publication: ReturnType<typeof publish> | undefined;
+      let rejection: ReturnType<typeof reject> | undefined;
+      await db.transaction().execute(async (trx) => {
+        await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(trx);
+        publication = publish();
+        await waitingFor(69);
+        rejection = reject();
+        await waitingFor(66);
+      });
+      const response = await publication;
+      expect(response?.statusCode, response?.body).toBe(201);
+      rejected = await rejection;
+      if (!rejected) throw new Error("Missing rejection response");
+    } else {
+      const response = await publish();
+      expect(response.statusCode, response.body).toBe(201);
+      rejected = await reject();
+    }
+    head++;
+  }
   expect(rejected.statusCode, rejected.body).toBe(200);
   expect(
     (
@@ -219,14 +305,44 @@ it("publishes the reviewed emergency once, binds each waiver, and prepares one r
   expect(
     await db
       .selectFrom("change_set")
-      .select(["history_action", "history_version", "owner_id"])
-      .where("id", "=", id)
-      .executeTakeFirst(),
-  ).toEqual({
-    history_action: "revert",
-    history_version: number,
-    owner_id: owner,
-  });
+      .select(["id", "base_version", "history_version", "owner_id"])
+      .where("history_action", "=", "revert")
+      .execute(),
+  ).toEqual([
+    {
+      id,
+      base_version: head,
+      history_version: number,
+      owner_id: owner,
+    },
+  ]);
+  const { rows: conflicts } = await sql<{
+    kind: string;
+    entity_id: string;
+    base_version: number;
+    theirs_version: number;
+  }>`select kind,entity_id,base_version,theirs_version from rebase_conflict
+    where set_id=${id} and resolved_revision is null`.execute(db);
+  if (scenario === "conflict") {
+    expect(conflicts).toEqual([
+      {
+        kind: "rule",
+        entity_id: "emergency",
+        base_version: number,
+        theirs_version: head,
+      },
+    ]);
+    await submitPreparedExpiries(db, tenantId, () =>
+      Promise.resolve({ blocked: false, findings: [] }),
+    );
+    expect(
+      (
+        await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
+      ).json(),
+    ).toEqual([]);
+    return;
+  }
+  expect(conflicts).toEqual([]);
   await expect
     .poll(
       async () =>
@@ -286,7 +402,19 @@ it("publishes the reviewed emergency once, binds each waiver, and prepares one r
       )
     ).rows,
   ).toEqual([{ actor: "tool:emergency-revert" }]);
-}, 30000);
+  expect(
+    (
+      await sql<{ id: string }>`select id from rule_base_value
+    where kind='rule' and end_version is null order by id`.execute(db)
+    ).rows,
+  ).toEqual(scenario === "current" ? [] : [{ id: "independent" }]);
+}
+
+it.each(["current", "later", "parallel", "conflict"] as const)(
+  "prepares one regular Revert on rejection with a %s publication",
+  rejectEmergency,
+  30000,
+);
 
 it("checks every missing Zone at render and submit, fences recovery, and accepts scoped post-Approval only once", async () => {
   await addSecondZone("other", zone.settings.egressPosture, true);
