@@ -42,7 +42,8 @@ for package in @playwright/test playwright playwright-core; do
   mounts+=(--mount "type=bind,src=$(package_dir "$package"),dst=/tmp/node_modules/$package,readonly")
 done
 
-db=$(docker run -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
+grants_dir=$(node -p "require('node:path').resolve('scripts')")
+db=$(docker run -d --network none --mount "type=bind,src=$grants_dir,dst=/grants,readonly" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
 app=
 cleanup() {
   if [[ -n "$app" ]]; then
@@ -85,7 +86,7 @@ if [[ -n "$previous" ]]; then
     exit 1
   fi
 fi
-docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image-roles.sql
+docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -f /grants/test-image-roles.sql
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_api < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_runtime -v drift_worker=true < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql

@@ -290,21 +290,31 @@ it("submits a Deny prepared by a pre-029 worker once and respects rejection", as
       policy_pending: true,
     },
   ]);
-  const reviews = async () =>
-    (
-      await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
-    ).json<{ id: string }[]>();
   await expect
-    .poll(async () => {
-      await submitPreparedExpiries(
-        db,
-        tenantId,
-        () => Promise.resolve({ blocked: false, findings: [] }),
-        options.paths,
-      );
-      return (await reviews()).map((r) => r.id);
-    })
-    .toContain(proposal.id);
+    .poll(
+      async () => {
+        const { rows } = await sql<{ status: string }>`
+          select summary->>'status' as status from change_set_preview
+          where set_id=${proposal.id} and revision=${proposal.revision}
+        `.execute(db);
+        return rows[0]?.status;
+      },
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+  const checkPolicy = vi.fn(() =>
+    Promise.resolve({ blocked: false, findings: [] }),
+  );
+  await submitPreparedExpiries(db, tenantId, checkPolicy, options.paths);
+  expect(checkPolicy).toHaveBeenCalled();
+  const review = await app.inject({
+    url: "/api/change-sets/reviews",
+    cookies: owner,
+  });
+  expect(review.statusCode, review.body).toBe(200);
+  expect(review.json()).toContainEqual(
+    expect.objectContaining({ id: proposal.id, revision: proposal.revision }),
+  );
   const rejected = await app.inject({
     method: "POST",
     url: "/api/change-sets/" + proposal.id + "/decision",
@@ -374,11 +384,21 @@ it.each([false, true])(
       Promise.resolve({ blocked: true, findings: [] }),
     );
     await expect
-      .poll(async () => {
-        await submitPreparedExpiries(db, tenantId, denied, options.paths);
-        return denied.mock.calls.length;
-      })
-      .toBeGreaterThan(0);
+      .poll(
+        async () => {
+          const { rows } = await sql<{ status: string }>`
+          select p.summary->>'status' as status from rule_expiry_action a
+          join change_set s on s.id=a.set_id
+          join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+          where a.tenant_id=${tenantId} and a.rule_id='temporary-deny'
+        `.execute(db);
+          return rows[0]?.status;
+        },
+        { timeout: 10000 },
+      )
+      .toBe("ready");
+    await submitPreparedExpiries(db, tenantId, denied, options.paths);
+    expect(denied).toHaveBeenCalled();
     expect(
       (
         await app.inject({ url: "/api/change-sets/reviews", cookies: owner })

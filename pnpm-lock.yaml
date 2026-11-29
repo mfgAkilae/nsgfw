@@ -147,6 +147,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@azure/identity':
+        specifier: 4.14.1
+        version: 4.14.1
       '@nsgfw/engine':
         specifier: workspace:*
         version: link:../engine

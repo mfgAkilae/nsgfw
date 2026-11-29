@@ -12,6 +12,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@azure/identity": "4.14.1",
     "@nsgfw/engine": "workspace:*",
     "@nsgfw/model": "workspace:*",
     "kysely": "0.29.9",
