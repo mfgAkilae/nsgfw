@@ -84,7 +84,8 @@ fi
 network=$(docker network create --internal "$group")
 logging=(--log-driver none)
 if [[ $profile == github ]]; then
-  logging=(--log-driver local --log-opt max-size=4m --log-opt max-file=1)
+  logging=(--log-driver local --log-opt max-size=4m --log-opt max-file=1 --log-opt compress=false)
+  docker run --rm --pull never --network none --read-only --cpus .25 --pids-limit 16 --memory 32m --memory-swap 32m "${logging[@]}" --entrypoint sh postgres:17-alpine -c 'echo "Bounded logging preflight passed"'
   python3 "$dir/hosted-metrics.py" "$group" &
   metrics=$!
 fi

@@ -9,7 +9,7 @@ on:
         default: false
   push:
     branches: [perf/128-dedicated-runner]
-    paths: [.github/workflows/preview-load.yml]
+    paths: [.github/workflows/preview-load.yml, apps/server/bench/**]
 permissions:
   contents: read
 concurrency:
