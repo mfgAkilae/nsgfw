@@ -110,7 +110,12 @@ export async function prepareDeployment(
       trx,
     );
     const retry = requests.rows.find((r) => r.version === job.version);
-    if (retry && ["running", "waiting", "failed"].includes(job.status)) {
+    // Resuming the initial peer wait can queue the plan while an independent
+    // Overwrite already has an accepted retry on this Version.
+    if (
+      retry &&
+      ["queued", "running", "waiting", "failed"].includes(job.status)
+    ) {
       // A blocked descendant has never been sent. Release it back to the
       // dependency check when its prerequisite is retried. Other failures stay put.
       await sql`with recursive resumed(id) as (

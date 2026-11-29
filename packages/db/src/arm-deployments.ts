@@ -174,6 +174,8 @@ async function checkDeploymentStart(
   const job = gate.rows[0];
   if (!job) return;
 
+  // Stage 2 compares regular plan writes with their Deployed State. An
+  // Overwrite checks its confirmed drift and current ETag at dispatch.
   const { rows: writes } = await sql<
     Pick<ArmWrite, "resource_id" | "region" | "kind" | "target"> & {
       related: { resourceId: string; previous: ArmBaseline | null } | null;
@@ -187,7 +189,8 @@ async function checkDeploymentStart(
       jsonb_build_object('resourceId',s.value#>>'{importBaseline,subnetIds,0}','previous',jsonb_build_object('kind','subnet','nsgId',s.resource_id))
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
-      where w.environment_id=${env} and w.version=${job.version} and w.status='pending' order by w.position`.execute(
+      where w.environment_id=${env} and w.version=${job.version}
+        and w.status='pending' and w.id not like 'overwrite/%' order by w.position`.execute(
     db,
   );
   let decision: Awaited<ReturnType<StartCheck>>;
