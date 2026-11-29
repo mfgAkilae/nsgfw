@@ -1,4 +1,5 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
+import { restrictedRecoveryApi } from "../packages/db/test/recovery-import-fixture.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import {
@@ -145,7 +146,8 @@ const isolated =
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema =
-  (settings && process.env.NSGFW_FIXTURE_SCHEMA) ||
+  ((settings || deploymentFixture || onboarding) &&
+    process.env.NSGFW_FIXTURE_SCHEMA) ||
   "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
@@ -603,12 +605,15 @@ const offlineAccess = {
       },
     ]),
 };
+let observeRecovery:
+  ((subscriptions: string[]) => Record<string, unknown>[]) | undefined;
+let stopDrift: (() => Promise<void>) | undefined;
 let stopRecovery: (() => Promise<void>) | undefined;
 if (deploymentFixture) {
   const { seedDeploymentView } =
     await import("../packages/db/test/deployment-view-fixture.ts");
   const resources = { nsg: zone.managedNsgId, subnet: zone.subnetId };
-  await seedDeploymentView(
+  const { second } = await seedDeploymentView(
     db,
     tenantId,
     zone.environmentId,
@@ -626,12 +631,15 @@ if (deploymentFixture) {
     offlineAccess,
   );
   const { observeBrowserDrift } = await import("./drift-fixture.ts");
-  await observeBrowserDrift(
+  const fixture = await observeBrowserDrift(
     db,
     tenantId,
     zone,
+    second,
     process.env.NSGFW_FIXTURE_DRIFT_WORKER_URL,
   );
+  stopDrift = fixture.stop;
+  observeRecovery = fixture.observe;
 }
 if (coverage) {
   const baseline = new Date(Date.now() - 86400000);
@@ -688,7 +696,28 @@ if (coverage) {
     },
   );
 }
-const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
+
+const { id: recoveryOwner } = await db
+  .selectFrom("nsgfw_instance")
+  .select("id")
+  .executeTakeFirstOrThrow();
+const recoverImport =
+  onboarding && process.argv.includes("--recovery-fixture")
+    ? importFixture()
+    : undefined;
+const marked = recoverImport?.nsgs?.shift();
+const tags = { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" };
+if (recoverImport && marked) {
+  marked.recoveryMarkers = tags;
+  recoverImport.managedNsgs = [{ owner: recoveryOwner, snapshot: marked }];
+  await saveNetworkRead(db, zone.environmentId, 1, recoverImport);
+}
+const restricted =
+  marked && isolated
+    ? await restrictedRecoveryApi(db, fixtureUrl, schema)
+    : undefined;
+const runtime = restricted?.db ?? (runtimeUrl ? openDatabase(runtimeUrl) : db);
+
 const plannedPolicies =
   policyFixture &&
   policyPrecheck(
@@ -736,6 +765,35 @@ const app = await buildAppServer(undefined, {
             Promise.resolve({ blocked: false, findings: [] }),
         }
       : {}),
+  recoveryResources: (subscriptions) =>
+    Promise.resolve(
+      observeRecovery
+        ? observeRecovery(subscriptions)
+        : marked
+          ? [
+              {
+                id: marked.id,
+                type: "microsoft.network/networksecuritygroups",
+                tags,
+                properties: {
+                  securityRules: marked.rules,
+                  subnets: marked.subnetIds.map((id) => ({ id })),
+                  networkInterfaces: [],
+                },
+              },
+            ]
+          : [
+              {
+                id: network + "networkSecurityGroups/recovery-lost",
+                type: "microsoft.network/networksecuritygroups",
+                tags: {
+                  "nsgfw-managed-by": recoveryOwner,
+                  "nsgfw-version": "1",
+                },
+                properties: { securityRules: [], subnets: [] },
+              },
+            ],
+    ),
   paths: [
     {
       source: { address: "192.0.2.4" },
@@ -912,6 +970,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await stopDrift?.();
   await stopRecovery?.();
   await app.close();
   if (runtime !== db) await runtime.destroy();
@@ -919,6 +978,7 @@ async function stop() {
   if (certificateDir) await rm(certificateDir, { recursive: true });
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();
+    await restricted?.dropRoles(isolated);
     await isolated.destroy();
   }
 }

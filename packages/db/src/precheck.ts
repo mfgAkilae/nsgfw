@@ -5,6 +5,7 @@ import type { ObservedNsg } from "@nsgfw/model/inventory";
 import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 
 export interface PrecheckResource {
+  reviewedDrift?: import("@nsgfw/model/deployments").DriftDifference[];
   resourceId: string;
   environmentId: string;
   region: string | null;
@@ -29,6 +30,9 @@ export function importedBaseline(
   return {
     kind: "adoptedNsg",
     rules: snapshot.rules,
+    ...(snapshot.recoveryMarkers && {
+      recoveryMarkers: snapshot.recoveryMarkers,
+    }),
     subnetIds: snapshot.subnetIds,
     nicIds: snapshot.nicIds,
   };

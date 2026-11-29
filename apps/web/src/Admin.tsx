@@ -177,7 +177,10 @@ export function Admin({
           freshUntil={freshUntil}
         />
       ) : current === "environments" ? (
-        <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
+        <>
+          <Environments canAdd={instance} scopeKey={JSON.stringify(grants)} />
+          <RecoveryPanel handoversOnly />
+        </>
       ) : current === "internal-address-space" ? (
         <section className="sheet">
           <h2>{t("spaceTitle")}</h2>

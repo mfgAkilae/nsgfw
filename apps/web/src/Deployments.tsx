@@ -172,7 +172,13 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
             <li key={write.id}>
               <div className="dep-write">
                 <div>
-                  <strong>{t(operations[write.kind])}</strong>
+                  <strong>
+                    {t(
+                      write.id.startsWith("overwrite/")
+                        ? "driftOverwrite"
+                        : operations[write.kind],
+                    )}
+                  </strong>
                   <code>{write.resourceId}</code>
                 </div>
                 <div className="dep-write-result">
@@ -259,7 +265,7 @@ function Detail({
         <>
           <nav className="dep-links" aria-label={t("depEnvironments")}>
             {siblings
-              .filter((j) => j.version === job.version)
+              .filter((j) => !j.overwriteId && j.version === job.version)
               .map((j) => (
                 <a
                   key={j.environmentId}
@@ -309,7 +315,20 @@ function HistoryWrites({ job }: { job: DeploymentSummary }) {
         {t(result?.failed ? "depFailure" : "depLoading")}
       </p>
     );
-  return <WritePlan job={result.data} />;
+  const detail = result.data;
+  return (
+    <WritePlan
+      job={
+        job.overwriteId
+          ? {
+              ...detail,
+              canRetry: false,
+              writes: detail.writes.filter((w) => w.id === job.overwriteId),
+            }
+          : detail
+      }
+    />
+  );
 }
 
 function HistoryRow({ j }: { j: DeploymentSummary }) {
@@ -321,18 +340,22 @@ function HistoryRow({ j }: { j: DeploymentSummary }) {
       {" "}
       <tr>
         <th>
-          <a
-            href={deploymentLink(j.environmentId, j.version)}
-            aria-label={
-              t("depOpen") +
-              " · V" +
-              String(j.version) +
-              " · " +
-              j.environmentName
-            }
-          >
-            V{j.version}
-          </a>
+          {j.overwriteId ? (
+            t("driftOverwrite")
+          ) : (
+            <a
+              href={deploymentLink(j.environmentId, j.version)}
+              aria-label={
+                t("depOpen") +
+                " · V" +
+                String(j.version) +
+                " · " +
+                j.environmentName
+              }
+            >
+              V{j.version}
+            </a>
+          )}
         </th>
         <td>{j.environmentName}</td>
         <td>{j.description}</td>
@@ -514,7 +537,10 @@ export function Deployments({
                 <tbody>
                   {jobs.map((job) => (
                     <HistoryRow
-                      key={deploymentLink(job.environmentId, job.version)}
+                      key={
+                        job.overwriteId ??
+                        deploymentLink(job.environmentId, job.version)
+                      }
                       j={job}
                     />
                   ))}

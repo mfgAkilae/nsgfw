@@ -7,6 +7,8 @@
 begin;
 select to_regclass('security_layer_read') is not null as security_layers \gset
 revoke all on drift_check, resource_drift from public, :"runtime_role";
+revoke all on drift_overwrite from public, :"runtime_role";
+grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes), insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces) on drift_overwrite to :"runtime_role";
 grant select on drift_check, resource_drift to :"runtime_role";
 \if :security_layers
 revoke all on security_layer_read from public, :"runtime_role";
@@ -15,6 +17,7 @@ grant select on security_layer_read to :"runtime_role";
 \if :drift_worker
 select has_column_privilege(:'runtime_role','arm_resource_write','confirmed_at','UPDATE') as deployment_writer \gset
 \if :deployment_writer
+grant select, update(consumed) on drift_overwrite to :"runtime_role";
 grant insert, update on drift_check to :"runtime_role";
 grant insert, update, delete on resource_drift to :"runtime_role";
 \if :security_layers

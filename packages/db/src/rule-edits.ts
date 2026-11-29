@@ -33,6 +33,7 @@ import type {
 } from "@nsgfw/model/inventory";
 import {
   onboardingCandidate,
+  recoveryImportSource,
   availableNsgId,
   onboardingZoneId,
   pinnedInventory,
@@ -84,7 +85,13 @@ type Edit =
   | { verb: "inspectRemoval"; id: string }
   | ({ verb: "proposeZone" } & Pick<
       ZoneOnboardingInput,
-      "environmentId" | "subnetId" | "importMode" | "preserveBehaviour"
+      | "recoverySince"
+      | "recoveryRevision"
+      | "recoveryResourceId"
+      | "environmentId"
+      | "subnetId"
+      | "importMode"
+      | "preserveBehaviour"
     > &
       Partial<
         Pick<
@@ -690,6 +697,31 @@ export async function ruleWorkspace(
             ))
         )
           return { status: 404 } as const;
+        const selected =
+          edit.recoverySince !== undefined ||
+          edit.recoveryRevision !== undefined ||
+          edit.recoveryResourceId !== undefined;
+        const recovery =
+          selected && "sessionHash" in author
+            ? await recoveryImportSource(
+                trx,
+                author.tenant,
+                author.sessionHash,
+                edit,
+              )
+            : undefined;
+        if (
+          selected &&
+          (!recovery ||
+            edit.importMode === "empty" ||
+            [...base.zones, ...committedZones].some(
+              (z) => z.managedNsgId.toLowerCase() === edit.recoveryResourceId,
+            ))
+        )
+          return {
+            status: 409,
+            body: { reason: "candidateUnavailable" },
+          } as const;
         const candidate = await onboardingCandidate(
           trx,
           author.tenant,
@@ -703,8 +735,9 @@ export async function ruleWorkspace(
               .map((op) => op.value),
           ],
           ownSubnets,
+          recovery?.pin,
         );
-        if (!candidate)
+        if (!candidate || (recovery && !recovery.matches(candidate.snapshot)))
           return {
             status: 409,
             body: { reason: "candidateUnavailable" },

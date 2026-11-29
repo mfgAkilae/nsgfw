@@ -1,3 +1,10 @@
+import { lockAccess } from "./access.js";
+import type { AccessActor } from "./access.js";
+import {
+  dispatchOverwrites,
+  overwriteStillAllowed,
+} from "./drift-overwrite.js";
+import type { DriftDifference } from "@nsgfw/model/deployments";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import {
   armSecurityRules,
@@ -46,6 +53,9 @@ export interface ArmWrite {
   dispatchDeadline?: number;
   attempts: number;
   previous: ArmBaseline | null;
+  overwriteActor?: AccessActor | null;
+  recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
+  overwrite?: DriftDifference[] | null;
   superseded: boolean;
   expired: boolean;
   observationStamp?: string;
@@ -113,8 +123,9 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
+    or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
     or exists(select from arm_deployment_retry r where r.environment_id=e.id)
-    or exists(select from arm_resource_write w where w.environment_id=e.id and w.status='inflight')) order by e.id`.execute(
+    or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`.execute(
     db,
   );
   return rows;
@@ -243,6 +254,7 @@ async function runWrites(
   guard: LeaseGuard,
   check: StartCheck,
   worker: ArmWorkerClock,
+  recoveryOnly: boolean,
 ) {
   // A checkpoint must own the Environment lease in the same transaction as its write.
   const checkpoint = (statement: RawBuilder<unknown>) =>
@@ -258,8 +270,11 @@ async function runWrites(
       .executeTakeFirstOrThrow();
     worker.startedAt ??= clock.at;
   }
-  await prepareDeployment(db, tenant, env, guard, worker.startedAt);
-  await checkDeploymentStart(db, tenant, env, guard, check);
+  await dispatchOverwrites(db, env, guard, recoveryOnly);
+  if (!recoveryOnly) {
+    await prepareDeployment(db, tenant, env, guard, worker.startedAt);
+    await checkDeploymentStart(db, tenant, env, guard, check);
+  }
   const reserve = regionalWriteBudget();
 
   const { rows } = await sql<
@@ -273,14 +288,15 @@ async function runWrites(
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
+  >`select q.differences as overwrite,q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
     d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
+    left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
-    where w.environment_id=${env} and (w.status='inflight' or (w.status='pending' and d.status='running' and d.prechecked))
+    where w.environment_id=${env} and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
@@ -304,11 +320,46 @@ async function runWrites(
       { close: (trx: Db, cooldown: number) => Promise<void> } | undefined;
     // Revalidate at intent reservation and after audit delivery, at wire dispatch.
     const sendBarrier = async (trx: Db) => {
-      if ((await recoveryStatus(trx)).mode !== "normal") return "busy" as const;
+      const recovery = await recoveryStatus(trx);
+      if (
+        !recovery.checkComplete ||
+        recovery.identityDecisionRequired ||
+        (recovery.mode === "recovery" && !step.recoveryActor)
+      )
+        return "busy" as const;
+      if (
+        step.recoveryActor &&
+        (!recovery.since || step.recoveryActor.recoverySince !== recovery.since)
+      )
+        return "superseded" as const;
+      if (step.overwrite) {
+        await lockAccess(trx);
+        if (
+          !(await overwriteStillAllowed(
+            trx,
+            tenant,
+            env,
+            step.resource_id,
+            step.overwriteActor ?? null,
+          ))
+        )
+          return "outsideEnvironment" as const;
+      }
       await publicationLock.execute(trx);
       await guard(trx);
+      if (
+        step.overwrite &&
+        (
+          await sql`select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id}`.execute(
+            trx,
+          )
+        ).rows.length
+      )
+        return "superseded" as const;
       const newer =
-        await sql`select from arm_deployment where environment_id=${env} and version>${step.version} limit 1`.execute(
+        await sql`select from arm_deployment where environment_id=${env} and version>${step.version}
+          union all select from recovery_handover h where h.environment_id=${env} and h.copied_through>=${step.version}
+          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id and 'overwrite/'||q.id=${step.id} and q.requested_at>=h.confirmed_at) limit 1`.execute(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;
@@ -338,7 +389,8 @@ async function runWrites(
       const permit = await auditTransaction(db, async (trx, record) => {
         const held = await sendBarrier(trx);
         if (held) return held;
-        if (!step.prechecked) return "precheckRequired" as const;
+        if (!step.prechecked && !step.overwrite)
+          return "precheckRequired" as const;
         // An expired operation still owns the resource and, for subnet PUTs,
         // its VNet. Other writes with satisfied dependencies can finish.
         const active = await sql<{
@@ -452,11 +504,21 @@ async function runWrites(
         (s) => s.id.toLowerCase() === id,
       );
       if (facts) step.observationStamp = facts.stamp;
+      const recoveryOwner =
+        step.previous?.kind === "adoptedNsg"
+          ? step.previous.recoveryMarkers?.["nsgfw-managed-by"]
+          : undefined;
       const source =
         adoptionSubnet &&
-        facts?.snapshot?.nsgs?.find(
-          (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
-        );
+        (recoveryOwner
+          ? facts?.snapshot?.managedNsgs?.find(
+              (n) =>
+                n.owner === recoveryOwner &&
+                n.snapshot.id.toLowerCase() === step.resource_id.toLowerCase(),
+            )?.snapshot
+          : facts?.snapshot?.nsgs?.find(
+              (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
+            ));
       step.onboarding = {
         subnetId: adoptionSubnet ?? step.resource_id,
         nsgId: adoptionSubnet
@@ -537,14 +599,18 @@ async function runWrites(
           ? ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
           : outcome.reason;
       if (outcome.status === "confirmed") {
+        if (step.overwrite)
+          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
+            trx,
+          );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
-        if (step.target)
+        if (!step.overwrite && step.target)
           await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
           values(${env},${kind},${step.previous_id ?? step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(outcome.observed ?? step.target)}::jsonb)
           on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state`.execute(
             trx,
           );
-        else
+        else if (!step.overwrite)
           await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${step.resource_id})`.execute(
             trx,
           );
@@ -573,6 +639,7 @@ async function runWrites(
       await auditDeployment(trx, record, tenant, [event(status, reason)]);
     });
   }
+  if (recoveryOnly) return;
   // A failure ends the local Deployment after independent work has finished.
   // Descendants stay pending; a retry of their predecessor can release them.
   const { rows: ready } = await sql<{
@@ -656,13 +723,24 @@ export async function runArmDeployment(
   check: StartCheck,
   leaseMs?: number,
   worker: ArmWorkerClock = processClock,
+  recoveryOnly = false,
 ) {
   return withDeploymentLease(
     db,
     tenant,
     env,
     (conn, guard) =>
-      runWrites(conn, tenant, env, execute, verify, guard, check, worker),
+      runWrites(
+        conn,
+        tenant,
+        env,
+        execute,
+        verify,
+        guard,
+        check,
+        worker,
+        recoveryOnly,
+      ),
     leaseMs,
   );
 }

@@ -171,7 +171,7 @@ for (const language of ["en", "de"]) {
       ).toBeVisible();
       const field = page
         .getByRole("row")
-        .filter({ hasText: "securityRules/allow-app" });
+        .filter({ hasText: "securityRules/nsgfw-r" });
       await expect(field.getByRole("cell").nth(0)).toContainText('"allow"');
       await expect(field.getByRole("cell").nth(1)).toContainText('"deny"');
       await expect(
@@ -188,6 +188,55 @@ for (const language of ["en", "de"]) {
       ).toBeVisible();
       await page.reload();
       await expect(field).toBeVisible();
+      const accepted = page.waitForResponse((response) =>
+        response.url().endsWith("/api/deployments/drift/adopt"),
+      );
+      await field.getByRole("button", { name: /Adopt/ }).click();
+      expect((await accepted).status()).toBe(201);
+      const review = page.getByRole("dialog");
+      await expect(review).toBeVisible();
+      await expect(review).toContainText("Allow application traffic");
     },
   );
 }
+
+test("confirms one drifted resource and follows its Overwrite to the Deployment history", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page
+    .getByRole("navigation", { name: "Primary navigation" })
+    .locator('a[href="#/deployments"]')
+    .click();
+  await page.getByRole("link", { name: "Drift (1)" }).click();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("/networksecuritygroups/app-nsg");
+    expect(dialog.message()).toContain("securityRules/");
+    expect(dialog.message()).toContain("Opens · inbound");
+    await dialog.accept();
+  });
+  const queued = page.waitForResponse((response) =>
+    response.url().endsWith("/api/deployments/drift/overwrite"),
+  );
+  await page.getByRole("button", { name: "Overwrite", exact: true }).click();
+  expect((await queued).status()).toBe(202);
+  await expect(page.getByText("No confirmed Drift in this view.")).toBeVisible({
+    timeout: 20000,
+  });
+  await page.getByRole("link", { name: /^Deployments \(/ }).click();
+  const history = page
+    .getByRole("row")
+    .filter({ hasText: "West" })
+    .filter({ hasText: "Overwrite" });
+  await expect(history).toBeVisible();
+  await history.getByRole("button").click();
+  await expect(
+    page
+      .locator("li")
+      .filter({ hasText: "Overwrite" })
+      .filter({ hasText: "app-nsg" })
+      .last(),
+  ).toContainText("Confirmed");
+});

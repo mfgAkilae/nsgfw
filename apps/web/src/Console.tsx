@@ -1,4 +1,8 @@
 import {
+  RecoveryDifferences,
+  useRecoveryDifferences,
+} from "./RecoveryDifferences.js";
+import {
   ArrowExit20Regular,
   Branch24Regular,
   Cube24Regular,
@@ -22,6 +26,7 @@ import {
 } from "react";
 import { Admin, AdminIndicator } from "./Admin.js";
 import { ChangeSets, useChangeSets } from "./ChangeSets.js";
+import { RecoveryPanel } from "./RecoveryPanel.js";
 import { DraftBar } from "./DraftBar.js";
 import { Versions } from "./Versions.js";
 import { useDeploymentOverview } from "./deployment-api.js";
@@ -145,6 +150,8 @@ export function ConsoleShell({
   const canEdit = hasRole(session.grants, "editor");
   const section = requested;
   const page = useSyncExternalStore(observeSection, () => window.location.hash);
+  const differences = useRecoveryDifferences(session.recovery?.since);
+  const recoveryPage = !!session.recovery && (page === "#/recovery" || !page);
   const zoneId = zoneRulesPath.exec(page)?.[1];
   const [reset, setReset] = useState(0);
   const refreshWorkspace = useCallback(() => {
@@ -172,13 +179,24 @@ export function ConsoleShell({
           <BrandMark />
         </a>
         <nav aria-label={t("primary")} className="rail-sections">
+          {session.recovery && (
+            <a
+              className="rail-item recovery-link"
+              href="#/recovery"
+              aria-current={recoveryPage ? "page" : undefined}
+            >
+              {t("recoveryTitle")}
+            </a>
+          )}
           {sections.map(({ id, Icon }) => (
             <a
               key={id}
               className="rail-item"
               aria-label={t(id)}
               href={sectionLink(id)}
-              aria-current={section.id === id ? "page" : undefined}
+              aria-current={
+                !recoveryPage && section.id === id ? "page" : undefined
+              }
             >
               <Icon aria-hidden="true" />
               <span>{t(id)}</span>
@@ -251,18 +269,42 @@ export function ConsoleShell({
           </div>
         </header>
         <main className="page" id="content" tabIndex={-1}>
-          <h1>{t(section.title)}</h1>
-          {session.recovery && (
-            <p role="status">
+          <h1>{t(recoveryPage ? "recoveryTitle" : section.title)}</h1>
+          {session.recovery && !recoveryPage && (
+            <p className="recovery-band" role="status">
               {t("recoveryTitle")} · {session.recovery.reason} ·{" "}
               {session.recovery.since &&
                 new Date(session.recovery.since).toLocaleString()}{" "}
-              · {t("recoveryBand")}
+              · {t("recoveryBand")}{" "}
+              {differences.data && (
+                <>
+                  {t("recoveryDifferences")}:{" "}
+                  {differences.data.rows.filter((d) => !d.resolved).length}{" "}
+                  ·{" "}
+                </>
+              )}
+              <a href="#/recovery">{t("recoveryTitle")}</a>
             </p>
           )}
           {feedback}
           {management.error && <p role="alert">{t("setFailure")}</p>}
-          {section.id === "changes" ? (
+          {recoveryPage ? (
+            <section className="sheet recovery-screen">
+              <p className="recovery-notice" role="status">
+                {t("recoveryBand")}
+              </p>
+              <RecoveryPanel canStart />
+              {session.recovery?.since && (
+                <RecoveryDifferences
+                  since={session.recovery.since}
+                  locked={
+                    session.recovery.identityDecisionRequired ||
+                    !session.recovery.checkComplete
+                  }
+                />
+              )}
+            </section>
+          ) : section.id === "changes" ? (
             <ChangeSets management={management} canEdit={canEdit} />
           ) : section.id === "rules" ? (
             <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
