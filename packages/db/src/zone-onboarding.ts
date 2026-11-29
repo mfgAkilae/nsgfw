@@ -24,7 +24,20 @@ import {
 } from "@nsgfw/engine";
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 
+export type RetainedNsg = Pick<
+  Zone,
+  "environmentId" | "subnetId" | "managedNsgId"
+>;
+export function sameRetainedNsg(a: RetainedNsg, b: RetainedNsg) {
+  return (
+    a.environmentId === b.environmentId &&
+    a.subnetId.toLowerCase() === b.subnetId.toLowerCase() &&
+    a.managedNsgId.toLowerCase() === b.managedNsgId.toLowerCase()
+  );
+}
+
 export type Pins = {
+  retainedNsg?: RetainedNsg;
   recoveryImport?: {
     owner: string;
     resourceId: string;
@@ -339,6 +352,12 @@ export async function onboardingCandidate(
   )
     return;
   const pins: Pins = recoveryImport ? { recoveryImport } : {};
+  if (previous)
+    pins.retainedNsg = {
+      environmentId,
+      subnetId: subnet.id,
+      managedNsgId: previous.managedNsgId,
+    };
   if (!existingSubnet) {
     if (subnet.applicationGatewayV2) pins.applicationGatewayV2 = true;
     const {
@@ -562,6 +581,9 @@ export async function refreshOnboardingPins(
     );
     if (
       !candidate ||
+      (op.pins.retainedNsg &&
+        (!candidate.pins.retainedNsg ||
+          !sameRetainedNsg(op.pins.retainedNsg, candidate.pins.retainedNsg))) ||
       availableNsgId(
         candidate,
         source.base.zones,

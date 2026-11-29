@@ -50,6 +50,7 @@ export interface HandoverEvidence {
   )[];
 }
 export interface HandoverConfirmation {
+  id: string;
   key: string;
   revision: number;
   actorId: string;

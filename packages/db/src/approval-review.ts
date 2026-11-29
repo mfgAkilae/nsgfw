@@ -1,6 +1,6 @@
 import { recoveryStatus } from "./instance-recovery.js";
 import { isDeepStrictEqual } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type Transaction, type Kysely, sql } from "kysely";
 import { hasRole } from "@nsgfw/model/access";
 import {
@@ -182,6 +182,7 @@ export interface ReviewIntent {
   setId: string;
   revision: number;
   artifactKey: string;
+  handoverConfirmationId?: string;
 }
 export function decideReview(
   db: Db,
@@ -194,6 +195,7 @@ export function decideReview(
   evidence?: object,
   readWriters?: ReadWriterEvidence,
   handoverKey?: string,
+  handoverConfirmationId?: string,
 ) {
   return auditTransaction(db, async (trx, record) => {
     return applyReview(
@@ -209,6 +211,7 @@ export function decideReview(
       evidence,
       readWriters,
       handoverKey,
+      handoverConfirmationId,
     );
   });
 }
@@ -225,6 +228,7 @@ export async function applyReview(
   evidence?: object,
   readWriters?: ReadWriterEvidence,
   handoverKey?: string,
+  handoverConfirmationId?: string,
 ) {
   if ((await recoveryStatus(trx, "share")).mode !== "normal")
     return { status: 409 } as const;
@@ -320,7 +324,13 @@ export async function applyReview(
       "editor",
       readWriters,
     );
-    if (state.restricted) return { status: 403 } as const;
+    const currentGrants = await sessionGrants(trx, tenant, actor);
+    if (
+      state.restricted ||
+      !hasRole(currentGrants, "editor") ||
+      state.paths.some((path) => !hasRole(currentGrants, "editor", path))
+    )
+      return { status: 403 } as const;
     const previous = set.submitted
       ? await boundHandover(trx, setId)
       : undefined;
@@ -333,6 +343,7 @@ export async function applyReview(
       } as const;
     const confirmation: HandoverConfirmation | null = handoverKey
       ? {
+          id: randomUUID(),
           key: state.key,
           revision,
           actorId: actor.id,
@@ -362,6 +373,7 @@ export async function applyReview(
         setId,
         reason: JSON.stringify({
           revision,
+          confirmationId: confirmation?.id,
           confirmedAt: confirmation?.at,
           evidence: confirmed,
         }),
@@ -386,6 +398,14 @@ export async function applyReview(
       new Set(covered.map((r) => r.scope)),
     );
     const confirmation = await boundHandover(trx, setId);
+    const displayedId = expected
+      ? expected.handoverConfirmationId
+      : handoverConfirmationId;
+    const coveredConfirmation = confirmation && state.evidence.length > 0;
+    const staleId =
+      coveredConfirmation || displayedId
+        ? !confirmation?.id || confirmation.id !== displayedId
+        : false;
     const staleEvidence = confirmation
       ? state.evidence.some(
           (entry) =>
@@ -396,14 +416,25 @@ export async function applyReview(
         ) ||
         (state.evidence.length > 0 && confirmation.revision !== revision)
       : state.required;
-    if (state.restricted) return { status: 403 } as const;
-    if (staleEvidence)
+    const currentGrants = await sessionGrants(trx, tenant, actor, true);
+    if (
+      state.restricted ||
+      covered.some((entry) => !hasRole(currentGrants, "approver", entry.path))
+    )
+      return { status: 403 } as const;
+    if (staleId || staleEvidence)
       return {
         status: 409,
         body: { reason: "writerHandoverChanged" },
       } as const;
     const artifactKey = createHash("sha256")
-      .update(JSON.stringify([set.submissionVersion, covered]))
+      .update(
+        JSON.stringify([
+          set.submissionVersion,
+          covered,
+          ...(displayedId ? [displayedId] : []),
+        ]),
+      )
       .digest("hex");
     if (expected && expected.artifactKey !== artifactKey)
       return { status: 409 } as const;
@@ -416,7 +447,15 @@ export async function applyReview(
     );
     if (!session) return { status: 403 } as const;
     if (!session.fresh)
-      return { status: 428, intent: { setId, revision, artifactKey } } as const;
+      return {
+        status: 428,
+        intent: {
+          setId,
+          revision,
+          artifactKey,
+          ...(displayedId && { handoverConfirmationId: displayedId }),
+        },
+      } as const;
     for (const r of covered) {
       await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and scope=${r.scope} and approver_id=${actor.id} and invalidated_at is null and artifact<>${JSON.stringify(r.artifact)}::jsonb`.execute(
         trx,

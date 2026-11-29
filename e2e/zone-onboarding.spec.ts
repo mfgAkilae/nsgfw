@@ -1,3 +1,4 @@
+import type { HandoverReview } from "../packages/model/dist/index.js";
 import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import type { ZoneOverview } from "../packages/model/dist/inventory.js";
@@ -561,10 +562,41 @@ test("a scoped Editor reviews the Rules using a Zone and commits its retirement"
     await expect(dialog).toHaveCount(0);
     await editor.getByRole("button", { name: "Review", exact: true }).click();
     await expect(dialog).toContainText("subnet-a");
+    await expect(dialog).toContainText("Schreibzugriff übergeben");
+    await expect(dialog).toContainText("Bestehende NSG übernehmen");
+    await expect(dialog).toContainText("nsg-a");
+    await dialog.getByLabel("Beschreibung").fill("Subnetz wieder aufnehmen");
+    const authorSubmit = dialog.getByRole("button", {
+      name: "Einreichen",
+      exact: true,
+    });
+    await expect(authorSubmit).toBeDisabled();
+    for (const check of await dialog.getByRole("checkbox").all())
+      await check.check();
+    await authorSubmit.click();
+    await expect(dialog).toContainText("Übergabe bestätigt von");
+    const current = (await (
+      await editor.request.get("/api/change-sets/current/preview")
+    ).json()) as { setId: string; revision: number };
+    const handover = (await (
+      await editor.request.get(
+        `/api/change-sets/${current.setId}/previews/${String(current.revision)}/handover`,
+      )
+    ).json()) as HandoverReview;
+    expect(handover.confirmation?.id).toBeTruthy();
+    expect(handover.confirmation?.evidence[0]?.zoneId).not.toBe(target.zoneId);
     await dialog.getByRole("button").first().click();
     await editor.getByRole("button", { name: "Commit", exact: true }).click();
-    await dialog.getByLabel("Beschreibung").fill("Subnetz wieder aufnehmen");
+    await expect(dialog).toContainText("Übergabe bestätigt von");
+    const commitRequest = editor.waitForRequest(
+      (req) =>
+        req.method() === "POST" &&
+        new URL(req.url()).pathname === "/api/versions",
+    );
     await dialog.getByRole("button", { name: "Version erstellen" }).click();
+    expect((await commitRequest).postDataJSON()).toMatchObject({
+      handoverConfirmationId: handover.confirmation?.id,
+    });
     await expect(editor).toHaveURL(/#\/versions$/);
     await editor.goto("/#/zones");
     await expect(

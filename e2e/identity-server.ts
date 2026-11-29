@@ -766,6 +766,12 @@ let writerEvidenceVersion = 1;
 const app = await buildAppServer(undefined, {
   ...(onboarding && {
     readWriterEvidence: async (target) => {
+      if (
+        target.ownNsg &&
+        target.nsgId === zone.managedNsgId.toLowerCase() &&
+        target.subnetId === zone.subnetId.toLowerCase()
+      )
+        return writerFixture(writerEvidenceVersion)(target);
       if (!target.nsgId?.toLowerCase().includes("/legacy-"))
         return [
           { source: "markers", status: "complete", findings: [] },

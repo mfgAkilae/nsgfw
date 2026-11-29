@@ -143,6 +143,10 @@ export function ReviewDecision({
           decision,
           revision,
           comment,
+          ...(decision === "approve" &&
+            handover?.confirmation?.id && {
+              handoverConfirmationId: handover.confirmation.id,
+            }),
           ...(decision === "submit" &&
             handover?.key &&
             (handover.required || handover.stale) && {

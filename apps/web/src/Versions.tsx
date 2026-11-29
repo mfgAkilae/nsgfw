@@ -192,6 +192,9 @@ export function CommitDialog({
           revision: draft.revision,
           description,
           ticket,
+          ...(handover.review?.confirmation?.id && {
+            handoverConfirmationId: handover.review.confirmation.id,
+          }),
           ...(closing && {
             toolPathConfirmation: {
               reviewKey: review.reviewKey,

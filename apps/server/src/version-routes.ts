@@ -222,6 +222,7 @@ export function versionRoutes(
       revision: number;
       comment?: string;
       handoverKey?: string;
+      handoverConfirmationId?: string;
     };
   }>(
     "/api/change-sets/:id/decision",
@@ -240,6 +241,7 @@ export function versionRoutes(
             decision: { enum: ["submit", "approve", "reject", "withdraw"] },
             revision: integer,
             comment: { type: "string", maxLength: 2000 },
+            handoverConfirmationId: { type: "string", format: "uuid" },
             handoverKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
           },
         },
@@ -281,6 +283,7 @@ export function versionRoutes(
         evidence,
         options.readWriterEvidence,
         req.body.handoverKey,
+        req.body.handoverConfirmationId,
       );
       if ("body" in result) return reply.code(result.status).send(result.body);
       if (!("sessionHash" in who)) return reply.code(result.status).send();
@@ -411,6 +414,7 @@ export function versionRoutes(
               pattern: "\\S",
             },
             ticket: { type: "string", maxLength: 256 },
+            handoverConfirmationId: { type: "string", format: "uuid" },
             toolPathConfirmation: {
               type: "object",
               additionalProperties: false,

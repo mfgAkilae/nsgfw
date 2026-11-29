@@ -23,7 +23,7 @@ import {
   zonePath,
   type AccessActor,
 } from "./access.js";
-import { zoneOperations } from "./zone-onboarding.js";
+import { sameRetainedNsg, zoneOperations } from "./zone-onboarding.js";
 import {
   effectiveApprovalLevel,
   scopeApprovalLevels,
@@ -74,7 +74,7 @@ export async function inspectWriters(
   const repo = observed?.find((source) => source.source === "repository");
   if (repo) sources.push(repo);
   const liveMarkers = sources.find((source) => source.source === "markers");
-  if (liveMarkers && target.nsgId && markers) {
+  if (liveMarkers?.status === "unknown" && target.nsgId && markers) {
     const resourceId = target.nsgId.toLowerCase();
     const knownOwn =
       target.ownNsg &&
@@ -204,7 +204,13 @@ export async function handoverState(
   }
   const operations = [...onboardings.values()];
   if (!operations.length)
-    return { evidence: [], required: false, restricted: false, key: "" };
+    return {
+      evidence: [],
+      paths: [],
+      required: false,
+      restricted: false,
+      key: "",
+    };
   const set = await db
     .selectFrom("change_set")
     .select("base_version")
@@ -223,14 +229,21 @@ export async function handoverState(
     .executeTakeFirstOrThrow();
   const retired = await retiredZones(db, tenant, set.base_version);
   const evidence: HandoverEvidence[] = [];
+  const paths: string[][] = [];
   let restricted = false;
-  let editable = true;
   for (const { value: zone, pins } of operations.sort((a, b) =>
     a.value.id.localeCompare(b.value.id),
   )) {
     if (scopes && !scopes.has("zone:" + zone.id)) continue;
     if (!reader && !pins.import) continue;
-    const retained = retired.find((value) => value.id === zone.id);
+    const retained = retired.find((value) => sameRetainedNsg(value, zone));
+    if (
+      pins.retainedNsg &&
+      (!retained || !sameRetainedNsg(pins.retainedNsg, zone))
+    ) {
+      restricted = true;
+      continue;
+    }
     const nsgId = (pins.import?.nsgId ?? retained?.managedNsgId)?.toLowerCase();
     const snapshot =
       pins.import?.sourceReview?.current ??
@@ -255,7 +268,7 @@ export async function handoverState(
       restricted = true;
       continue;
     }
-    editable &&= hasRole(grants, "editor", path);
+    paths.push(path);
     const target = {
       environmentId: zone.environmentId,
       subnetId: zone.subnetId.toLowerCase(),
@@ -283,12 +296,14 @@ export async function handoverState(
         .update(JSON.stringify([setId, revision, evidence]))
         .digest("hex")
     : "";
-  return { evidence, required, restricted, key, editable };
+  return { evidence, required, restricted, key, paths };
 }
+
+type StoredHandover = Omit<HandoverConfirmation, "id"> & { id?: string };
 
 export async function boundHandover(db: Db, setId: string) {
   return (
-    await sql<{ handover: HandoverConfirmation | null }>`
+    await sql<{ handover: StoredHandover | null }>`
     select handover from change_set_submission where set_id=${setId} and not policy_pending
   `.execute(db)
   ).rows[0]?.handover;
@@ -296,11 +311,13 @@ export async function boundHandover(db: Db, setId: string) {
 
 export function handoverMatches(
   state: Awaited<ReturnType<typeof handoverState>>,
-  confirmation: HandoverConfirmation | null | undefined,
+  confirmation: StoredHandover | null | undefined,
   revision: number,
 ) {
   return confirmation
-    ? confirmation.revision === revision && confirmation.key === state.key
+    ? !!confirmation.id &&
+        confirmation.revision === revision &&
+        confirmation.key === state.key
     : !state.required;
 }
 
@@ -339,15 +356,23 @@ export async function readHandover(
     );
     if (!set.participant && !state.evidence.length)
       return { status: 404 } as const;
+    const currentGrants = await sessionGrants(trx, tenant, actor);
+    const role = set.participant ? "viewer" : "approver";
+    if (
+      !hasRole(currentGrants, "viewer") ||
+      state.paths.some((path) => !hasRole(currentGrants, role, path))
+    )
+      return { status: 404 } as const;
     const stored = set.submitted ? await boundHandover(trx, setId) : undefined;
     const visible = new Set(state.evidence.map((entry) => entry.zoneId));
     const canConfirm =
       owner &&
       !state.restricted &&
-      !!state.editable &&
+      state.paths.every((path) => hasRole(currentGrants, "editor", path)) &&
       state.evidence.length > 0;
-    const confirmation = stored && {
+    const confirmation = stored?.id && {
       ...stored,
+      id: stored.id,
       key: owner && !state.restricted ? stored.key : "",
       evidence: stored.evidence.filter((entry) => visible.has(entry.zoneId)),
     };
@@ -361,7 +386,7 @@ export async function readHandover(
       required: state.required,
       stale,
       ...(canConfirm && { key: state.key }),
-      ...(confirmation?.evidence.length && { confirmation }),
+      ...(confirmation && confirmation.evidence.length && { confirmation }),
     };
     return { status: 200, body } as const;
   });
