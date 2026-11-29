@@ -2,6 +2,10 @@
 
 nsgfw is a firewall console for Azure Network Security Groups. The [architecture](docs/design/architecture.md) describes the product and its package boundaries. The [implementation backlog](https://github.com/mfgAkilae/nsgfw/issues/48) tracks its delivery.
 
+## Azure installation
+
+Use the [guided Instance installation](infra/installation/README.md) with the release image digest.
+
 ## Local development
 
 Use Node.js 24, pnpm 10.32.1 and PostgreSQL. From the repository root, run:
