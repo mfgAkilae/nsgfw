@@ -261,25 +261,38 @@ async function rejectEmergency(
       })
     ).json<{ token: string }>();
     const publish = () => regularPost(app, publisher, { ...next, token });
-    const waitingFor = (key: number) =>
-      expect
-        .poll(
-          async () =>
-            (
-              await sql`select from pg_locks where locktype='advisory'
-        and classid=1314080582 and objid=${key} and not granted`.execute(db)
-            ).rows.length,
-        )
-        .toBeGreaterThan(0);
+    const waitingFor = (key: number, blocker: number) =>
+      vi.waitFor(
+        async () => {
+          const {
+            rows: [waiter],
+          } = await sql<{ pid: number }>`
+          select pid from pg_locks where locktype='advisory'
+          and classid=1314080582 and objid=${key} and not granted
+          and ${blocker}::int = any(pg_blocking_pids(pid))`.execute(db);
+          if (!waiter)
+            throw new Error(
+              `Waiting for Lock ${String(key)} held by PID ${String(blocker)}`,
+            );
+          return waiter.pid;
+        },
+        { timeout: 10000 },
+      );
     if (scenario === "parallel") {
       let publication: ReturnType<typeof publish> | undefined;
       let rejection: ReturnType<typeof reject> | undefined;
       await db.transaction().execute(async (trx) => {
-        await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(trx);
+        const {
+          rows: [holder],
+        } = await sql<{ pid: number }>`
+          select pg_backend_pid() as pid, pg_advisory_xact_lock(1314080582,69)`.execute(
+          trx,
+        );
+        if (!holder) throw new Error("Missing Publication Lock holder");
         publication = publish();
-        await waitingFor(69);
+        const publisherPid = await waitingFor(69, holder.pid);
         rejection = reject();
-        await waitingFor(66);
+        await waitingFor(66, publisherPid);
       });
       const response = await publication;
       expect(response?.statusCode, response?.body).toBe(201);
