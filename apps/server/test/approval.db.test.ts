@@ -1062,6 +1062,12 @@ it("blocked rebased preview invalidates Approval", async () => {
     description: "Folder",
   });
   expect(published.statusCode, published.body).toBe(201);
+  const rebased = await db
+    .selectFrom("change_set")
+    .select("revision")
+    .where("id", "=", draft.setId)
+    .executeTakeFirstOrThrow();
+  expect(rebased.revision).toBeGreaterThan(draft.revision);
   const poll = async () =>
     (await call(owner, "/api/change-sets/current/preview")).json<{
       setId: string;
@@ -1070,7 +1076,7 @@ it("blocked rebased preview invalidates Approval", async () => {
     }>();
   await expect.poll(poll, { timeout: 10000 }).toMatchObject({
     setId: draft.setId,
-    revision: draft.revision + 1,
+    revision: rebased.revision,
     summary: { status: "blocked", reason: "missingDeployedState" },
   });
   const inbox = (await call(reviewer, "/api/change-sets/reviews")).json<
