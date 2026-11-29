@@ -1054,8 +1054,17 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
         trx,
       );
     expect(oldWorker.rows).toEqual([]);
+    await sql`select set_config('nsgfw.terraform_worker','040',true)`.execute(
+      trx,
+    );
+    const previousTerraform =
+      await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+      values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+        trx,
+      );
+    expect(previousTerraform.rows).toEqual([]);
   });
-  const jobs = terraformGithubJobs(db, tenantId, git);
+  const jobs = terraformGithubJobs(db, tenantId, git, { get: vi.fn() });
   expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
   await Promise.all([
     jobs.deploy(tenantId, env.id),
@@ -1066,7 +1075,7 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
   expect(git.publish).toHaveBeenCalledWith(
     expect.objectContaining({ baseBranch: "release/network" }),
     {
-      branch: "nsgfw/" + env.id + "/bootstrap",
+      branch: git.publish.mock.calls[0]?.[1].branch,
       title: "Bootstrap nsgfw Terraform",
       addOnly: true,
       files: new Map([
@@ -1075,11 +1084,40 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
       ]),
     },
   );
+  expect(git.publish.mock.calls[0]?.[1].branch).toContain(
+    "nsgfw/" + env.id + "/bootstrap/",
+  );
   const pull = pulls.get(1);
   if (!pull) throw new Error("Expected bootstrap pull request");
   expect(git.mergeWhenAllowed).not.toHaveBeenCalled();
   expect(await list()).toMatchObject([
     { terraformBootstrap: { number: 1, state: "open" } },
+  ]);
+  const edit = (terraform: object) =>
+    app.inject({
+      url: "/api/environments/" + env.id + "/settings",
+      method: "PATCH",
+      headers: { origin },
+      cookies: admin,
+      payload: { terraform },
+    });
+  expect((await edit({ baseBranch: "new-base" })).statusCode).toBe(409);
+  expect(
+    (await edit({ autoMerge: true, applyTimeoutMinutes: 90 })).statusCode,
+  ).toBe(204);
+  expect(await list()).toMatchObject([
+    { terraform: { autoMerge: true, applyTimeoutMinutes: 90 } },
+  ]);
+  await jobs.deploy(tenantId, env.id);
+  expect(git.mergeWhenAllowed).toHaveBeenCalledWith(
+    expect.anything(),
+    1,
+    "head-1",
+  );
+  expect((await edit({ autoMerge: false })).statusCode).toBe(204);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(expect.anything(), 1);
+  expect(await list()).toMatchObject([
+    { terraform: { autoMerge: false, applyTimeoutMinutes: 90 } },
   ]);
   pull.state = "merged";
   await jobs.deploy(tenantId, env.id);
@@ -1087,4 +1125,12 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
   expect(await list()).toMatchObject([
     { terraformBootstrap: { number: 1, state: "merged" } },
   ]);
+  expect(
+    (await edit({ baseBranch: "new-base", pathPattern: "landing" })).statusCode,
+  ).toBe(204);
+  await jobs.deploy(tenantId, env.id);
+  expect(git.publish).toHaveBeenCalledTimes(2);
+  expect(git.publish.mock.calls[1]?.[1].files.has("landing/nsgfw.tf")).toBe(
+    true,
+  );
 });

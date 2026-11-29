@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import { defaultWarningSettings } from "@nsgfw/engine";
 import { instanceSettingsInput, type InstanceSettings } from "@nsgfw/model";
 import { hasRole, scopePath, type AccessGrant } from "@nsgfw/model/access";
-import type { EnvironmentSettings } from "@nsgfw/model/environments";
+import {
+  terraformSettings,
+  type EnvironmentSettings,
+  type TerraformSettings,
+} from "@nsgfw/model/environments";
 import {
   scopeNodes,
   lockAccess,
@@ -88,6 +92,11 @@ export function updateEnvironmentSettings(
   actor: Actor,
   id: string,
   patch: Patch<EnvironmentSettings>,
+  inspectRepository?: (repository: TerraformSettings) => Promise<boolean>,
+  cancelAutoMerge?: (
+    repository: TerraformSettings,
+    number: number,
+  ) => Promise<void>,
 ) {
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx, true);
@@ -99,6 +108,16 @@ export function updateEnvironmentSettings(
       ])
     )
       return 403;
+    // The deployment worker takes the shared form of this lock before reading settings.
+    if (patch.terraform) {
+      const {
+        rows: [lease],
+      } = await sql<{ locked: boolean }>`select
+        pg_try_advisory_xact_lock(69,hashtext(${id}::uuid::text)) as locked`.execute(
+        trx,
+      );
+      if (!lease?.locked) return 409;
+    }
     const env = await trx
       .selectFrom("environment")
       .selectAll()
@@ -107,6 +126,71 @@ export function updateEnvironmentSettings(
       .forUpdate()
       .executeTakeFirst();
     if (!env) return 404;
+    let terraform = env.terraform_settings;
+    let capability = env.repository_allows_auto_merge;
+    let move = false;
+    if (patch.terraform) {
+      if (!terraform) return 409;
+      const parsed = terraformSettings.safeParse({
+        ...terraform,
+        ...patch.terraform,
+      });
+      if (!parsed.success) return 400;
+      const next = parsed.data;
+      if (
+        !next.pathPattern.includes("{subscriptionId}") &&
+        (env.scope.kind === "managementGroup" ||
+          env.scope.subscriptionIds.length > 1)
+      )
+        return 400;
+      move =
+        next.owner.toLowerCase() !== terraform.owner.toLowerCase() ||
+        next.name.toLowerCase() !== terraform.name.toLowerCase() ||
+        next.baseBranch !== terraform.baseBranch ||
+        next.pathPattern !== terraform.pathPattern;
+      if (move) {
+        const {
+          rows: [guard],
+        } = await sql<{ busy: boolean }>`select
+          exists(select from terraform_stage where environment_id=${id} and status in ('publishing','open','merged'))
+          or (${env.terraform_bootstrap_pr?.state ?? null}::text = 'open')
+          or exists(select from environment where id<>${id} and deployment_mode='Terraform'
+            and lower(terraform_settings->>'owner')=lower(${next.owner})
+            and lower(terraform_settings->>'name')=lower(${next.name})
+            and terraform_settings->>'baseBranch'=${next.baseBranch}) as busy`.execute(
+          trx,
+        );
+        if (guard?.busy) return 409;
+      }
+      if (move || patch.terraform.autoMerge !== undefined) {
+        if (!inspectRepository) return 409;
+        try {
+          capability = await inspectRepository(next);
+        } catch {
+          return 422;
+        }
+      }
+      if (terraform.autoMerge && !next.autoMerge) {
+        const { rows: open } = await sql<{ number: number }>`
+          select (pull->>'number')::int as number from terraform_stage where environment_id=${id} and status='open'
+          union select (${env.terraform_bootstrap_pr?.number ?? null}::int)
+          where ${env.terraform_bootstrap_pr?.state ?? null}::text='open'`.execute(
+          trx,
+        );
+        if (open.length && !cancelAutoMerge) return 409;
+        try {
+          for (const { number } of open)
+            await cancelAutoMerge?.(terraform, number);
+        } catch {
+          return 422;
+        }
+      }
+      terraform = next;
+    }
+    const terraformChanged = !isDeepStrictEqual(
+      terraform,
+      env.terraform_settings,
+    );
     const fields = {
       nsg_pattern: patch.nsgPattern,
       resource_group_pattern: patch.resourceGroupPattern,
@@ -118,10 +202,21 @@ export function updateEnvironmentSettings(
     const changed = (Object.keys(fields) as (keyof typeof fields)[]).filter(
       (k) => fields[k] !== undefined && fields[k] !== env[k],
     );
-    if (!changed.length) return 204;
+    if (!changed.length && !terraformChanged) return 204;
     await trx
       .updateTable("environment")
-      .set({ ...fields, revision: sql<number>`revision+1` })
+      .set({
+        ...fields,
+        ...(terraformChanged && {
+          terraform_settings: JSON.stringify(terraform),
+          repository_allows_auto_merge: capability,
+        }),
+        ...(move && {
+          terraform_bootstrapped: false,
+          terraform_bootstrap_pr: null,
+        }),
+        revision: sql<number>`revision+1`,
+      })
       .where("id", "=", id)
       .execute();
     if (
@@ -133,7 +228,10 @@ export function updateEnvironmentSettings(
         .set({ complete: false, next_read_at: sql<Date>`now()` })
         .where("environment_id", "=", id)
         .execute();
-    const flushOnly = changed.length === 1 && changed[0] === "flush_connection";
+    const flushOnly =
+      !terraformChanged &&
+      changed.length === 1 &&
+      changed[0] === "flush_connection";
     record({
       tenantId: tenant,
       actorId: actor.id,
@@ -143,7 +241,10 @@ export function updateEnvironmentSettings(
       subject: env.name + " [" + env.id + "]",
       reason: flushOnly
         ? (patch.flushConnection ? "Enable" : "Disable") + " flushConnection"
-        : changed.join(", "),
+        : [
+            ...changed,
+            ...(terraformChanged ? ["Terraform settings"] : []),
+          ].join(", "),
       result: "success",
       scopes: [scope],
     });

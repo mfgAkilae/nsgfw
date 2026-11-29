@@ -210,7 +210,10 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       const { driftJobs } = await import("./drift-worker.js");
       const arm = credential && deploymentArm(credential, budget);
       const gitJobs =
-        identity && git && terraformGithubJobs(db, identity.tenantId, git);
+        identity &&
+        git &&
+        arm &&
+        terraformGithubJobs(db, identity.tenantId, git, arm);
       const armJobs =
         identity &&
         azure &&

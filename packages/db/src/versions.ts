@@ -447,6 +447,7 @@ export async function publishVersion(
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
   context?: RetranslationPublicationContext,
+  terraformCloseOnly = false,
 ) {
   if (
     context?.automaticAdoptEnvironmentIds &&
@@ -522,8 +523,8 @@ export async function publishVersion(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending)
-      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending})`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending,terraform_close_only)
+      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending},${terraformCloseOnly})`.execute(
     trx,
   );
   if (carryOwed.length && !request.emergency)
@@ -1632,6 +1633,9 @@ async function publishReviewedVersion(
               ),
             }
           : undefined,
+      "automatic" in actor &&
+        source.zones.length === 0 &&
+        Boolean(closingAdoptEnvironments(ordinary)),
     );
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)

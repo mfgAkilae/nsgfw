@@ -1,14 +1,17 @@
+import { armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
 import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
-import { armWriteWaits, type openDatabase } from "@nsgfw/db";
+import { armWriteWaits, deployedBaseline, type openDatabase } from "@nsgfw/db";
 import {
   terraformRoot,
   type ArmTarget,
+  type ArmBaseline,
   type TerraformSettings,
 } from "@nsgfw/model/environments";
 
+type ArmReader = Pick<ReturnType<typeof deploymentArm>, "get">;
 type Db = ReturnType<typeof openDatabase>;
 type Value = WriteState["nsgs"][number] | WriteState["subnets"][number];
 interface PlannedWrite {
@@ -127,16 +130,86 @@ async function stageFiles(
   });
 }
 
+class TerraformDrift extends Error {}
+
+async function precheck(
+  db: Db,
+  env: string,
+  settings: TerraformSettings,
+  stage: Stage,
+  armReader: ArmReader,
+) {
+  const touched = new Set(
+    Object.keys(stage.files).map((path) =>
+      path === "nsgfw.contract.json"
+        ? "."
+        : path.slice(0, -"/nsgfw.contract.json".length),
+    ),
+  );
+  const deployed = await db
+    .selectFrom("deployed_state")
+    .selectAll()
+    .where("environment_id", "=", env)
+    .execute();
+  const { rows } = await sql<{
+    resource_id: string;
+  }>`select resource_id from arm_resource_write
+    where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])`.execute(
+    db,
+  );
+  const pending = rows.map((row) => row.resource_id);
+  const baselines = new Map<string, ArmBaseline | null>();
+  for (const row of deployed) {
+    const id = row.resource_id.toLowerCase();
+    if (
+      touched.has(terraformRoot(settings.pathPattern, id.split("/")[2] ?? ""))
+    )
+      baselines.set(
+        row.resource_id,
+        deployedBaseline(row.arm_state, row.value),
+      );
+  }
+  const tracked = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
+  for (const id of pending)
+    if (!tracked.has(id.toLowerCase())) baselines.set(id, null);
+  for (const [id, baseline] of baselines) {
+    const live = await armReader.get(id).catch(() => {
+      throw new TerraformDrift(
+        "Terraform Drift pre-check could not read " + id,
+      );
+    });
+    const state = (
+      live?.properties as { provisioningState?: unknown } | undefined
+    )?.provisioningState;
+    if (typeof state === "string" && state.toLowerCase() !== "succeeded")
+      throw new TerraformDrift(
+        "Terraform Drift pre-check found incomplete provisioning for " + id,
+      );
+    if (!armMatches(live, baseline)) throw new TerraformDrift("Drift: " + id);
+  }
+}
+
 export async function terraformStep(
   trx: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
   git: RepositoryWriter,
+  armReader: ArmReader,
 ) {
   const job = (
-    await sql<{ version: number; status: string }>`
-    select version,status from arm_deployment where environment_id=${env} order by version desc limit 1
+    await sql<{ version: number; status: string; batched: boolean }>`
+    select d.version,d.status,coalesce(c.actor_id like 'tool:%',s.owner_id like 'tool:%') and
+      not c.terraform_close_only and not coalesce(s.inventory_adopt @> '{"closesOnly":true}'::jsonb,false) and exists(
+        select from terraform_stage prior join version_commit pv on pv.number=prior.version
+        join change_set ps on ps.id=pv.set_id
+        where prior.environment_id=d.environment_id and prior.version<d.version
+        and coalesce(pv.actor_id like 'tool:%',ps.owner_id like 'tool:%')
+        and not pv.terraform_close_only and not coalesce(ps.inventory_adopt @> '{"closesOnly":true}'::jsonb,false)
+        group by prior.version having min(prior.opened_at)>clock_timestamp()-interval '30 minutes'
+      ) as batched
+      from arm_deployment d join version_commit c on c.number=d.version join change_set s on s.id=c.set_id
+      where d.environment_id=${env} order by d.version desc limit 1
   `.execute(trx)
   ).rows[0];
   if (!job) return;
@@ -148,7 +221,7 @@ export async function terraformStep(
   ).rows[0];
   if (active?.status === "merged") return; // #111 owns observation and confirmation.
   if (!active) {
-    if (job.status !== "running") return;
+    if (job.status !== "running" || job.batched) return;
     const { rows } = await sql<PlannedWrite & { status: string }>`
       select id,position,terraform_step,resource_id,target,engine_value,dependencies,status,due_at<=statement_timestamp() as ready
       from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
@@ -236,6 +309,7 @@ export async function terraformStep(
     return;
   }
 
+  const superseded = active.version < job.version && !job.batched;
   let pull = active.pull;
   const branch =
     "nsgfw/" +
@@ -244,23 +318,53 @@ export async function terraformStep(
     String(active.version) +
     "/step-" +
     String(active.position);
-  if (!pull)
-    pull = await git.publish(settings, {
-      branch,
-      title:
-        "nsgfw Version " +
-        String(active.version) +
-        " step " +
-        String(active.position + 1),
-      files: new Map(
-        Object.entries(active.files).sort(([a], [b]) => a.localeCompare(b)),
-      ),
-    });
-  if (!pull) throw new Error("Terraform step has no pull request");
+  if (!pull) {
+    const stage = active;
+    try {
+      pull = await git.publish(settings, {
+        branch,
+        recoverOnly: superseded,
+        beforeCreate: () => precheck(trx, env, settings, stage, armReader),
+        title:
+          "nsgfw Version " +
+          String(active.version) +
+          " step " +
+          String(active.position + 1),
+        files: new Map(
+          Object.entries(active.files).sort(([a], [b]) => a.localeCompare(b)),
+        ),
+      });
+    } catch (error) {
+      if (!(error instanceof TerraformDrift)) throw error;
+      await sql`update terraform_stage set status='closed' where environment_id=${env}
+        and version=${active.version} and position=${active.position}`.execute(
+        trx,
+      );
+      await sql`update arm_resource_write set status='failed',error=${error.message}
+        where environment_id=${env} and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(
+        trx,
+      );
+      await sql`update arm_deployment set status='failed',error=${error.message}
+        where environment_id=${env} and version=${active.version}`.execute(trx);
+      return;
+    }
+  }
+  if (!pull) {
+    if (!superseded) throw new Error("Terraform step has no pull request");
+    await sql`update terraform_stage set status='closed' where environment_id=${env}
+      and version=${active.version} and position=${active.position}`.execute(
+      trx,
+    );
+    await sql`update arm_resource_write set status='superseded' where environment_id=${env}
+      and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(
+      trx,
+    );
+    return;
+  }
   const expectedHead = pull.headSha;
   let observed = await git.pullRequest(settings, pull.number);
   if (observed.state === "open") {
-    if (active.version < job.version) {
+    if (superseded) {
       await git.close(settings, observed.number);
       observed = await git.pullRequest(settings, observed.number);
     } else if (
@@ -272,18 +376,18 @@ export async function terraformStep(
     }
   }
   await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    status=${observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
+    opened_at=coalesce(opened_at,clock_timestamp()), status=${observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );
   if (observed.state !== "closed") return;
-  const superseded = active.version < job.version;
+  const obsolete = active.version < job.version;
   const failure = "Terraform pull request was closed.";
-  await sql`update arm_resource_write set status=${superseded ? "superseded" : "failed"}, error=${superseded ? null : failure}
+  await sql`update arm_resource_write set status=${obsolete ? "superseded" : "failed"}, error=${obsolete ? null : failure}
     where environment_id=${env} and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(
     trx,
   );
-  if (!superseded)
+  if (!obsolete)
     await sql`update arm_deployment set status='failed',error=${failure}
       where environment_id=${env} and version=${active.version}`.execute(trx);
 }

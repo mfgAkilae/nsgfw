@@ -28,9 +28,12 @@ export interface RepositoryWriter extends RepositoryReader {
       title: string;
       files: ReadonlyMap<string, string>;
       addOnly?: boolean;
+      beforeCreate?: () => Promise<void>;
+      recoverOnly?: boolean;
     },
   ): Promise<PullRequest | null>;
   pullRequest(repository: Repository, number: number): Promise<PullRequest>;
+  cancelAutoMerge?(repository: Repository, number: number): Promise<void>;
   close(repository: Repository, number: number): Promise<void>;
   mergeWhenAllowed(
     repository: Repository,
@@ -305,6 +308,7 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         await verifyHead(existing.head.sha);
         return view(existing);
       }
+      if (change.recoverOnly) return null;
       const branchRef = change.branch.split("/").map(encode).join("/");
       let head: string | undefined;
       try {
@@ -317,6 +321,7 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         if (!(error instanceof GitHubError && error.status === 404))
           throw error;
       }
+      await change.beforeCreate?.();
       if (head) {
         await verifyHead(head);
       } else {
@@ -365,6 +370,22 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         await call(repository, "pulls/" + String(number), "PATCH", {
           state: "closed",
         });
+    },
+    async cancelAutoMerge(repository, number) {
+      const current = await pull(repository, number);
+      if (current.state !== "open" || !current.auto_merge) return;
+      const result = await request<{ errors?: unknown[] }>(
+        "graphql",
+        await tokenFor(repository),
+        "POST",
+        {
+          query:
+            "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id } } }",
+          variables: { id: current.node_id },
+        },
+      );
+      if (result.errors?.length)
+        throw new Error("GitHub declined to disable auto-merge");
     },
     async mergeWhenAllowed(repository, number, expectedHead) {
       const current = await pull(repository, number);

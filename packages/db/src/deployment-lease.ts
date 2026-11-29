@@ -39,7 +39,7 @@ export async function withDeploymentLease(
           trx,
         );
         if (mode === "Terraform")
-          await sql`select set_config('nsgfw.terraform_worker','040',true)`.execute(
+          await sql`select set_config('nsgfw.terraform_worker','040b',true)`.execute(
             trx,
           );
         const existing = await sql<{

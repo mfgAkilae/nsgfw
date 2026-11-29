@@ -8,10 +8,12 @@ export function terraformGitFixture() {
     allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
     readFile: vi.fn(() => Promise.resolve(null)),
     listFiles: vi.fn(() => Promise.resolve([])),
-    publish: vi.fn<RepositoryWriter["publish"]>((_repo, change) => {
+    publish: vi.fn<RepositoryWriter["publish"]>(async (_repo, change) => {
       const existing = branches.get(change.branch);
       const prior = existing && pulls.get(existing);
-      if (prior) return Promise.resolve({ ...prior });
+      if (prior) return { ...prior };
+      if (change.recoverOnly) return null;
+      await change.beforeCreate?.();
       const number = pulls.size + 1;
       const pull: PullRequest = {
         number,
@@ -21,13 +23,14 @@ export function terraformGitFixture() {
       };
       pulls.set(number, pull);
       branches.set(change.branch, number);
-      return Promise.resolve({ ...pull });
+      return { ...pull };
     }),
     pullRequest: vi.fn<RepositoryWriter["pullRequest"]>((_repo, number) => {
       const pull = pulls.get(number);
       if (!pull) throw new Error("Missing fake pull request");
       return Promise.resolve({ ...pull });
     }),
+    cancelAutoMerge: vi.fn(() => Promise.resolve()),
     close: vi.fn<RepositoryWriter["close"]>((_repo, number) => {
       const pull = pulls.get(number);
       if (pull) pull.state = "closed";

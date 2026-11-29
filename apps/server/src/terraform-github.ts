@@ -1,3 +1,5 @@
+import type { deploymentArm } from "@nsgfw/azure";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sql } from "kysely";
 import { renderDataContracts } from "@nsgfw/contract";
@@ -74,6 +76,7 @@ export function terraformGithubJobs(
   db: Db,
   tenant: string,
   git: RepositoryWriter,
+  arm: Pick<ReturnType<typeof deploymentArm>, "get">,
 ) {
   return {
     async due() {
@@ -147,7 +150,7 @@ export function terraformGithubJobs(
                 async (_resource, trx) => {
                   await publicationLock.execute(trx);
                   await guard(trx);
-                  await terraformStep(trx, tenant, id, settings, git);
+                  await terraformStep(trx, tenant, id, settings, git, arm);
                 },
                 id,
               );
@@ -207,7 +210,22 @@ export function terraformGithubJobs(
                   ))
                     files.set(path, bytes);
                   pull = await git.publish(settings, {
-                    branch: "nsgfw/" + id + "/bootstrap",
+                    branch: [
+                      "nsgfw",
+                      id,
+                      "bootstrap",
+                      createHash("sha256")
+                        .update(
+                          JSON.stringify([
+                            settings.owner,
+                            settings.name,
+                            settings.baseBranch,
+                            settings.pathPattern,
+                          ]),
+                        )
+                        .digest("hex")
+                        .slice(0, 16),
+                    ].join("/"),
                     title: "Bootstrap nsgfw Terraform",
                     files,
                     addOnly: true,

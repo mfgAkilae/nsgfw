@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
 import {
+  closingAdoptEnvironments,
   evaluateToolPaths,
   resolveCoverage,
   translateDraft,
@@ -406,6 +407,7 @@ async function processRule(
         .filter((z) => translation.preview.affectedZoneIds.includes(z.id))
         .map((z) => z.environmentId),
     },
+    Boolean(closingAdoptEnvironments(translation)),
   );
   record({
     ...identity,

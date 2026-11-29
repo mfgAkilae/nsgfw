@@ -40,6 +40,7 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
     baseBranch: "release/network",
   };
   let mergeable = "blocked";
+  let autoMerge = true;
   const github = vi.fn<typeof fetch>((input, init) => {
     const url = new URL(href(input));
     const token = new Headers(init?.headers).get("authorization") ?? "";
@@ -74,7 +75,7 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
     }
     if (url.pathname === "/repos/test/terraform")
       return json({
-        allow_auto_merge: true,
+        allow_auto_merge: autoMerge,
         allow_squash_merge: true,
       });
     if (url.pathname === "/repos/test/terraform/pulls/1")
@@ -127,6 +128,14 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
   await git.mergeWhenAllowed(repo, 1, "stale");
   expect(vi.mocked(github).mock.calls).toHaveLength(before + 1);
   await git.mergeWhenAllowed(repo, 1, "expected");
+  autoMerge = false;
+  const blocked = github.mock.calls.length;
+  await git.mergeWhenAllowed(repo, 1, "expected");
+  expect(
+    github.mock.calls
+      .slice(blocked)
+      .map(([url]) => new URL(href(url)).pathname),
+  ).toEqual(["/repos/test/terraform/pulls/1", "/repos/test/terraform"]);
   mergeable = "clean";
   await git.mergeWhenAllowed(repo, 1, "expected");
   expect(vault).toHaveBeenCalledTimes(1);

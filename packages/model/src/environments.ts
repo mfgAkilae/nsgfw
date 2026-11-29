@@ -132,6 +132,14 @@ export const environmentSettingsInput = environmentFields
     flushConnection: z.boolean(),
     automaticOverwrite: z.boolean(),
     hitsWindowDays: z.int().min(1).max(730),
+    terraform: terraformSettings
+      .extend({
+        autoMerge: z.boolean(),
+        contractVersion: z.literal(1),
+        applyTimeoutMinutes: z.int().min(1).max(1440),
+      })
+      .partial()
+      .optional(),
   });
 // History accepts previously recorded (including empty) inventories and selects only public fields.
 export const recordedEnvironment = z.object({
@@ -146,7 +154,7 @@ export const recordedEnvironment = z.object({
       subscriptionIds: z.array(z.string()),
     }),
   ]),
-  ...environmentSettingsInput.shape,
+  ...environmentSettingsInput.omit({ terraform: true }).shape,
 });
 export type EnvironmentSettings = z.infer<typeof environmentSettingsInput>;
 export type EnvironmentScope = z.infer<typeof environmentScope>;
