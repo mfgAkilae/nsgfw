@@ -46,7 +46,22 @@ export function ruleRoutes(
     const ruleWriteLimit = 4;
     const ruleWriteQueueLimit = 20;
     let activeRuleWrites = 0;
-    const waitingRuleWrites: (() => void)[] = [];
+    let closing = false;
+    const waitingRuleWrites: ((admitted: boolean) => void)[] = [];
+    async function acquireRuleWrite() {
+      if (closing || waitingRuleWrites.length >= ruleWriteQueueLimit)
+        return false;
+      if (activeRuleWrites < ruleWriteLimit) {
+        activeRuleWrites++;
+        return true;
+      }
+      return new Promise<boolean>((resolve) => waitingRuleWrites.push(resolve));
+    }
+    scope.addHook("preClose", (done) => {
+      closing = true;
+      for (const wake of waitingRuleWrites.splice(0)) wake(false);
+      done();
+    });
     scope.addHook("onReady", (done) => {
       if (options) stopPreview = startPreviewPool(options.db, options.paths);
       done();
@@ -702,27 +717,25 @@ export function ruleRoutes(
         },
       },
       async (req, reply) => {
-        if (activeRuleWrites >= ruleWriteLimit) {
-          if (waitingRuleWrites.length >= ruleWriteQueueLimit)
-            return reply.header("Retry-After", "1").code(503).send();
-          await new Promise<void>((resolve) => waitingRuleWrites.push(resolve));
-        } else activeRuleWrites++;
+        if (!(await acquireRuleWrite()) || closing)
+          return reply.header("Retry-After", "1").code(503).send();
 
+        let result: Awaited<ReturnType<typeof workspace>>;
         try {
           if (reply.raw.destroyed) return;
-          const result = await workspace(req, {
+          result = await workspace(req, {
             ...req.body,
             id: req.params.id,
             value: req.body.rule,
           });
-          return reply
-            .code(result.status)
-            .send("body" in result ? result.body : undefined);
         } finally {
           const next = waitingRuleWrites.shift();
-          if (next) next();
+          if (next) next(true);
           else activeRuleWrites--;
         }
+        return reply
+          .code(result.status)
+          .send("body" in result ? result.body : undefined);
       },
     );
     for (const method of ["PUT", "DELETE"] as const) {
