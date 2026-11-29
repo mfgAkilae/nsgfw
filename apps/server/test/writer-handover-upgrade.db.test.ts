@@ -34,6 +34,7 @@ import {
   session,
   tenantId,
   zone,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -89,7 +90,7 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
       },
     );
     const authorId = "writer-upgrade-author";
-    const approverId = "writer-upgrade-approver";
+    const approverId = randomUUID();
     try {
       await old.ready();
       await db
@@ -167,7 +168,7 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
         ).json<CommitRequest>();
         return { setId, revision, token, description };
       };
-      const decide = (
+      const decide = async (
         server: typeof app,
         who: Cookies,
         draft: CommitRequest,
@@ -179,7 +180,20 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
           who,
           "/api/change-sets/" + draft.setId + "/decision",
           "POST",
-          { decision, revision: draft.revision, ...extra },
+          {
+            decision,
+            revision: draft.revision,
+            ...(decision === "approve" &&
+              server === app && {
+                approvalKey: await approvalKey(
+                  who,
+                  "/api/change-sets/" + draft.setId,
+                  draft.revision,
+                  server,
+                ),
+              }),
+            ...extra,
+          },
         );
       const describe = async (who: Cookies, draft: CommitRequest) => {
         const { token } = (await request(old, who, "/api/change-sets")).json<{
@@ -387,45 +401,34 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
         )?.scopes,
       ).toEqual([unaffected.scope]);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        expect(
-          (
-            await decide(old, reviewer, draft, "approve", {
-              comment: oldRemark,
-            })
-          ).statusCode,
-        ).toBe(204);
-        expect((await approvals()).rows).toEqual([unaffected]);
-      }
-      const partialAudit = async (scope: string) =>
-        (await auditFor(scope)).filter(
-          (entry) => entry.action === "approve" && entry.reason === oldRemark,
-        );
+      // 035 also requires evidence of the actual displayed Preview. A keyless
+      // legacy writer must roll back the entire attempt, including its audit.
       expect(
-        (await partialAudit(unaffected.scope)).map(({ scopes }) => scopes),
-      ).toEqual([[unaffected.scope], [unaffected.scope]]);
-      expect(await partialAudit(zoneScope)).toEqual([]);
-
-      const edgeViewerId = randomUUID();
-      const edgeViewer = await session(edgeViewerId, false);
+        (await decide(old, reviewer, draft, "approve", { comment: oldRemark }))
+          .statusCode,
+      ).toBe(500);
+      expect((await approvals()).rows).toEqual([]);
+      expect(
+        (await auditFor(unaffected.scope)).some((e) => e.reason === oldRemark),
+      ).toBe(false);
+      expect(
+        (await auditFor(zoneScope)).some((e) => e.reason === oldRemark),
+      ).toBe(false);
       expect(
         (
           await request(old, historic, "/api/access/assignments", "PUT", {
             kind: "user",
-            principalId: edgeViewerId,
+            principalId: approverId,
             scope: unaffected.scope,
-            role: "viewer",
+            role: "approver",
           })
         ).statusCode,
       ).toBe(204);
-      const scopedAudit = (
-        await request(old, edgeViewer, auditUrl(unaffected.scope))
-      ).json<ReviewAudit>();
+      const scopedReviewer = await session(approverId, false);
       expect(
-        scopedAudit.entries
-          .filter((entry) => entry.reason === oldRemark)
-          .map(({ scopes }) => scopes),
-      ).toEqual([[unaffected.scope], [unaffected.scope]]);
+        (await decide(app, scopedReviewer, draft, "approve")).statusCode,
+      ).toBe(204);
+      expect((await approvals()).rows).toEqual([unaffected]);
       const boundOnlyId = randomUUID();
       const boundOnly = await session(boundOnlyId, false);
       expect(
@@ -507,12 +510,11 @@ it.runIf(!!process.env.NSGFW_032_ROOT)(
       expect(
         (await decide(old, reviewer, draft, "approve", { comment: oldRemark }))
           .statusCode,
-      ).toBe(204);
+      ).toBe(500);
       expect((await approvals()).rows).toEqual(approvedRows);
       expect(
-        (await partialAudit(unaffected.scope)).map(({ scopes }) => scopes),
-      ).toEqual([[unaffected.scope], [unaffected.scope], [unaffected.scope]]);
-      expect(await partialAudit(zoneScope)).toEqual([]);
+        (await auditFor(unaffected.scope)).some((e) => e.reason === oldRemark),
+      ).toBe(false);
       // Model an active row from the pre-fix 033 implementation. Commit independently
       // checks the artifact even though current inserts also carry a database fence.
       await sql`update change_set_approval set artifact=artifact-'handoverConfirmationId'

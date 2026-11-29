@@ -25,6 +25,7 @@ import {
   zone,
   session,
   post,
+  approvalKey,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -1145,7 +1146,13 @@ it("reopens a reviewed Change set and clears all Approvals when a Rule conflict 
           url: path + "/decision",
           cookies,
           headers: { origin },
-          payload: { revision: pending.revision, decision },
+          payload: {
+            revision: pending.revision,
+            decision,
+            ...(decision === "approve" && {
+              approvalKey: await approvalKey(cookies, path, pending.revision),
+            }),
+          },
         })
       ).statusCode,
     ).toBe(204);

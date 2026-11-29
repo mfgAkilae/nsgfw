@@ -1,0 +1,274 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { sql } from "kysely";
+import {
+  migrate,
+  migrateJobQueue,
+  openDatabase,
+  publishScheduledCommits,
+} from "@nsgfw/db";
+import {
+  address,
+  addSecondZone,
+  app,
+  db,
+  edit,
+  options,
+  origin,
+  post,
+  previous034Module,
+  readyPreview,
+  replica,
+  restartServer,
+  schema,
+  session,
+  tenantId,
+  zone,
+  type Cookies,
+} from "./publication-fixture.js";
+
+it.runIf(!!process.env.NSGFW_034_ROOT)(
+  "upgrades an approved 034 draft and queued job, preserving the scoped diff and dedicated publisher permissions",
+  { meta: { from034: true }, timeout: 60000 },
+  async () => {
+    const owner = await session(randomUUID()),
+      reviewer = await session(randomUUID());
+    const api = "api_" + schema,
+      worker = "worker_" + schema,
+      queue = "boss_" + schema;
+    const old = (await import(
+      previous034Module("packages/db/dist/index.js")
+    )) as typeof import("@nsgfw/db");
+    const pwd = randomUUID();
+    const roles = sql.join([sql.id(api), sql.id(worker)]);
+    const grants = await readFile(
+      new URL(previous034Module("scripts/test-image-roles.sql")),
+      "utf8",
+    );
+    await sql
+      .raw(
+        grants
+          .replaceAll("nsgfw_api", api)
+          .replaceAll("nsgfw_runtime", worker)
+          .replaceAll(" login;", " login password '" + pwd + "';"),
+      )
+      .execute(db);
+    const login = (role: string) => {
+      const u = new URL(address);
+      u.username = role;
+      u.password = pwd;
+      return openDatabase(u.href);
+    };
+    const oldApi = (await import(
+      previous034Module("apps/server/dist/http.js")
+    )) as typeof import("../src/http.js");
+    const oldUrl = new URL(address);
+    oldUrl.username = api;
+    oldUrl.password = pwd;
+    const legacyDb = old.openDatabase(oldUrl.href);
+    const apiDb = login(api),
+      workerDb = login(worker);
+    const call = (
+      who: Cookies,
+      path: string,
+      payload?: object,
+      method: "POST" | "PUT" | "GET" = payload ? "POST" : "GET",
+    ) =>
+      app.inject({
+        url: path,
+        cookies: who,
+        method,
+        headers: { origin },
+        ...(payload && { payload }),
+      });
+    try {
+      await sql`grant usage on schema ${sql.id(schema)} to ${roles};
+    grant select,insert on audit_entry to ${roles};
+    grant select,update(delivered) on audit_stdout to ${roles};
+    grant select,insert(tenant_id,object_id,refresh_until),update(groups,checked_at,refresh_until) on bearer_membership to ${roles};
+    grant select on resource_drift,drift_check to ${roles};
+    revoke insert,delete on change_set_coeditor from ${sql.id(worker)}`.execute(
+        db,
+      );
+      await restartServer("app", { db: legacyDb }, oldApi.buildAppServer);
+      await restartServer("replica", { db: legacyDb }, oldApi.buildAppServer);
+      const level = (level: string) =>
+        call(owner, "/api/instance/approval", { level }, "PUT");
+      await addSecondZone("other", zone.settings.egressPosture, true);
+      const edgeOnly = { source: [zone.id], destination: [zone.id] };
+      await level("none");
+      const first = await edit(
+        reviewer,
+        "base",
+        "Old description",
+        "create",
+        edgeOnly,
+      );
+      expect((await post(app, reviewer, first)).statusCode).toBe(201);
+      await level("four-eyes");
+      const draft = await edit(owner, "pending", "Pending", "create");
+      const path = "/api/change-sets/" + draft.setId;
+      const token = (await call(owner, "/api/change-sets")).json<{
+        token: string;
+      }>().token;
+      expect(
+        (
+          await call(
+            owner,
+            path + "/details",
+            { token, description: "Approved before upgrade", ticket: "" },
+            "PUT",
+          )
+        ).statusCode,
+      ).toBe(204);
+      for (const [who, decision] of [
+        [owner, "submit"],
+        [reviewer, "approve"],
+      ] as const)
+        expect(
+          (
+            await call(who, path + "/decision", {
+              revision: draft.revision,
+              decision,
+            })
+          ).statusCode,
+        ).toBe(204);
+      await old.migrateJobQueue(address.href, queue);
+      await sql`insert into ${sql.table(queue + ".job")}(name,data) values('environment-permissions','{}')`.execute(
+        db,
+      );
+      await migrate(db);
+      await migrateJobQueue(address.href, queue);
+      expect(
+        (
+          await sql`select from ${sql.table(queue + ".job")} where name='environment-permissions'`.execute(
+            db,
+          )
+        ).rows,
+      ).toHaveLength(1);
+      await restartServer("app", { db: apiDb });
+      // The rolling 034 replica can still read this revision but cannot approve an unseen Preview.
+      expect(
+        (
+          await replica.inject({
+            url: path + "/previews/" + String(draft.revision),
+            cookies: reviewer,
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await replica.inject({
+            url: path + "/decision",
+            method: "POST",
+            cookies: reviewer,
+            headers: { origin },
+            payload: { revision: draft.revision, decision: "approve" },
+          })
+        ).statusCode,
+      ).toBe(500);
+      const scopedId = randomUUID(),
+        scoped = await session(scopedId, false);
+      expect(
+        (
+          await call(
+            owner,
+            "/api/access/assignments",
+            {
+              kind: "user",
+              principalId: scopedId,
+              scope: "zone:" + zone.id,
+              role: "approver",
+            },
+            "PUT",
+          )
+        ).statusCode,
+      ).toBe(204);
+      const view = (
+        await call(scoped, path + "/previews/" + String(draft.revision))
+      ).json<{
+        approvalChanges: {
+          before: object;
+          after: object;
+          beforePreview: object;
+          afterPreview: object;
+          legacyPreviewOnly: boolean;
+        }[];
+      }>();
+      const comparison = view.approvalChanges[0];
+      expect(comparison).toMatchObject({
+        before: {},
+        after: {},
+        legacyPreviewOnly: true,
+      });
+      expect(comparison?.after).toEqual(comparison?.before);
+      expect(comparison?.afterPreview).toEqual(comparison?.beforePreview);
+      const current = async () =>
+        (await call(owner, "/api/change-sets/current/preview")).json<{
+          token: string;
+        }>();
+      const scheduled = await call(owner, "/api/versions/schedule", {
+        ...draft,
+        token: (await current()).token,
+        schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+      });
+      expect(scheduled.statusCode, scheduled.body).toBe(202);
+      await sql`update scheduled_commit set due_at=clock_timestamp()`.execute(
+        db,
+      );
+      const tick = () =>
+        publishScheduledCommits(
+          workerDb,
+          { tenantId, paths: options.paths },
+          () => Promise.resolve("Stage 1 denied"),
+        );
+      await tick();
+      await tick();
+      expect(
+        (await sql`select reason from scheduled_commit_notice`.execute(db))
+          .rows,
+      ).toEqual([{ reason: "precheckFailed" }]);
+      expect(
+        (await sql`select from scheduled_commit`.execute(db)).rows,
+      ).toEqual([]);
+      await level("none");
+      const changed = await edit(
+        reviewer,
+        "base",
+        "New description",
+        "edit",
+        edgeOnly,
+      );
+      expect((await post(app, reviewer, changed)).statusCode).toBe(201);
+      await level("four-eyes");
+      await readyPreview(owner);
+      const inbox = (await call(reviewer, "/api/change-sets/reviews")).json<
+        {
+          id: string;
+          state: string;
+          scopes: { scope: string; missing: boolean }[];
+        }[]
+      >();
+      const entry = inbox.find((row) => row.id === draft.setId);
+      expect(entry?.state).toBe("submitted");
+      expect(
+        entry?.scopes.find((row) => row.scope === "zone:edge")?.missing,
+      ).toBe(true);
+      expect(
+        entry?.scopes.find((row) => row.scope === "zone:other")?.missing,
+      ).toBe(false);
+    } finally {
+      await restartServer("app", {});
+      await restartServer("replica", {});
+      await Promise.all([
+        workerDb.destroy(),
+        apiDb.destroy(),
+        legacyDb.destroy(),
+      ]);
+      await db.schema.dropSchema(queue).ifExists().cascade().execute();
+      await sql`drop owned by ${roles}`.execute(db);
+      await sql`drop role ${roles}`.execute(db);
+    }
+  },
+);

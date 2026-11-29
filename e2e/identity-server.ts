@@ -969,6 +969,10 @@ const app = await buildAppServer(undefined, {
   },
 });
 
+const scheduleWorker =
+  scheduleFixture && process.env.NSGFW_FIXTURE_WORKER_URL
+    ? openDatabase(process.env.NSGFW_FIXTURE_WORKER_URL)
+    : runtime;
 if (scheduleFixture)
   app.post<{ Params: { id: string } }>(
     "/fixture/scheduled-stage-one/:id",
@@ -983,7 +987,7 @@ if (scheduleFixture)
         .where("set_id", "=", req.params.id)
         .execute();
       await publishScheduledCommits(
-        db,
+        scheduleWorker,
         { tenantId, paths: fixturePaths },
         (_resources, context) => {
           if (context.stage === "commit" && context.setId === req.params.id)
@@ -1049,6 +1053,7 @@ async function stop() {
   await stopDrift?.();
   await stopRecovery?.();
   await app.close();
+  if (scheduleWorker !== runtime) await scheduleWorker.destroy();
   if (runtime !== db) await runtime.destroy();
   await db.destroy();
   if (certificateDir) await rm(certificateDir, { recursive: true });
