@@ -14,7 +14,11 @@ type EmergencyEvidence = NonNullable<
   Awaited<ReturnType<typeof draftPolicyCheck>>["emergency"]
 >;
 import { closingAdoptEnvironments } from "@nsgfw/engine";
-import { heldResourceIds, resolutionAllowed } from "./inventory-flags.js";
+import {
+  heldResourceIds,
+  lockInventoryObservations,
+  resolutionAllowed,
+} from "./inventory-flags.js";
 import {
   inventoryActor,
   neutralSnapshot,
@@ -1096,22 +1100,16 @@ async function publishReviewedVersion(
       .orderBy("number", "desc")
       .limit(1)
       .executeTakeFirstOrThrow();
-    for (const op of source.zones) {
-      if (
-        op.pins.resolution &&
-        !(await resolutionAllowed(
-          trx,
-          tenantId,
-          op.value,
-          op.pins.resolution,
-          grants,
-        ))
-      )
-        return {
-          status: 409,
-          body: { reason: "inventoryFlagChanged" },
-        } as const;
-    }
+    const inventoryEnvironments = [
+      ...(source.adopt ? [source.adopt.environment] : []),
+      ...source.zones.flatMap(({ pins: { resolution } }) =>
+        resolution
+          ? [resolution.source, resolution.destination ?? resolution.source]
+          : [],
+      ),
+    ];
+    if (inventoryEnvironments.length)
+      await lockInventoryObservations(trx, tenantId, inventoryEnvironments);
     if (
       source.adopt &&
       !(await validInventoryProposal(trx, tenantId, request.setId))
@@ -1153,6 +1151,22 @@ async function publishReviewedVersion(
         status: 403,
         body: { reason: "editorRequired", scopes: missing },
       } as const;
+    for (const op of source.zones) {
+      if (
+        op.pins.resolution &&
+        !(await resolutionAllowed(
+          trx,
+          tenantId,
+          op.value,
+          op.pins.resolution,
+          grants,
+        ))
+      )
+        return {
+          status: 409,
+          body: { reason: "inventoryFlagChanged" },
+        } as const;
+    }
     const writerState = await handoverState(
       trx,
       tenantId,

@@ -9,6 +9,31 @@ export type FlagResolution = {
   source: string;
   destination?: string;
 };
+// Forget removes managed ownership. A retained observation from the old
+// Environment can still contain the pair until the inventory is refreshed.
+export async function uncoveredForgottenZones(
+  db: Kysely<Database>,
+  tenant: string,
+  target?: { environmentId: string; subnetId: string },
+) {
+  const { rows } = await sql<{ value: Zone }>`
+    select distinct o.value from zone_operation o
+    join version_commit c on c.set_id=o.set_id and o.revision<=c.revision
+    join change_set s on s.id=c.set_id and s.tenant_id=${tenant}
+    where o.verb='remove' and o.pins#>>'{resolution,action}'='forget'
+      and not exists(select from environment_member m
+        where m.environment_id=(o.value->>'environmentId')::uuid
+          and m.resource='/subscriptions/'||lower(split_part(o.value->>'subnetId','/',3)))
+      ${
+        target
+          ? sql`and o.value->>'environmentId'=${target.environmentId}
+        and lower(o.value->>'subnetId')=${target.subnetId.toLowerCase()}`
+          : sql``
+      }
+  `.execute(db);
+  return rows.map(({ value }) => value);
+}
+
 export async function flagOptions(
   db: Kysely<Database>,
   tenant: string,
@@ -48,6 +73,22 @@ export async function flagOptions(
   };
 }
 
+// The 036 sweep locks Environment before writing the observation. Match that
+// order before reading either the snapshot or its trigger-maintained validity.
+export async function lockInventoryObservations(
+  db: Kysely<Database>,
+  tenant: string,
+  environments: readonly string[],
+) {
+  const ids = sql.join(environments.map((id) => sql`${id}::uuid`));
+  await sql`select id from environment where tenant_id=${tenant} and id in (${ids})
+    order by id for share`.execute(db);
+  await sql`select n.environment_id from network_observation n
+    join environment e on e.id=n.environment_id
+    where e.tenant_id=${tenant} and n.environment_id in (${ids})
+    order by n.environment_id for share of n`.execute(db);
+}
+
 export async function resolutionAllowed(
   db: Kysely<Database>,
   tenant: string,
@@ -55,10 +96,6 @@ export async function resolutionAllowed(
   resolution: FlagResolution,
   grants: AccessGrant[],
 ) {
-  // The independent inventory sweep can finish while a resolution is in Review.
-  await sql`select environment_id from network_observation
-    where environment_id in (${resolution.source}::uuid,${resolution.destination ?? resolution.source}::uuid)
-    order by environment_id for share`.execute(db);
   const flag = await flagOptions(
     db,
     tenant,

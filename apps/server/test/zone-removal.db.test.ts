@@ -346,7 +346,7 @@ it("checks each retired Zone against its committed Environment after membership 
       )
     ).rows,
   ).toEqual([]);
-  const assign = async (env: string, role: "editor" | "viewer") => {
+  const assign = async (env: string, role: "admin" | "editor" | "viewer") => {
     const response = await app.inject({
       method: "PUT",
       url: "/api/access/assignments",
@@ -370,21 +370,31 @@ it("checks each retired Zone against its committed Environment after membership 
     app.inject({ url: "/api/zones/" + zoneId + "/removal", cookies: editor });
   expect((await inspect(zone.id)).statusCode).toBe(403);
   await assign(envId, "editor");
-  for (const zoneId of [zone.id, peer.id]) {
+  const stage = async (zoneId: string, resolution?: "forget") => {
     const proposal = await inspect(zoneId);
     expect(proposal.statusCode, proposal.body).toBe(200);
-    const stage = await app.inject({
+    const removal = proposal.json<ZoneRemovalProposal>();
+    if (zoneId === zone.id)
+      expect(removal.flag?.reason).toBe("subscriptionLeft");
+    return app.inject({
       url: "/api/zones/" + zoneId + "/removal",
       method: "POST",
       cookies: editor,
       headers: { origin },
       payload: {
-        token: proposal.json<ZoneRemovalProposal>().token,
+        token: removal.token,
         removeReferences: true,
+        ...(resolution && { resolution }),
       },
     });
-    expect(stage.statusCode, stage.body).toBe(204);
-  }
+  };
+  expect((await stage(zone.id)).statusCode).toBe(409);
+  expect((await stage(zone.id, "forget")).statusCode).toBe(403);
+  await assign(envId, "admin");
+  const forgotten = await stage(zone.id, "forget");
+  expect(forgotten.statusCode, forgotten.body).toBe(204);
+  const retired = await stage(peer.id);
+  expect(retired.statusCode, retired.body).toBe(204);
   await readyPreview(editor);
   const current = async () =>
     (
@@ -406,7 +416,7 @@ it("checks each retired Zone against its committed Environment after membership 
     setId: preview.setId,
     revision: preview.revision,
     token: preview.token,
-    description: "Retire both Zones",
+    description: "Forget the flagged Zone and retire its peer",
   };
   await assign(envId, "viewer");
   expect((await current()).missingEditorScopes).toEqual(["zone:" + zone.id]);
@@ -415,12 +425,24 @@ it("checks each retired Zone against its committed Environment after membership 
     scopes: ["zone:" + zone.id],
   });
   await assign(envId, "editor");
+  expect((await post(app, editor, request)).json()).toEqual({
+    reason: "inventoryFlagChanged",
+  });
+  await assign(envId, "admin");
   await assign(peerEnv, "viewer");
   expect((await current()).missingEditorScopes).toEqual(["zone:" + peer.id]);
   expect((await post(app, editor, request)).statusCode).toBe(403);
   await assign(peerEnv, "editor");
   const committed = await post(app, editor, request);
   expect(committed.statusCode, committed.body).toBe(201);
+  const retained = await db
+    .selectFrom("version_fact")
+    .select("id")
+    .where("kind", "=", "nsg")
+    .where("end_version", "is", null)
+    .where("id", "in", [zone.managedNsgId, peer.managedNsgId])
+    .execute();
+  expect(retained).toEqual([{ id: peer.managedNsgId }]);
   const grant = await app.inject({
     method: "DELETE",
     url: "/api/access/assignments",
@@ -429,8 +451,8 @@ it("checks each retired Zone against its committed Environment after membership 
     payload: { scope: "environment:" + envId, kind: "user", principalId: id },
   });
   expect(grant.statusCode).toBe(204);
-  // The old observation still includes the retired subnet, its attachment,
-  // NIC and private endpoint. Removing the active Zone cannot unmask them.
+  // The old observation still includes the forgotten subnet, its attachment,
+  // NIC and private endpoint, even after the source loses coverage.
   const observation = await db
     .selectFrom("network_observation")
     .select("snapshot")
