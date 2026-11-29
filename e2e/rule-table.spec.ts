@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { openDatabase } from "../packages/db/dist/index.js";
 import type { RuleWorkspace } from "../apps/web/src/rule-api.js";
 
-const origin = "http://127.0.0.1:18082";
+const origin =
+  "http://127.0.0.1:" + (process.env.IDENTITY_FIXTURE_PORT ?? "18082");
 test.use({ baseURL: origin, viewport: { width: 1500, height: 900 } });
 
 async function signIn(page: Page) {

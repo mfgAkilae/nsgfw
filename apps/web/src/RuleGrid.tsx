@@ -5,7 +5,6 @@ import {
   ClientSideRowModelModule,
   ColumnApiModule,
   createGrid,
-  ExternalFilterModule,
   LocaleModule,
   ModuleRegistry,
   RenderApiModule,
@@ -18,10 +17,12 @@ import {
   TooltipModule,
   themeQuartz,
   type GridApi,
+  type ICellRendererParams,
   type RowDragEvent,
 } from "ag-grid-community";
 import { AG_GRID_LOCALE_DE_DE } from "@ag-grid-community/locale";
 import { useIntl } from "react-intl";
+import type { FolderAction, FolderTarget } from "./rule-api.js";
 import type { Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import { columns, type GridControls } from "./RuleGridColumns.js";
@@ -31,12 +32,12 @@ import {
   tableRows,
   type RuleFilter,
   type TableRow,
+  type GridRow,
 } from "./rule-table-rows.js";
 
 ModuleRegistry.registerModules([
   ClientSideRowModelModule,
   ColumnApiModule,
-  ExternalFilterModule,
   LocaleModule,
   RenderApiModule,
   RowApiModule,
@@ -57,7 +58,7 @@ const theme = themeQuartz.withParams({
   browserColorScheme: "inherit",
 });
 
-function dropSide(e: RowDragEvent<TableRow>) {
+function dropSide(e: RowDragEvent<GridRow>) {
   return e.y < (e.overNode?.rowTop ?? 0) + (e.overNode?.rowHeight ?? 52) / 2
     ? "before"
     : "after";
@@ -68,12 +69,13 @@ export function RuleGrid(
     busy: boolean;
     update: (data: GridControls["data"]) => void;
     create: (after?: string) => void;
+    folderAction: (action: FolderAction) => void;
   },
 ) {
   const intl = useIntl(),
     t = useText();
   const host = useRef<HTMLDivElement>(null),
-    api = useRef<GridApi<TableRow> | undefined>(undefined);
+    api = useRef<GridApi<GridRow> | undefined>(undefined);
   const previous = useRef(new Map<string, TableRow>());
   const current = useRef(props);
   const editedCell = useRef<{ ruleId: string; column: string } | null>(null);
@@ -81,7 +83,6 @@ export function RuleGrid(
   const [query, setQuery] = useState(""),
     [active, setActive] = useState(new Set<RuleFilter>());
   const [objectFilter, setObjectFilter] = useState<string | undefined>();
-  const filter = useRef({ query: "", active, objectFilter });
   const [counts, setCounts] = useState({
     deny: 0,
     disabled: 0,
@@ -110,7 +111,7 @@ export function RuleGrid(
     if (!host.current) return;
     setSelected([]);
     setSorted(false);
-    const table = createGrid<TableRow>(host.current, {
+    const table = createGrid<GridRow>(host.current, {
       theme,
       rowHeight: 52,
       animateRows: false,
@@ -120,7 +121,7 @@ export function RuleGrid(
         setFocusedRule(
           event.rowIndex === null
             ? undefined
-            : event.api.getDisplayedRowAtIndex(event.rowIndex)?.data?.rule.id,
+            : event.api.getDisplayedRowAtIndex(event.rowIndex)?.data?.rule?.id,
         );
       },
       stopEditingWhenCellsLoseFocus: true,
@@ -135,14 +136,105 @@ export function RuleGrid(
           mode: "multiRow",
           selectAll: "filtered",
           enableClickSelection: false,
+          isRowSelectable: (row) => !!row.data?.rule,
         },
       }),
       rowClassRules: {
-        "flow-deny": (p) => p.data?.rule.action === "deny",
-        "flow-allow": (p) => p.data?.rule.action === "allow",
-        "rule-disabled": (p) => !p.data?.rule.enabled,
+        "flow-deny": (p) => p.data?.rule?.action === "deny",
+        "flow-allow": (p) => p.data?.rule?.action === "allow",
+        "rule-disabled": (p) => p.data?.rule?.enabled === false,
       },
-      getRowId: (p) => p.data.rule.id,
+      getRowId: ({ data }) =>
+        data.folder ? "folder:" + data.folder.id : data.rule.id,
+      isFullWidthRow: ({ rowNode }) => !!rowNode.data?.folder,
+      fullWidthCellRenderer: ({
+        data,
+        registerRowDragger,
+      }: ICellRendererParams<GridRow>) => {
+        if (!data?.folder) return "";
+        const { folder, closed, members } = data;
+        const text = (id: Parameters<typeof t>[0]) =>
+          intl.formatMessage({ id });
+        const row = document.createElement("div");
+        row.className = "rule-folder";
+        function control(label: string, caption: string, click: () => void) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "basic-button";
+          button.ariaLabel = label + " · " + folder.name;
+          button.title = label;
+          button.textContent = caption;
+          button.onclick = click;
+          row.append(button);
+          return button;
+        }
+        if (!current.current.readOnly) {
+          const grip = document.createElement("span");
+          grip.className = "folder-grip";
+          grip.textContent = "⠿";
+          grip.ariaHidden = "true";
+          row.append(grip);
+          registerRowDragger(grip);
+        }
+        const toggle = control(
+          text(closed ? "openFolder" : "closeFolder"),
+          (closed ? "▸ " : "▾ ") + folder.name,
+          () => {
+            current.current.folderAction({
+              action: "view",
+              id: folder.id,
+              closed: !closed,
+            });
+          },
+        );
+        toggle.ariaExpanded = String(!closed);
+        const stats = document.createElement("span");
+        stats.textContent = intl.formatMessage(
+          { id: "folderCounts" },
+          {
+            count: members.length,
+            allow: members.filter((m) => m.rule.action === "allow").length,
+            deny: members.filter((m) => m.rule.action === "deny").length,
+            changed: members.filter((m) => m.changed).length,
+            flagged: members.filter(
+              (m) => m.rule.expiryDate || m.throughChangeSet,
+            ).length,
+          },
+        );
+        row.append(stats);
+        if (!current.current.readOnly) {
+          control(text("renameFolder"), text("renameFolder"), () => {
+            const input = document.createElement("input");
+            input.value = folder.name;
+            input.maxLength = 256;
+            input.ariaLabel = text("folderName");
+            const form = document.createElement("form");
+            form.append(input);
+            form.onsubmit = (event) => {
+              event.preventDefault();
+              current.current.folderAction({
+                action: "rename",
+                id: folder.id,
+                name: input.value,
+              });
+            };
+            form.onkeydown = (event) => {
+              event.stopPropagation();
+              if (event.key === "Escape") form.replaceWith(toggle);
+            };
+            input.onblur = () => {
+              form.replaceWith(toggle);
+            };
+            toggle.replaceWith(form);
+            input.focus();
+            input.select();
+          });
+          control(text("removeFolder"), text("removeFolder"), () => {
+            current.current.folderAction({ action: "remove", id: folder.id });
+          });
+        }
+        return row;
+      },
       defaultColDef: {
         sortable: false,
         resizable: true,
@@ -160,21 +252,10 @@ export function RuleGrid(
         noRowsToShow: intl.formatMessage({ id: "noRules" }),
         noMatchingRows: intl.formatMessage({ id: "noMatches" }),
       },
-      isExternalFilterPresent: () =>
-        !!filter.current.query || filter.current.active.size > 0,
-      doesExternalFilterPass: ({ data }) =>
-        !!data &&
-        matches(
-          data,
-          filter.current.query,
-          filter.current.active,
-          filter.current.objectFilter,
-        ),
-      onModelUpdated: (e) => {
-        setVisible(e.api.getDisplayedRowCount());
-      },
       onSelectionChanged: (e) => {
-        setSelected(e.api.getSelectedRows().map((r) => r.rule.id));
+        setSelected(
+          e.api.getSelectedRows().flatMap((r) => (r.rule ? [r.rule.id] : [])),
+        );
       },
       onSortChanged: (e) => {
         const sorted = e.api.getColumnState().some((c) => c.sort);
@@ -189,26 +270,100 @@ export function RuleGrid(
         });
       },
       onRowDragEnd: (e) => {
-        const target = e.overNode?.data?.rule.id,
-          dragged = e.node.data?.rule.id;
+        const target = e.overNode?.data,
+          dragged = e.node.data;
         if (!target || !dragged || e.api.getColumnState().some((c) => c.sort))
           return;
+        const controls = current.current;
         const ids = e.node.isSelected()
-          ? e.api.getSelectedRows().map((r) => r.rule.id)
-          : [dragged];
-        if (!ids.includes(target))
-          current.current.action({
-            verb: "move",
-            ids,
-            target,
-            side: dropSide(e),
+          ? e.api.getSelectedRows().flatMap((r) => (r.rule ? [r.rule.id] : []))
+          : dragged.rule
+            ? [dragged.rule.id]
+            : [];
+        const asTarget = (row: GridRow): FolderTarget =>
+          row.folder
+            ? { kind: "folder", id: row.folder.id }
+            : { kind: "rule", id: row.rule.id };
+        if (dragged.folder) {
+          if (
+            target.folder?.id === dragged.folder.id ||
+            (target.rule &&
+              controls.data.ruleFolders?.[target.rule.id] === dragged.folder.id)
+          )
+            return;
+          let before: FolderTarget | undefined = asTarget(target);
+          if (dropSide(e) === "after") {
+            const folderId =
+              target.folder?.id ??
+              (target.rule && controls.data.ruleFolders?.[target.rule.id]);
+            before = undefined;
+            for (
+              let i = e.overIndex + 1;
+              i < e.api.getDisplayedRowCount();
+              i++
+            ) {
+              const next = e.api.getDisplayedRowAtIndex(i)?.data;
+              if (
+                !next ||
+                (folderId &&
+                  next.rule &&
+                  controls.data.ruleFolders?.[next.rule.id] === folderId)
+              )
+                continue;
+              before = asTarget(next);
+              break;
+            }
+          }
+          if (before?.kind === "folder" && before.id === dragged.folder.id)
+            return;
+          controls.folderAction({
+            action: "move",
+            id: dragged.folder.id,
+            ...(before && { before }),
           });
+        } else if (target.folder) {
+          controls.folderAction({
+            action: "place",
+            ids,
+            folderId: target.folder.id,
+          });
+        } else if (!ids.includes(target.rule.id)) {
+          const side = dropSide(e);
+          const targetId = target.rule.id;
+          const folderId = controls.data.ruleFolders?.[targetId];
+          if (folderId) {
+            const next =
+              controls.data.rules[
+                controls.data.rules.findIndex((rule) => rule.id === targetId) +
+                  1
+              ];
+            const before =
+              side === "before"
+                ? asTarget(target)
+                : next && controls.data.ruleFolders?.[next.id] === folderId
+                  ? { kind: "rule" as const, id: next.id }
+                  : undefined;
+            controls.folderAction({
+              action: "place",
+              ids,
+              folderId,
+              ...(before && { before }),
+            });
+          } else {
+            controls.action({
+              verb: "move",
+              ids,
+              target: target.rule.id,
+              side,
+            });
+          }
+        }
       },
       onCellContextMenu: (e) => {
         const event = e.event;
         if (
           current.current.readOnly ||
-          !e.data ||
+          !e.data?.rule ||
           !(event instanceof MouseEvent)
         )
           return;
@@ -226,7 +381,7 @@ export function RuleGrid(
         });
       },
       onCellEditRequest: (e) => {
-        if (e.newValue === e.oldValue) return;
+        if (!e.data.rule || e.newValue === e.oldValue) return;
         const field = e.column.getColId(),
           value: unknown = e.newValue;
         if (
@@ -248,22 +403,62 @@ export function RuleGrid(
     const old = previous.current;
     const model = tableRows(props.data, old);
     previous.current = new Map(model.rows.map((row) => [row.rule.id, row]));
-    api.current?.setGridOption("rowData", model.rows);
-    // Several renderers also display metadata (the disabled state or ticket)
-    // besides the editable cell value. Refresh only changed, rendered rows.
+    const matching = new Set(
+      model.rows
+        .filter((row) =>
+          matches(row, query.trim().toLocaleLowerCase(), active, objectFilter),
+        )
+        .map((row) => row.rule.id),
+    );
+    const filtering = !!(query.trim() || active.size || objectFilter);
+    const folders = sorted ? [] : (props.data.folders ?? []);
+    const folderAt = new Map(
+      folders.map((folder) => [folder.position, folder]),
+    );
+    const groups = new Map<string, TableRow[]>();
+    const matchingFolders = new Set<string>();
+    for (const row of model.rows) {
+      const id = props.data.ruleFolders?.[row.rule.id];
+      if (!id) continue;
+      if (matching.has(row.rule.id)) matchingFolders.add(id);
+      const group = groups.get(id) ?? [];
+      group.push(row);
+      groups.set(id, group);
+    }
+    const closed = new Set(props.data.closedFolders);
+    const rows: GridRow[] = [];
+    let ruleIndex = 0;
+    for (let i = 0; i < model.rows.length + folders.length; i++) {
+      const folder = folderAt.get(i);
+      if (folder) {
+        const members = groups.get(folder.id) ?? [];
+        if (matchingFolders.has(folder.id) || !filtering)
+          rows.push({ folder, members, closed: closed.has(folder.id) });
+        continue;
+      }
+      const row = model.rows[ruleIndex++];
+      if (
+        row &&
+        matching.has(row.rule.id) &&
+        (sorted || !closed.has(props.data.ruleFolders?.[row.rule.id] ?? ""))
+      )
+        rows.push(row);
+    }
+    api.current?.setGridOption("rowData", rows);
+    setVisible(matching.size);
     const grid = api.current;
     const affected = grid
       ?.getRenderedNodes()
       .filter(
         (n) =>
-          n.data &&
+          n.data?.rule &&
           old.has(n.data.rule.id) &&
           old.get(n.data.rule.id) !== n.data,
       );
     if (affected?.length)
       grid?.refreshCells({ rowNodes: affected, force: true });
     setCounts(model.counts);
-  }, [props.data, intl, props.readOnly]);
+  }, [props.data, intl, props.readOnly, sorted, query, active, objectFilter]);
   useEffect(() => {
     if (props.busy || !editedCell.current) return;
     const { ruleId, column } = editedCell.current;
@@ -273,14 +468,6 @@ export function RuleGrid(
     if (grid && rowIndex != null && document.activeElement === document.body)
       grid.setFocusedCell(rowIndex, column);
   }, [props.busy]);
-  useEffect(() => {
-    filter.current = {
-      query: query.trim().toLocaleLowerCase(),
-      active,
-      objectFilter,
-    };
-    api.current?.onFilterChanged();
-  }, [active, query, intl, objectFilter]);
   useEffect(() => {
     if (menu) menuDialog.current?.showModal();
     if (moving) moveDialog.current?.showModal();
@@ -298,12 +485,55 @@ export function RuleGrid(
     if (target && target.id !== rule.id)
       props.action({ verb: "move", ids: [rule.id], target: target.id, side });
   }
+  function folderPicker(getIds: () => string[]) {
+    return (
+      !sorted &&
+      (props.data.folders?.length ?? 0) > 0 && (
+        <select
+          aria-label={t("moveToFolder")}
+          defaultValue=""
+          onChange={(event) => {
+            const id = event.target.value;
+            if (!id) return;
+            props.folderAction({
+              action: "place",
+              folderId: id === "outside" ? null : id,
+              ids: getIds(),
+            });
+            event.target.value = "";
+            setMenu(null);
+          }}
+        >
+          <option value="" disabled>
+            {t("moveToFolder")}
+          </option>
+          <option value="outside">{t("outsideFolders")}</option>
+          {props.data.folders?.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {folder.name}
+            </option>
+          ))}
+        </select>
+      )
+    );
+  }
   return (
     <>
       {!props.readOnly && focusedRule && (
         <EditWarning kind="rule" id={focusedRule} />
       )}
       <div className="rules-toolbar table-search">
+        {!props.readOnly && !sorted && (
+          <button
+            className="basic-button"
+            onClick={() => {
+              const name = window.prompt(t("folderName"));
+              if (name?.trim()) props.folderAction({ action: "create", name });
+            }}
+          >
+            {t("createFolder")}
+          </button>
+        )}
         {!props.readOnly && (
           <button
             className="primary-button"
@@ -345,6 +575,12 @@ export function RuleGrid(
             <strong>
               {t("selectedRules", { count: String(selected.length) })}
             </strong>
+            {folderPicker(
+              () =>
+                api.current
+                  ?.getSelectedRows()
+                  .flatMap((row) => (row.rule ? [row.rule.id] : [])) ?? [],
+            )}
             {(["enable", "disable", "clone", "delete"] as const).map((verb) => (
               <button
                 className="basic-button"
@@ -409,6 +645,7 @@ export function RuleGrid(
             if (e.target === e.currentTarget) setMenu(null);
           }}
         >
+          {folderPicker(() => [menu.rule.id])}
           <div
             onClick={() => {
               setMenu(null);

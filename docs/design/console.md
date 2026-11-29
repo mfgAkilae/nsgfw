@@ -74,6 +74,11 @@ Decided in [Grilling: Folders in Import, Rebase and Versions][t34] ([ADR 0021](.
 
 A Folder row shows the number of its Rules, the mix of allow and deny, and how many are changed or flagged. It renames in place, moves with its Rules by a grip, and takes Rules by drop, from the action row or from the context menu. A filter shows the matching Rules under their Folders ("44 of 801 Rules"). A sorted table has no Folders. With all Folders closed, 10,000 Rules fit on one screen.
 
+The Rule workspace returns each visible Folder's position in the projected grid,
+alongside the visible Rules' Folder IDs. Rule numbers remain positions in the
+global Rule base. Layout writes use the current Change set's edit token.
+Collapsing or expanding a Folder changes the signed-in person's view setting.
+
 ## Change sets
 
 An edit lands in the current Change set at once. Nobody has to start a Change set first, and there is no Save. Shaping a new Rule counts as one edit, and repeated edits of one field fold into one.

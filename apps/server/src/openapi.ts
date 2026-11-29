@@ -30,6 +30,20 @@ const workspaceFields = {
   },
   authorId: { type: "string" },
   ruleNumbers: { type: "object", additionalProperties: { type: "integer" } },
+  folders: {
+    type: "array",
+    items: {
+      type: "object",
+      required: ["id", "name", "position"],
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        position: { type: "integer" },
+      },
+    },
+  },
+  ruleFolders: { type: "object", additionalProperties: { type: "string" } },
+  closedFolders: strings,
   totalRules: { type: "integer" },
   scoped: { type: "boolean" },
   throughChangeSet: strings,
@@ -91,6 +105,8 @@ function successResponses(url: string, method: string) {
     url === "/api/rule-base" ||
     url === "/api/rules/:id" ||
     url === "/api/rules/actions" ||
+    url === "/api/folders/actions" ||
+    url === "/api/folders/view" ||
     url === "/api/objects/:collection/:id"
   ) {
     return {

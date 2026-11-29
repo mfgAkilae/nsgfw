@@ -31,7 +31,10 @@ export interface VersionValue {
   value: unknown;
 }
 
-export function ruleBaseValues(base: RuleBase): VersionValue[] {
+export function ruleBaseValues(
+  base: RuleBase,
+  layout?: import("./folder-layout.js").FolderLayout,
+): VersionValue[] {
   const out: VersionValue[] = [];
   for (const [collection, kind] of [
     ["rules", "rule"],
@@ -43,9 +46,19 @@ export function ruleBaseValues(base: RuleBase): VersionValue[] {
     for (const value of base[collection])
       out.push({ kind, id: value.id, value });
   }
-  base.rules.forEach((rule, position) =>
-    out.push({ kind: "placement", id: rule.id, value: { position } }),
-  );
+  for (const folder of layout?.folders ?? [])
+    out.push({ kind: "folder", id: folder.id, value: folder });
+  base.rules.forEach((rule, position) => {
+    const folderId =
+      layout &&
+      Object.hasOwn(layout.membership, rule.id) &&
+      layout.membership[rule.id];
+    out.push({
+      kind: "placement",
+      id: rule.id,
+      value: { position, ...(folderId && { folderId }) },
+    });
+  });
   return out;
 }
 

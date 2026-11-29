@@ -75,8 +75,18 @@ import { ruleFromFlow } from "./flow-rule.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
 import { inspectWriters, writerPath } from "./writer-handover.js";
 import type { ReadWriterEvidence } from "@nsgfw/model";
+import {
+  folderOperations,
+  materializeFolders,
+  planFolderEdit,
+  projectFolders,
+  versionFolders,
+  type FolderEdit,
+} from "./folder-layout.js";
 type Author = AccessActor & { tenant: string; name?: string };
 type Edit =
+  | FolderEdit
+  | { verb: "folderView"; id: string; closed: boolean }
   | PolicySettingsRequest
   | ({ token: string } & (
       | { verb: "discard" }
@@ -232,7 +242,11 @@ export async function ruleWorkspace(
         kind: "changeSets",
         result: "success",
       };
-      const needsEditor = !!edit && edit.verb !== "warnings" && !readsSettings;
+      const needsEditor =
+        !!edit &&
+        edit.verb !== "warnings" &&
+        edit.verb !== "folderView" &&
+        !readsSettings;
       if (!hasRole(access.grants, needsEditor ? "editor" : "viewer"))
         return { status: 403 } as const;
       const owner = { tenant_id: author.tenant, owner_id: author.id };
@@ -311,6 +325,10 @@ export async function ruleWorkspace(
           : result;
       }
       const committed = await baseline(trx, set?.base_version ?? head);
+      const layoutBase = {
+        rules: committed.rules,
+        layout: await versionFolders(trx, set?.base_version ?? head),
+      };
       const base =
         edit?.verb === "discard"
           ? {
@@ -344,6 +362,13 @@ export async function ruleWorkspace(
       base.zones = replayZones(committedZones, zoneOps);
       const operations = set ? await ruleOperations(trx, set.id) : [];
       let rules = replayRules(base.rules, operations);
+      const folderOps = await folderOperations(trx, set?.id);
+      let layout = materializeFolders(
+        layoutBase,
+        rules,
+        operations,
+        folderOps.at(-1),
+      );
       const changed = new Set(operations.map((op) => op.value.id));
       const ownEdits = ownRuleEdits(operations, author);
       const objectOps = set ? await objectOperations(trx, set.id) : [];
@@ -455,6 +480,18 @@ export async function ruleWorkspace(
       ].sort();
       async function workspace() {
         const { visible, throughChangeSet } = await visibility();
+        const projected = projectFolders(layout, rules, visible);
+        const closed = projected.folders.length
+          ? (
+              await sql<{
+                folder_id: string;
+              }>`select folder_id from closed_folder
+            where tenant_id=${author.tenant} and object_id=${author.id}
+            and folder_id=any(${projected.folders.map((folder) => folder.id)}::text[])`.execute(
+                trx,
+              )
+            ).rows
+          : [];
         const option = ({ id, name }: { id: string; name: string }) => ({
           id,
           name,
@@ -464,6 +501,9 @@ export async function ruleWorkspace(
           body: {
             rules: rules.filter((r) => visible.has(r.id)),
             totalRules: rules.length,
+            folders: projected.folders,
+            ruleFolders: projected.membership,
+            closedFolders: closed.map((row) => row.folder_id),
             ruleHits: await visibleRuleHits(
               trx,
               author.tenant,
@@ -527,6 +567,77 @@ export async function ruleWorkspace(
           committedZones,
           zoneOps.map((o) => o.pins),
         );
+      }
+      if (edit.verb === "folderView") {
+        const { visible } = await visibility();
+        if (
+          !projectFolders(layout, rules, visible).folders.some(
+            ({ id }) => id === edit.id,
+          )
+        )
+          return { status: 404 } as const;
+        if (edit.closed && !("sessionHash" in author))
+          await trx
+            .insertInto("user_preferences")
+            .values({ tenant_id: author.tenant, object_id: author.id })
+            .onConflict((conflict) => conflict.doNothing())
+            .execute();
+        if (edit.closed)
+          await sql`insert into closed_folder values(${author.tenant},${author.id},${edit.id}) on conflict do nothing`.execute(
+            trx,
+          );
+        else
+          await sql`delete from closed_folder where tenant_id=${author.tenant} and object_id=${author.id} and folder_id=${edit.id}`.execute(
+            trx,
+          );
+        return workspace();
+      }
+      if (edit.verb === "folder") {
+        const { visible } = await visibility();
+        const plan = await planFolderEdit(trx, layout, rules, edit, visible);
+        if (plan.status !== undefined) return plan;
+        if (!plan.changed) return workspace();
+        if (
+          set &&
+          (
+            await sql`select 1 from rebase_conflict where set_id=${set.id} and resolved_revision is null
+          and kind in ('rule','position') and (entity_id=any(${plan.members}::text[]) or peer=any(${plan.members}::text[])) limit 1`.execute(
+              trx,
+            )
+          ).rows.length
+        )
+          return {
+            status: 409,
+            body: { reason: "unresolvedConflicts" },
+          } as const;
+        const active = await ensureChangeSet();
+        await appendRuleOperations(trx, active, author, plan.operations);
+        await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+          values(${active.id},${++active.revision},${plan.id},${plan.name},${plan.verb},${JSON.stringify(plan.next)}::jsonb,${plan.members},${author.id})`.execute(
+          trx,
+        );
+        if (!plan.operations.length)
+          await sql`select set_config('nsgfw.folder_layout_edit',${active.id},true)`.execute(
+            trx,
+          );
+        await updatePointer(active);
+        const members = new Set(plan.members);
+        record({
+          ...identity,
+          action: edit.action + "Folder",
+          setId: active.id,
+          subject: plan.name ? plan.name + " [" + plan.id + "]" : plan.id,
+          reason: "Changed Folder layout in the current Change set",
+          scopes: editScopes(
+            base,
+            rules.filter((rule) => members.has(rule.id)),
+            await draftInventory(),
+          ),
+        });
+        for (const op of plan.operations) changed.add(op.value.id);
+        rules = replayRules(rules, plan.operations);
+        layout = plan.next;
+        return workspace();
       }
       if (edit.verb === "ackImport") {
         const op = zoneOps.find(
@@ -1010,6 +1121,13 @@ export async function ruleWorkspace(
         }
         await appendRuleOperations(trx, active, author, added.reverse());
         rules = plan.rules;
+        const workspaceOperations = await ruleOperations(trx, active.id);
+        layout = materializeFolders(
+          layoutBase,
+          rules,
+          workspaceOperations,
+          folderOps.at(-1),
+        );
         await updatePointer(active);
         record({
           ...identity,
@@ -1205,6 +1323,13 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         if (op.verb === "delete") ownEdits.delete(op.value.id);
       }
       rules = replayRules(rules, pending);
+      const workspaceOperations = await ruleOperations(trx, active.id);
+      layout = materializeFolders(
+        layoutBase,
+        rules,
+        workspaceOperations,
+        folderOps.at(-1),
+      );
       const result = await workspace();
       return fromFlow
         ? {

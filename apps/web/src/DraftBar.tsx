@@ -16,6 +16,11 @@ import { formatPorts } from "./format-ports.js";
 import { historyReviewEvent, type HistoryTarget } from "./HistoryDialog.js";
 
 interface Summary {
+  folderEditsSinceApproval?: {
+    revision: number;
+    name: string;
+    verb: "create" | "edit" | "move" | "delete";
+  }[];
   scoped?: boolean;
   rejection?: string;
   reviewKey?: string;
@@ -498,7 +503,9 @@ export function Review({
           <ol>
             {artifact.edits.map((e) => (
               <li key={e.revision}>
-                {t(labels[e.verb])} · {e.name} <small>{e.id}</small>
+                {t(labels[e.verb])} ·{" "}
+                {e.kind === "folder" && t("folderLayout") + " · "}
+                {e.name} <small>{e.id}</small>
                 {e.pins && Object.keys(e.pins).length > 0 && (
                   <details>
                     <summary>{t("zonePins")}</summary>
@@ -768,6 +775,11 @@ export function DraftBar({
           <Blocker summary={summary} />
         ) : (
           <div>
+            {summary.layoutOnly && (
+              <p>
+                {t("folderNoAzureChanges")} · {t("folderNoApproval")}
+              </p>
+            )}
             {t("previewCounts", {
               nsgs: summary.nsgs ?? 0,
               steps: summary.steps ?? 0,

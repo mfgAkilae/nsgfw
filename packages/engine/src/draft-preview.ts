@@ -37,7 +37,8 @@ export interface PreviewEdit {
     | "addresses"
     | "services"
     | "serviceGroups"
-    | "zone";
+    | "zone"
+    | "folder";
   verb: "create" | "edit" | "move" | "delete";
   id: string;
   name: string;
@@ -76,7 +77,9 @@ export function translateDraft(
         applicationGatewayV2SubnetIds: [],
         outsideZonePrefixes: [],
       });
-  const moved = edits.filter((e) => e.verb === "move").map((e) => e.id);
+  const moved = edits
+    .filter((e) => e.kind === "rule" && e.verb === "move")
+    .map((e) => e.id);
   const translated = translateIncremental(
     previous,
     candidate,
@@ -154,6 +157,19 @@ export function translateDraft(
   };
 }
 
+export function isLayoutOnlyDraft(
+  edits: PreviewEdit[],
+  preview: ReturnType<typeof translateDraft>["preview"],
+) {
+  return (
+    edits.length > 0 &&
+    edits.every((edit) => edit.kind === "folder") &&
+    !preview.affectedZoneIds.length &&
+    !preview.nsgs.length &&
+    !preview.associations.length
+  );
+}
+
 export function computeDraftPreview(
   input: DraftInput,
   translated?: ReturnType<typeof translateDraft>,
@@ -168,6 +184,23 @@ export function computeDraftPreview(
     const translation = translated ?? translateDraft(input);
     const { snapshot, previous } = translation;
     const preview = { ...translation.preview };
+    if (isLayoutOnlyDraft(edits, preview)) {
+      const empty = { nsgs: [], subnets: [] };
+      const results: ReturnType<typeof evaluateToolPaths>["results"] = [];
+      return {
+        ...imported,
+        status: "ready",
+        edits,
+        preview,
+        layoutOnly: true as const,
+        plan: planWrites(empty, empty),
+        toolPaths: {
+          reviewKey: input.toolPaths.reviewKey,
+          results,
+          hold: null,
+        },
+      } as const;
+    }
     const target = versionWriteState(snapshot);
     for (const entry of details ?? []) {
       const nsg = snapshot.nsgs.find((n) => n.zoneId === entry.zoneId);
@@ -355,6 +388,7 @@ export function previewSummary(artifact: DraftPreview) {
   return {
     status: artifact.status,
     edits: artifact.edits.length,
+    ...("layoutOnly" in artifact && { layoutOnly: true }),
     nsgs: "preview" in artifact ? artifact.preview.nsgs.length : null,
     ...(artifact.status === "ready" &&
       artifact.toolPaths && {
