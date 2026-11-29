@@ -1,3 +1,7 @@
+import { storeNetworkRead } from "./network-inventory.js";
+import { pollFacts, type PollFacts } from "./inventory-delta.js";
+import { reconcileInventory } from "./inventory-adopt.js";
+import type { NetworkObservation } from "@nsgfw/model/inventory";
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
@@ -139,6 +143,7 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
 }
 
 export interface DriftReader {
+  inventory?(subscriptions: readonly string[]): Promise<NetworkObservation>;
   authorizeMembership(environment: Environment): Promise<void>;
   authorize(environment: Environment): Promise<void>;
   changes(
@@ -227,6 +232,16 @@ async function checkEnvironment(
   } catch {
     readsComplete = false;
   }
+  let inventory: PollFacts | undefined;
+  let network: NetworkObservation | undefined;
+  if (authorized && reader.inventory) {
+    try {
+      network = await reader.inventory(subs);
+      inventory = pollFacts(network, subs);
+    } catch {
+      /* Incomplete inventory cannot establish resource absence. */
+    }
+  }
   if (authorized && time.poll) {
     try {
       changes = await reader.changes(subs, since, time.now);
@@ -283,6 +298,21 @@ async function checkEnvironment(
       !isDeepStrictEqual(latest.environment.subscriptionIds, subs)
     )
       return;
+    if (inventory && network) {
+      await storeNetworkRead(trx, env, entry.revision, network, record);
+      await reconcileInventory(
+        trx,
+        tenant,
+        env,
+        entry.revision,
+        inventory,
+        record,
+      );
+    } else if (reader.inventory) {
+      await sql`update inventory_poll set available=false where environment_id=${env} and available`.execute(
+        trx,
+      );
+    }
     const current = await watchList(trx, tenant, env, since);
     const latestTargets = layerTargets(current.current, subs);
     const currentVnets = new Set(latestTargets.avnm);
@@ -475,7 +505,10 @@ export async function driftReport(
       checkpoint: DeployedArmCheckpoint;
       network: import("@nsgfw/model/inventory").NetworkObservation | null;
       binding: { nsgId: string | null; prefixes: string[] } | null;
-    }>`select d.baseline checkpoint,n.snapshot network,s.facts->'binding' binding
+      prefixes: string[] | null;
+    }>`select d.baseline checkpoint,n.snapshot network,s.facts->'binding' binding,
+      (select subnet->'prefixes' from version_translation t,lateral jsonb_array_elements(t.inventory->'subnets') subnet
+        where t.version=coalesce((select max(number) from version_commit),0) and lower(subnet->>'id')=lower(${zone.subnetId})) prefixes
       from resource_drift d
       join environment e on e.id=d.environment_id
       join network_observation n on n.environment_id=e.id and n.complete
@@ -489,7 +522,7 @@ export async function driftReport(
     );
     if (facts) {
       const preview = driftFlowPreview(
-        zone,
+        { ...zone, prefixes: facts.prefixes ?? zone.prefixes },
         item.resourceId,
         facts.network,
         facts.binding,

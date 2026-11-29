@@ -1,3 +1,4 @@
+import { flagOptions, type FlagResolution } from "./inventory-flags.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   planRuleOperations,
@@ -96,7 +97,12 @@ type Edit =
   | ({ token: string } & (
       | { verb: "discard" }
       | { verb: "ackImport"; zoneId: string; index: number }
-      | { verb: "removeZone"; id: string; removeReferences: boolean }
+      | {
+          verb: "removeZone";
+          id: string;
+          removeReferences: boolean;
+          resolution?: "remove" | "forget" | "rehome";
+        }
       | ObjectEdit
       | {
           verb: "ruleFromFlow";
@@ -744,7 +750,9 @@ export async function ruleWorkspace(
           return { status: 409 } as const;
         const plan = planZoneRemoval(base, rules, zone.id);
         const inventory = await draftInventory();
+        const flag = await flagOptions(trx, author.tenant, zone, access.grants);
         const body: ZoneRemovalProposal = {
+          ...(flag && { flag }),
           gateway: inventory.applicationGatewayV2SubnetIds.some(
             (id) => id.toLowerCase() === zone.subnetId.toLowerCase(),
           ),
@@ -754,6 +762,55 @@ export async function ruleWorkspace(
         };
         if (edit.verb === "inspectRemoval")
           return { status: 200, body } as const;
+        let resolution: FlagResolution | undefined;
+        if (flag || edit.resolution) {
+          if (!flag || !edit.resolution) return { status: 409 } as const;
+          if (!flag.admin) return { status: 403 } as const;
+          if (flag.unavailable) return { status: 409 } as const;
+          const action = edit.resolution;
+          if (
+            (action === "remove") !== (flag.reason === "subnetDeleted") ||
+            (action === "rehome" && !flag.destination)
+          )
+            return { status: 409 } as const;
+          resolution = {
+            action,
+            source: zone.environmentId,
+            ...(action === "rehome" && { destination: flag.destination }),
+          };
+          if (action === "rehome" && flag.destination) {
+            const active = await ensureChangeSet();
+            await trx
+              .insertInto("zone_operation")
+              .values({
+                set_id: active.id,
+                author_tenant: author.tenant,
+                author_id: author.id,
+                revision: ++active.revision,
+                zone_id: zone.id,
+                verb: "edit",
+                value: JSON.stringify({
+                  ...zone,
+                  environmentId: flag.destination,
+                }),
+                pins: JSON.stringify({ resolution }),
+              })
+              .execute();
+            await updatePointer(active);
+            record({
+              ...identity,
+              action: "rehomeZone",
+              setId: active.id,
+              subject: zone.name,
+              reason: "Re-home Zone to verified Environment",
+              scopes: [
+                ...zoneScopes([zone]),
+                "environment:" + flag.destination,
+              ],
+            });
+            return { status: 204 } as const;
+          }
+        }
         if (!edit.removeReferences && (body.rules.length || body.groups.length))
           return { status: 422, body } as const;
         const expired = plan.operations.find(
@@ -811,7 +868,7 @@ export async function ruleWorkspace(
             zone_id: zone.id,
             verb: "remove",
             value: JSON.stringify(zone),
-            pins: "{}",
+            pins: JSON.stringify({ resolution }),
           })
           .execute();
         await updatePointer(active);

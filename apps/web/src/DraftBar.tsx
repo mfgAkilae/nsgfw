@@ -205,6 +205,9 @@ export function Review({
 }) {
   const t = useText(),
     dialog = useRef<HTMLDialogElement>(null);
+  const [openAdoptZones, setOpenAdoptZones] = useState<
+    { id: string; name: string }[]
+  >([]);
   const [approvalChanges, setApprovalChanges] = useState<ApprovalChange[]>([]);
   const [artifact, setArtifact] = useState<DraftPreview | null>(null),
     [error, setError] = useState(false);
@@ -245,11 +248,13 @@ export function Review({
         (r) =>
           r.json() as Promise<{
             artifact: DraftPreview | null;
+            openAdoptZones?: { id: string; name: string }[];
             approvalChanges?: ApprovalChange[];
           }>,
       )
       .then((r) => {
         if (!controller.signal.aborted) {
+          setOpenAdoptZones(r.openAdoptZones ?? []);
           setArtifact(r.artifact);
           setApprovalChanges(r.approvalChanges ?? []);
         }
@@ -508,6 +513,11 @@ export function Review({
               )}
             </>
           )}
+          {openAdoptZones.map((z) => (
+            <p key={z.id}>
+              {z.name} · {t("inventoryAdoptOpen")}
+            </p>
+          ))}
           <h3>{t("previewEditsTitle")}</h3>
           <ol>
             {artifact.edits.map((e) => (

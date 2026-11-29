@@ -9,6 +9,7 @@ const deploymentStatus = z.enum([
   "superseded",
 ]);
 const writeStatus = z.enum([
+  "skipped",
   "pending",
   "inflight",
   "uncertain",

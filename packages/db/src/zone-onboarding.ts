@@ -37,6 +37,7 @@ export function sameRetainedNsg(a: RetainedNsg, b: RetainedNsg) {
 }
 
 export type Pins = {
+  resolution?: import("./inventory-flags.js").FlagResolution;
   retainedNsg?: RetainedNsg;
   recoveryImport?: {
     owner: string;

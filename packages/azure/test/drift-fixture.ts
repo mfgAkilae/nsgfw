@@ -4,6 +4,7 @@ import { deploymentFixture } from "./deployment-fixture.ts";
 export function driftFixture(subnet: string) {
   const arm = deploymentFixture(subnet);
   arm.control.visible = true;
+  const inventoryRows: object[] = [];
   const batches: {
     subscriptions: string[];
     query: string;
@@ -75,6 +76,16 @@ export function driftFixture(subnet: string) {
         typeof request.body === "string"
       ) {
         const query = JSON.parse(request.body) as (typeof batches)[number];
+        if (!query.query.startsWith("resourcechanges")) {
+          return flags.graph && inventoryRows.length
+            ? json(200, {
+                data: inventoryRows,
+                count: inventoryRows.length,
+                totalRecords: inventoryRows.length,
+                resultTruncated: false,
+              })
+            : json(403, {});
+        }
         batches.push(query);
         if (!flags.graph) return json(403, {});
         const offset = Number(query.options.$skipToken ?? "0");
@@ -112,6 +123,7 @@ export function driftFixture(subnet: string) {
     },
   };
   return {
+    inventoryRows,
     ...arm,
     writer: arm.transport,
     flags,

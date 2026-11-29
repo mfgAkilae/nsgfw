@@ -24,6 +24,7 @@ const states = {
   failed: "depFailed",
   deployed: "depDeployed",
   superseded: "depSuperseded",
+  skipped: "depSkipped",
   pending: "depPending",
   inflight: "depInflight",
   uncertain: "depUncertain",

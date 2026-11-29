@@ -18,6 +18,7 @@ export interface ReviewEntry {
   revision: number;
   state: "submitted" | "approved";
   canApprove: boolean;
+  claimKind?: "inventoryAdopt";
   canClaim: boolean;
   canReview: boolean;
   policy?: {

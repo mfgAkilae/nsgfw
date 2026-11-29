@@ -95,6 +95,18 @@ async function projectPreview(
     resources.add(value.managedNsgId.toLowerCase());
   }
   for (const id of denied) resources.delete(id);
+  if (denied.size) {
+    const recorded = await sql<{
+      prefixes: string[];
+    }>`select subnet->'prefixes' prefixes
+      from version_translation t, lateral jsonb_array_elements(t.inventory->'subnets') subnet
+      where t.version=${snapshot.version} and lower(subnet->>'id')=any(${[...denied]}::text[])
+      union all select f#>'{value,prefixes}' from change_set s,lateral jsonb_array_elements(s.inventory_adopt->'facts') f
+      where s.id=${setId} and f->>'kind'='subnet' and jsonb_typeof(f#>'{value,prefixes}')='array' and f->>'id'=any(${[...denied]}::text[])`.execute(
+      db,
+    );
+    for (const row of recorded.rows) hiddenPrefixes.push(...row.prefixes);
+  }
   const swappedSources = new Map<string, string>();
   if ("imports" in artifact) {
     const imports = artifact.imports
@@ -135,7 +147,7 @@ async function projectPreview(
     },
   );
   const edits = artifact.edits
-    .filter((e) => visible.has(e.revision))
+    .filter((e) => e.kind === "inventory" || visible.has(e.revision))
     .map((e) => {
       if (e.pins && !readableZoneEdits.has(e.revision)) {
         return {
@@ -350,6 +362,18 @@ export function personalPreview(
       }
     }
     return {
+      openAdoptZones: (
+        await sql<{
+          id: string;
+          value: import("@nsgfw/model").Zone;
+        }>`select distinct z.id,z.value from change_set s join inventory_poll p on p.current_adopt=s.id join rule_base_value z
+        on z.kind='zone' and z.end_version is null and (s.inventory_adopt->'zones') ? z.id
+        where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit c where c.set_id=s.id) order by z.id`.execute(
+          trx,
+        )
+      ).rows
+        .filter((z) => access.canReadZone(z.value))
+        .map((z) => ({ id: z.id, name: z.value.name })),
       ...(changes.length && { approvalChanges: changes }),
       setId,
       revision,

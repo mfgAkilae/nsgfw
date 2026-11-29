@@ -349,7 +349,11 @@ export function ruleRoutes(
     );
     scope.post<{
       Params: { id: string };
-      Body: { token: string; removeReferences: boolean };
+      Body: {
+        token: string;
+        removeReferences: boolean;
+        resolution?: "remove" | "forget" | "rehome";
+      };
     }>(
       "/api/zones/:id/removal",
       {
@@ -361,6 +365,10 @@ export function ruleRoutes(
             properties: {
               token: { type: "string" },
               removeReferences: { type: "boolean" },
+              resolution: {
+                type: "string",
+                enum: ["remove", "forget", "rehome"],
+              },
             },
           },
         },

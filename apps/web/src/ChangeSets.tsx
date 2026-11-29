@@ -268,10 +268,14 @@ export function ChangeSets({
   const { entries } = useReviews(),
     [review, setReview] = useState<ReviewEntry>();
   const [claimError, setClaimError] = useState(false);
-  async function claim(id: string) {
+  async function claim(id: string, kind?: "inventoryAdopt") {
     try {
       const response = await fetch(
-        "/api/instance/rule-expiry/" + id + "/claim",
+        "/api/instance/" +
+          (kind === "inventoryAdopt" ? "inventory-adopt" : "rule-expiry") +
+          "/" +
+          id +
+          "/claim",
         { method: "POST" },
       );
       setClaimError(!response.ok);
@@ -292,9 +296,17 @@ export function ChangeSets({
               {entry.canClaim && (
                 <button
                   className="basic-button"
-                  onClick={() => void claim(entry.id)}
+                  disabled={
+                    entry.claimKind === "inventoryAdopt" &&
+                    entry.state !== "approved"
+                  }
+                  onClick={() => void claim(entry.id, entry.claimKind)}
                 >
-                  {t("claimExpiryReview")}
+                  {t(
+                    entry.claimKind === "inventoryAdopt"
+                      ? "claimInventoryReview"
+                      : "claimExpiryReview",
+                  )}
                 </button>
               )}
               {entry.id.slice(0, 8)} ·{" "}

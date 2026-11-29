@@ -1,6 +1,6 @@
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 import { scopeNodes, committedZonePath } from "./access.js";
-import { auditTransaction } from "./audit-log.js";
+import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
   InventoryState,
@@ -52,60 +52,69 @@ export async function saveNetworkRead(
   revision: number,
   snapshot: NetworkObservation | null,
 ) {
-  return auditTransaction(db, async (trx, record) => {
-    const env = await trx
-      .selectFrom("environment")
-      .select(["revision", "tenant_id", "name"])
-      .where("id", "=", envId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!env || env.revision !== revision) return; // Membership changed during I/O. The next sweep retries.
-    const now = sql<Date>`clock_timestamp()`;
-    const attempt = {
-      attempted_at: now,
-      complete: snapshot !== null,
-      next_read_at: snapshot
-        ? sql<Date>`now() + interval '24 hours'`
-        : sql<Date>`now() + interval '5 minutes'`,
-    };
-    const observed = snapshot
-      ? { snapshot: JSON.stringify(snapshot), observed_at: now }
-      : {};
-    const previous = await trx
-      .selectFrom("network_observation")
-      .select([
-        "complete",
-        sql<boolean>`snapshot is distinct from ${observed.snapshot ?? null}::jsonb`.as(
-          "changed",
-        ),
-      ])
-      .where("environment_id", "=", envId)
-      .executeTakeFirst();
-    if (
-      !previous ||
-      previous.complete !== (snapshot !== null) ||
-      (snapshot && previous.changed)
-    ) {
-      record({
-        tenantId: env.tenant_id,
-        actorId: "nsgfw",
-        actor: "nsgfw",
-        kind: "automatic",
-        action: "observeNetwork",
-        subject: env.name + " [" + envId + "]",
-        reason: "Network inventory observation changed",
-        result: snapshot ? "complete" : "incomplete",
-        scopes: ["environment:" + envId],
-      });
-    }
-    await trx
-      .insertInto("network_observation")
-      .values({ environment_id: envId, ...attempt, ...observed })
-      .onConflict((c) =>
-        c.column("environment_id").doUpdateSet({ ...attempt, ...observed }),
-      )
-      .execute();
-  });
+  return auditTransaction(db, (trx, record) =>
+    storeNetworkRead(trx, envId, revision, snapshot, record),
+  );
+}
+export async function storeNetworkRead(
+  trx: Kysely<Database>,
+  envId: string,
+  revision: number,
+  snapshot: NetworkObservation | null,
+  record: (event: AuditEvent) => void,
+) {
+  const env = await trx
+    .selectFrom("environment")
+    .select(["revision", "tenant_id", "name"])
+    .where("id", "=", envId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!env || env.revision !== revision) return; // Membership changed during I/O. The next sweep retries.
+  const now = sql<Date>`clock_timestamp()`;
+  const attempt = {
+    attempted_at: now,
+    complete: snapshot !== null,
+    next_read_at: snapshot
+      ? sql<Date>`now() + interval '24 hours'`
+      : sql<Date>`now() + interval '5 minutes'`,
+  };
+  const observed = snapshot
+    ? { snapshot: JSON.stringify(snapshot), observed_at: now }
+    : {};
+  const previous = await trx
+    .selectFrom("network_observation")
+    .select([
+      "complete",
+      sql<boolean>`snapshot is distinct from ${observed.snapshot ?? null}::jsonb`.as(
+        "changed",
+      ),
+    ])
+    .where("environment_id", "=", envId)
+    .executeTakeFirst();
+  if (
+    !previous ||
+    previous.complete !== (snapshot !== null) ||
+    (snapshot && previous.changed)
+  ) {
+    record({
+      tenantId: env.tenant_id,
+      actorId: "nsgfw",
+      actor: "nsgfw",
+      kind: "automatic",
+      action: "observeNetwork",
+      subject: env.name + " [" + envId + "]",
+      reason: "Network inventory observation changed",
+      result: snapshot ? "complete" : "incomplete",
+      scopes: ["environment:" + envId],
+    });
+  }
+  await trx
+    .insertInto("network_observation")
+    .values({ environment_id: envId, ...attempt, ...observed })
+    .onConflict((c) =>
+      c.column("environment_id").doUpdateSet({ ...attempt, ...observed }),
+    )
+    .execute();
 }
 
 function inventoryRows(db: Kysely<Database>, tenantId: string) {
@@ -355,6 +364,14 @@ export async function zoneOverview(
   const rows = await inventoryRows(db, tenantId).execute();
   const zones = await inventoryZones(db, tenantId, access);
   const excluded = new Set(ownSubnets.map((id) => id.toLowerCase()));
+  const flags = (
+    await sql<{
+      zone: string;
+      reason: "subscriptionLeft" | "subnetDeleted";
+    }>`select zone,reason from inventory_zone_flag where tenant_id=${tenantId}`.execute(
+      db,
+    )
+  ).rows;
   const candidates = hasRole(access.grants, "editor");
   return rows.flatMap((row) => {
     const subnets = overviewSubnets(
@@ -365,6 +382,11 @@ export async function zoneOverview(
       candidates,
       excluded,
     );
+    for (const subnet of subnets)
+      if (subnet.classification === "zone") {
+        const flag = flags.find((f) => f.zone === subnet.zoneId);
+        if (flag) subnet.inventoryFlag = flag.reason;
+      }
     return subnets.length ||
       access.instance ||
       hasRole(access.grants, "viewer", ["environment:" + row.id])

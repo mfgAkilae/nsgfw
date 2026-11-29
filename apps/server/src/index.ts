@@ -231,7 +231,14 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
           arm &&
           policies &&
           azure && {
-            drift: driftJobs(db, identity.tenantId, azure, read, arm),
+            drift: driftJobs(
+              db,
+              identity.tenantId,
+              azure,
+              read,
+              arm,
+              ownSubnets,
+            ),
             approvedExpiries: async () => {
               await submitPreparedExpiries(
                 db,

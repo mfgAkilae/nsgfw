@@ -2,6 +2,7 @@ import {
   armDifferences,
   changedNetworkResources,
   readAvnmRules,
+  readNetworkInventory,
   readSubnetLayers,
   type azureRead,
   type deploymentArm,
@@ -25,8 +26,10 @@ export function driftJobs(
   azure: EnvironmentAccess,
   read: ReturnType<typeof azureRead>,
   arm: Pick<ReturnType<typeof deploymentArm>, "get">,
+  toolSubnets: readonly string[] = [],
 ) {
   const reader: DriftReader = {
+    inventory: (subs) => readNetworkInventory(read, subs, toolSubnets),
     authorizeMembership: (env) => verifyEnvironmentMembership(azure, env),
     authorize: (env) => verifyInventoryReader(azure, env),
     changes: (subscriptions, since, until) =>

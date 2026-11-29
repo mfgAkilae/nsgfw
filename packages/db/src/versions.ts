@@ -1,3 +1,10 @@
+import { closingAdoptEnvironments } from "@nsgfw/engine";
+import { heldResourceIds, resolutionAllowed } from "./inventory-flags.js";
+import {
+  inventoryActor,
+  neutralSnapshot,
+  validInventoryProposal,
+} from "./inventory-adopt.js";
 import {
   importedBaseline,
   deployedBaseline,
@@ -388,7 +395,46 @@ export async function publishVersion(
   reviewKey: string,
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
+  context?: { automaticAdoptEnvironmentIds: readonly string[] },
 ) {
+  if (
+    context &&
+    (actor.id !== inventoryActor ||
+      !context.automaticAdoptEnvironmentIds.length)
+  )
+    throw new Error(
+      "Automatic Adopt requires an inventory publisher and changed Environments",
+    );
+  const tenant = await trx
+    .selectFrom("change_set")
+    .select("tenant_id")
+    .where("id", "=", request.setId)
+    .executeTakeFirstOrThrow();
+  const pins = await sql<{
+    id: string;
+  }>`select lower(fact->>'id') id from zone_operation o left join lateral
+    (select pins from zone_pin_revision r where r.set_id=o.set_id and r.zone_id=o.zone_id order by revision desc limit 1) r on true,
+    lateral jsonb_array_elements(jsonb_build_array(coalesce(r.pins,o.pins)->'vnet',coalesce(r.pins,o.pins)->'subnet')) fact
+    where o.set_id=${request.setId} and o.verb='onboard' and fact ? 'id'`.execute(
+    trx,
+  );
+  const withNeutral = await neutralSnapshot(
+    trx,
+    tenant.tenant_id,
+    snapshot,
+    new Set(pins.rows.map((p) => p.id)),
+  );
+  if (withNeutral !== snapshot) {
+    snapshot = withNeutral;
+    const replaced = new Set<string>(translationFactKinds);
+    facts = [
+      ...facts.filter((f) => !replaced.has(f.kind)),
+      ...translationValues(snapshot),
+    ];
+  }
+  await sql`select set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
+    trx,
+  );
   const selections = await trx
     .selectFrom("current_change_set")
     .select(["tenant_id", "owner_id"])
@@ -485,13 +531,25 @@ const expiryPublisher = {
   id: "tool:rule-expiry",
   name: "Rule expiry",
 } as const;
-type Publisher = (AccessActor & { name: string }) | typeof expiryPublisher;
+const adoptPublisher = {
+  automatic: true,
+  id: inventoryActor,
+  name: "Azure inventory",
+} as const;
+type Publisher =
+  | typeof adoptPublisher
+  | (AccessActor & { name: string })
+  | typeof expiryPublisher;
 function publisherGrants(db: Db, tenant: string, actor: Publisher) {
   return "automatic" in actor
     ? Promise.resolve<AccessGrant[]>([])
     : sessionGrants(db, tenant, actor, true);
 }
-function openExpiryProposal(tenant: string, setId: string) {
+function openExpiryProposal(tenant: string, setId: string, owner: string) {
+  if (owner === inventoryActor)
+    return sql`from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+    left join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.tenant_id=${tenant} and s.id=${setId} and s.owner_id=${inventoryActor} and s.inventory_adopt is not null and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)`;
+
   return sql`from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
     join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
     join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
@@ -511,17 +569,18 @@ export async function publishApprovedExpiries(
     revision: number;
     base: number;
     description: string;
-  }>`select s.id,s.revision,s.base_version as base,s.description
+    owner: string;
+  }>`select s.id,s.revision,s.base_version as base,s.description,s.owner_id as owner
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
-    where s.tenant_id=${settings.tenantId} and s.owner_id=${expiryPublisher.id} and not s.discarded
-    and exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null)
+    where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
+    and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
   );
   for (const row of rows) {
     await publishReviewedVersion(
       db,
-      expiryPublisher,
+      row.owner === inventoryActor ? adoptPublisher : expiryPublisher,
       settings,
       {
         setId: row.id,
@@ -628,7 +687,7 @@ async function publishReviewedVersion(
             summary: { status: string; reason?: string } | null;
           }>`select s.id as "setId",s.revision,
     '["'||s.id::text||'",'||s.base_version::text||']' as token,(select count(*)::int from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,p.summary
-    ${openExpiryProposal(tenantId, request.setId)}`.execute(db)
+    ${openExpiryProposal(tenantId, request.setId, actor.id)}`.execute(db)
         ).rows[0]
       : await currentPreview(db, tenantId, actor.id);
   if (!current || current.setId !== request.setId)
@@ -683,12 +742,20 @@ async function publishReviewedVersion(
     return { status: 409, body: { reason: "staleRevision" } } as const;
   const reviewedDraft = materializePreview(source);
   const reviewedTranslation = translateDraft(reviewedDraft);
-  const requirements = await approvalRequirements(
-    db,
-    tenantId,
-    reviewedDraft,
-    reviewedTranslation,
-  );
+  const qualifiesForAutomaticAdopt =
+    actor === adoptPublisher &&
+    !!source.adopt &&
+    reviewedDraft.edits.every((e) => e.kind === "inventory");
+  const reviewedAuto =
+    qualifiesForAutomaticAdopt && closingAdoptEnvironments(reviewedTranslation);
+  const requirements = reviewedAuto
+    ? []
+    : await approvalRequirements(
+        db,
+        tenantId,
+        reviewedDraft,
+        reviewedTranslation,
+      );
   if (
     (
       await missingApprovals(
@@ -758,59 +825,71 @@ async function publishReviewedVersion(
       .where("tenant_id", "=", tenantId)
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-    const resources = reviewed.plan.writes.map((w) => {
-      const id = w.resourceId.toLowerCase(),
-        zone = zones.get(id),
-        prior = previous.get(id);
-      checkedIds.add(id);
-      const entry = zone && imports.get(zone.id);
-      const adoption = entry && entry.nsgId.toLowerCase() === id;
-      const swap = entry && w.kind === "associateSubnet";
-      if (adoption) checkedIds.add(zone.subnetId.toLowerCase());
-      if (swap) checkedIds.add(entry.nsgId.toLowerCase());
-      const baseline = adoption
-        ? importedBaseline(entry.snapshot)
-        : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
-      const environmentId = zone?.environmentId ?? prior?.environment_id ?? "";
-      const region =
-        pins.get(zone?.subnetId.toLowerCase() ?? id) ??
-        (baseline?.kind === "nsg" ? baseline.location : null);
-      const value =
-        w.kind === "associateSubnet" ? associations.get(id) : policies.get(id);
-      const flushConnection = flush.get(environmentId) ?? false;
-      if (value && "managedNsgId" in value && environmentId)
-        checkedFlush.set(environmentId, flushConnection);
-      return {
-        resourceId: w.resourceId,
-        kind: w.kind,
-        environmentId,
-        region,
-        target: plannedArmTarget(
-          value,
+    const held = await heldResourceIds(db, tenantId);
+    for (const op of source.zones)
+      if (
+        op.pins.resolution?.action === "remove" ||
+        op.pins.resolution?.action === "rehome"
+      )
+        held.delete(op.value.managedNsgId.toLowerCase());
+    const resources = reviewed.plan.writes
+      .filter((w) => !held.has(w.resourceId.toLowerCase()))
+      .map((w) => {
+        const id = w.resourceId.toLowerCase(),
+          zone = zones.get(id),
+          prior = previous.get(id);
+        checkedIds.add(id);
+        const entry = zone && imports.get(zone.id);
+        const adoption = entry && entry.nsgId.toLowerCase() === id;
+        const swap = entry && w.kind === "associateSubnet";
+        if (adoption) checkedIds.add(zone.subnetId.toLowerCase());
+        if (swap) checkedIds.add(entry.nsgId.toLowerCase());
+        const baseline = adoption
+          ? importedBaseline(entry.snapshot)
+          : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
+        const environmentId =
+          zone?.environmentId ?? prior?.environment_id ?? "";
+        const region =
+          pins.get(zone?.subnetId.toLowerCase() ?? id) ??
+          (baseline?.kind === "nsg" ? baseline.location : null);
+        const value =
+          w.kind === "associateSubnet"
+            ? associations.get(id)
+            : policies.get(id);
+        const flushConnection = flush.get(environmentId) ?? false;
+        if (value && "managedNsgId" in value && environmentId)
+          checkedFlush.set(environmentId, flushConnection);
+        return {
+          resourceId: w.resourceId,
+          kind: w.kind,
+          environmentId,
           region,
-          instance.id,
-          plannedVersion,
-          flushConnection,
-        ),
-        ...(adoption && {
-          related: {
-            resourceId: zone.subnetId,
-            previous: { kind: "subnet" as const, nsgId: entry.nsgId },
-          },
-        }),
-        ...(swap && {
-          related: {
-            resourceId: entry.nsgId,
-            previous: importedBaseline(entry.snapshot),
-          },
-        }),
-        previous:
-          baseline ??
-          (w.kind === "associateSubnet"
-            ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
-            : null),
-      };
-    });
+          target: plannedArmTarget(
+            value,
+            region,
+            instance.id,
+            plannedVersion,
+            flushConnection,
+          ),
+          ...(adoption && {
+            related: {
+              resourceId: zone.subnetId,
+              previous: { kind: "subnet" as const, nsgId: entry.nsgId },
+            },
+          }),
+          ...(swap && {
+            related: {
+              resourceId: entry.nsgId,
+              previous: importedBaseline(entry.snapshot),
+            },
+          }),
+          previous:
+            baseline ??
+            (w.kind === "associateSubnet"
+              ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
+              : null),
+        };
+      });
     precheckFailure = await check(resources, {
       stage: "commit",
       setId: request.setId,
@@ -832,7 +911,7 @@ async function publishReviewedVersion(
               revision: number;
               token: string;
               result: DraftPreview | null;
-            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId)}`.execute(
+            }>`select s.base_version as base,s.revision,s.id::text as token,p.result ${openExpiryProposal(tenantId, request.setId, actor.id)}`.execute(
               trx,
             )
           ).rows[0]
@@ -863,6 +942,27 @@ async function publishReviewedVersion(
       .orderBy("number", "desc")
       .limit(1)
       .executeTakeFirstOrThrow();
+    for (const op of source.zones) {
+      if (
+        op.pins.resolution &&
+        !(await resolutionAllowed(
+          trx,
+          tenantId,
+          op.value,
+          op.pins.resolution,
+          grants,
+        ))
+      )
+        return {
+          status: 409,
+          body: { reason: "inventoryFlagChanged" },
+        } as const;
+    }
+    if (
+      source.adopt &&
+      !(await validInventoryProposal(trx, tenantId, request.setId))
+    )
+      return { status: 409, body: { reason: "inventoryChanged" } } as const;
     if (head.number !== set.base)
       return { status: 409, body: { reason: "rebaseRequired" } } as const;
     // Operations and the base are fixed by the locked revision. Deployment
@@ -885,12 +985,11 @@ async function publishReviewedVersion(
       ? materializePreview({ ...source, ...observed })
       : reviewedDraft;
     const translated = changed ? translateDraft(draft) : reviewedTranslation;
-    const requirements = await approvalRequirements(
-      trx,
-      tenantId,
-      draft,
-      translated,
-    );
+    const automaticAdoptEnvironmentIds =
+      qualifiesForAutomaticAdopt && closingAdoptEnvironments(translated);
+    const requirements = automaticAdoptEnvironmentIds
+      ? []
+      : await approvalRequirements(trx, tenantId, draft, translated);
     const actual = computeDraftPreview(draft, translated);
     const missing = requirements
       .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
@@ -1059,6 +1158,13 @@ async function publishReviewedVersion(
         (r) => r.level === "none" && !hasRole(currentGrants, "editor", r.path),
       )
       .map((r) => r.scope);
+    if (
+      source.adopt &&
+      "kind" in actor &&
+      actor.kind === "servicePrincipal" &&
+      requirements.some((r) => r.level === "none")
+    )
+      return { status: 403, body: { reason: "humanEditorRequired" } } as const;
     if (missingAtPublication.length)
       return {
         status: 403,
@@ -1110,6 +1216,9 @@ async function publishReviewedVersion(
       impact.reviewKey,
       translated.snapshot,
       record,
+      automaticAdoptEnvironmentIds
+        ? { automaticAdoptEnvironmentIds }
+        : undefined,
     );
     // Seed the first Deployment with the association and the exact pre-Import policy.
     // The API may insert original observations, while only the worker writes arm_state.

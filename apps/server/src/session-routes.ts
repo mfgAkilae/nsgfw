@@ -12,6 +12,7 @@ import {
   setToolPaths,
   expiryReport,
   claimExpiryProposal,
+  claimInventoryProposal,
   expiryNoticesFor,
   expiryProposalsFor,
   endSession,
@@ -376,6 +377,34 @@ export async function sessionRoutes(
       if (!active) return reply.code(401).send();
       if (!hasRole(active.grants, "editor")) return reply.code(403).send();
       const status = await claimExpiryProposal(
+        options.db,
+        options.tenantId,
+        active.actor,
+        request.params.id,
+      );
+      return reply
+        .code(status)
+        .send(status === 200 ? { setId: request.params.id } : undefined);
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    "/api/instance/inventory-adopt/:id/claim",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: { id: { type: "string", format: "uuid" } },
+          required: ["id"],
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!options || !acceptsOrigin(request, options.origin))
+        return reply.code(403).send();
+      const active = await principal(request);
+      if (!active) return reply.code(401).send();
+      if (!hasRole(active.grants, "editor")) return reply.code(403).send();
+      const status = await claimInventoryProposal(
         options.db,
         options.tenantId,
         active.actor,

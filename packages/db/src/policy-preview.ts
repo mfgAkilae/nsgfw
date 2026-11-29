@@ -1,3 +1,5 @@
+import { heldResourceIds } from "./inventory-flags.js";
+import { inventoryActor } from "./inventory-adopt.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
 import {
   computeDraftPreview,
@@ -56,11 +58,11 @@ export async function draftPolicyCheck(
         summary: { status: string };
       }>`
       select s.id as "setId",s.revision,u.xmin::text as token,true as owned,p.summary
-      from change_set s join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
-      join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+      from change_set s left join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id
+      left join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
       join change_set_submission u on u.set_id=s.id and u.revision=s.revision and u.policy_pending
       join change_set_preview p on p.set_id=s.id and p.revision=s.revision
-      where s.tenant_id=${tenant} and s.id=${setId} and s.owner_id='tool:rule-expiry' and not s.discarded
+      where s.tenant_id=${tenant} and s.id=${setId} and ((s.owner_id='tool:rule-expiry' and r.id is not null) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
       and not exists(select from version_commit c where c.set_id=s.id)`.execute(
         trx,
       )
@@ -143,7 +145,15 @@ export async function draftPolicyCheck(
       const verified = new Map(
         rows.map((r) => [r.subscription.toLowerCase(), r]),
       );
+      const held = await heldResourceIds(trx, tenant);
+      for (const op of source.zones)
+        if (
+          op.pins.resolution?.action === "remove" ||
+          op.pins.resolution?.action === "rehome"
+        )
+          held.delete(op.value.managedNsgId.toLowerCase());
       for (const w of preview.plan.writes) {
+        if (held.has(w.resourceId.toLowerCase())) continue;
         const zone = zones.get(w.resourceId.toLowerCase());
         const sub = verified.get(
           w.resourceId.split("/")[2]?.toLowerCase() ?? "",
@@ -179,40 +189,51 @@ export async function draftPolicyCheck(
         instanceId: instance.id,
         version: await nextVersionNumber(trx, head.number),
         verified,
+        held,
         full: access?.instance ?? false,
       };
     });
   const before = await scopes();
   if (before.status !== 200) return { status: 403 };
   const config = before.body;
-  const writes = preview.plan.writes.map((w) => {
-    const id = w.resourceId.toLowerCase();
-    const zone = zones.get(id);
-    const value =
-      w.kind === "associateSubnet"
-        ? target.subnets.find((s) => s.subnetId.toLowerCase() === id)
-        : snapshot.nsgs.find((n) => n.managedNsgId.toLowerCase() === id);
-    const prior = previous.get(id)?.arm_state;
-    const region = snapshot.inventory.subnets?.find(
-      (s) => s.id.toLowerCase() === zone?.subnetId.toLowerCase(),
-    )?.region;
-    return {
-      kind: w.kind,
-      resourceId: w.resourceId,
-      target: plannedArmTarget(
-        value,
-        region ?? (prior?.kind === "nsg" ? prior.location : null),
-        config.instanceId,
-        config.version,
-        config.verified.get(id.split("/")[2] ?? "")?.flush ?? false,
-      ),
-    };
-  });
+  const writes = preview.plan.writes
+    .filter((w) => !config.held.has(w.resourceId.toLowerCase()))
+    .map((w) => {
+      const id = w.resourceId.toLowerCase();
+      const zone = zones.get(id);
+      const value =
+        w.kind === "associateSubnet"
+          ? target.subnets.find((s) => s.subnetId.toLowerCase() === id)
+          : snapshot.nsgs.find((n) => n.managedNsgId.toLowerCase() === id);
+      const prior = previous.get(id)?.arm_state;
+      const region = snapshot.inventory.subnets?.find(
+        (s) => s.id.toLowerCase() === zone?.subnetId.toLowerCase(),
+      )?.region;
+      return {
+        kind: w.kind,
+        resourceId: w.resourceId,
+        target: plannedArmTarget(
+          value,
+          region ?? (prior?.kind === "nsg" ? prior.location : null),
+          config.instanceId,
+          config.version,
+          config.verified.get(id.split("/")[2] ?? "")?.flush ?? false,
+        ),
+      };
+    });
   const result = await check(writes).catch(() => null);
   const after = await scopes();
   if (after.status !== 200) return { status: 403 };
   const configAfter = after.body;
-  if (configAfter.version !== config.version) return { status: 409 };
+  if (
+    preview.plan.writes.some(
+      (w) =>
+        configAfter.held.has(w.resourceId.toLowerCase()) !==
+        config.held.has(w.resourceId.toLowerCase()),
+    ) ||
+    configAfter.version !== config.version
+  )
+    return { status: 409 };
   if (
     writes.some(
       ({ resourceId, target }) =>
@@ -272,10 +293,11 @@ export async function submitPreparedExpiries(
     revision: number;
     rule: string;
     expiry: string;
-  }>`select s.id,s.revision,a.rule_id as rule,r.value->>'expiryDate' expiry from change_set s
+    owner: string;
+  }>`select s.id,s.revision,s.owner_id as owner,a.rule_id as rule,r.value->>'expiryDate' expiry from change_set s
  join change_set_submission u on u.set_id=s.id and u.revision=s.revision and u.policy_pending
- join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
- where s.tenant_id=${tenant} and s.owner_id='tool:rule-expiry' and not s.discarded order by s.id`.execute(
+ left join rule_expiry_action a on a.set_id=s.id and a.tenant_id=s.tenant_id left join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null
+ where s.tenant_id=${tenant} and ((s.owner_id='tool:rule-expiry' and r.id is not null) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded order by s.id`.execute(
     db,
   );
   for (const row of rows) {
@@ -296,12 +318,13 @@ export async function submitPreparedExpiries(
       if ((await recoveryStatus(trx, "share")).mode !== "normal") return;
       const live =
         await sql`select from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
-       where s.id=${row.id} and s.owner_id='tool:rule-expiry' and s.tenant_id=${tenant} and not s.discarded and s.revision=${row.revision}
+       where s.id=${row.id} and s.owner_id=${row.owner} and s.tenant_id=${tenant} and not s.discarded and s.revision=${row.revision}
        and u.policy_pending and u.xmin::text=${token} for update of s,u`.execute(
           trx,
         );
       if (!live.rows.length) return;
       if (blocked) {
+        if (row.owner === inventoryActor) return;
         const notice =
           await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
        values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied') on conflict do nothing returning 1`.execute(
@@ -315,15 +338,15 @@ export async function submitPreparedExpiries(
       }
       record({
         tenantId: tenant,
-        actorId: "tool:rule-expiry",
-        actor: "Rule expiry",
+        actorId: row.owner,
+        actor: row.owner === inventoryActor ? "Azure inventory" : "Rule expiry",
         kind: "changeSets",
         action: "submit",
         subject: row.id,
         setId: row.id,
         reason: blocked
           ? "Azure Policy denies a planned write."
-          : "Submit prepared expiry",
+          : "Submit prepared Change set",
         result: blocked ? "blocked" : "success",
         scopes: ["instance"],
       });
