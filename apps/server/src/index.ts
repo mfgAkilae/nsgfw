@@ -111,9 +111,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       }
     }
     const marker = process.env.NSGFW_RESTORE_MARKER;
-    const probe =
-      fixtureProbe ??
-      (identity && credential && read
+    const probe = fixtureProbe
+      ? { ...fixtureProbe, marker: marker ?? fixtureProbe.marker }
+      : identity && credential && read
         ? {
             tenantId: identity.tenantId,
             clientId: identity.clientId,
@@ -130,7 +130,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
                   "The Recovery check requires a Tool identity.",
                 ),
               ),
-          });
+          };
     if (entra || config.role !== "api") {
       await checkRecovery(db, probe);
       stopAudit = startAuditDelivery(db);

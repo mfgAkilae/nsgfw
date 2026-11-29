@@ -1398,8 +1398,16 @@ it("publishes and replays a co-editor receipt under upgraded column grants after
     { level: "four-eyes" },
   );
   expect(levelChange.statusCode, levelChange.body).toBe(204);
-  const decision = (user: User, decision: string) =>
+  const decision = async (user: User, decision: string) =>
     change(user, "/api/change-sets/" + setId + "/decision", "POST", {
+      ...(decision === "approve" && {
+        approvalKey: (
+          await app.inject({
+            url: "/api/change-sets/" + setId + "/previews/" + String(revision),
+            cookies: user,
+          })
+        ).json<{ approvalKey?: string }>().approvalKey,
+      }),
       decision,
       revision,
     });

@@ -26,7 +26,13 @@ declare module "vitest" {
   interface TaskMeta {
     from031?: boolean;
     from032?: boolean;
+    from034?: boolean;
   }
+}
+export function previous034Module(relative: string) {
+  const root = process.env.NSGFW_034_ROOT;
+  if (!root) throw Error("Missing built 034 checkout");
+  return pathToFileURL(resolve(root, relative)).href;
 }
 export function previous032Module(relative: string) {
   const root = process.env.NSGFW_032_ROOT;
@@ -146,9 +152,10 @@ let app: Awaited<ReturnType<typeof buildAppServer>>, replica: typeof app;
 export async function restartServer(
   which: "app" | "replica",
   overrides: Partial<NonNullable<Parameters<typeof buildAppServer>[1]>>,
+  build = buildAppServer,
 ) {
   await (which === "app" ? app : replica).close();
-  const next = await buildAppServer(undefined, { ...options, ...overrides });
+  const next = await build(undefined, { ...options, ...overrides });
   await next.ready();
   if (which === "app") app = next;
   else replica = next;
@@ -175,11 +182,16 @@ export function deploymentWorkerTest(
 
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  if (task.meta.from031 || task.meta.from032) {
+  const previousModule = task.meta.from034
+    ? previous034Module
+    : task.meta.from032
+      ? previous032Module
+      : task.meta.from031
+        ? previous031Module
+        : undefined;
+  if (previousModule) {
     const previous = (await import(
-      (task.meta.from032 ? previous032Module : previous031Module)(
-        "packages/db/dist/index.js",
-      )
+      previousModule("packages/db/dist/index.js")
     )) as { migrate: typeof migrate };
     await previous.migrate(db);
   } else await migrate(db);
@@ -250,8 +262,8 @@ beforeEach(async ({ task }) => {
   // A rolling upgrade begins with the released API serving its own schema.
   // Each compiled Commit worker resolves the pool in that build's WeakMap.
   let build = buildAppServer;
-  if (task.meta.from031 || task.meta.from032) {
-    const previous = task.meta.from032 ? previous032Module : previous031Module;
+  if (previousModule) {
+    const previous = previousModule;
     const api = (await import(previous("apps/server/dist/http.js"))) as {
       buildAppServer: typeof buildAppServer;
     };
@@ -304,6 +316,20 @@ async function session(id: string, admin = true, groups?: string[]) {
   return { "__Host-nsgfw-session": token };
 }
 type Cookies = Awaited<ReturnType<typeof session>>;
+export async function approvalKey(
+  cookies: Cookies,
+  path: string,
+  revision: number,
+  server = app,
+) {
+  const read = await server.inject({
+    url: path + "/previews/" + String(revision),
+    cookies,
+  });
+  return read.statusCode === 200 && read.body
+    ? read.json<{ approvalKey?: string }>().approvalKey
+    : undefined;
+}
 async function readyPreview(cookies: Cookies) {
   await expect
     .poll(

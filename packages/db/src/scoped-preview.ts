@@ -35,7 +35,9 @@ type ReadyPreview = Extract<DraftPreview, { status: "ready" }>["preview"];
 export function scopePreview(
   p: ReadyPreview,
   zone: Requirements[number]["zone"],
+  scope: string,
 ): Pick<ReadyPreview, "nsgs" | "associations"> {
+  if (!zone && scope !== "instance") return { nsgs: [], associations: [] };
   return {
     nsgs: p.nsgs.filter(
       (n) =>
@@ -55,6 +57,7 @@ interface ApprovalComparison {
   revision: number;
   approver: string;
   at: string;
+  legacyPreviewOnly?: boolean;
   before: object;
   after: object;
   beforePreview: ReturnType<typeof scopePreview>;
@@ -95,7 +98,14 @@ export function personalPreview(
         trx,
       );
       const submitted = submission.rows[0];
-      if (submitted) {
+      if (
+        submitted &&
+        !(
+          submitted.result.status === "blocked" &&
+          (submitted.result.reason === "validation" ||
+            submitted.result.reason === "invalidInputs")
+        )
+      ) {
         const source = await loadPreviewSource(trx, {
           set_id: setId,
           revision,
@@ -198,6 +208,9 @@ export function personalPreview(
               (!author || r.level !== "four-eyes"),
           );
           approvalKey = approvalViewKey(
+            actor.id,
+            setId,
+            revision,
             createHash("sha256").update(JSON.stringify(artifact)).digest("hex"),
             metadata.submission,
             metadata.description,
@@ -252,8 +265,13 @@ export function personalPreview(
           const beforePreview = scopePreview(
             old.preview,
             previousZone ?? currentZone,
+            previous.scope,
           );
-          const afterPreview = scopePreview(artifact.preview, currentZone);
+          const afterPreview = scopePreview(
+            artifact.preview,
+            currentZone,
+            previous.scope,
+          );
           const nsg =
             !r &&
             translation.snapshot.nsgs.find(
@@ -265,7 +283,9 @@ export function personalPreview(
             approver: previous.approver,
             at: previous.at,
             before: previous.seen || access.instance ? previous.artifact : {},
-            after: r?.artifact ?? {},
+            after: previous.seen || access.instance ? (r?.artifact ?? {}) : {},
+            ...(!previous.seen &&
+              !access.instance && { legacyPreviewOnly: true }),
             beforePreview,
             afterPreview,
             ...(previous.seen && {

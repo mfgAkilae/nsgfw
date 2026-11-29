@@ -199,8 +199,9 @@ async function validApprovals(
   ), reviewed as (
     select r.*,a.approver_id,a.approved_at,a.revision from requirements r join change_set_approval a
       on a.scope=r.scope and a.invalidated_at is null and
-        (case when a.seen is null then a.artifact=r.artifact else a.seen->'content'=r.content
-          and (a.artifact->'handoverConfirmationId') is not distinct from (r.artifact->'handoverConfirmationId') end)
+        (case when a.seen is null and a.legacy_content is null then a.revision=${revision} and a.artifact=r.artifact
+         else coalesce(a.seen->'content',a.legacy_content)=r.content and
+           (a.artifact->'handoverConfirmationId') is not distinct from (r.artifact->'handoverConfirmationId') end)
     join change_set_submission u on u.set_id=a.set_id and u.revision=${revision} and not u.policy_pending
     where u.set_id=${setId}
   ), authors as (${contributions(sql`${setId}::uuid`, false)}),
@@ -240,6 +241,9 @@ export async function missingApprovals(
 }
 
 export function approvalViewKey(
+  reviewer: string,
+  setId: string,
+  revision: number,
   snapshot: string,
   submission: string | null,
   description: string,
@@ -250,7 +254,18 @@ export function approvalViewKey(
     .map(({ scope, level }) => ({ scope, level }))
     .sort((a, b) => a.scope.localeCompare(b.scope));
   return createHash("sha256")
-    .update(JSON.stringify([snapshot, submission, description, ticket, scopes]))
+    .update(
+      JSON.stringify([
+        reviewer,
+        setId,
+        revision,
+        snapshot,
+        submission,
+        description,
+        ticket,
+        scopes,
+      ]),
+    )
     .digest("hex");
 }
 export type Decision = "submit" | "approve" | "reject" | "withdraw";
@@ -536,13 +551,16 @@ export async function applyReview(
     const snapshot = JSON.stringify(seenPreview);
     const digest = createHash("sha256").update(snapshot).digest("hex");
     const viewKey = approvalViewKey(
+      actor.id,
+      setId,
+      revision,
       digest,
       set.submissionVersion,
       set.description,
       set.ticket,
       covered,
     );
-    if (displayedPreviewKey && displayedPreviewKey !== viewKey)
+    if (!expected && displayedPreviewKey !== viewKey)
       return { status: 409, body: { reason: "previewChanged" } } as const;
     const artifactKey = createHash("sha256")
       .update(
@@ -644,6 +662,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       owner_id: string;
       participant: boolean;
       hasPreview: boolean;
+      blocked: boolean;
       policy_review: {
         revision: number;
         findings: (import("@nsgfw/model/environments").PolicyFinding & {
@@ -656,9 +675,11 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       description: string;
       policyPending: boolean;
     }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
-      exists(select from change_set_preview p where (p.set_id,p.revision)=(s.id,s.revision)) as "hasPreview",
+      p.set_id is not null as "hasPreview",
+      coalesce(p.summary->>'status'='blocked',false) as blocked,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and (not u.policy_pending or s.retranslation_engine is not null)
+      left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
       where s.tenant_id=${tenant} and not s.discarded and (s.retranslation_engine is null or s.retranslation_engine=${engineVersion}) and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
       trx,
     );
@@ -669,13 +690,16 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         revision: row.revision,
       });
       if (!source) continue;
-      const draft = materializePreview(source);
-      const requirements = await approvalRequirements(
-        trx,
-        tenant,
-        draft,
-        translateDraft(draft),
-      );
+      const compiled = compileReview(source);
+      const blocked = row.blocked || !compiled;
+      const requirements = compiled
+        ? await approvalRequirements(
+            trx,
+            tenant,
+            compiled.draft,
+            compiled.translation,
+          )
+        : [];
       const eligible = requirements.filter(
         (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
       );
@@ -714,7 +738,13 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         .map((r) => r.scope);
       const author = await isChangeSetAuthor(trx, row.id, actor.id);
       const visibleResources = new Set(
-        [...draft.baseline.zones, ...draft.candidate.zones]
+        (compiled
+          ? [
+              ...compiled.draft.baseline.zones,
+              ...compiled.draft.candidate.zones,
+            ]
+          : []
+        )
           .filter((z) => access.canReadZone(z))
           .flatMap((z) => [
             z.managedNsgId.toLowerCase(),
@@ -743,6 +773,8 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         ...(retranslation && { retranslation: true }),
         ...(row.policyPending && { policyPending: true }),
         ...(manualCommit &&
+          row.hasPreview &&
+          !blocked &&
           !row.policyPending &&
           !missing.length && {
             proposalCommit: {
@@ -754,8 +786,13 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         canReview:
           row.hasPreview &&
           (row.participant || eligible.length > 0 || manualCommit || admin),
-        state: row.policyPending || missing.length ? "submitted" : "approved",
+        state:
+          blocked || row.policyPending || missing.length
+            ? "submitted"
+            : "approved",
         canApprove:
+          row.hasPreview &&
+          !blocked &&
           !row.policyPending &&
           eligible.some((r) => r.level !== "four-eyes" || !author),
         canReject: !retranslation && eligible.length > 0,
@@ -922,6 +959,19 @@ export async function reviewFolderEdit(
   return { layoutOnly: true, retain: state.evidence.length === 0 };
 }
 
+// Match the Preview worker's invalidInputs boundary around pure replay and
+// translation. Database errors still abort the surrounding publication.
+function compileReview(
+  source: NonNullable<Awaited<ReturnType<typeof loadPreviewSource>>>,
+) {
+  try {
+    const draft = materializePreview(source);
+    return { draft, translation: translateDraft(draft) };
+  } catch {
+    return null;
+  }
+}
+
 export async function invalidateRebasedApprovals(
   db: Db,
   tenant: string,
@@ -935,22 +985,37 @@ export async function invalidateRebasedApprovals(
   if (!active.rows.length) return;
   const source = await loadPreviewSource(db, { set_id: setId, revision });
   if (!source) return;
-  const draft = materializePreview(source);
-  let translated: ReturnType<typeof translateDraft>;
-  try {
-    translated = translateDraft(draft);
-  } catch (error) {
-    // A blocked translation has no publishable policy to compare. Commit
-    // requires a ready Preview; resolution or the next Rebase checks again.
-    if (computeDraftPreview(draft).status === "blocked") return;
-    throw error;
+  const compiled = compileReview(source);
+  let requirements: Requirements = [];
+  let ready = false;
+  if (compiled) {
+    const { draft, translation } = compiled;
+    let preview;
+    try {
+      preview = computeDraftPreview(draft, translation);
+    } catch {
+      /* invalidInputs in the Preview worker */
+    }
+    if (preview) {
+      requirements = await approvalRequirements(db, tenant, draft, translation);
+      ready = preview.status === "ready";
+      if (preview.status === "blocked") {
+        const resources = new Set(
+          "resources" in preview
+            ? preview.resources.map((id) => id.toLowerCase())
+            : [],
+        );
+        requirements = requirements.filter(
+          ({ zone }) =>
+            resources.size > 0 &&
+            zone &&
+            ![zone.subnetId, zone.managedNsgId].some((id) =>
+              resources.has(id.toLowerCase()),
+            ),
+        );
+      }
+    }
   }
-  const requirements = await approvalRequirements(
-    db,
-    tenant,
-    draft,
-    translated,
-  );
   const evidence = Object.fromEntries(
     handoverApprovalArtifacts(
       requirements,
@@ -962,15 +1027,17 @@ export async function invalidateRebasedApprovals(
     requirements.map((r) => [r.scope, r.content]),
   );
   await sql`update change_set_approval set invalidated_at=clock_timestamp() where set_id=${setId} and invalidated_at is null and
-    case when seen is null then artifact is distinct from (${JSON.stringify(evidence)}::jsonb -> scope)
-      else seen->'content' is distinct from (${JSON.stringify(content)}::jsonb -> scope) or
-       (artifact->'handoverConfirmationId') is distinct from (${JSON.stringify(evidence)}::jsonb -> scope -> 'handoverConfirmationId') end`.execute(
+    (coalesce(seen->'content',legacy_content) is null or
+     coalesce(seen->'content',legacy_content) is distinct from (${JSON.stringify(content)}::jsonb -> scope) or
+     (artifact->'handoverConfirmationId') is distinct from (${JSON.stringify(evidence)}::jsonb -> scope -> 'handoverConfirmationId'))`.execute(
     db,
   );
   if (
     (await sql`select from scheduled_commit where set_id=${setId}`.execute(db))
       .rows.length &&
-    (await missingApprovals(db, tenant, setId, revision, requirements)).length
+    (!ready ||
+      (await missingApprovals(db, tenant, setId, revision, requirements))
+        .length)
   )
     await sql`delete from scheduled_commit where set_id=${setId}`.execute(db);
 }

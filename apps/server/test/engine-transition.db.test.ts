@@ -27,6 +27,7 @@ import {
 } from "../../../packages/db/src/version-values.js";
 import {
   app,
+  approvalKey,
   replica,
   restartServer,
   db,
@@ -376,7 +377,15 @@ it("automatically publishes the approved tool Change set once after Recovery reo
     url: `/api/change-sets/${row.id}/decision`,
     headers: { origin },
     cookies: admin,
-    payload: { decision: "approve", revision: row.revision },
+    payload: {
+      decision: "approve",
+      revision: row.revision,
+      approvalKey: await approvalKey(
+        admin,
+        `/api/change-sets/${row.id}`,
+        row.revision,
+      ),
+    },
   });
   expect(approve.statusCode, approve.body).toBe(204);
   await sql`update instance_recovery set since=clock_timestamp(),reason='restore'`.execute(

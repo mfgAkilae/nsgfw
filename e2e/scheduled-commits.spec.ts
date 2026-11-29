@@ -121,7 +121,11 @@ for (const { de, emergency } of [
               exact: true,
             })
             .click();
-          expect((await response).status()).toBe(204);
+          const approval = await response;
+          expect(approval.request().postDataJSON()).toMatchObject({
+            approvalKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+          });
+          expect(approval.status()).toBe(204);
         };
         await show();
         await approve(reviewer);
@@ -188,9 +192,19 @@ for (const { de, emergency } of [
             [reviewer, "submit"],
             [page, "approve"],
           ] as const) {
+            const approvalKey =
+              decision === "approve"
+                ? (
+                    (await (
+                      await tab.request.get(
+                        path + "/previews/" + String(sibling.revision),
+                      )
+                    ).json()) as { approvalKey: string }
+                  ).approvalKey
+                : undefined;
             const res = await tab.request.post(path + "/decision", {
               headers: { origin: base },
-              data: { decision, revision: sibling.revision },
+              data: { decision, revision: sibling.revision, approvalKey },
             });
             expect(res.status(), await res.text()).toBe(204);
           }

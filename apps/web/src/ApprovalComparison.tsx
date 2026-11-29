@@ -13,6 +13,7 @@ interface ArmRule {
   properties: Record<string, unknown>;
 }
 export interface ApprovalChange {
+  legacyPreviewOnly?: boolean;
   scope: string;
   revision: number;
   approver?: string;
@@ -162,6 +163,7 @@ export function ApprovalComparison({
             </time>
           )}
         </summary>
+        {change.legacyPreviewOnly && <p>{t("legacyPreviewOnly")}</p>}
         <div className="approval-comparison">
           {[left, right].map((lines, index) => {
             const other = index === 0 ? fresh : old;
