@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup|inbox]}
 previous=${2:-}
 case "${3:-versions}" in
   versions)
@@ -16,7 +16,13 @@ case "${3:-versions}" in
     spec=admin-setup.spec.ts
     title='completes Setup steps'
     ;;
-  *) echo "Expected versions or setup" >&2; exit 1 ;;
+  inbox)
+    fixture=--inbox
+    port=18108
+    spec=inbox.spec.ts
+    title='.*'
+    ;;
+  *) echo "Expected versions, setup or inbox" >&2; exit 1 ;;
 esac
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
@@ -81,6 +87,13 @@ docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < scripts/test-image
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_api < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_runtime -v drift_worker=true < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
+if [[ "$fixture" == --inbox ]]; then
+  docker exec -i "$db" psql -X -U postgres -v api_role=nsgfw_api < scripts/grant-pgboss-health.sql
+  [[ $(docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U nsgfw_api -d postgres -c "
+    select not rolsuper and not has_schema_privilege(current_user,'public','CREATE')
+      and not has_column_privilege(current_user,'pgboss.job','data','SELECT')
+    from pg_roles where rolname=current_user") == t ]]
+fi
 # The fixture imports the released server, packages and web bundle through the
 # same relative paths as the local E2E. PostgreSQL and the fake IdP use loopback.
 app=$(docker run -d "${network[@]}" --mount "$fixture_mount" --mount "type=bind,src=$probe,dst=/tmp/scripts/test-recovery-probe.ts,readonly" \
@@ -100,6 +113,6 @@ await_fixture() {
   return 1
 }
 await_fixture
-docker run --rm "${network[@]}" --mount "$fixture_mount" "${mounts[@]}" -w /tmp "$runner" \
+docker run --rm "${network[@]}" --mount "$fixture_mount" "${mounts[@]}" -e NSGFW_IMAGE_TEST=1 -w /tmp "$runner" \
   node node_modules/playwright/cli.js test --config=e2e "$spec" \
   --grep "$title" --workers=1 --reporter=line --output=/tmp/results

@@ -8,6 +8,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,8 @@ import {
   saveNetworkRead,
   zoneRules,
   refreshRuleHits,
+  runRuleExpiry,
+  submitPreparedExpiries,
 } from "../packages/db/dist/index.js";
 import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -34,43 +37,53 @@ import { importFixture, vnetId, group } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
+const inboxFixture = process.argv.includes("--inbox");
 const layerWarnings = process.argv.includes("--layer-warnings");
-const versionFixture = layerWarnings || process.argv.includes("--versions");
+const versionFixture =
+  inboxFixture || layerWarnings || process.argv.includes("--versions");
 const policyFixture = process.argv.includes("--policy");
 const onboarding = policyFixture || process.argv.includes("--onboarding");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const appPort = policyFixture
-  ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
-  : health
-    ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
-    : layerWarnings
-      ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
-      : settings
-        ? Number(process.env.SETTINGS_PORT ?? 18102)
-        : deploymentFixture
-          ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
-          : adminSetup
-            ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
-            : coverage
-              ? Number(process.env.COVERAGE_PORT ?? 18090)
-              : onboarding
-                ? Number(process.env.ONBOARDING_PORT ?? 18086)
-                : versionFixture
-                  ? Number(process.env.VERSIONS_PORT ?? 18084)
-                  : Number(
-                      process.env.NSGFW_ACCESS_TEST_PORT ??
-                        process.env.IDENTITY_FIXTURE_PORT ??
-                        18082,
-                    );
+const appPort = inboxFixture
+  ? Number(process.env.INBOX_FIXTURE_PORT ?? 18108)
+  : policyFixture
+    ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
+    : health
+      ? Number(process.env.HEALTH_FIXTURE_PORT ?? 18116)
+      : layerWarnings
+        ? Number(process.env.LAYER_WARNINGS_PORT ?? 18104)
+        : settings
+          ? Number(process.env.SETTINGS_PORT ?? 18102)
+          : deploymentFixture
+            ? Number(process.env.DEPLOYMENT_FIXTURE_PORT ?? 18092)
+            : adminSetup
+              ? Number(process.env.ADMIN_SETUP_PORT ?? 18088)
+              : coverage
+                ? Number(process.env.COVERAGE_PORT ?? 18090)
+                : onboarding
+                  ? Number(process.env.ONBOARDING_PORT ?? 18086)
+                  : versionFixture
+                    ? Number(process.env.VERSIONS_PORT ?? 18084)
+                    : Number(
+                        process.env.NSGFW_ACCESS_TEST_PORT ??
+                          process.env.IDENTITY_FIXTURE_PORT ??
+                          18082,
+                      );
 const identityPort = appPort + 1;
 const origin = "http://127.0.0.1:" + String(appPort);
 const issuer = "http://127.0.0.1:" + String(identityPort);
 const tenantId = randomUUID();
 const identities = new Map(
   ["/admin", "/guest", "/setup", "/access-admin", "/access-viewer"].map(
-    (path) => [path, randomUUID()] as const,
+    (path) =>
+      [
+        path,
+        inboxFixture && path === "/guest"
+          ? "00000000-0000-4000-8000-000000000079"
+          : randomUUID(),
+      ] as const,
   ),
 );
 const viewerGroup = coverage ? coverageGroup : randomUUID();
@@ -376,12 +389,25 @@ if (!adminSetup) {
     !coverage &&
     !settings
   ) {
+    const expiredDeny = {
+      id: "expired-test-deny",
+      name: "Expired deny",
+      source: [zone.id],
+      destination: [zone.id],
+      service: [anyService.id],
+      action: "deny",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "user", id: identities.get("/admin") },
+      expiryDate: "2025-01-01",
+    };
     const base = ruleBaseSchema.parse({
       zones: [zone],
       addresses: [],
       services: [],
       serviceGroups: [],
-      rules: [],
+      rules: inboxFixture ? [expiredDeny] : [],
     });
     const snapshot = createTranslationSnapshot(base, {
       applicationGatewayV2SubnetIds: [],
@@ -397,6 +423,31 @@ if (!adminSetup) {
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
+    if (inboxFixture) {
+      await db
+        .insertInto("rule_base_value")
+        .values({
+          kind: "rule",
+          id: expiredDeny.id,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify(expiredDeny),
+        })
+        .execute();
+      await db
+        .insertInto("deployed_state")
+        .values({
+          kind: "nsg",
+          environment_id: zone.environmentId,
+          resource_id: zone.managedNsgId,
+          value: JSON.stringify(snapshot.nsgs[0]),
+        })
+        .execute();
+      await db
+        .updateTable("instance_commit_policy")
+        .set({ approval_level: "none" })
+        .execute();
+    }
   }
 
   if (layerWarnings) {
@@ -906,6 +957,25 @@ if (onboarding)
       return {};
     },
   );
+
+if (inboxFixture) {
+  await app.ready();
+  await runRuleExpiry(db, {
+    tenantId,
+    publicOrigin: origin,
+    accessContact: "access@example.test",
+  });
+  const preparation = { checked: false };
+  for (let attempt = 0; !preparation.checked; attempt++) {
+    if (attempt === 50)
+      throw new Error("Expiry fixture submission did not become ready");
+    if (attempt > 0) await delay(100);
+    await submitPreparedExpiries(db, tenantId, () => {
+      preparation.checked = true;
+      return Promise.resolve({ blocked: false, findings: [] });
+    });
+  }
+}
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });

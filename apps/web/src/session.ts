@@ -3,6 +3,8 @@ import {
   type AccessRole,
   type AccessGrant,
 } from "@nsgfw/model/access";
+export const sessionKey = ["session"] as const;
+
 export interface Preferences {
   language: "en" | "de";
   theme: "light" | "dark";

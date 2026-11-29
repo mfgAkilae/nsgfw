@@ -1,3 +1,4 @@
+import { Inbox, type useInbox } from "./Inbox.js";
 import { useReviews, type ReviewEntry } from "./ReviewDecision.js";
 import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
@@ -249,7 +250,9 @@ function Details({
 export function ChangeSets({
   management,
   canEdit,
+  inbox,
 }: {
+  inbox: ReturnType<typeof useInbox>;
   management: DraftManagement;
   canEdit: boolean;
 }) {
@@ -257,43 +260,30 @@ export function ChangeSets({
     { list, busy, select } = management;
   const { entries } = useReviews(),
     [review, setReview] = useState<ReviewEntry>();
-  const [claimError, setClaimError] = useState(false);
-  async function claim(id: string) {
-    try {
-      const response = await fetch(
-        "/api/instance/rule-expiry/" + id + "/claim",
-        { method: "POST" },
-      );
-      setClaimError(!response.ok);
-      if (response.ok) window.dispatchEvent(new Event(draftChanged));
-    } catch {
-      setClaimError(true);
-    }
-  }
   const states = new Map(entries.map((entry) => [entry.id, entry.state]));
   return (
     <section className="sheet sets-page">
-      {entries.length > 0 && (
+      <Inbox inbox={inbox} management={management} />
+      {entries.some(
+        (entry) =>
+          entry.canReview && !inbox.rows?.some((row) => row.id === entry.id),
+      ) && (
         <section>
           <h2>{t("reviewInbox")}</h2>
-          {claimError && <p role="alert">{t("workspaceFailure")}</p>}
-          {entries.map((entry) => (
-            <p key={entry.id}>
-              {entry.canClaim && (
-                <button
-                  className="basic-button"
-                  onClick={() => void claim(entry.id)}
-                >
-                  {t("claimExpiryReview")}
-                </button>
-              )}
-              {entry.id.slice(0, 8)} ·{" "}
-              {t(
-                entry.state === "approved"
-                  ? "approvedReview"
-                  : "submittedReview",
-              )}{" "}
-              {entry.canReview && (
+          {entries
+            .filter(
+              (entry) =>
+                entry.canReview &&
+                !inbox.rows?.some((row) => row.id === entry.id),
+            )
+            .map((entry) => (
+              <p key={entry.id}>
+                {entry.id.slice(0, 8)} ·{" "}
+                {t(
+                  entry.state === "approved"
+                    ? "approvedReview"
+                    : "submittedReview",
+                )}{" "}
                 <button
                   className="basic-button"
                   onClick={() => {
@@ -302,9 +292,8 @@ export function ChangeSets({
                 >
                   {t("reviewDraft")}
                 </button>
-              )}
-            </p>
-          ))}
+              </p>
+            ))}
         </section>
       )}
       {review && (

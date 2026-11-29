@@ -76,6 +76,7 @@ export { ruleWorkspace } from "./rule-edits.js";
 export * from "./draft-previews.js";
 export { personalPreview, personalPreviewSummary } from "./scoped-preview.js";
 export * from "./versions.js";
+export { personalInbox } from "./inbox.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";

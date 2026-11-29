@@ -21,6 +21,15 @@ export default defineConfig({
       timeout: 60000,
     },
     {
+      command: "node e2e/identity-server.ts --inbox",
+      url:
+        "http://127.0.0.1:" +
+        (process.env.INBOX_FIXTURE_PORT ?? "18108") +
+        "/api/session",
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
       command: "node e2e/identity-server.ts --policy",
       url:
         "http://127.0.0.1:" +

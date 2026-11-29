@@ -1,0 +1,264 @@
+import { test, expect, type Page } from "@playwright/test";
+
+test.use({
+  baseURL: "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108"),
+});
+
+async function addDraftRule(page: Page, name: string) {
+  await page.goto("/#/rules");
+  await page.getByRole("button", { name: "New Rule" }).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByLabel("Name", { exact: true }).fill(name);
+  await editor
+    .getByLabel("Source", { exact: true })
+    .selectOption("fixture-zone");
+  await editor.getByRole("button", { name: "Add Rule" }).click();
+  await expect(editor).toHaveCount(0);
+}
+
+test("opens the personal inbox in EN and DE, takes over and publishes an expired deny Rule", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test administrator" }).click();
+  await addDraftRule(page, "Parked private Rule");
+  const current = async () =>
+    (
+      await page.request.get("/api/change-sets/current/preview")
+    ).json() as Promise<{ setId: string; editCount: number; token: string }>;
+  const parked = await current();
+  expect(parked.editCount).toBe(1);
+
+  await page
+    .getByRole("link", { name: "Inbox (1 waiting)", exact: true })
+    .click();
+  await expect(page).toHaveURL(/#\/inbox$/);
+  const inbox = page.getByRole("region", { name: "Waiting for you" });
+  await expect(
+    inbox.getByText("Expired deny Rule · prepared by the tool"),
+  ).toBeVisible();
+  await inbox
+    .getByRole("button", { name: "Take over expiry Change set" })
+    .click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Take over expiry Change set",
+  });
+  await expect(confirmation).toContainText(
+    "Your current Change set stays available",
+  );
+  await confirmation.getByRole("button", { name: "Close" }).click();
+
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await expect(
+    page.getByRole("link", { name: "Inbox (1 offen)", exact: true }),
+  ).toBeVisible();
+  const takeover = "Änderungspaket zum Regelablauf übernehmen";
+  await page
+    .getByRole("region", { name: "Wartet auf dich" })
+    .getByRole("button", { name: takeover })
+    .click();
+  await page
+    .getByRole("dialog", { name: takeover })
+    .getByRole("button", { name: takeover })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Wartet auf dich" }),
+  ).toContainText("Bereit zum Commit");
+
+  await page.getByRole("button", { name: "English" }).click();
+  const bar = page.getByRole("complementary", { name: "Current Change set" });
+  await expect.poll(async () => (await current()).setId).not.toBe(parked.setId);
+  await expect(bar.getByRole("combobox")).toBeVisible();
+  await expect(
+    bar.getByRole("option").filter({ hasText: parked.setId.slice(0, 8) }),
+  ).toHaveCount(1);
+  const commitButton = bar.getByRole("button", { name: "Commit", exact: true });
+  await expect(commitButton).toBeEnabled();
+  await inbox.getByRole("button", { name: "Review", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Review", exact: true });
+  await expect(
+    review.getByRole("heading", { name: "Planned writes" }),
+  ).toBeVisible();
+  await review.getByRole("button", { name: "Close Review" }).click();
+  await commitButton.click();
+  const commit = page.getByRole("dialog", { name: "Commit Change set" });
+  await commit.getByLabel("Description").fill("Publish the expired deny Rule");
+  await commit.getByRole("button", { name: "Create Version" }).click();
+  await expect(page).toHaveURL(/#\/versions$/);
+  await expect(
+    page.getByRole("link", { name: "Inbox (0 waiting)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("row").filter({ hasText: "Publish the expired deny Rule" }),
+  ).toContainText("V1");
+  const v0 = await page.request.get("/api/versions/0/export");
+  const v1 = await page.request.get("/api/versions/1/export");
+  expect(v0.ok()).toBe(true);
+  expect(v1.ok()).toBe(true);
+  const prior = (
+    (await v0.json()) as { rules: { id: string; enabled: boolean }[] }
+  ).rules;
+  expect(prior).toHaveLength(1);
+  expect(prior[0]).toMatchObject({ id: "expired-test-deny", enabled: true });
+  expect(((await v1.json()) as { rules: unknown[] }).rules).toEqual([
+    { ...prior[0], enabled: false },
+  ]);
+  await expect
+    .poll(current)
+    .toMatchObject({ setId: parked.setId, editCount: 1 });
+  await page.goto("/#/rules");
+  await expect(
+    page.getByRole("grid").getByText("Parked private Rule", { exact: true }),
+  ).toBeVisible();
+});
+
+test("handles rejection, resubmission, revoked access and Recovery from a loaded Inbox", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(55000);
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.goto("/#/admin/instance");
+  await page.getByLabel("Instance Approval level").selectOption("four-eyes");
+  await page.getByRole("button", { name: "Save Approval level" }).click();
+  await expect(
+    page.getByText("Approval level saved.", { exact: true }),
+  ).toBeVisible();
+  await addDraftRule(page, "Rule requiring review");
+  const bar = page.getByRole("complementary", { name: "Current Change set" });
+  await bar.getByRole("button", { name: "Review", exact: true }).click();
+  const draft = page.getByRole("dialog", { name: "Review", exact: true });
+  await draft.getByLabel("Description").fill("Review the private Rule");
+  await draft.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(
+    draft.getByRole("heading", { name: "Submitted", exact: true }),
+  ).toBeVisible();
+  await draft.getByRole("button", { name: "Close Review" }).click();
+  await page.goto("/#/changes");
+  await page
+    .getByRole("button", { name: "New Change set", exact: true })
+    .click();
+
+  const origin =
+    "http://127.0.0.1:" + (process.env.INBOX_FIXTURE_PORT ?? "18108");
+  const headers = { origin };
+  const grant = async (role: string) => {
+    const response = await page.request.put("/api/access/assignments", {
+      headers,
+      data: {
+        scope: "instance",
+        kind: "user",
+        principalId: "00000000-0000-4000-8000-000000000079",
+        role,
+      },
+    });
+    expect(response.status()).toBe(204);
+  };
+  await grant("approver");
+  const context = await browser.newContext({ baseURL: origin });
+  const reviewer = await context.newPage();
+  try {
+    await reviewer.goto("/auth/login");
+    await reviewer.getByRole("link", { name: "Test guest" }).click();
+    await reviewer
+      .getByRole("link", { name: "Inbox (1 waiting)", exact: true })
+      .click();
+    await reviewer
+      .getByRole("region", { name: "Waiting for you" })
+      .getByRole("button", { name: "Review", exact: true })
+      .click();
+    const review = reviewer.getByRole("dialog", {
+      name: "Review",
+      exact: true,
+    });
+    await review
+      .getByRole("textbox", { name: /Rejection reason/ })
+      .fill("Confirm the affected Zone.");
+    const [decision] = await Promise.all([
+      reviewer.waitForResponse((response) =>
+        response.url().endsWith("/decision"),
+      ),
+      review.getByRole("button", { name: "Reject", exact: true }).click(),
+    ]);
+    expect(decision.status()).toBe(204);
+    await page.getByRole("button", { name: "Deutsch" }).click();
+    await page
+      .getByRole("link", { name: "Inbox (1 offen)", exact: true })
+      .click();
+    const rejected = page.getByRole("region", { name: "Wartet auf dich" });
+    await expect(
+      rejected.getByText("Confirm the affected Zone.", { exact: true }),
+    ).toBeVisible();
+    await rejected.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(draft).toContainText("Confirm the affected Zone.");
+    await expect(draft).toContainText("Rule requiring review");
+    await draft
+      .getByRole("button", { name: "Einreichen", exact: true })
+      .click();
+    await expect(
+      page.getByRole("link", { name: "Inbox (0 offen)", exact: true }),
+    ).toBeVisible();
+
+    await expect(
+      reviewer.getByRole("link", { name: "Inbox (1 waiting)", exact: true }),
+    ).toBeVisible();
+    await reviewer.getByRole("button", { name: "Close Review" }).click();
+    const oldInbox = await reviewer.request.get("/api/me/inbox");
+    expect(oldInbox.ok()).toBe(true);
+    const [loaded] = (await oldInbox.json()) as {
+      id: string;
+      revision: number;
+    }[];
+    if (!loaded) throw new Error("Missing loaded review");
+    await grant("viewer");
+    await expect(
+      reviewer.getByRole("link", { name: "Inbox (0 waiting)", exact: true }),
+    ).toBeVisible({ timeout: 10000 });
+    const forbidden = await reviewer.request.post(
+      "/api/change-sets/" + loaded.id + "/decision",
+      {
+        headers,
+        data: { decision: "approve", revision: loaded.revision },
+      },
+    );
+    expect(forbidden.status()).toBe(403);
+
+    await grant("approver");
+    await expect(
+      reviewer.getByRole("link", { name: "Inbox (1 waiting)", exact: true }),
+    ).toBeVisible({ timeout: 10000 });
+    const reason = "Inbox Recovery drill";
+    const recovery = await page.request.post("/api/instance/recovery", {
+      headers,
+      data: { reason },
+    });
+    expect(recovery.status()).toBe(204);
+    await expect(
+      reviewer.getByRole("status").filter({ hasText: reason }),
+    ).toBeVisible({ timeout: 10000 });
+    expect((await reviewer.request.get("/api/me/inbox")).status()).toBe(401);
+    await page.reload();
+    await expect(
+      page.getByRole("status").filter({ hasText: reason }),
+    ).toBeVisible();
+    expect((await page.request.get("/api/health/readiness")).status()).toBe(
+      401,
+    );
+    await page
+      .getByRole("link", {
+        name: /Sign in with Microsoft|Mit Microsoft anmelden/,
+      })
+      .click();
+    await page.getByRole("link", { name: "Test administrator" }).click();
+    await expect(page.getByRole("link", { name: /^Inbox/ })).toBeVisible();
+    const health = await page.request.get("/api/health/readiness");
+    expect(health.status()).toBe(200);
+    const report: unknown = await health.json();
+    expect(report).toHaveProperty("problems");
+    if (process.env.NSGFW_IMAGE_TEST) expect(report).toHaveProperty("jobs", []);
+  } finally {
+    await context.close();
+  }
+});
