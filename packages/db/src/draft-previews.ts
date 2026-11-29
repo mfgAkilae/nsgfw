@@ -1,4 +1,7 @@
-import { pinnedTranslation } from "./pinned-translation.js";
+import {
+  pinnedTranslation,
+  previewTranslationReader,
+} from "./pinned-translation.js";
 export { pinnedTranslation } from "./pinned-translation.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
@@ -193,16 +196,26 @@ export function loadPreview(
   db: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
+  readTranslation?: ReturnType<typeof previewTranslationReader>,
 ) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
-    .execute((trx) => loadPreviewSource(trx, claim, deployment));
+    .execute((trx) =>
+      loadPreviewSource(trx, claim, deployment, readTranslation),
+    );
+}
+
+export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
+  const read = previewTranslationReader();
+  return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
+    loadPreview(db, claim, deployment, read);
 }
 export async function loadPreviewSource(
   trx: Db,
   claim: Pick<PreviewClaim, "set_id" | "revision">,
   deployment: readonly Flow[] = [],
+  readTranslation?: ReturnType<typeof previewTranslationReader>,
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -255,7 +268,9 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
-  const pinned = await pinnedTranslation(trx, set.base_version);
+  const pinned = await (readTranslation
+    ? readTranslation(trx, set.tenant_id, set.base_version)
+    : pinnedTranslation(trx, set.base_version));
   const policy = await readToolPaths(trx, set.tenant_id);
   return {
     toolPaths: reviewToolPaths(

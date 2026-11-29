@@ -2,12 +2,19 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
-import { auditTransaction, loadPreview, publishVersion } from "@nsgfw/db";
+import {
+  auditTransaction,
+  createPreviewLoader,
+  loadPreview,
+  materializePreview,
+  publishVersion,
+} from "@nsgfw/db";
 import {
   readToolPaths,
   reviewToolPaths,
 } from "../../../packages/db/src/tool-paths.js";
 import {
+  computeDraftPreview,
   engineVersion,
   versionWriteState,
   type TranslationSnapshot,
@@ -146,6 +153,19 @@ it("includes the engine correction in the public Preview, Editor scopes, and App
     revision: draft.revision,
   });
   expect(loaded?.stored?.engineVersion).toBe(prior.engineVersion);
+  if (!loaded) throw new Error("Missing Preview source");
+  const expected = computeDraftPreview(materializePreview(loaded));
+  const loadFromWorker = createPreviewLoader(db);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const source = await loadFromWorker({
+      set_id: draft.setId,
+      revision: draft.revision,
+    });
+    if (!source) throw new Error("Missing Preview source");
+    expect(computeDraftPreview(materializePreview(source))).toStrictEqual(
+      expected,
+    );
+  }
   const retained = await replica.inject({
     url: `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}`,
     cookies: editor,
