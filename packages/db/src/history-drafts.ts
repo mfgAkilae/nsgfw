@@ -268,7 +268,7 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
         ? "create"
         : !next
           ? "delete"
-          : prior.position !== next.position && prior.name === next.name
+          : prior.position !== next.position
             ? "move"
             : "edit";
       return [

@@ -631,6 +631,54 @@ it("restores the Folder layout as a new Version without a Deployment", async () 
   );
 }, 30_000);
 
+it("reverts both the name and header position changed by a Restore", async () => {
+  const owner = await session(randomUUID());
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const result = await post(app, owner, commitRequest(state));
+    expect(result.statusCode, result.body).toBe(201);
+  };
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  await edit(owner, "A", "A", "create", { enabled: false }, false);
+  const original = await action(owner, {
+    action: "create",
+    name: "Original",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = original.folders?.[0];
+  assert(folder);
+  expect(folder.position).toBe(0);
+  await publish(original);
+  await action(owner, { action: "rename", id: folder.id, name: "Renamed" });
+  const moved = await action(owner, { action: "move", id: folder.id });
+  expect(moved.folders).toEqual([{ ...folder, name: "Renamed", position: 1 }]);
+  await publish(moved);
+
+  const restore = await request(owner, "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restore.statusCode, restore.body).toBe(201);
+  const restored = await workspace(owner);
+  expect(restored.folders).toEqual(original.folders);
+  await publish(restored);
+
+  const revert = await request(owner, "/api/versions/3/revert", {
+    head: 3,
+    zoneIds: [],
+  });
+  expect(revert.statusCode, revert.body).toBe(201);
+  const reverted = await workspace(owner);
+  expect(reverted.folders).toEqual(moved.folders);
+  await publish(reverted);
+  expect((await request(owner, "/api/versions/4/export")).json()).toMatchObject(
+    { folders: moved.folders },
+  );
+}, 35_000);
+
 it("reverts a Folder rename and keeps the Folder from a newer Version", async () => {
   const owner = await session(randomUUID());
   const first = await action(owner, { action: "create", name: "Original" });
