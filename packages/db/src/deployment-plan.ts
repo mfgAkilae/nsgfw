@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
@@ -14,7 +15,12 @@ import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
-import { armWriteWaits, recordLegacySettle } from "./arm-write-waits.js";
+import {
+  armWriteWaits,
+  recordLegacySettle,
+  onlyPeerWork,
+  pendingPeerReplan,
+} from "./arm-write-waits.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { versionEntities } from "./version-values.js";
@@ -63,10 +69,23 @@ export async function prepareDeployment(
       version: number;
       status: string;
       write_order_recorded: boolean;
-    }>`select version,status,write_order_recorded from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
+      latest: number;
+      held: boolean;
+      plan_version: number | null;
+    }>`select version,status,write_order_recorded,plan_version,${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
     );
-    if (!job) return;
+    if (!job || job.held) return;
+    if (job.status === "waiting") {
+      const resumed =
+        await sql<DeploymentChange>`update arm_deployment d set status=case when replan_hold is not null and not write_order_recorded and not exists(
+          select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)) then 'queued' else 'running' end,
+          replan_hold=null,settle_from=clock_timestamp()
+        where environment_id=${env} and version=${job.version} and (replan_hold is not null or not ${onlyPeerWork(tenant)})
+        returning environment_id,version,status`.execute(trx);
+      if (resumed.rows[0]) job.status = resumed.rows[0].status;
+      await auditDeployment(trx, record, tenant, resumed.rows);
+    }
     // Establish the recovery floor while the previous Version still owns its
     // pending writes. A successor planned in this transaction inherits it.
     await sql`update arm_deployment set settle_sweep_active=true,
@@ -93,7 +112,7 @@ export async function prepareDeployment(
         where w.environment_id=${env} and w.version=${job.version} and w.status='failed' and w.error='Dependency failed.'
       ) update arm_resource_write set status=case when status='uncertain' then 'inflight' else 'pending' end,
         recovering=status='uncertain', accepted=status='uncertain' and accepted,
-        operation=case when status='uncertain' then operation end, retry_started_at=null,due_at=clock_timestamp(),error=null
+        operation=case when status='uncertain' then operation end, rechecked_for=null,retry_started_at=null,due_at=clock_timestamp(),error=null
         where environment_id=${env} and version=${job.version} and status in ('failed','uncertain') and id in(select id from resumed)`.execute(
         trx,
       );
@@ -117,14 +136,52 @@ export async function prepareDeployment(
       ]);
     }
     const superseded =
-      await sql<DeploymentChange>`update arm_deployment set status='superseded' where environment_id=${env} and version<${job.version} and status in ('queued','running','failed') and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(arm_deployment.environment_id,arm_deployment.version) and w.status='inflight') returning environment_id,version,status`.execute(
+      await sql<DeploymentChange>`update arm_deployment set status='superseded' where environment_id=${env} and version<${job.version} and status in ('queued','running','waiting','failed') and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(arm_deployment.environment_id,arm_deployment.version) and w.status='inflight') returning environment_id,version,status`.execute(
         trx,
       );
     await auditDeployment(trx, record, tenant, superseded.rows);
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
-    if (job.status !== "queued") {
+    // An unrelated Commit can confirm an old accepted intent without
+    // superseding its Deployment. Give each new Version one read-only probe.
+    if (job.status === "failed" && job.latest > job.version) {
+      const probes =
+        await sql`update arm_resource_write set status='inflight',due_at=clock_timestamp(),rechecked_for=${job.latest}
+        where environment_id=${env} and version=${job.version} and status='uncertain'
+        and rechecked_for is distinct from ${job.latest} returning id`.execute(
+          trx,
+        );
+      if (probes.rows.length) {
+        const resumed =
+          await sql<DeploymentChange>`update arm_deployment set status='running',error=null
+          where environment_id=${env} and version=${job.version} returning environment_id,version,status`.execute(
+            trx,
+          );
+        await auditDeployment(trx, record, tenant, resumed.rows);
+        job.status = "running";
+      }
+    }
+    // Preserve materialized plans from earlier workers. At the same Version
+    // only an edge into another Environment needs a new representation.
+    if (
+      job.plan_version === null &&
+      job.version === job.latest &&
+      ["running", "waiting"].includes(job.status)
+    ) {
+      const kept =
+        await sql`update arm_deployment set plan_version=version where environment_id=${env} and version=${job.version}
+        and not exists(select from arm_resource_write w,lateral jsonb_array_elements(w.dependencies) edge
+          where w.environment_id=${env} and w.version=${job.version} and exists(select from environment_member m
+            join environment e on e.id=m.environment_id where e.tenant_id=${tenant} and e.id<>${env}
+            and m.resource='/subscriptions/'||lower(split_part(edge->>'id','/',3))))
+        returning version`.execute(trx);
+      if (kept.rows.length) job.plan_version = job.version;
+    }
+    const replan =
+      ["running", "waiting"].includes(job.status) &&
+      (job.plan_version === null || job.plan_version < job.latest);
+    if (job.status !== "queued" && !replan) {
       // 013c marked unsent local descendants failed. Repair them while holding
       // the worker lease; schema migration itself never mutates leased rows.
       if (
@@ -145,13 +202,15 @@ export async function prepareDeployment(
       where environment_id=${env} and version<${job.version} and status='uncertain'
       and rechecked_for is distinct from ${job.version}`.execute(trx);
     const { rows: unresolved } = await sql<{
+      id: string;
+      version: number;
       status: "inflight" | "uncertain";
       environment_id: string;
       resource_id: string;
       engine_value:
         WriteState["nsgs"][number] | WriteState["subnets"][number] | null;
-    }>`select w.environment_id,w.resource_id,w.engine_value,w.status from arm_resource_write w join environment e on e.id=w.environment_id
-      where e.tenant_id=${tenant} and w.version<${job.version} and w.status in ('inflight','uncertain')`.execute(
+    }>`select w.id,w.version,w.environment_id,w.resource_id,w.engine_value,w.status from arm_resource_write w join environment e on e.id=w.environment_id
+      where e.tenant_id=${tenant} and (w.version<${job.latest} or (${replan} and w.environment_id=${env} and w.version=${job.version})) and w.status in ('inflight','uncertain')`.execute(
       trx,
     );
     const own = unresolved.find((w) => w.environment_id === env);
@@ -167,10 +226,11 @@ export async function prepareDeployment(
       return;
     }
     const version = job.version;
+    const planVersion = job.latest;
     const stored = await trx
       .selectFrom("version_translation")
       .select(["inventory", "nsgs"])
-      .where("version", "=", version)
+      .where("version", "=", planVersion)
       .executeTakeFirstOrThrow();
     const catalog = await trx
       .selectFrom("environment")
@@ -179,14 +239,16 @@ export async function prepareDeployment(
       .execute();
     const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
     const zones = (
-      await versionEntities(trx, version).where("kind", "=", "zone").execute()
+      await versionEntities(trx, planVersion)
+        .where("kind", "=", "zone")
+        .execute()
     ).flatMap((z) =>
       z.kind === "zone" && envs.has(z.value.environmentId) ? [z.value] : [],
     );
     // Retirement removes the active Zone, while its NSG and subnet remain managed.
     // Resolve the historical association inside this tenant before planning from it.
     const history = stored.nsgs.some((n) => n.retiredSubnet)
-      ? await retiredZones(trx, tenant, version)
+      ? await retiredZones(trx, tenant, planVersion)
       : [];
     const managed = [...history, ...zones];
     const byNsg = new Map(
@@ -234,7 +296,7 @@ export async function prepareDeployment(
       const failed =
         await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason},
           write_order_cycle=${cycle ? JSON.stringify(cycle) : null}::jsonb
-          where version=${version} and environment_id=${env} and status='queued' returning environment_id,version,status,error`.execute(
+          where version=${version} and environment_id=${env} and status=${job.status} returning environment_id,version,status,error`.execute(
           trx,
         );
       await auditDeployment(trx, record, tenant, failed.rows);
@@ -277,7 +339,7 @@ export async function prepareDeployment(
       ids: string[];
     }>`select d.version,d.settle_from::text as floor,array(select w.id from arm_resource_write w
         where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('pending','inflight','superseded')) as ids
-      from arm_deployment d where d.environment_id=${env} and d.version<${version} and exists(select from arm_resource_write w
+      from arm_deployment d where d.environment_id=${env} and (d.version<${version} or (${replan} and d.version=${version})) and exists(select from arm_resource_write w
         where (w.environment_id,w.version)=(d.environment_id,d.version)) order by d.version desc limit 1`.execute(
       trx,
     );
@@ -298,7 +360,7 @@ export async function prepareDeployment(
     const recent = await sql<
       RecentWrite & { version: number }
     >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
-      where e.tenant_id=${tenant} and w.version<=${version} and w.confirmed_at is not null and
+      where e.tenant_id=${tenant} and w.version<=${planVersion} and w.confirmed_at is not null and
         (w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'
         or (w.version,w.id) in (select version,id from jsonb_to_recordset(${JSON.stringify(predecessors)}::jsonb) p(version int,id text)))`.execute(
       trx,
@@ -315,6 +377,9 @@ export async function prepareDeployment(
       id: string;
       seconds: number;
       version?: number;
+      peerEnvironment?: string;
+      peerResource?: string;
+      peerTarget?: unknown;
     };
     const dependencies = new Map<string, Dependency[]>();
     function addDependency(after: string, dep: Dependency) {
@@ -370,7 +435,25 @@ export async function prepareDeployment(
     for (const { before, after, wait, crossings } of plan.edges) {
       const seconds =
         wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
-      addDependency(after, { id: before, wait, crossings, seconds });
+      const resource = before.slice(before.indexOf(":") + 1);
+      const peer =
+        byNsg.get(resource)?.environmentId ??
+        bySubnet.get(resource)?.environmentId ??
+        owners.get(resource)?.environment_id;
+      const peerTarget = policies.get(resource) ?? associations.get(resource);
+      addDependency(after, {
+        id: before,
+        wait,
+        crossings,
+        seconds,
+        ...(peer &&
+          peer !== env &&
+          peerTarget && {
+            peerEnvironment: peer,
+            peerResource: resource,
+            peerTarget,
+          }),
+      });
     }
     const writes = plan.writes.map((write, position) => {
       const id = write.resourceId.toLowerCase(),
@@ -417,7 +500,17 @@ export async function prepareDeployment(
       owners.get(resource)?.environment_id;
     for (const pending of unresolved) {
       const id = pending.resource_id.toLowerCase();
-      if (ownerOf(id) === env) return;
+      const park = async () => {
+        const hold = { id: pending.id, version: pending.version, planVersion };
+        const parked =
+          await sql<DeploymentChange>`update arm_deployment set status='waiting',replan_hold=${JSON.stringify(hold)}::jsonb
+          where environment_id=${env} and version=${version} returning environment_id,version,status`.execute(
+            trx,
+          );
+        if (job.status !== "waiting")
+          await auditDeployment(trx, record, tenant, parked.rows);
+      };
+      if (ownerOf(id) === env) return park();
       const projected: WriteState = {
         nsgs: deployed.nsgs
           .filter((n) => n.managedNsgId.toLowerCase() !== id)
@@ -455,38 +548,91 @@ export async function prepareDeployment(
           ),
         ],
       };
+      let paired = true;
       try {
         const edges = [
           ...plan.edges,
           ...planWrites(deployed, during, facts).edges,
           ...planWrites(projected, target, facts).edges,
         ];
-        if (
-          edges.some((edge) => {
-            const before = ownerOf(
-              edge.before.slice(edge.before.indexOf(":") + 1),
-            );
-            const after = ownerOf(
-              edge.after.slice(edge.after.indexOf(":") + 1),
-            );
-            return (
-              (before === pending.environment_id && after === env) ||
-              (after === pending.environment_id && before === env)
-            );
-          })
-        )
-          return;
+        paired = edges.some((edge) => {
+          const before = ownerOf(
+            edge.before.slice(edge.before.indexOf(":") + 1),
+          );
+          const after = ownerOf(edge.after.slice(edge.after.indexOf(":") + 1));
+          return (
+            (before === pending.environment_id && after === env) ||
+            (after === pending.environment_id && before === env)
+          );
+        });
       } catch {
         // A hypothetical state cannot establish independence.
-        return;
       }
+      if (paired) return park();
     }
     const affected = [...new Set(writes.map((w) => w.environment_id))];
     if (affected.length)
-      await sql`insert into arm_deployment(environment_id,version) select unnest(${affected}::uuid[]),${version} on conflict do nothing`.execute(
+      await sql`insert into arm_deployment(environment_id,version)
+        select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[]) and e.deployment_mode='ARM'
+        and not exists(select from arm_deployment existing where existing.environment_id=e.id and
+          existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
+        on conflict do nothing`.execute(trx);
+    const local = writes.filter((w) => w.environment_id === env);
+    if (replan) {
+      // The new Commit changes ordering only. Keep this Deployment's local
+      // payloads, Version, retry history and original local Settle barriers.
+      const updated = local.map(({ id, dependencies }) => ({
+        id,
+        dependencies,
+      }));
+      // A stored baseline may match a target while Drift, Handover or a
+      // differently named intent invalidates its confirmation. Keep the
+      // resource barrier live when the peer still has that same desired state.
+      const matchingPeers = resources.flatMap((r) => {
+        const id = r.resource_id.toLowerCase();
+        const desired = policies.get(id) ?? associations.get(id);
+        return r.environment_id !== env &&
+          desired &&
+          isDeepStrictEqual(desired, r.value)
+          ? [id]
+          : [];
+      });
+      await sql`with planned as (
+        select id,dependencies from jsonb_to_recordset(${JSON.stringify(updated)}::jsonb) n(id text,dependencies jsonb)
+      ) update arm_resource_write w set dependencies=(
+        select coalesce(jsonb_agg(dep order by dep->>'id',dep->>'version'),'[]'::jsonb) from (
+          select dep from jsonb_array_elements(w.dependencies) dep
+          where dep ? 'confirmedAt' or (dep->>'peerResource'=any(${matchingPeers}::text[]) and exists(
+            select from deployed_state s where s.environment_id=(dep->>'peerEnvironment')::uuid
+            and lower(s.resource_id)=dep->>'peerResource' and s.value=dep->'peerTarget'))
+            or (not dep ? 'peerEnvironment' and not exists(select from arm_resource_write peer
+            where peer.id=dep->>'id' and peer.environment_id<>w.environment_id and peer.version=coalesce((dep->>'version')::int,w.version)))
+          union select edge from planned n, lateral jsonb_array_elements(n.dependencies) edge
+            where n.id=w.id and (edge ? 'peerEnvironment' or edge ? 'version')
+          union select (dep-'peerEnvironment'-'peerResource'-'peerTarget') || jsonb_build_object('confirmedAt',s.confirmed_at,
+              'version',receipt.version,'id',receipt.id)
+            from jsonb_array_elements(w.dependencies) dep join deployed_state s
+            on s.environment_id=(dep->>'peerEnvironment')::uuid and lower(s.resource_id)=dep->>'peerResource'
+            and s.value=dep->'peerTarget'
+            left join lateral (select prior.version,prior.id from arm_resource_write prior where prior.id=dep->>'id'
+              and prior.environment_id=s.environment_id and prior.status='confirmed' and prior.engine_value=s.value
+              order by prior.confirmed_at desc limit 1) receipt on true
+            where not (dep->>'peerResource'=any(${matchingPeers}::text[])) and exists(
+              select from peer_write_confirmation proof where proof.environment_id=s.environment_id and proof.resource=lower(s.resource_id))
+              and greatest(s.confirmed_at,(select settle_from from arm_deployment d where
+              (d.environment_id,d.version)=(w.environment_id,w.version)))+(dep->>'seconds')::int*interval '1 second'>statement_timestamp()
+        ) barriers
+      ) where environment_id=${env} and version=${version} and status='pending'`.execute(
         trx,
       );
-    const local = writes.filter((w) => w.environment_id === env);
+      await sql`update arm_deployment set plan_version=${planVersion} where environment_id=${env} and version=${version}`.execute(
+        trx,
+      );
+      await auditDeployment(trx, record, tenant, [
+        { environment_id: env, version, status: "replanned" },
+      ]);
+      return;
+    }
     for (let offset = 0; offset < local.length; offset += 100) {
       await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region)
         select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region
@@ -496,8 +642,8 @@ export async function prepareDeployment(
       );
     }
     const started =
-      await sql<DeploymentChange>`update arm_deployment set status='running',write_order_recorded=true,
-        settle_sweep_active=true,settle_from=greatest(${workerStartedAt}::timestamptz,
+      await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,
+        settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
           ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
         trx,
       );
