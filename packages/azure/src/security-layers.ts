@@ -406,6 +406,10 @@ export async function readSubnetLayers(
   }
   const nic = new Map<string, NicLayerFacts | null>();
   const applicability = new Map<string, AvnmApplicability | null>();
+  const bindings = new Map<
+    string,
+    { nsgId: string | null; prefixes: string[] }
+  >();
   for (const subnet of subnetIds) {
     const parent = subnet.slice(0, subnet.lastIndexOf("/subnets/"));
     if (
@@ -414,6 +418,21 @@ export async function readSubnetLayers(
     )
       continue;
     const p = await get(subnet).catch(() => null);
+    if (p) {
+      try {
+        const prefixes = values(p, "addressPrefix", "addressPrefixes");
+        if (prefixes.length)
+          bindings.set(subnet, {
+            nsgId:
+              p.networkSecurityGroup == null
+                ? null
+                : ref(p.networkSecurityGroup),
+            prefixes,
+          });
+      } catch {
+        /* Partial subnet facts cannot support a flow preview. */
+      }
+    }
     applicability.set(
       subnet,
       p
@@ -488,5 +507,5 @@ export async function readSubnetLayers(
       nic.set(subnet, null);
     }
   }
-  return { nic, applicability };
+  return { nic, applicability, bindings };
 }

@@ -223,6 +223,63 @@ for (const language of ["en", "de"] as const) {
   );
 }
 
+test.describe("unattached NSG", () => {
+  test.use({ recoveryDeployment: true, detachedNsg: true });
+  test("GET Drift omits the flow preview of an unattached NSG", async ({
+    page,
+    instanceSchema,
+  }) => {
+    await page.goto("/");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("link", { name: "Test administrator" }).click();
+    const report = async () => {
+      const res = await page.request.get("/api/deployments/drift");
+      expect(res.status()).toBe(200);
+      return (
+        (await res.json()) as {
+          resources: {
+            kind: string;
+            resourceId: string;
+            environmentId: string;
+            flowPreview?: unknown;
+          }[];
+        }
+      ).resources;
+    };
+    const selected = (await report()).find(
+      (r) =>
+        r.kind === "nsg" &&
+        r.resourceId.endsWith("/networksecuritygroups/app-nsg"),
+    );
+    if (!selected || !process.env.DATABASE_URL)
+      throw Error("Missing selected fixture NSG");
+    const url = new URL(process.env.DATABASE_URL);
+    url.searchParams.set("options", "-c search_path=" + instanceSchema);
+    const db = openDatabase(url.href);
+    try {
+      const { snapshot } = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", selected.environmentId)
+        .where("complete", "=", true)
+        .executeTakeFirstOrThrow();
+      expect(snapshot?.subnets).toEqual([
+        expect.objectContaining({
+          id: expect.stringMatching(/\/subnets\/app-subnet$/),
+          nsgId: null,
+        }),
+      ]);
+      expect(
+        snapshot?.managedNsgs?.find(
+          (n) => n.snapshot.id === selected.resourceId,
+        )?.snapshot.subnetIds,
+      ).toEqual([]);
+      expect(selected).not.toHaveProperty("flowPreview");
+    } finally {
+      await db.destroy();
+    }
+  });
+});
 test.describe("selected Recovery actions", () => {
   test.use({ recoveryDeployment: true });
   for (const language of ["en", "de"]) {
@@ -316,7 +373,9 @@ test.describe("selected Recovery actions", () => {
           const dialog = page.getByRole("dialog");
           await expect(dialog).toContainText("/networksecuritygroups/app-nsg");
           await expect(dialog).toContainText(
-            language === "de" ? "Öffnet · inbound" : "Opens · inbound",
+            language === "de"
+              ? "reichen für den Flow-Vergleich"
+              : "Flow comparison unavailable",
           );
           const sent = page.waitForResponse((r) =>
             r.url().endsWith("/api/deployments/drift/overwrite"),
