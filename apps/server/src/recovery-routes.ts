@@ -33,6 +33,13 @@ export function recoveryRoutes(
     if (!(await recoveryStatus(options.db)).since)
       return reply.code(409).send();
     if (!options.recoveryResources) return reply.code(503).send();
+    const { rows } =
+      await sql`select from environment e left join drift_check c on c.environment_id=e.id
+      where e.tenant_id=${options.tenantId} and exists(select from deployed_state s where s.environment_id=e.id and s.kind='subnet')
+      and (c.reconciled_through is null or c.unavailable or c.reconciled_through < now()-interval '24 hours') limit 1`.execute(
+        options.db,
+      );
+    reply.header("Recovery-Observation", rows.length ? "partial" : "complete");
     return recoveryDifferences(
       options.db,
       options.tenantId,

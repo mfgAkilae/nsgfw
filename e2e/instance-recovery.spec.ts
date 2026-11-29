@@ -1,3 +1,7 @@
+import {
+  readRecoveryImportEvidence,
+  replaceRecoveryRules,
+} from "../packages/db/test/recovery-import-fixture.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { deploymentArm } from "../packages/azure/dist/index.js";
 import { openDatabase, withRecoveryWrite } from "../packages/db/dist/index.js";
@@ -186,6 +190,10 @@ for (const language of ["en", "de"] as const) {
         name: de ? "Recovery-Modus beenden" : "End Recovery mode",
       });
       await button.click();
+      await expect(page.getByRole("dialog")).toContainText("recovery-lost");
+      await expect(page.getByRole("dialog")).toContainText(
+        de ? "noch nicht bestätigt" : "could not yet be confirmed",
+      );
       await page
         .getByRole("dialog")
         .getByRole("textbox")
@@ -248,17 +256,41 @@ test.describe("selected Recovery actions", () => {
             await page
               .getByRole("button", { name: "Deutsch", exact: true })
               .click();
+          if (action === "overwrite") {
+            await page
+              .getByRole("button", { name: "West · app-subnet" })
+              .click();
+            await page
+              .getByRole("button", {
+                name: language === "de" ? "Überschreiben" : "Overwrite",
+                exact: true,
+              })
+              .click();
+            const confirmation = page.getByRole("dialog");
+            await expect(confirmation).toContainText("app-nsg-old");
+            await expect(confirmation).toContainText(
+              language === "de" ? "Keine" : "None",
+            );
+            await confirmation
+              .getByRole("button", {
+                name: language === "de" ? "Abbrechen" : "Cancel",
+              })
+              .click();
+          }
           await page.getByRole("button", { name: "West · app-nsg" }).click();
           if (action === "adopt") {
+            await expect(
+              page.getByRole("button", { name: /securityRules\/nsgfw-rlost/ }),
+            ).toBeDisabled();
             const adopt = page.waitForResponse((r) =>
               r.url().endsWith("/api/deployments/drift/adopt"),
             );
             await page
-              .getByRole("button", { name: /securityRules\/nsgfw-r/ })
+              .getByRole("button", { name: /securityRules\/nsgfw-rapp/ })
               .click();
             expect((await adopt).status()).toBe(201);
             await expect(
-              page.getByRole("button", { name: /securityRules\/nsgfw-r/ }),
+              page.getByRole("button", { name: /securityRules\/nsgfw-rapp/ }),
             ).toBeDisabled();
             await expect
               .poll(
@@ -310,4 +342,164 @@ test.describe("selected Recovery actions", () => {
         },
       );
   }
+});
+
+test.describe("Recovery Import", () => {
+  test.use({ recoveryOnboarding: true });
+  for (const language of ["en", "de"])
+    test(
+      "imports the selected marked NSG into Review in " + language,
+      async ({ page, instanceSchema }) => {
+        await page.goto("/");
+        if (!process.env.DATABASE_URL)
+          throw Error("Missing browser fixture database");
+        const url = new URL(process.env.DATABASE_URL);
+        url.searchParams.set("options", "-c search_path=" + instanceSchema);
+        const peer = openDatabase(url.href);
+        try {
+          const { checkRecovery } =
+            await import("../packages/db/dist/index.js");
+          const { recoveryProbe } =
+            await import("../scripts/test-recovery-probe.ts");
+          await checkRecovery(peer, {
+            ...recoveryProbe,
+            marker: "Recovery import drill",
+          });
+        } finally {
+          await peer.destroy();
+        }
+        await page
+          .getByRole("link", { name: "Sign in with Microsoft" })
+          .click();
+        await page.getByRole("link", { name: "Test administrator" }).click();
+        if (language === "de")
+          await page
+            .getByRole("button", { name: "Deutsch", exact: true })
+            .click();
+        await page
+          .getByRole("button", { name: /App networks · legacy-adopt/i })
+          .click();
+        const proposed = page.waitForResponse((r) =>
+          r.url().includes("/api/zones/onboarding?"),
+        );
+        await page.getByRole("button", { name: /Import.* · adopt/ }).click();
+        const response = await proposed;
+        expect(response.status()).toBe(200);
+        const params = new URL(response.url()).searchParams;
+        const subnetId = params.get("subnetId"),
+          recoveryResourceId = params.get("recoveryResourceId"),
+          environmentId = params.get("environmentId");
+        if (!subnetId || !recoveryResourceId || !environmentId)
+          throw Error("Incomplete Recovery selection");
+        for (const override of [
+          { recoveryRevision: "0".repeat(64) },
+          { recoverySince: "2001-01-01T00:00:00Z" },
+          { subnetId: subnetId.replace(/adopt$/, "swap") },
+          { recoveryResourceId: recoveryResourceId + "x" },
+        ]) {
+          expect(
+            (
+              await page.request.get("/api/zones/onboarding", {
+                params: { ...Object.fromEntries(params), ...override },
+              })
+            ).status(),
+          ).toBe(409);
+        }
+        expect(
+          (
+            await page.request.get("/api/zones/onboarding", {
+              params: {
+                environmentId,
+                subnetId,
+              },
+            })
+          ).status(),
+        ).toBe(409);
+        const proposal = (await response.json()) as {
+          token: string;
+          name: string;
+          proposalKey: string;
+        };
+        const valid = {
+          ...Object.fromEntries(params),
+          name: proposal.name,
+          token: proposal.token,
+          proposalKey: proposal.proposalKey,
+          includeDns: false,
+          egressPosture: "strict",
+          importMode: "import",
+        };
+        for (const patch of [
+          { proposalKey: "obsolete" },
+          { recoveryRevision: "1".repeat(64) },
+          { environmentId: "ed5a14fa-de98-4707-9a2c-d10331eb2064" },
+        ]) {
+          const rejected = await page.request.post("/api/zones/onboarding", {
+            headers: { origin: new URL(page.url()).origin },
+            data: { ...valid, ...patch },
+          });
+          expect(rejected.status()).toBe(409);
+        }
+        const inventoryDb = openDatabase(url.href);
+        try {
+          const { snapshot } = await inventoryDb
+            .selectFrom("network_observation")
+            .select("snapshot")
+            .where("environment_id", "=", environmentId)
+            .executeTakeFirstOrThrow();
+          if (!snapshot) throw Error("Missing complete inventory");
+          await replaceRecoveryRules(inventoryDb, environmentId);
+          const stale = await page.request.post("/api/zones/onboarding", {
+            headers: { origin: new URL(page.url()).origin },
+            data: valid,
+          });
+          expect(stale.status()).toBe(409);
+          await inventoryDb
+            .updateTable("network_observation")
+            .set({ snapshot: JSON.stringify(snapshot) })
+            .where("environment_id", "=", environmentId)
+            .execute();
+        } finally {
+          await inventoryDb.destroy();
+        }
+        const form = page.locator(".zone-onboarding");
+        await expect(form.getByRole("region")).toContainText("Allow-Web");
+        const posted = page.waitForResponse(
+          (r) =>
+            r.url().endsWith("/api/zones/onboarding") &&
+            r.request().method() === "POST",
+        );
+        await form
+          .getByRole("button", {
+            name: /Add Zone to Change set|Zone zum Change set hinzufügen/,
+          })
+          .click();
+        expect((await posted).ok()).toBe(true);
+        await expect(
+          page.getByRole("dialog", { name: "Review" }),
+        ).toContainText("Legacy-adopt");
+        const workspace = (await (
+          await page.request.get("/api/rule-base")
+        ).json()) as { rules: { name: string }[] };
+        expect(workspace.rules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: "Allow-Web" }),
+          ]),
+        );
+        const evidence = openDatabase(url.href);
+        try {
+          const rows = await readRecoveryImportEvidence(evidence);
+          expect(rows).toEqual([
+            {
+              nsg: recoveryResourceId,
+              revision: params.get("recoveryRevision"),
+              action: "onboardZone",
+              setId: expect.any(String),
+            },
+          ]);
+        } finally {
+          await evidence.destroy();
+        }
+      },
+    );
 });

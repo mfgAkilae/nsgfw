@@ -11,13 +11,17 @@ interface Difference {
   resourceId: string;
   group: "changed" | "missing" | "unknown";
   revision: string;
-  database: { rules?: unknown[] } | null;
+  database: { kind?: string; nsgId?: string | null; rules?: unknown[] } | null;
   azure: {
+    networkSecurityGroup?: string | null;
     properties?: { subnets?: { id: string }[]; securityRules?: unknown[] };
   } | null;
+  present: boolean;
   resolved: boolean;
   handoverPending: boolean;
+  preparedFields?: string[];
   lostRules: boolean;
+  lostRuleFields?: string[];
   zoneId: string | null;
   selection: {
     checkedAt: string;
@@ -73,10 +77,15 @@ export function useRecoveryDifferences(since: string | null | undefined) {
   return useQuery({
     queryKey: ["recovery-differences", since],
     enabled: !!since,
-    queryFn: async ({ signal }) =>
-      (
-        await request("/api/instance/recovery/differences", { signal })
-      ).json() as Promise<Difference[]>,
+    queryFn: async ({ signal }) => {
+      const response = await request("/api/instance/recovery/differences", {
+        signal,
+      });
+      return {
+        rows: (await response.json()) as Difference[],
+        incomplete: response.headers.get("Recovery-Observation") === "partial",
+      };
+    },
     refetchInterval: 60000,
   });
 }
@@ -91,13 +100,16 @@ export function RecoveryDifferences({
     client = useQueryClient();
   const result = useRecoveryDifferences(since);
   const [selected, select] = useState(""),
-    [importing, setImporting] = useState(""),
+    [importing, setImporting] = useState<{
+      revision: string;
+      subnetId: string;
+    }>(),
     [removing, setRemoving] = useState(""),
     [queued, setQueued] = useState(""),
     [review, setReview] = useState(""),
     [environment, setEnvironment] = useState(""),
     [groupFilter, setGroupFilter] = useState("");
-  const filtered = result.data?.filter(
+  const filtered = result.data?.rows.filter(
     (d) =>
       (!environment || d.environmentId === environment) &&
       (!groupFilter || d.group === groupFilter),
@@ -112,6 +124,7 @@ export function RecoveryDifferences({
   }, [review]);
   const before = policyRows(active?.azure?.properties?.securityRules),
     after = policyRows(active?.database?.rules);
+  const association = active?.database?.kind === "subnet";
   const action = useMutation({
     mutationFn: async (choice: "leave" | "overwrite" | { field: string }) => {
       if (!active) throw Error("No selected resource");
@@ -152,20 +165,24 @@ export function RecoveryDifferences({
     <div className="recovery-differences">
       <section>
         <h2>{t("recoveryDifferences")}</h2>
+        <p>{t("recoveryScope")}</p>
         <label>
           {t("environmentName")}{" "}
           <select
             value={environment}
             onChange={(e) => {
               setEnvironment(e.target.value);
-              setImporting("");
+              setImporting(undefined);
               setRemoving("");
             }}
           >
             <option value="">{t("recoveryAll")}</option>
             {[
               ...new Map(
-                result.data.map((d) => [d.environmentId, d.environmentName]),
+                result.data.rows.map((d) => [
+                  d.environmentId,
+                  d.environmentName,
+                ]),
               ),
             ].map(([key, name]) => (
               <option key={key} value={key}>
@@ -180,7 +197,7 @@ export function RecoveryDifferences({
             value={groupFilter}
             onChange={(e) => {
               setGroupFilter(e.target.value);
-              setImporting("");
+              setImporting(undefined);
               setRemoving("");
             }}
           >
@@ -210,7 +227,7 @@ export function RecoveryDifferences({
                         aria-pressed={active?.revision === d.revision}
                         onClick={() => {
                           select(d.revision);
-                          setImporting("");
+                          setImporting(undefined);
                           setRemoving("");
                           setReview("");
                           action.reset();
@@ -271,7 +288,11 @@ export function RecoveryDifferences({
                     .map((d) => (
                       <button
                         key={d.field}
-                        disabled={active.lostRules}
+                        disabled={
+                          active.preparedFields?.includes(d.field) ||
+                          (active.lostRuleFields?.includes(d.field) ??
+                            active.lostRules)
+                        }
                         onClick={() => {
                           action.mutate({ field: d.field });
                         }}
@@ -284,9 +305,13 @@ export function RecoveryDifferences({
             {active.group === "unknown" &&
               active.azure?.properties?.subnets?.map((subnet) => (
                 <button
+                  disabled={active.handoverPending}
                   key={subnet.id}
                   onClick={() => {
-                    setImporting(subnet.id);
+                    setImporting({
+                      revision: active.revision,
+                      subnetId: subnet.id,
+                    });
                   }}
                 >
                   {t("recoveryImport")} · {subnet.id.split("/").at(-1)}
@@ -328,29 +353,44 @@ export function RecoveryDifferences({
             >
               <h4>{t("recoveryReview")}</h4>
               <p>{active.resourceId}</p>
-              <p>{t("recoveryFlowEffect")}</p>
-              {[
-                { title: "Azure", rules: before, other: after },
-                { title: t("recoveryDatabase"), rules: after, other: before },
-              ].map(({ title, rules, other }) => (
-                <section key={title}>
-                  <h5>{title}</h5>
-                  <ul>
-                    {rules
-                      .filter(
-                        (r) =>
-                          !other.some(
-                            (o) => o.name === r.name && o.flow === r.flow,
-                          ),
-                      )
-                      .map((r) => (
-                        <li key={r.name}>
-                          {r.name} · {r.flow}
-                        </li>
-                      ))}
-                  </ul>
+              {association ? (
+                <section>
+                  <h5>{t("recoveryAssociation")}</h5>
+                  <p>
+                    Azure ·{" "}
+                    {active.azure?.networkSecurityGroup ?? t("recoveryNone")}
+                  </p>
+                  <p>
+                    {t("recoveryDatabase")} ·{" "}
+                    {active.database?.nsgId ?? t("recoveryNone")}
+                  </p>
                 </section>
-              ))}
+              ) : (
+                <p>{t("recoveryFlowEffect")}</p>
+              )}
+              {!association &&
+                [
+                  { title: "Azure", rules: before, other: after },
+                  { title: t("recoveryDatabase"), rules: after, other: before },
+                ].map(({ title, rules, other }) => (
+                  <section key={title}>
+                    <h5>{title}</h5>
+                    <ul>
+                      {rules
+                        .filter(
+                          (r) =>
+                            !other.some(
+                              (o) => o.name === r.name && o.flow === r.flow,
+                            ),
+                        )
+                        .map((r) => (
+                          <li key={r.name}>
+                            {r.name} · {r.flow}
+                          </li>
+                        ))}
+                    </ul>
+                  </section>
+                ))}
               <button
                 disabled={action.isPending}
                 onClick={() => {
@@ -373,19 +413,30 @@ export function RecoveryDifferences({
               </button>
             </dialog>
           )}
-          {importing && !locked && (
-            <ZoneOnboarding
-              target={{
-                environmentId: active.environmentId,
-                subnetId: importing,
-              }}
-              close={() => {
-                setImporting("");
-                setRemoving("");
-                setReview("");
-              }}
-            />
-          )}
+          {importing?.revision === active.revision &&
+            !active.resolved &&
+            !active.handoverPending &&
+            active.azure?.properties?.subnets?.some(
+              (s) => s.id === importing.subnetId,
+            ) &&
+            !locked && (
+              <ZoneOnboarding
+                target={{
+                  environmentId: active.environmentId,
+                  subnetId: importing.subnetId,
+                  recoveryResourceId: active.resourceId,
+                  recoveryRevision: active.revision,
+                  recoverySince: since,
+                }}
+                key={active.revision + importing.subnetId}
+                close={() => {
+                  setImporting(undefined);
+                  void client.invalidateQueries({
+                    queryKey: ["recovery-differences"],
+                  });
+                }}
+              />
+            )}
           {action.isError && <p role="alert">{t("failure")}</p>}
         </section>
       )}

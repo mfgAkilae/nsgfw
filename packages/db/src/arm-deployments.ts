@@ -494,11 +494,21 @@ async function runWrites(
         (s) => s.id.toLowerCase() === id,
       );
       if (facts) step.observationStamp = facts.stamp;
+      const recoveryOwner =
+        step.previous?.kind === "adoptedNsg"
+          ? step.previous.recoveryMarkers?.["nsgfw-managed-by"]
+          : undefined;
       const source =
         adoptionSubnet &&
-        facts?.snapshot?.nsgs?.find(
-          (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
-        );
+        (recoveryOwner
+          ? facts?.snapshot?.managedNsgs?.find(
+              (n) =>
+                n.owner === recoveryOwner &&
+                n.snapshot.id.toLowerCase() === step.resource_id.toLowerCase(),
+            )?.snapshot
+          : facts?.snapshot?.nsgs?.find(
+              (n) => n.id.toLowerCase() === step.resource_id.toLowerCase(),
+            ));
       step.onboarding = {
         subnetId: adoptionSubnet ?? step.resource_id,
         nsgId: adoptionSubnet

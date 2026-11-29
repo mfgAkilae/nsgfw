@@ -127,6 +127,21 @@ export async function observeBrowserDrift(
       arm_state: JSON.stringify(target),
     })
     .execute();
+  if (process.argv.includes("--recovery-fixture"))
+    await db
+      .insertInto("deployed_state")
+      .values({
+        environment_id: zone.environmentId,
+        kind: "subnet",
+        resource_id: subnet,
+        value: JSON.stringify({
+          zoneId: zone.id,
+          subnetId: subnet,
+          nsgId: null,
+        }),
+        arm_state: JSON.stringify({ kind: "subnet", nsgId: null }),
+      })
+      .execute();
   fake.resources.set(id, {
     id,
     etag: '"drift"',
@@ -134,11 +149,16 @@ export async function observeBrowserDrift(
     tags: { ...target.tags, owner: "another team" },
     properties: {
       provisioningState: "Succeeded",
-      securityRules: target.rules.map((row) =>
-        row.name === name
-          ? { ...row, properties: { ...row.properties, access: "Deny" } }
-          : row,
-      ),
+      securityRules: [
+        ...(process.argv.includes("--recovery-fixture")
+          ? [{ ...target.rules[0], name: "nsgfw-rlost-in-a1b2c3d4" }]
+          : []),
+        ...target.rules.map((row) =>
+          row.name === name
+            ? { ...row, properties: { ...row.properties, access: "Deny" } }
+            : row,
+        ),
+      ],
     },
   });
   const resource = fake.resources.get(subnet);

@@ -8,11 +8,13 @@ import { test as browserTest, expect } from "@playwright/test";
 export const test = browserTest.extend<{
   instanceSchema: string;
   recoveryDeployment: boolean;
+  recoveryOnboarding: boolean;
 }>({
+  recoveryOnboarding: [false, { option: true }],
   recoveryDeployment: [false, { option: true }],
   instanceSchema: "browser_settings_" + randomUUID().replaceAll("-", ""),
   baseURL: async (
-    { playwright, instanceSchema, recoveryDeployment },
+    { playwright, instanceSchema, recoveryDeployment, recoveryOnboarding },
     use,
     info,
   ) => {
@@ -23,11 +25,17 @@ export const test = browserTest.extend<{
       process.execPath,
       [
         "e2e/identity-server.ts",
-        recoveryDeployment ? "--deployments" : "--settings",
+        recoveryDeployment
+          ? "--deployments"
+          : recoveryOnboarding
+            ? "--onboarding"
+            : "--settings",
+        "--recovery-fixture",
       ],
       {
         env: {
           ...process.env,
+          ONBOARDING_PORT: String(port),
           SETTINGS_PORT: String(port),
           DEPLOYMENT_FIXTURE_PORT: String(port),
           NSGFW_FIXTURE_SCHEMA: instanceSchema,

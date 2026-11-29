@@ -23,7 +23,9 @@ export interface RecoveryDifference {
   resolved: boolean;
   present: boolean;
   handoverPending: boolean;
+  preparedFields?: string[];
   lostRules: boolean;
+  lostRuleFields: string[];
   zoneId: string | null;
   selection: { checkedAt: string; differences: DriftDifference[] } | null;
 }
@@ -106,8 +108,10 @@ export async function recoveryDifferences(
     const onboarding = await sql<{
       resource: string;
       verb: string;
-    }>`select lower(o.value->>'managedNsgId') resource,o.verb from zone_operation o
+      revision: string | null;
+    }>`select lower(coalesce(o.pins#>>'{recoveryImport,resourceId}',o.value->>'managedNsgId')) resource,o.verb,o.pins#>>'{recoveryImport,revision}' revision from zone_operation o
       join change_set s on s.id=o.set_id where s.tenant_id=${tenant} and not s.discarded and o.value->>'environmentId'=${e.id}
+      and (o.verb<>'onboard' or (o.pins#>>'{recoveryImport,since}')::timestamptz=date_trunc('milliseconds',${epoch.since}::timestamptz))
       and exists(select from audit_entry a where a."setId"=s.id and a.timestamp>=${epoch.since}::timestamptz)`.execute(
       db,
     );
@@ -138,10 +142,6 @@ export async function recoveryDifferences(
           azure?.properties as
             { securityRules?: { name: string }[] } | undefined
         )?.securityRules ?? [];
-      const lostRules = rules.some((rule) => {
-        const match = /^nsgfw-r(.+)-(?:in|out)-[0-9a-f]{8}$/i.exec(rule.name);
-        return match?.[1] !== undefined && !components.has(match[1]);
-      });
       const item = report.resources.find(
         (r) => r.environmentId === e.id && r.resourceId === resourceId,
       );
@@ -152,10 +152,30 @@ export async function recoveryDifferences(
         isDeepStrictEqual(item.differences, armDifferences(azure, database))
           ? { checkedAt: item.checkedAt, differences: item.differences }
           : null;
+      const fields = new Set([
+        ...rules.map((r) => "securityRules/" + r.name.toLowerCase()),
+        ...(selection?.differences.map((d) => d.field) ?? []),
+      ]);
+      const lostRuleFields = [...fields].filter((field) => {
+        const match =
+          /^securityRules\/nsgfw-r(.+)-(?:in|out)-[a-f0-9]{8}$/i.exec(field);
+        return match?.[1] !== undefined && !components.has(match[1]);
+      });
+      const preparedFields =
+        selection?.differences
+          .filter((d) =>
+            prepared.rows.some(
+              (p) =>
+                p.resource === resourceId && isDeepStrictEqual(p.difference, d),
+            ),
+          )
+          .map((d) => d.field) ?? [];
       differences.push({
         selection,
+        preparedFields,
         present: true,
-        lostRules,
+        lostRules: !!lostRuleFields.length,
+        lostRuleFields,
         handoverPending: !!handover,
         zoneId: zones.rows.find((z) => z.resource === resourceId)?.id ?? null,
         environmentId: e.id,
@@ -168,17 +188,13 @@ export async function recoveryDifferences(
         resolved:
           resolved.has(revision) ||
           (!!selection &&
-            selection.differences.every((d) =>
-              prepared.rows.some(
-                (p) =>
-                  p.resource === resourceId &&
-                  isDeepStrictEqual(p.difference, d),
-              ),
-            )) ||
+            preparedFields.length === selection.differences.length) ||
           onboarding.rows.some(
             (o) =>
               o.resource === resourceId &&
-              ((group === "unknown" && o.verb === "onboard") ||
+              ((group === "unknown" &&
+                o.verb === "onboard" &&
+                o.revision === revision) ||
                 (group === "missing" && o.verb === "remove")),
           ),
       });
@@ -196,7 +212,10 @@ export async function recoveryDifferences(
         .digest("hex");
       const dbId: unknown = JSON.parse(association.deployed),
         azureId: unknown = JSON.parse(association.azure);
-      if (dbId !== null && typeof dbId !== "string")
+      if (
+        (dbId !== null && typeof dbId !== "string") ||
+        (azureId !== null && typeof azureId !== "string")
+      )
         throw Error("Invalid subnet checkpoint");
       differences.push({
         environmentId: e.id,
@@ -210,6 +229,7 @@ export async function recoveryDifferences(
         present: true,
         handoverPending: !!handover,
         lostRules: false,
+        lostRuleFields: [],
         resolved: resolved.has(revision),
         selection:
           entry.canResolve &&

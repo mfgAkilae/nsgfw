@@ -30,6 +30,11 @@ const en = {
   changedAzure: "Changed in Azure",
   lostOnboarding: "Unknown to the database",
   missingAzure: "Missing in Azure",
+  recoveryScope:
+    "The comparison covers verified subscriptions in catalogued Environments. Markers outside that scope cannot be assigned here.",
+  recoveryUnobserved: "Current differences could not yet be confirmed.",
+  recoveryAssociation: "Subnet NSG association",
+  recoveryNone: "None",
   leaveDrift: "Leave as Drift",
   recoveryDatabase: "Database",
   recoveryImport: "Onboard again with Import",
@@ -266,6 +271,12 @@ const de: Record<keyof typeof en, string> = {
   changedAzure: "In Azure geändert",
   lostOnboarding: "Der Datenbank unbekannt",
   missingAzure: "Fehlt in Azure",
+  recoveryScope:
+    "Der Vergleich umfasst verifizierte Subscriptions katalogisierter Environments. Marker außerhalb dieses Bereichs lassen sich hier nicht zuordnen.",
+  recoveryUnobserved:
+    "Die aktuellen Abweichungen konnten noch nicht bestätigt werden.",
+  recoveryAssociation: "NSG-Zuordnung des Subnetzes",
+  recoveryNone: "Keine",
   leaveDrift: "Als Drift belassen",
   recoveryDatabase: "Datenbank",
   recoveryImport: "Mit Import erneut anbinden",

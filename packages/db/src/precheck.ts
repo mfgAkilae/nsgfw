@@ -30,6 +30,9 @@ export function importedBaseline(
   return {
     kind: "adoptedNsg",
     rules: snapshot.rules,
+    ...(snapshot.recoveryMarkers && {
+      recoveryMarkers: snapshot.recoveryMarkers,
+    }),
     subnetIds: snapshot.subnetIds,
     nicIds: snapshot.nicIds,
   };

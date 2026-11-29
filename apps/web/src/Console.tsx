@@ -273,7 +273,8 @@ export function ConsoleShell({
               {differences.data && (
                 <>
                   {t("recoveryDifferences")}:{" "}
-                  {differences.data.filter((d) => !d.resolved).length} ·{" "}
+                  {differences.data.rows.filter((d) => !d.resolved).length}{" "}
+                  ·{" "}
                 </>
               )}
               <a href="#/recovery">{t("recoveryTitle")}</a>

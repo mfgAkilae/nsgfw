@@ -373,9 +373,14 @@ export function RecoveryPanel({
               <p>{t(ending ? "recoveryEndEffect" : "recoveryEffect")}</p>
               {ending && (
                 <>
+                  {(differences.isError ||
+                    !differences.data ||
+                    differences.data.incomplete) && (
+                    <p role="status">{t("recoveryUnobserved")}</p>
+                  )}
                   <ul>
-                    {differences.data
-                      ?.filter((d) => !d.resolved)
+                    {differences.data?.rows
+                      .filter((d) => d.present)
                       .map((d) => (
                         <li key={d.revision}>
                           {d.environmentName} · {d.resourceId}

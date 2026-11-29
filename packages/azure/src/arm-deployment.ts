@@ -117,7 +117,9 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
   for (const name of markers)
     compare(
       "tags/" + name,
-      target.kind === "nsg" ? target.tags[name] : undefined,
+      target.kind === "nsg"
+        ? target.tags[name]
+        : target.recoveryMarkers?.[name],
       tags[name],
     );
   if (target.kind === "adoptedNsg") return changes;
@@ -149,7 +151,7 @@ export function armMatches(
   if (target.kind === "adoptedNsg")
     return (
       rulesMatch &&
-      markers.every((name) => !Object.hasOwn(tags, name)) &&
+      isDeepStrictEqual(tags, target.recoveryMarkers ?? {}) &&
       associationsMatch(props.subnets, target.subnetIds) &&
       associationsMatch(props.networkInterfaces, target.nicIds)
     );

@@ -223,15 +223,30 @@ export async function readNetworkInventory(
         if (known && known !== key) incomplete();
         subnetAssociations.set(subnetId, key);
       }
+      const owner = Object.entries(tags).find(
+        ([k]) => k.toLowerCase() === "nsgfw-managed-by",
+      )?.[1];
+      const managed = Object.keys(tags).some((tag) =>
+        ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
+          tag.toLowerCase(),
+        ),
+      );
       if (
         Array.isArray(properties.securityRules) &&
-        !Object.keys(tags).some((tag) =>
-          ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
-            tag.toLowerCase(),
-          ),
-        )
+        (!managed || typeof owner === "string")
       ) {
-        result.nsgs?.push({
+        const snapshot = {
+          ...(typeof owner === "string" && {
+            recoveryMarkers: Object.fromEntries(
+              Object.entries(tags)
+                .filter(([key]) =>
+                  ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
+                    key.toLowerCase(),
+                  ),
+                )
+                .map(([key, value]) => [key.toLowerCase(), str(value)]),
+            ),
+          }),
           id: str(row.id),
           name: str(row.name),
           subnetIds,
@@ -244,7 +259,10 @@ export async function readNetworkInventory(
               properties: record(rule.properties),
             };
           }),
-        });
+        };
+        if (typeof owner === "string")
+          (result.managedNsgs ??= []).push({ owner, snapshot });
+        else result.nsgs?.push(snapshot);
       }
       continue;
     }
@@ -398,7 +416,12 @@ export async function readNetworkInventory(
     }
   }
   // ARG can return only one side of an association. Include either witness.
-  const snapshots = new Map(result.nsgs?.map((n) => [id(n.id), n]));
+  const snapshots = new Map(
+    [
+      ...(result.nsgs ?? []),
+      ...(result.managedNsgs ?? []).map((n) => n.snapshot),
+    ].map((n) => [id(n.id), n]),
+  );
   for (const subnet of subnets.values()) {
     const inverse = subnetAssociations.get(subnet.id);
     if (inverse && subnet.nsgId && inverse !== subnet.nsgId) incomplete();

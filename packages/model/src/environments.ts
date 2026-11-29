@@ -133,6 +133,7 @@ export type ArmBaseline =
   | ArmTarget
   | {
       kind: "adoptedNsg";
+      recoveryMarkers?: Record<string, string>;
       rules: unknown[];
       subnetIds?: string[];
       nicIds?: string[];

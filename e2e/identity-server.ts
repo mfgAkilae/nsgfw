@@ -1,3 +1,4 @@
+import { restrictedRecoveryApi } from "../packages/db/test/recovery-import-fixture.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -120,7 +121,8 @@ const isolated =
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema =
-  ((settings || deploymentFixture) && process.env.NSGFW_FIXTURE_SCHEMA) ||
+  ((settings || deploymentFixture || onboarding) &&
+    process.env.NSGFW_FIXTURE_SCHEMA) ||
   "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
 if (isolated) {
@@ -409,24 +411,56 @@ if (deploymentFixture) {
   stopDrift = fixture.stop;
   observeRecovery = fixture.observe;
 }
-const runtime = runtimeUrl ? openDatabase(runtimeUrl) : db;
+
 const { id: recoveryOwner } = await db
   .selectFrom("nsgfw_instance")
   .select("id")
   .executeTakeFirstOrThrow();
+const recoverImport =
+  onboarding && process.argv.includes("--recovery-fixture")
+    ? importFixture()
+    : undefined;
+const marked = recoverImport?.nsgs?.shift();
+const tags = { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" };
+if (recoverImport && marked) {
+  marked.recoveryMarkers = tags;
+  recoverImport.managedNsgs = [{ owner: recoveryOwner, snapshot: marked }];
+  await saveNetworkRead(db, zone.environmentId, 1, recoverImport);
+}
+const restricted =
+  marked && isolated
+    ? await restrictedRecoveryApi(db, fixtureUrl, schema)
+    : undefined;
+const runtime = restricted?.db ?? (runtimeUrl ? openDatabase(runtimeUrl) : db);
 const app = await buildAppServer(undefined, {
   recoveryResources: (subscriptions) =>
     Promise.resolve(
       observeRecovery
         ? observeRecovery(subscriptions)
-        : [
-            {
-              id: network + "networkSecurityGroups/recovery-lost",
-              type: "microsoft.network/networksecuritygroups",
-              tags: { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" },
-              properties: { securityRules: [], subnets: [] },
-            },
-          ],
+        : marked
+          ? [
+              {
+                id: marked.id,
+                type: "microsoft.network/networksecuritygroups",
+                tags,
+                properties: {
+                  securityRules: marked.rules,
+                  subnets: marked.subnetIds.map((id) => ({ id })),
+                  networkInterfaces: [],
+                },
+              },
+            ]
+          : [
+              {
+                id: network + "networkSecurityGroups/recovery-lost",
+                type: "microsoft.network/networksecuritygroups",
+                tags: {
+                  "nsgfw-managed-by": recoveryOwner,
+                  "nsgfw-version": "1",
+                },
+                properties: { securityRules: [], subnets: [] },
+              },
+            ],
     ),
   paths: [
     {
@@ -540,6 +574,7 @@ async function stop() {
   await db.destroy();
   if (isolated) {
     await isolated.schema.dropSchema(schema).cascade().execute();
+    await restricted?.dropRoles(isolated);
     await isolated.destroy();
   }
 }

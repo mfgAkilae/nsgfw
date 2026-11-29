@@ -1,6 +1,6 @@
 import { createHttpHeaders, type HttpClient } from "@azure/core-rest-pipeline";
 import { expect, it, vi } from "vitest";
-import { deploymentArm } from "../src/arm-deployment.js";
+import { armMatches, deploymentArm } from "../src/arm-deployment.js";
 import { fakeCredential } from "./inventory-fixture.js";
 
 const id =
@@ -13,6 +13,31 @@ const target = {
   flushConnection: false,
 };
 
+it("compares captured ownership markers on a recovered import", () => {
+  const recoveryMarkers = {
+    "nsgfw-managed-by": "instance",
+    "nsgfw-version": "18",
+  };
+  const live = {
+    id,
+    tags: recoveryMarkers,
+    properties: { securityRules: [], subnets: [], networkInterfaces: [] },
+  };
+  const ordinary = {
+    kind: "adoptedNsg" as const,
+    rules: [],
+    subnetIds: [],
+    nicIds: [],
+  };
+  expect(armMatches(live, ordinary)).toBe(false);
+  expect(armMatches(live, { ...ordinary, recoveryMarkers })).toBe(true);
+  expect(
+    armMatches(
+      { ...live, tags: { ...recoveryMarkers, "nsgfw-version": "19" } },
+      { ...ordinary, recoveryMarkers },
+    ),
+  ).toBe(false);
+});
 it("requires a single resource ETag for replacement and deletion and a create-only precondition for creation", async () => {
   const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
     Promise.resolve({

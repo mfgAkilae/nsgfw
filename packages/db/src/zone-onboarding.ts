@@ -8,7 +8,7 @@ import {
   type RuleBase,
   type Zone,
 } from "@nsgfw/model";
-import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+import type { ObservedNsg, ZoneOnboardingInput } from "@nsgfw/model/inventory";
 import type {
   ImportDecision,
   InventorySubnet,
@@ -25,6 +25,12 @@ import {
 import { canReuseRetiredNsg, retiredZones } from "./retired-zones.js";
 
 export type Pins = {
+  recoveryImport?: {
+    owner: string;
+    resourceId: string;
+    since: string;
+    revision: string;
+  };
   import?: ImportDecision;
   subnet?: InventorySubnet;
   vnet?: InventoryVnet;
@@ -132,6 +138,89 @@ export function replayZones(
   return [...zones.values()];
 }
 
+/** Verify the exact selected recovery observation again inside the #74 draft transaction. */
+export async function recoveryImportSource(
+  db: Kysely<Database>,
+  tenant: string,
+  sessionHash: string,
+  edit: Pick<
+    ZoneOnboardingInput,
+    | "environmentId"
+    | "subnetId"
+    | "recoverySince"
+    | "recoveryResourceId"
+    | "recoveryRevision"
+  >,
+) {
+  const {
+    environmentId,
+    subnetId,
+    recoverySince: since,
+    recoveryResourceId: resourceId,
+    recoveryRevision: revision,
+  } = edit;
+  if (!since || !resourceId || !revision) return;
+  const {
+    rows: [row],
+  } = await sql<{
+    owner: string;
+    azure: {
+      tags: Record<string, string>;
+      properties: {
+        securityRules: ObservedNsg["rules"];
+        subnets: { id: string }[];
+        networkInterfaces?: { id: string }[];
+      };
+    };
+  }>`
+    select i.id owner,d->'azure' azure from instance_recovery r
+    join recovery_difference_snapshot s on s.recovery_since=r.since
+    cross join nsgfw_instance i cross join lateral jsonb_array_elements(s.differences) d
+    join auth_session a on a.session_hash=${sessionHash} and a.tenant_id=${tenant} and a.instance_admin and least(a.expires_at,a.idle_until)>statement_timestamp()
+    where date_trunc('milliseconds',r.since)=${since}::timestamptz and not r.identity_pending and not r.check_pending and r.checked_at>now()-interval '24 hours'
+    and d->>'environmentId'=${environmentId} and d->>'resourceId'=${resourceId} and d->>'revision'=${revision}
+    and d->>'group'='unknown' and d->>'present'='true' and d->>'resolved'='false'
+    and exists(select from environment_member m where m.environment_id=${environmentId} and lower(m.resource)=('/subscriptions/'||split_part(${resourceId},'/',3)))
+    and lower(d#>>'{azure,type}')='microsoft.network/networksecuritygroups'
+    and exists(select from jsonb_each_text(d#>'{azure,tags}') tag where lower(tag.key)='nsgfw-managed-by' and tag.value=i.id::text)
+    and exists(select from jsonb_array_elements(d#>'{azure,properties,subnets}') sub where lower(sub->>'id')=lower(${subnetId}))
+    and not exists(select from deployed_state where environment_id=${environmentId} and lower(resource_id)=${resourceId})
+    and not exists(select from recovery_handover where environment_id=${environmentId} and confirmed_at is null)
+    and not exists(select from recovery_difference_decision where environment_id=${environmentId} and recovery_since=r.since and revision=${revision})
+    for share of r,s,a`.execute(db);
+  if (!row || !Array.isArray(row.azure.properties.securityRules)) return;
+  const properties = row.azure.properties;
+  const expected = {
+    recoveryMarkers: Object.fromEntries(
+      Object.entries(row.azure.tags)
+        .filter(([k]) =>
+          ["nsgfw-managed-by", "nsgfw-zone", "nsgfw-version"].includes(
+            k.toLowerCase(),
+          ),
+        )
+        .map(([k, v]) => [k.toLowerCase(), v]),
+    ),
+    subnetIds: properties.subnets.map((s) => s.id.toLowerCase()).sort(),
+    nicIds: (properties.networkInterfaces ?? [])
+      .map((n) => n.id.toLowerCase())
+      .sort(),
+    rules: properties.securityRules
+      .map(({ id, name, properties }) => ({ id, name, properties }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  };
+  return {
+    pin: { owner: row.owner, resourceId, since, revision },
+    matches: (snapshot: ObservedNsg | undefined) =>
+      snapshot &&
+      isDeepStrictEqual(expected, {
+        recoveryMarkers: snapshot.recoveryMarkers,
+        subnetIds: snapshot.subnetIds.map((s) => s.toLowerCase()).sort(),
+        nicIds: snapshot.nicIds.map((n) => n.toLowerCase()).sort(),
+        rules: [...snapshot.rules].sort((a, b) => a.id.localeCompare(b.id)),
+      }),
+  };
+}
+
 type Base = Omit<RuleBase, "internalAddressSpace">;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export async function onboardingCandidate(
@@ -142,6 +231,7 @@ export async function onboardingCandidate(
   inventory: PlacementInventory,
   retired: readonly Zone[],
   ownSubnets: readonly string[] = [],
+  recoveryImport?: Pins["recoveryImport"],
 ) {
   if (ownSubnets.some((id) => same(id, subnetId))) return;
   const state = await db
@@ -150,6 +240,9 @@ export async function onboardingCandidate(
     .where("environment.id", "=", environmentId)
     .where("tenant_id", "=", tenant)
     .where("complete", "=", true)
+    .$if(!!recoveryImport, (q) =>
+      q.where("next_read_at", ">", sql<Date>`statement_timestamp()`),
+    )
     .select(["snapshot", "nsg_pattern", "resource_group_pattern"])
     .forShare("network_observation")
     .executeTakeFirst();
@@ -167,6 +260,13 @@ export async function onboardingCandidate(
     return;
   // Resolve managed ownership before considering any observed NSG for import.
   const previous = retired.find((z) => same(z.subnetId, subnetId));
+  if (
+    recoveryImport &&
+    (previous ||
+      !subnet.nsgId ||
+      !same(recoveryImport.resourceId, subnet.nsgId))
+  )
+    return;
   if (previous) {
     if (
       previous.environmentId !== environmentId ||
@@ -184,7 +284,13 @@ export async function onboardingCandidate(
     return;
   const snapshot = previous
     ? undefined
-    : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
+    : recoveryImport
+      ? network.managedNsgs?.find(
+          (n) =>
+            n.owner === recoveryImport.owner &&
+            same(n.snapshot.id, recoveryImport.resourceId),
+        )?.snapshot
+      : network.nsgs?.find((n) => subnet.nsgId && same(n.id, subnet.nsgId));
   if (
     !previous &&
     subnet.nsgId &&
@@ -205,7 +311,7 @@ export async function onboardingCandidate(
     recordedGateway !== Boolean(subnet.applicationGatewayV2)
   )
     return;
-  const pins: Pins = {};
+  const pins: Pins = recoveryImport ? { recoveryImport } : {};
   if (!existingSubnet) {
     if (subnet.applicationGatewayV2) pins.applicationGatewayV2 = true;
     const {
@@ -425,6 +531,7 @@ export async function refreshOnboardingPins(
       pinnedInventory(source.stored?.inventory, source.base.zones, pins),
       retired,
       ownSubnets,
+      op.pins.recoveryImport,
     );
     if (
       !candidate ||
