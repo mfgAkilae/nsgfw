@@ -40,6 +40,9 @@ export const versionMessages = {
     historyOnboard:
       "Onboard Zone {name} again. Its former Role assignments and Approval level are gone. A Handover is required if other IaC manages its NSG.",
     historyCreate: "Create Change set",
+    historyRestoreFolder:
+      "Restore Folder with {count, plural, one {# Rule} other {# Rules}}",
+    historyLeaveFolder: "Leave Folder removed",
     historyActive:
       "Commit or discard your current Change set before starting this one.",
     historyConflict:
@@ -123,6 +126,9 @@ export const versionMessages = {
     historyOnboard:
       "Zone {name} erneut onboarden. Frühere Role Assignments und das Approval Level sind entfallen. Wenn andere IaC das NSG verwaltet, ist ein Handover erforderlich.",
     historyCreate: "Change set erstellen",
+    historyRestoreFolder:
+      "Folder mit {count, plural, one {# Rule} other {# Rules}} wiederherstellen",
+    historyLeaveFolder: "Folder entfernt lassen",
     historyActive:
       "Bitte das aktuelle Change set vor dem Start committen oder verwerfen.",
     historyConflict:

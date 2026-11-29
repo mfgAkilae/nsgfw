@@ -10279,8 +10279,72 @@ it.each(["keep", "reimport"] as const)(
       })
       .where("id", "=", envId)
       .execute();
+    await db
+      .insertInto("environment_member")
+      .values({
+        environment_id: envId,
+        resource: onboardingVnetId.split("/").slice(0, 3).join("/"),
+      })
+      .onConflict((conflict) => conflict.doNothing())
+      .execute();
     await saveNetworkRead(db, envId, 1, observation);
-    await edit(owner, "independent", "Independent Rule", "create", {}, false);
+    await edit(
+      owner,
+      "independent",
+      "Independent Rule",
+      "create",
+      { enabled: false },
+      false,
+    );
+    await edit(
+      owner,
+      "folder-tail",
+      "Folder tail",
+      "create",
+      { enabled: false },
+      false,
+    );
+    const workspace = async () =>
+      (
+        await app.inject({ url: "/api/rule-base", cookies: owner })
+      ).json<RuleWorkspace>();
+    async function folderAction(payload: object) {
+      const result = await app.inject({
+        url: "/api/folders/actions",
+        method: "POST",
+        cookies: owner,
+        headers: { origin },
+        payload: { ...payload, token: (await workspace()).token },
+      });
+      expect(result.statusCode, result.body).toBe(200);
+      return result.json<RuleWorkspace>();
+    }
+    const initial = await folderAction({
+      action: "create",
+      name: "Existing manual rules",
+      before: { kind: "rule", id: "independent" },
+    });
+    const folder = initial.folders?.[0];
+    if (!folder) throw new Error("Missing Folder fixture");
+    await folderAction({
+      action: "place",
+      ids: ["independent", "folder-tail"],
+      folderId: folder.id,
+    });
+    const checkLayout = (work: RuleWorkspace) => {
+      expect(work.folders?.map(({ id, name }) => ({ id, name }))).toEqual([
+        { id: folder.id, name: folder.name },
+      ]);
+      expect(work.ruleFolders).toEqual({
+        independent: folder.id,
+        "folder-tail": folder.id,
+      });
+      const order = work.rules.map(({ id }) => id);
+      expect(order.indexOf("folder-tail")).toBe(
+        order.indexOf("independent") + 1,
+      );
+      expect(work.rules.length).toBeGreaterThan(2);
+    };
     const { added, request } = await stageDeploymentZone(
       owner,
       envId,
@@ -10289,10 +10353,7 @@ it.each(["keep", "reimport"] as const)(
     );
     const summary = () =>
       app.inject({ url: "/api/change-sets/current/preview", cookies: owner });
-    const workspace = async () =>
-      (
-        await app.inject({ url: "/api/rule-base", cookies: owner })
-      ).json<RuleWorkspace>();
+    checkLayout(await workspace());
     const change = async (name: string) => {
       rule.name = name;
       await saveNetworkRead(db, envId, 1, observation);
@@ -10301,6 +10362,7 @@ it.each(["keep", "reimport"] as const)(
     await change("Revised source");
     await readyPreview(owner);
     const refreshed = await workspace();
+    checkLayout(refreshed);
     const imported = refreshed.rules.find((r) => r.name === rule.name);
     if (!imported) throw new Error("Missing refreshed Rule");
     expect(
@@ -10351,6 +10413,7 @@ it.each(["keep", "reimport"] as const)(
     expect((await choose(pending.token)).statusCode).toBe(200);
     await readyPreview(owner);
     const final = await workspace();
+    checkLayout(final);
     if (!final.changeSet) throw new Error("Missing reviewed Change set");
     expect(final.rules.find((r) => r.id === "independent")?.name).toBe(
       "Independent Rule",

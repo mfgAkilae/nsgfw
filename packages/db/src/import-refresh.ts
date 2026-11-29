@@ -1,3 +1,4 @@
+import { materializeFolders } from "./folder-layout.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
@@ -190,6 +191,12 @@ export async function refreshImport(
             zone.id,
             pinnedInventory(inventory, base.zones, [pins]),
             draft.candidate.internalAddressSpace,
+            materializeFolders(
+              { rules: source.base.rules, layout: source.folderBase },
+              draft.candidate.rules,
+              source.rules,
+              source.folders.at(-1),
+            ).membership,
           );
           if (
             plan.status !== 200 ||
@@ -229,6 +236,7 @@ export async function refreshImport(
               operations.push({
                 verb: "create",
                 value,
+                placement_folder_id: plan.importedFolders.get(value.id) ?? "",
                 previous_id: plan.rules[i - 1]?.id ?? null,
                 next_id: plan.rules[i + 1]?.id ?? null,
               });

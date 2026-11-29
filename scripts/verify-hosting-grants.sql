@@ -2,7 +2,6 @@
 \set ON_ERROR_STOP on
 select audit_runtime_is_safe(:'runtime_role') and
   has_sequence_privilege(:'runtime_role','folder_id_seq','USAGE') and
-  not has_table_privilege(:'runtime_role','folder_operation','DELETE') and
   not has_table_privilege(:'runtime_role','scheduled_commit','TRUNCATE') and
   not has_table_privilege(:'runtime_role','emergency_commit','DELETE,TRUNCATE') and
   not exists (
@@ -30,7 +29,7 @@ select audit_runtime_is_safe(:'runtime_role') and
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
-      ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),
+      ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),

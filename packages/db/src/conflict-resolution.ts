@@ -1,3 +1,12 @@
+import {
+  afterFolder,
+  folderOperations,
+  materializeFolders,
+  planFolderEdit,
+  versionFolders,
+  type FolderEdit,
+} from "./folder-layout.js";
+import { appendRuleOperations } from "./rule-edits.js";
 import { changeSetScopes } from "./audit-log.js";
 import { rebaseScopes } from "./edit-audit-scopes.js";
 import { missingEditorScopes, type AccessActor } from "./access.js";
@@ -113,6 +122,30 @@ export async function readConflicts(
         }
       }
     }
+    if (f.kind === "folder") {
+      for (const key of ["base", "theirs", "ours"] as const) {
+        const value = item[key];
+        if (
+          !value ||
+          typeof value !== "object" ||
+          !("members" in value) ||
+          !Array.isArray(value.members)
+        )
+          continue;
+        const { members, ...summary } = value as Extract<
+          Conflict["ours"],
+          { moved: boolean }
+        >;
+        if (
+          !access.instance &&
+          members.length &&
+          !members.some((id) => view.visible.has(id))
+        ) {
+          restricted.push(key);
+          item[key] = null;
+        } else item[key] = { ...summary, members: [] };
+      }
+    }
     if (!access.instance && f.kind === "rule") {
       if (f.base && !(await visibleAt(f.base_version, f.entity_id))) {
         restricted.push("base");
@@ -142,6 +175,23 @@ async function canReadConflict(
 ) {
   if (f.kind === "setting") return access.instance;
   if (access.instance || f.kind === "object") return true;
+  if (f.kind === "folder") {
+    for (const [value, version] of [
+      [f.ours, undefined],
+      [f.theirs, f.theirs_version],
+      [f.base, f.base_version],
+    ] as const) {
+      if (!value || typeof value !== "object" || !("moved" in value)) continue;
+      if (!value.members.length) return true;
+      for (const id of value.members)
+        if (
+          view.visible.has(id) ||
+          (version !== undefined && (await visibleAt(version, id)))
+        )
+          return true;
+    }
+    return false;
+  }
   if (f.kind === "zone")
     return [f.base, f.ours, f.theirs].some(
       (v) =>
@@ -268,6 +318,89 @@ async function resolveRule(
   return 200;
 }
 
+async function resolveFolder(
+  trx: Db,
+  set: OpenSet,
+  owner: Owner,
+  access: CoverageAccess,
+  conflict: Conflict,
+  choice: Resolution["choice"],
+) {
+  if (choice === "ours") return 200;
+  const remote = conflict.theirs;
+  const own = conflict.ours;
+  if (
+    choice !== "theirs" ||
+    !remote ||
+    typeof remote !== "object" ||
+    !("moved" in remote) ||
+    !own ||
+    typeof own !== "object" ||
+    !("moved" in own)
+  )
+    return 422;
+  const id = conflict.entity_id;
+  const [head, ops, prior, view, current] = await Promise.all([
+    baseline(trx, set.base_version),
+    ruleOperations(trx, set.id),
+    folderOperations(trx, set.id),
+    draftVisibility(trx, access, owner, set),
+    versionFolders(trx, set.base_version),
+  ]);
+  const state = materializeFolders(
+    { rules: head.rules, layout: current },
+    view.rules,
+    ops,
+    prior.at(-1),
+  );
+  let rules = view.rules;
+  let layout = state;
+  const edits: FolderEdit[] = conflict.peer
+    ? [
+        {
+          token: "",
+          verb: "folder",
+          action: "place",
+          ids: [conflict.peer],
+          folderId: remote.id === "ungrouped" ? null : remote.id,
+        },
+      ]
+    : [{ token: "", verb: "folder", action: "rename", id, name: remote.name }];
+  if (own.moved) {
+    const before = afterFolder(current, head.rules, id).find((candidate) =>
+      candidate.kind === "folder"
+        ? layout.folders.some((folder) => folder.id === candidate.id)
+        : rules.some((rule) => rule.id === candidate.id),
+    );
+    edits.push({
+      token: "",
+      verb: "folder",
+      action: "move",
+      id,
+      ...(before && { before }),
+    });
+  }
+  const planned = [];
+  for (const edit of edits) {
+    const plan = await planFolderEdit(trx, layout, rules, edit, view.visible);
+    if (plan.status !== undefined) return plan.status;
+    if (!plan.changed) continue;
+    if (plan.operations.some((op) => !view.visible.has(op.value.id)))
+      return 403;
+    planned.push(plan);
+    layout = plan.next;
+    rules = replayRules(rules, plan.operations);
+  }
+  for (const plan of planned) {
+    await appendRuleOperations(trx, set, owner, plan.operations);
+    await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+      values(${set.id},${++set.revision},${plan.id},${plan.name},${plan.verb},${JSON.stringify(plan.next)}::jsonb,${plan.members},${owner.id})`.execute(
+      trx,
+    );
+  }
+  return 200;
+}
+
 export function resolveConflict(
   db: Db,
   owner: Owner & AccessActor & { name: string },
@@ -341,6 +474,26 @@ export function resolveConflict(
           set.revision + 1,
         );
       else if (request.choice !== "ours") return 422;
+    } else if (conflict.kind === "folder") {
+      const status = await resolveFolder(
+        trx,
+        set,
+        owner,
+        access,
+        conflict,
+        request.choice,
+      );
+      if (status !== 200) return status;
+      if (
+        conflict.ours &&
+        typeof conflict.ours === "object" &&
+        "moved" in conflict.ours &&
+        !conflict.ours.moved &&
+        !conflict.peer
+      )
+        await sql`select set_config('nsgfw.folder_layout_edit',${set.id},true)`.execute(
+          trx,
+        );
     } else if (request.choice === "theirs") {
       await archiveOperations(
         trx,

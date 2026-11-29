@@ -56,7 +56,7 @@ export function lockDraftPublication(db: Db) {
 
 export async function archiveOperations(
   db: Db,
-  kind: "rule" | "object" | "zone" | "internal_space",
+  kind: "rule" | "object" | "zone" | "internal_space" | "folder",
   setId: string,
   version: number,
   revision: number,

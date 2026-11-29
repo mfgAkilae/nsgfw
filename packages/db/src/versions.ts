@@ -1586,6 +1586,11 @@ async function publishReviewedVersion(
       source.rules,
       source.folders.at(-1),
     );
+    const folderNames = new Set(
+      layout.folders.map((folder) => folder.name.toLowerCase()),
+    );
+    if (folderNames.size !== layout.folders.length)
+      return { status: 422, body: { reason: "invalidFolder" } } as const;
     const baseValues = ruleBaseValues(publishedSnapshot.base, layout);
     const number = await nextVersionNumber(trx, head.number);
     if ((request.emergency || checkedIds.size) && number !== plannedVersion)

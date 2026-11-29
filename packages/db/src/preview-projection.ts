@@ -91,6 +91,21 @@ export async function projectPreview(
     );
     for (const row of recorded.rows) hiddenPrefixes.push(...row.prefixes);
   }
+  const { visible, readableZoneEdits } = await visibleDraftEdits(
+    db,
+    access,
+    owner,
+    {
+      id: setId,
+      base_version: snapshot.version,
+      revision,
+    },
+  );
+  const readableRuleEdits = new Set(
+    artifact.edits
+      .filter((edit) => edit.kind === "rule" && visible.has(edit.revision))
+      .map((edit) => edit.id),
+  );
   const swappedSources = new Map<string, string>();
   if ("imports" in artifact) {
     const imports = artifact.imports
@@ -106,7 +121,11 @@ export async function projectPreview(
         }
         const visibleNotes = entry.notes
           .map((note, index) => ({ note, index }))
-          .filter(({ note }) => !("zoneId" in note) || zones.has(note.zoneId));
+          .filter(({ note }) =>
+            note.code === "insideFolder"
+              ? readableRuleEdits.has(note.ruleId)
+              : !("zoneId" in note) || zones.has(note.zoneId),
+          );
         const noteIndices = visibleNotes.map((n) => n.index);
         return {
           ...entry,
@@ -120,16 +139,6 @@ export async function projectPreview(
     artifact = { ...artifact, imports };
   }
   const resource = (id: string) => resources.has(id.toLowerCase());
-  const { visible, readableZoneEdits } = await visibleDraftEdits(
-    db,
-    access,
-    owner,
-    {
-      id: setId,
-      base_version: snapshot.version,
-      revision,
-    },
-  );
   const edits = artifact.edits
     .filter((e) => e.kind === "inventory" || visible.has(e.revision))
     .map((e) => {

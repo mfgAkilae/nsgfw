@@ -512,6 +512,17 @@ export async function ruleWorkspace(
               )
             ).rows
           : [];
+        const lostFolders = new Set<string>();
+        for (const op of operations) {
+          if (op.verb === "edit") continue;
+          if (
+            op.placement_folder_lost &&
+            visible.has(op.rule_id) &&
+            !projected.membership[op.rule_id]
+          )
+            lostFolders.add(op.rule_id);
+          else lostFolders.delete(op.rule_id);
+        }
         const option = ({ id, name }: { id: string; name: string }) => ({
           id,
           name,
@@ -523,6 +534,9 @@ export async function ruleWorkspace(
             totalRules: rules.length,
             folders: projected.folders,
             ruleFolders: projected.membership,
+            ...(lostFolders.size && {
+              folderPlacementNotices: [...lostFolders],
+            }),
             closedFolders: closed.map((row) => row.folder_id),
             ruleHits: await visibleRuleHits(
               trx,
@@ -1094,9 +1108,19 @@ export async function ruleWorkspace(
           draftSpace?.prefixes ??
             storedSpace?.internal_address_space ??
             undefined,
+          layout.membership,
         );
         if (edit.verb === "proposeZone") {
           const decision = plan.status === 200 && plan.pins.import;
+          const readableFolders = decision
+            ? new Set(
+                projectFolders(
+                  layout,
+                  rules,
+                  (await visibility()).visible,
+                ).folders.map((folder) => folder.id),
+              )
+            : new Set<string>();
           return {
             status: 200,
             body: {
@@ -1106,13 +1130,14 @@ export async function ruleWorkspace(
                   disposition: candidate.disposition,
                   ...(plan.status !== 200 && { problem: plan.body.reason }),
                   notes: decision
-                    ? decision.notes.filter(
-                        (n) =>
-                          !("zoneId" in n) ||
-                          n.zoneId === zoneId ||
-                          base.zones.some(
-                            (z) => z.id === n.zoneId && access.canReadZone(z),
-                          ),
+                    ? decision.notes.filter((n) =>
+                        n.code === "insideFolder"
+                          ? readableFolders.has(n.folderId)
+                          : !("zoneId" in n) ||
+                            n.zoneId === zoneId ||
+                            base.zones.some(
+                              (z) => z.id === n.zoneId && access.canReadZone(z),
+                            ),
                       )
                     : [],
                   importedRules: decision
@@ -1214,6 +1239,9 @@ export async function ruleWorkspace(
             verb: "create",
             previous_id: plan.rules[index - 1]?.id ?? null,
             next_id: nextExisting,
+            ...(candidate.snapshot && {
+              placement_folder_id: plan.importedFolders.get(value.id) ?? "",
+            }),
           });
           changed.add(value.id);
           ownEdits.add(value.id);

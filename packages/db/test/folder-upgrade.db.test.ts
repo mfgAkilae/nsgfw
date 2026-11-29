@@ -53,6 +53,9 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     await sql`grant select,insert on change_set_coeditor to ${sql.id(role)}`.execute(
       db,
     );
+    await sql`grant select,insert,delete on rule_operation to ${sql.id(role)}`.execute(
+      db,
+    );
     await sql`grant select on change_set,rule_base_value,rule_base_version,zone_operation,internal_space_operation,version_fact to ${sql.id(role)}`.execute(
       db,
     );
@@ -309,6 +312,80 @@ it("upgrades real 033 permissions and layout, fencing an old Folder Preview with
     expect((await acl()).rows).toEqual([
       { publish: true, see: true, create: false },
     ]);
+    const proposal = randomUUID();
+    await sql`insert into user_preferences(tenant_id,object_id) values('upgrade','tool:retranslation')`.execute(
+      db,
+    );
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision,retranslation_engine)
+      values(${proposal},'upgrade','tool:retranslation',0,1,'fixture-engine')`.execute(
+      db,
+    );
+    const parked = () =>
+      sql`select revision,folder_id,name,layout,members from folder_operation where set_id=${set}`.execute(
+        db,
+      );
+    const pending = () =>
+      sql`select id,base_version,revision,retranslation_engine from change_set where id=${proposal} and not discarded`.execute(
+        db,
+      );
+    const scheduleSnapshot = () =>
+      sql`select * from scheduled_commit where set_id=${reviewed}`.execute(db);
+    const evidence = () =>
+      sql`select p.result,a.seen,a.preview_digest from change_set_approval a join change_set_preview p using(set_id,revision) where set_id=${reviewed}`.execute(
+        db,
+      );
+    const [oldFolders, oldProposal, oldSchedule, oldEvidence] =
+      await Promise.all([parked(), pending(), scheduleSnapshot(), evidence()]);
+    expect(oldFolders.rows).toHaveLength(1);
+    expect(oldProposal.rows).toHaveLength(1);
+    const history = await legacy.migrateTo("039-folder-history");
+    if (history.error)
+      throw new Error("Migration to 039 failed", { cause: history.error });
+    expect(
+      (
+        await sql`select ${role}::text as publisher,
+          has_table_privilege(${role}, 'folder_operation', 'DELETE') as publisher_can_archive,
+          has_table_privilege(${reader}, 'folder_operation', 'DELETE') as reader_can_archive`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        publisher: role,
+        publisher_can_archive: true,
+        reader_can_archive: false,
+      },
+    ]);
+    expect((await parked()).rows).toEqual(oldFolders.rows);
+    expect((await pending()).rows).toEqual(oldProposal.rows);
+    expect((await scheduleSnapshot()).rows).toEqual(oldSchedule.rows);
+    expect((await evidence()).rows).toEqual(oldEvidence.rows);
+
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await sql`select set_config('nsgfw.folder_publication',${proposal},true),
+        set_config('nsgfw.retranslation_publication',${proposal},true),
+        set_config('nsgfw.approved_preview_publication',${proposal},true)`.execute(
+          trx,
+        );
+        await sql`insert into rule_base_version(number) values(1)`.execute(trx);
+        // Replica 038 advances ordinary Drafts and leaves the Folder Draft parked.
+        await sql`update change_set set base_version=1 where id=${reviewed}`.execute(
+          trx,
+        );
+        await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,engine_version,description,ticket,tool_path_review)
+        values(1,${proposal},1,'038-rollout','Previous replica','fixture-engine','Rollout test','',jsonb_build_object('reviewKey',repeat('0',64)))`.execute(
+          trx,
+        );
+        await sql`set constraints check_publication_rebase immediate`.execute(
+          trx,
+        );
+      }),
+    ).rejects.toThrow(
+      "Version requires all conflicts resolved and open Change sets rebased",
+    );
+    expect((await parked()).rows).toEqual(oldFolders.rows);
+    expect((await pending()).rows).toEqual(oldProposal.rows);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

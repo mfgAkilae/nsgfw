@@ -12,7 +12,7 @@ type Position = {
 };
 interface Conflict {
   id: string;
-  kind: "rule" | "object" | "zone" | "position" | "setting";
+  kind: "rule" | "object" | "zone" | "position" | "setting" | "folder";
   entity_id: string;
   peer: string;
   base_version: number;
@@ -40,6 +40,7 @@ const titles = {
   object: "conflictObject",
   zone: "conflictZone",
   setting: "spaceTitle",
+  folder: "conflictFolder",
   position: "conflictPosition",
 } as const;
 type Choice = "ours" | "theirs" | "edit" | "above" | "below" | "confirm";
@@ -226,6 +227,7 @@ function Detail({
             {button("ours", "keepOurs")}
             {item.kind !== "zone" &&
               item.kind !== "setting" &&
+              item.kind !== "folder" &&
               button("edit", "reapply")}
           </p>
           {choice === "edit" && (
