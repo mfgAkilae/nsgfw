@@ -1,5 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import type { FlowDirection, FlowImpact, FlowTightening } from "@nsgfw/model";
+import type {
+  FlowDirection,
+  FlowImpact,
+  FlowTightening,
+  ZoneSettings,
+} from "@nsgfw/model";
 import { transportProtocol } from "@nsgfw/model";
 import { useText } from "./messages.js";
 import { isAccessFailure, request, SessionRequestError } from "./session.js";
@@ -9,20 +14,25 @@ export function SettingsFlowImpact({
   path,
   token,
   change,
-  expanded,
+  settings,
   onWrite,
 }: {
   path: string;
   token: string;
-  change: FlowTightening;
-  expanded: boolean;
+  change: FlowTightening | FlowDirection;
+  settings?: ZoneSettings;
   onWrite: (token: string) => void;
 }) {
   const t = useText();
   const direction: FlowDirection =
-    change === "inboundFromVirtualNetwork" ? "inbound" : "outbound";
+    change === "inboundFromVirtualNetwork" || change === "inbound"
+      ? "inbound"
+      : "outbound";
+  const encodedSettings = settings
+    ? "&impactSettings=" + encodeURIComponent(JSON.stringify(settings))
+    : "";
   const query = useQuery({
-    queryKey: ["settings-flow-impact", path, token, direction],
+    queryKey: ["settings-flow-impact", path, token, direction, encodedSettings],
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -34,7 +44,8 @@ export function SettingsFlowImpact({
               "/flows?direction=" +
               direction +
               "&impactToken=" +
-              encodeURIComponent(token),
+              encodeURIComponent(token) +
+              encodedSettings,
             { signal },
           )
         ).json()) as FlowImpact;
@@ -66,12 +77,25 @@ export function SettingsFlowImpact({
         </button>
       </p>
     );
-  const impact = data.changes[change];
+  const impact =
+    change === "inbound" || change === "outbound"
+      ? data.selected
+      : data.changes[change];
   if (!impact) return null;
   return (
     <div>
-      <p>{t("flowImpactCount", { count: impact.rows.length })}</p>
-      {expanded && (
+      <p>
+        {settings
+          ? t(direction === "inbound" ? "zoneInbound" : "zoneOutbound") + " · "
+          : t("flowImpactIfDisabled") + " "}
+        {t(
+          impact.uncertain && !impact.rows.length
+            ? "flowImpactNoConfirmed"
+            : "flowImpactCount",
+          { count: impact.rows.length },
+        )}
+      </p>
+      {settings && (
         <>
           {impact.allowRules !== undefined && (
             <p>{t("flowImpactRules", { count: impact.allowRules })}</p>
@@ -89,6 +113,7 @@ export function SettingsFlowImpact({
                       direction={direction}
                       days={30}
                       token={token}
+                      settings={settings}
                       onWrite={onWrite}
                     />
                   )}
@@ -98,9 +123,9 @@ export function SettingsFlowImpact({
           )}
         </>
       )}
-      {(expanded || data.filtered || data.truncated) && (
+      {(settings || data.filtered || data.truncated) && (
         <p>
-          {expanded && t("flowIncomplete")} {data.filtered && t("flowFiltered")}{" "}
+          {settings && t("flowIncomplete")} {data.filtered && t("flowFiltered")}{" "}
           {data.truncated && t("flowLimited")}
         </p>
       )}

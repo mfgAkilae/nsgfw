@@ -1,18 +1,23 @@
 import { flowTuple } from "@nsgfw/db";
 import {
   evaluateFlow,
+  vnetSpaces,
   translateDraft,
   TranslationValidationError,
   type DraftInput,
   type EvaluationNsg,
+  type EvaluationFacts,
   type SideDecision,
   type TagFact,
 } from "@nsgfw/engine";
+import { zoneSchema } from "@nsgfw/model";
 import type {
   FlowDirection,
   FlowImpact,
   FlowTightening,
   ZoneFlows,
+  ZoneSettings,
+  FlowImpactResult,
 } from "@nsgfw/model";
 
 type Observations = Extract<ZoneFlows, { status: "ready" }>;
@@ -47,6 +52,8 @@ export function flowImpact(
   direction: FlowDirection,
   observed: Observations,
   committed: EvaluationNsg | null,
+  committedFacts: EvaluationFacts,
+  selected?: ZoneSettings,
 ): FlowImpact {
   const zone = input.candidate.zones.find((z) => z.id === zoneId);
   if (!zone || !committed || zone.managedNsgId !== committed.managedNsgId)
@@ -66,15 +73,78 @@ export function flowImpact(
       scopes: [{ managedNsgId: zone.managedNsgId, vnetId: zone.vnetId }],
       vnets: before.inventory.vnets,
     };
-    for (const change of changesByDirection[direction]) {
-      const settings = structuredClone(zone.settings);
-      if (change === "strict") {
-        if (settings.egressPosture === "strict") continue;
-        settings.egressPosture = "strict";
-      } else {
-        if (!settings.inheritedDefaults[change]) continue;
-        settings.inheritedDefaults[change] = false;
+    const topologyMatches =
+      JSON.stringify(vnetSpaces(zone.managedNsgId, committedFacts).sort()) ===
+      JSON.stringify(vnetSpaces(zone.managedNsgId, facts).sort());
+    const side = direction === "inbound" ? "destination" : "source";
+    type ObservedRow = Observations["rows"][number];
+    type Evidence =
+      | { row: ObservedRow }
+      | {
+          row: ObservedRow;
+          path: Parameters<typeof evaluateFlow>[1];
+          required: readonly TagFact[];
+          excluded: readonly (readonly TagFact[])[];
+          was: "allow" | "deny" | undefined;
+        };
+    const evidence = observed.rows.flatMap<Evidence>((row) => {
+      if (row.layer !== null || row.decider.kind === "layer") return [];
+      const flow = flowTuple(row);
+      if (
+        !topologyMatches ||
+        !flow ||
+        row.decider.kind === "unknown" ||
+        !(direction === "inbound" ? row.destinationHere : row.sourceHere)
+      )
+        return [{ row }];
+      const path = {
+        ...flow,
+        [side]: { ...flow[side], managedNsgId: zone.managedNsgId },
+      };
+      try {
+        const historical = evaluateFlow([committed], path, committedFacts)[
+          direction
+        ];
+        const name = row.aclRule.toLowerCase();
+        const index =
+          historical?.cases.findIndex(
+            (c) =>
+              c.access === (row.allowed ? "allow" : "deny") &&
+              (name === c.name.toLowerCase() ||
+                name ===
+                  (c.origin.kind === "azureDefault"
+                    ? "defaultrule_"
+                    : "userrule_") +
+                    c.name.toLowerCase()),
+          ) ?? -1;
+        const winner = historical?.cases[index];
+        const prior = historical?.cases.slice(0, index);
+        const old = evaluateFlow([current], path, facts)[direction];
+        if (!winner || !prior || !old) return [{ row }];
+        const excluded = prior.map((c) => c.when);
+        const was = observedVerdict(old, winner.when, excluded);
+        return [{ row, path, required: winner.when, excluded, was }];
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        return [{ row }];
       }
+    });
+
+    const compare = (settings: ZoneSettings): FlowImpactResult | undefined => {
+      const pinned = before.inventory.subnets?.find(
+        (s) => s.id.toLowerCase() === zone.subnetId.toLowerCase(),
+      );
+      if (
+        !zoneSchema.safeParse({ ...zone, settings }).success ||
+        (pinned &&
+          !zoneSchema.safeParse({
+            ...zone,
+            settings,
+            prefixes: pinned.prefixes,
+          }).success)
+      )
+        return;
+
       const after = translateDraft({
         ...input,
         candidate: {
@@ -84,73 +154,65 @@ export function flowImpact(
           ),
         },
       }).snapshot.nsgs.find((n) => n.zoneId === zoneId);
-      if (!after) return { status: "unavailable" };
-      const rows = [];
-      let uncertain = 0;
-      for (const row of observed.rows) {
-        if (!row.allowed || row.layer !== null || row.decider.kind === "layer")
-          continue;
-        if (row.decider.kind === "unknown") {
-          uncertain++;
+      if (!after) return;
+      const impact: FlowImpactResult = { rows: [], uncertain: 0 };
+      for (const item of evidence) {
+        if (!("path" in item)) {
+          impact.uncertain++;
           continue;
         }
-        const element = change === "strict" ? "egressAllow" : change;
-        if (row.decider.kind !== "default" || row.decider.element !== element)
-          continue;
-        const flow = flowTuple(row);
-        if (!flow) {
-          uncertain++;
-          continue;
-        }
-        const side = direction === "inbound" ? "destination" : "source";
-        const path = {
-          ...flow,
-          [side]: { ...flow[side], managedNsgId: zone.managedNsgId },
-        };
+        if (item.was === "deny") continue;
         try {
-          const historical = evaluateFlow([committed], path, facts)[direction];
-          const observedIndex =
-            historical?.cases.findIndex(
-              (c) =>
-                c.origin.kind === "system" &&
-                c.origin.element === element &&
-                c.access === "allow",
-            ) ?? -1;
-          const winner = historical?.cases[observedIndex];
-          const old = evaluateFlow([current], path, facts)[direction];
-          const next = evaluateFlow([after], path, facts)[direction];
-          if (!historical || !winner || !old || !next) {
-            uncertain++;
-            continue;
-          }
-          const excluded = historical.cases
-            .slice(0, observedIndex)
-            .map((c) => c.when);
-          const was = observedVerdict(old, winner.when, excluded);
-          const would = observedVerdict(next, winner.when, excluded);
-          if (was === "allow" && would === "deny") rows.push(row);
-          else if (was !== "deny" && would !== "allow") uncertain++;
+          const next = evaluateFlow([after], item.path, facts)[direction];
+          const would =
+            next && observedVerdict(next, item.required, item.excluded);
+          if (item.was === "allow" && would === "deny")
+            impact.rows.push(item.row);
+          else if (would !== "allow") impact.uncertain++;
         } catch (error) {
           if (!(error instanceof RangeError)) throw error;
-          // Logged tuples do not establish membership of a compiled ASG.
-          uncertain++;
+          impact.uncertain++;
         }
       }
-      const allowIds = (nsg: typeof current) =>
-        new Set(
-          nsg.outbound.flatMap((r) =>
-            r.access === "allow" && r.origin.kind === "rule"
-              ? [r.origin.ruleId]
-              : [],
-          ),
-        );
-      result.changes[change] = { rows, uncertain };
-      if (change === "strict") {
+      if (
+        direction === "outbound" &&
+        zone.settings.egressPosture !== "strict" &&
+        settings.egressPosture === "strict"
+      ) {
+        const allowIds = (nsg: typeof after) =>
+          new Set(
+            nsg.outbound.flatMap((r) =>
+              r.access === "allow" && r.origin.kind === "rule"
+                ? [r.origin.ruleId]
+                : [],
+            ),
+          );
         const oldAllows = allowIds(current);
-        result.changes[change].allowRules = [...allowIds(after)].filter(
+        impact.allowRules = [...allowIds(after)].filter(
           (id) => !oldAllows.has(id),
         ).length;
       }
+      return impact;
+    };
+
+    if (selected) {
+      const impact = compare(selected);
+      return impact
+        ? { ...result, selected: impact }
+        : { status: "unavailable" };
+    }
+    for (const change of changesByDirection[direction]) {
+      const settings = structuredClone(zone.settings);
+      if (change === "strict") {
+        if (settings.egressPosture === "strict") continue;
+        settings.egressPosture = "strict";
+      } else {
+        if (!settings.inheritedDefaults[change]) continue;
+        settings.inheritedDefaults[change] = false;
+      }
+      const impact = compare(settings);
+      if (!impact) return { status: "unavailable" };
+      result.changes[change] = impact;
     }
     return result;
   } catch (error) {

@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test as browserTest, expect } from "@playwright/test";
+import {
+  evaluateFlow,
+  type EvaluationRow,
+} from "../packages/engine/dist/index.js";
 import type { ZoneSettings } from "../packages/model/dist/index.js";
 
 // Each flow commits a global Version. Start its own migrated PostgreSQL schema
@@ -223,6 +227,15 @@ for (const language of ["en", "de"] as const) {
         .click();
       await page.getByRole("radio", { name: /strict/i }).check();
       await expect(page.getByText(/10.29.0.42/)).toBeVisible();
+      await expect(page.getByText(/10.0.2.7/)).toHaveCount(0);
+      await page
+        .getByRole("switch", {
+          name: german
+            ? "Outbound zu VirtualNetwork"
+            : "Outbound to VirtualNetwork",
+        })
+        .uncheck();
+      await expect(page.getByText(/10.0.2.7/)).toBeVisible();
       await page
         .getByRole("switch", {
           name: german ? "Outbound zum Internet" : "Outbound to Internet",
@@ -254,6 +267,46 @@ for (const language of ["en", "de"] as const) {
           exact: true,
         }),
       ).toBeVisible();
+      const response = await page.request.get(
+        "/api/zones/fixture-zone/settings",
+      );
+      expect((await response.json()) as { value: ZoneSettings }).toMatchObject({
+        value: {
+          egressPosture: "strict",
+          inheritedDefaults: {
+            outboundToVirtualNetwork: false,
+            outboundToInternet: false,
+          },
+        },
+      });
+      await page.getByRole("button", { name: "Commit", exact: true }).click();
+      await dialog
+        .getByLabel(german ? "Beschreibung" : "Description")
+        .fill("Flow evidence " + language);
+      await dialog
+        .getByRole("button", {
+          name: german ? "Version erstellen" : "Create Version",
+        })
+        .click();
+      await expect(page).toHaveURL(/#\/versions$/);
+      const rules = await page.request.get("/api/zones/fixture-zone/rules");
+      const { zone, directions } = (await rules.json()) as {
+        zone: { managedNsgId: string };
+        directions: { inbound: EvaluationRow[]; outbound: EvaluationRow[] };
+      };
+      const verdict = (address: string, port: number) =>
+        evaluateFlow(
+          [{ managedNsgId: zone.managedNsgId, ...directions }],
+          {
+            source: { address: "10.0.0.22", managedNsgId: zone.managedNsgId },
+            destination: { address },
+            protocol: "tcp",
+            port,
+          },
+          { scopes: [] },
+        ).outbound?.verdict;
+      expect(verdict("10.29.0.42", 8443)).toBe("allow");
+      expect(verdict("10.0.2.7", 443)).toBe("deny");
     },
   );
 }

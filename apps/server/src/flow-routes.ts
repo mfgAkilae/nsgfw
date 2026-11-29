@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { zoneSettingsSchema } from "@nsgfw/model";
 import { hasRole } from "@nsgfw/model/access";
 import { flowImpact } from "./flow-impact.js";
 import {
@@ -18,6 +19,7 @@ import type {
   FlowDays,
   TrafficFlow,
   ZoneFlows,
+  ZoneSettings,
 } from "@nsgfw/model";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
@@ -89,7 +91,15 @@ export function flowRoutes(
                 token,
               )
             : undefined;
-        return { detail, canEdit, input };
+        const facts = input
+          ? await trx
+              .selectFrom("version_translation")
+              .select("inventory")
+              .where("version", "=", detail.version)
+              .executeTakeFirst()
+          : undefined;
+        const vnets = facts?.inventory.vnets;
+        return { detail, canEdit, input, vnets };
       },
     );
   }
@@ -100,6 +110,7 @@ export function flowRoutes(
     days: FlowDays,
     token?: string,
     requireEditor = false,
+    selected = false,
   ) {
     const first = await lookup(req, id);
     if (!first.body) return { status: first.status } as const;
@@ -125,7 +136,7 @@ export function flowRoutes(
     // Access, selection and committed Zone placement may change while Logs responds.
     const current = await lookup(req, id, token);
     if (!current.body) return { status: current.status } as const;
-    const { detail, canEdit, input } = current.body;
+    const { detail, canEdit, input, vnets } = current.body;
     if (requireEditor && !canEdit) return { status: 403 } as const;
     if (
       target.environmentId !== detail.zone.environmentId ||
@@ -152,13 +163,14 @@ export function flowRoutes(
           ].includes(decider.element);
         const ruleKey =
           canEdit &&
-          eligible &&
+          (selected || eligible) &&
           row.layer === null &&
           (direction === "inbound" ? row.destinationHere : row.sourceHere) &&
           flowTuple(row)
             ? createHash("sha256")
                 .update(
                   JSON.stringify([
+                    selected ? "settings" : "flows",
                     row.source,
                     row.destination,
                     row.sourceHere,
@@ -180,6 +192,15 @@ export function flowRoutes(
       data,
       target,
       input,
+      committedFacts: {
+        scopes: [
+          {
+            managedNsgId: detail.zone.managedNsgId,
+            vnetId: detail.zone.vnetId,
+          },
+        ],
+        vnets,
+      },
       committed: detail.directions && {
         managedNsgId: detail.zone.managedNsgId,
         ...detail.directions,
@@ -198,6 +219,7 @@ export function flowRoutes(
       direction?: FlowDirection;
       days?: FlowDays;
       impactToken?: string;
+      impactSettings?: string;
     };
   }>(
     "/api/zones/:id/flows",
@@ -208,13 +230,32 @@ export function flowRoutes(
           properties: {
             ...windowSchema,
             impactToken: { type: "string" },
+            impactSettings: { type: "string" },
           },
         },
       },
     },
     async (req, reply) => {
       reply.header("Cache-Control", "no-store");
-      const { direction = "inbound", days = 1, impactToken } = req.query;
+      const {
+        direction = "inbound",
+        days = 1,
+        impactToken,
+        impactSettings,
+      } = req.query;
+      let selected: ZoneSettings | undefined;
+      if (impactSettings !== undefined) {
+        if (impactToken === undefined) return reply.code(400).send();
+        let value: unknown;
+        try {
+          value = JSON.parse(impactSettings);
+        } catch {
+          return reply.code(400).send();
+        }
+        const parsed = zoneSettingsSchema.safeParse(value);
+        if (!parsed.success) return reply.code(422).send();
+        selected = parsed.data;
+      }
       const impact = impactToken !== undefined;
       const result = await load(
         req,
@@ -223,6 +264,7 @@ export function flowRoutes(
         impact ? 30 : days,
         impactToken,
         impact,
+        !!selected,
       );
       if (result.status !== 200) return reply.code(result.status).send();
       const data = result.data;
@@ -239,6 +281,8 @@ export function flowRoutes(
         direction,
         data,
         result.committed ?? null,
+        result.committedFacts,
+        selected,
       );
     },
   );
@@ -249,6 +293,7 @@ export function flowRoutes(
       days: FlowDays;
       key: string;
       token: string;
+      settings?: unknown;
     };
   }>(
     "/api/zones/:id/flows/rules",
@@ -262,20 +307,28 @@ export function flowRoutes(
             ...windowSchema,
             key: { type: "string", pattern: "^[0-9a-f]{64}$" },
             token: { type: "string" },
+            settings: { type: "object" },
           },
         },
       },
     },
     async (req, reply) => {
       reply.header("Cache-Control", "no-store");
-      const { direction, days, key, token } = req.body;
+      const { direction, days, key, token, settings } = req.body;
+      const selected =
+        settings === undefined
+          ? undefined
+          : zoneSettingsSchema.safeParse(settings);
+      if (selected && (!selected.success || days !== 30))
+        return reply.code(422).send();
       const result = await load(
         req,
         req.params.id,
         direction,
         days,
-        undefined,
+        selected ? token : undefined,
         true,
+        !!selected,
       );
       if (result.status !== 200) return reply.code(result.status).send();
       if (result.data.status === "busy")
@@ -289,6 +342,22 @@ export function flowRoutes(
         return reply.code(409).send();
       const flow = result.data.rows.find((row) => row.ruleKey === key);
       if (!flow) return reply.code(409).send();
+      if (selected?.success && result.input) {
+        const impact = flowImpact(
+          result.input,
+          req.params.id,
+          direction,
+          result.data,
+          result.committed ?? null,
+          result.committedFacts,
+          selected.data,
+        );
+        if (
+          impact.status !== "ready" ||
+          !impact.selected?.rows.some((row) => row.ruleKey === key)
+        )
+          return reply.code(409).send();
+      }
       const saved = await ruleWorkspace(
         db,
         { ...actor(req), tenant: tenantId },

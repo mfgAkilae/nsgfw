@@ -166,6 +166,27 @@ function SettingsForm({
     (zone &&
       (posture !== zone.egressPosture ||
         defaults.some((key) => flags?.[key] !== zone.inheritedDefaults[key])));
+  const outboundTightens =
+    zone &&
+    flags &&
+    ((posture === "strict" && zone.egressPosture !== "strict") ||
+      (zone.inheritedDefaults.outboundToVirtualNetwork &&
+        !flags.outboundToVirtualNetwork) ||
+      (zone.inheritedDefaults.outboundToInternet && !flags.outboundToInternet));
+  const inboundTightens =
+    zone?.inheritedDefaults.inboundFromVirtualNetwork &&
+    flags &&
+    !flags.inboundFromVirtualNetwork;
+  const selected =
+    posture && flags && (outboundTightens || inboundTightens)
+      ? {
+          egressPosture: posture,
+          inheritedDefaults: flags,
+          extraPrefixes: prefixes,
+        }
+      : undefined;
+  const prefixChange =
+    zone && JSON.stringify(zone.extraPrefixes) !== JSON.stringify(prefixes);
   const stale = token !== detail.token || error === "settingsStale";
   async function submit(e: SubmitEvent) {
     if (e.target !== e.currentTarget) return;
@@ -240,19 +261,6 @@ function SettingsForm({
                   </span>
                 </label>
               ))}
-              {canEdit &&
-                evidencePath &&
-                !stale &&
-                zone.egressPosture === "destination-enforced" &&
-                posture === "strict" && (
-                  <SettingsFlowImpact
-                    path={evidencePath}
-                    token={token}
-                    change="strict"
-                    expanded
-                    onWrite={onFlowWrite}
-                  />
-                )}
               {posture === "destination-enforced" &&
                 committedZone.egressPosture === "strict" && (
                   <p>{t("opensEgress")}</p>
@@ -276,12 +284,12 @@ function SettingsForm({
                   {canEdit &&
                     evidencePath &&
                     !stale &&
+                    !selected &&
                     zone.inheritedDefaults[key] && (
                       <SettingsFlowImpact
                         path={evidencePath}
                         token={token}
                         change={key}
-                        expanded={!flags[key]}
                         onWrite={onFlowWrite}
                       />
                     )}
@@ -305,6 +313,29 @@ function SettingsForm({
         </label>
         <small id="prefix-format">{t("prefixFormat")}</small>
       </fieldset>
+      {canEdit && evidencePath && selected && !stale && (
+        <fieldset disabled={busy}>
+          <legend>{t("flowImpactSelection")}</legend>
+          {(inboundTightens || prefixChange) && (
+            <SettingsFlowImpact
+              path={evidencePath}
+              token={token}
+              change="inbound"
+              settings={selected}
+              onWrite={onFlowWrite}
+            />
+          )}
+          {(outboundTightens || prefixChange) && (
+            <SettingsFlowImpact
+              path={evidencePath}
+              token={token}
+              change="outbound"
+              settings={selected}
+              onWrite={onFlowWrite}
+            />
+          )}
+        </fieldset>
+      )}
       {detail.warnings
         ?.filter((w) => prefixes.includes(w.prefix))
         .map((w) => (

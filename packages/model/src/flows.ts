@@ -60,20 +60,18 @@ export type FlowTightening =
   | "outboundToVirtualNetwork"
   | "outboundToInternet";
 
+export interface FlowImpactResult {
+  rows: (TrafficFlow & { ruleKey?: string })[];
+  uncertain: number;
+  allowRules?: number;
+}
+
 export type FlowImpact =
   | { status: "noAccess" | "unavailable" | "unconfigured" | "busy" }
   | {
       status: "ready";
-      changes: Partial<
-        Record<
-          FlowTightening,
-          {
-            rows: (TrafficFlow & { ruleKey?: string })[];
-            uncertain: number;
-            allowRules?: number;
-          }
-        >
-      >;
+      changes: Partial<Record<FlowTightening, FlowImpactResult>>;
+      selected?: FlowImpactResult;
       newest: string | null;
       filtered: boolean;
       truncated: boolean;

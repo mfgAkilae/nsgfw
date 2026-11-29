@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { cachedZoneFlows, openDatabase } from "@nsgfw/db";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
-import type { EvaluationRow } from "@nsgfw/engine";
-import type { FlowImpact, ZoneFlows } from "@nsgfw/model";
+import {
+  evaluateFlow,
+  type DraftPreview,
+  type EvaluationRow,
+} from "@nsgfw/engine";
+import type { FlowImpact, ZoneFlows, ZoneSettings } from "@nsgfw/model";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import { buildAppServer } from "../src/http.js";
 import {
@@ -393,7 +397,7 @@ it(
       changes: {
         strict: {
           rows: [{ destination: "10.29.0.42" }],
-          uncertain: 0,
+          uncertain: 1,
           allowRules: 0,
         },
         outboundToInternet: {
@@ -463,5 +467,219 @@ it(
         { timeout: 6000 },
       )
       .toMatchObject({ status: "ready", reason: null });
+  },
+);
+
+it(
+  "checks selected settings against staged fallback and revalidates explicit evidence",
+  { timeout: 20000 },
+  async () => {
+    const home = {
+      ...zone,
+      subnetId: zone.vnetId + "/subnets/web",
+      managedNsgId:
+        "/subscriptions/" +
+        subscriptionId +
+        "/resourceGroups/test/providers/Microsoft.Network/networkSecurityGroups/nsg",
+      settings: {
+        ...zone.settings,
+        egressPosture: "destination-enforced" as const,
+        inheritedDefaults: {
+          ...zone.settings.inheritedDefaults,
+          outboundToVirtualNetwork: true,
+        },
+      },
+    };
+    await db
+      .updateTable("rule_base_value")
+      .set({ value: JSON.stringify(home) })
+      .where("kind", "=", "zone")
+      .where("id", "=", home.id)
+      .execute();
+    await db.deleteFrom("deployed_state").execute();
+    await seedCoverage(db, home, true);
+    const cookies = await session("root");
+    const zonePath = "/api/zones/" + home.id;
+    const get = (url: string) => app.inject({ url, cookies });
+    const write = (url: string, method: "PUT" | "POST", payload: object) =>
+      app.inject({ url, cookies, method, headers: { origin }, payload });
+    const compiled = (await get(zonePath + "/rules")).json<{
+      directions: { outbound: EvaluationRow[] };
+    }>();
+    const emitted = compiled.directions.outbound.find(
+      (r) =>
+        r.origin.kind === "rule" && r.origin.ruleId === "flow-helper-allow",
+    );
+    if (!emitted) throw new Error("Missing original compiled outbound Allow");
+    await restartServer("app", {
+      flows: flowHelperTraffic(home, true, emitted.name),
+    });
+    const impact = async (token: string, settings?: ZoneSettings) => {
+      const params = new URLSearchParams({
+        direction: "outbound",
+        impactToken: token,
+      });
+      if (settings) params.set("impactSettings", JSON.stringify(settings));
+      const response = await get(zonePath + "/flows?" + params.toString());
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<Extract<FlowImpact, { status: "ready" }>>();
+    };
+    const before = await workspace(cookies);
+    const staged = {
+      ...home.settings,
+      inheritedDefaults: {
+        ...home.settings.inheritedDefaults,
+        outboundToVirtualNetwork: false,
+      },
+    };
+    const strict = { ...home.settings, egressPosture: "strict" as const };
+    const combined = { ...staged, egressPosture: "strict" as const };
+    const inherited = "10.0.2.7";
+    const explicit = "10.0.2.8";
+    for (const alone of [staged, strict]) {
+      const result = await impact(before.token, alone);
+      expect(
+        result.selected?.rows.some((r) => r.destination === inherited),
+      ).toBe(false);
+    }
+    const together = await impact(before.token, combined);
+    expect(
+      together.selected?.rows.some((r) => r.destination === inherited),
+    ).toBe(true);
+    expect(
+      together.selected?.rows.some((r) => r.destination === explicit),
+    ).toBe(false);
+
+    const settings = await write(zonePath + "/settings", "PUT", {
+      token: before.token,
+      value: staged,
+    });
+    expect(settings.statusCode, settings.body).toBe(200);
+    const { token } = settings.json<{ token: string }>();
+    const fallback = await impact(token, combined);
+    expect(
+      fallback.selected?.rows.some((r) => r.destination === inherited),
+    ).toBe(true);
+    expect(
+      (await impact(token)).changes.strict?.rows.some(
+        (r) => r.destination === inherited,
+      ),
+    ).toBe(true);
+
+    const rule = before.rules.find((r) => r.id === "flow-helper-allow");
+    if (!rule) throw new Error("Missing committed Rule");
+    const disabled = await write("/api/rules/" + rule.id, "PUT", {
+      token,
+      verb: "edit",
+      rule: { ...rule, enabled: false },
+    });
+    expect(disabled.statusCode, disabled.body).toBe(200);
+    const latest = disabled.json<RuleWorkspace>();
+    const regular = (
+      await get(zonePath + "/flows?direction=outbound&days=30")
+    ).json<Extract<ZoneFlows, { status: "ready" }>>();
+    expect(regular.rows.find((r) => r.destination === explicit)).toMatchObject({
+      decider: { kind: "rule", id: rule.id },
+    });
+    expect(
+      regular.rows.find((r) => r.destination === explicit)?.ruleKey,
+    ).toBeUndefined();
+    const afterEdit = await impact(latest.token, combined);
+    const key = afterEdit.selected?.rows.find(
+      (r) => r.destination === explicit,
+    )?.ruleKey;
+    if (!key)
+      throw new Error("Missing Settings action for originally explicit Allow");
+    expect(
+      afterEdit.selected?.rows.some((r) => r.destination === inherited),
+    ).toBe(true);
+
+    const create = (settings?: ZoneSettings) =>
+      write(zonePath + "/flows/rules", "POST", {
+        token: latest.token,
+        direction: "outbound",
+        days: 30,
+        key,
+        settings,
+      });
+    expect((await create()).statusCode).toBe(409);
+    expect((await create(staged)).statusCode).toBe(409);
+    const kept = await create(combined);
+    expect(kept.statusCode, kept.body).toBe(200);
+    const keptDraft = kept.json<RuleWorkspace & { createdRuleId: string }>();
+    expect(keptDraft.rules.at(-1)?.id).toBe(keptDraft.createdRuleId);
+    const remaining = await impact(keptDraft.token, combined);
+    expect(
+      remaining.selected?.rows.some((r) => r.destination === explicit),
+    ).toBe(false);
+    expect(
+      remaining.selected?.rows.some((r) => r.destination === inherited),
+    ).toBe(true);
+
+    const saved = await write(zonePath + "/settings", "PUT", {
+      token: keptDraft.token,
+      value: combined,
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const { changeSet } = await workspace(cookies);
+    if (!changeSet) throw new Error("Missing Current Change set");
+    const previewPath =
+      "/api/change-sets/" +
+      changeSet.id +
+      "/previews/" +
+      String(changeSet.revision);
+    await expect
+      .poll(
+        async () => {
+          const response = await get(previewPath);
+          return response.statusCode === 200
+            ? response.json<{ artifact?: DraftPreview }>().artifact?.status
+            : response.statusCode;
+        },
+        { timeout: 6000 },
+      )
+      .toBe("ready");
+    const { artifact } = (await get(previewPath)).json<{
+      artifact: DraftPreview;
+    }>();
+    if (artifact.status !== "ready")
+      throw new Error("Missing compiled Preview");
+    const change = artifact.preview.nsgs.find(
+      (n) => n.managedNsgId === home.managedNsgId,
+    );
+    if (!change) throw new Error("Missing compiled Zone NSG");
+    const outbound = new Map(
+      compiled.directions.outbound.map((r) => [r.name, r]),
+    );
+    for (const item of change.rules) {
+      if ("before" in item && item.before.direction === "outbound")
+        outbound.delete(item.before.rule.name);
+      if ("after" in item && item.after.direction === "outbound") {
+        const { origin, sourcePorts, ...row } = item.after.rule;
+        if (!origin || (sourcePorts && sourcePorts !== "*"))
+          throw new Error(
+            "Missing translated rule origin or unexpected source ports",
+          );
+        outbound.set(row.name, { ...row, origin });
+      }
+    }
+    const policy = {
+      managedNsgId: home.managedNsgId,
+      inbound: [],
+      outbound: [...outbound.values()],
+    };
+    const verdict = (address: string, port: number) =>
+      evaluateFlow(
+        [policy],
+        {
+          source: { address: "10.0.0.22", managedNsgId: home.managedNsgId },
+          destination: { address },
+          protocol: "tcp",
+          port,
+        },
+        { scopes: [] },
+      ).outbound?.verdict;
+    expect(verdict(explicit, 9443)).toBe("allow");
+    expect(verdict(inherited, 443)).toBe("deny");
   },
 );

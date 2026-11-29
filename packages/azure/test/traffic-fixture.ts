@@ -202,7 +202,11 @@ export function localTraffic(target: FlowTarget) {
   return { reader, state, primary, customerId, workspace };
 }
 
-export function flowHelperTraffic(target: FlowTarget) {
+export function flowHelperTraffic(
+  target: FlowTarget,
+  vnet = false,
+  explicit?: string,
+) {
   const row = (
     source: string,
     destination: string,
@@ -242,6 +246,30 @@ export function flowHelperTraffic(target: FlowTarget) {
               ),
             ]
           : [
+              ...(vnet
+                ? [
+                    row(
+                      "10.0.0.22",
+                      "10.0.2.7",
+                      true,
+                      443,
+                      true,
+                      "UserRule_nsgfw-inherit-out-vnet",
+                    ),
+                  ]
+                : []),
+              ...(explicit
+                ? [
+                    row(
+                      "10.0.0.22",
+                      "10.0.2.8",
+                      true,
+                      9443,
+                      true,
+                      "UserRule_" + explicit,
+                    ),
+                  ]
+                : []),
               row(
                 "10.0.0.22",
                 "10.29.0.42",

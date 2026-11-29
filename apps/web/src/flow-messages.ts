@@ -1,5 +1,8 @@
 export const flowMessages = {
   en: {
+    flowImpactIfDisabled: "If switched off.",
+    flowImpactSelection: "Effect of the selected settings",
+    flowImpactNoConfirmed: "No confirmed stops in the last 30 days.",
     flowImpactCount:
       "{count, plural, one {# observed flow would stop} other {# observed flows would stop}} in the last 30 days.",
     flowImpactRules:
@@ -46,6 +49,10 @@ export const flowMessages = {
     flowOutside: "Outside the tool",
   },
   de: {
+    flowImpactIfDisabled: "Wenn ausgeschaltet.",
+    flowImpactSelection: "Auswirkung der gewählten Einstellungen",
+    flowImpactNoConfirmed:
+      "Keine bestätigten Unterbrechungen in den letzten 30 Tagen.",
     flowImpactCount:
       "{count, plural, one {# beobachteter Flow würde gestoppt} other {# beobachtete Flows würden gestoppt}} (letzte 30 Tage).",
     flowImpactRules:

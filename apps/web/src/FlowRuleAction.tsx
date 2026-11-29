@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import type { FlowDays, FlowDirection, Rule } from "@nsgfw/model";
+import type { FlowDays, FlowDirection, Rule, ZoneSettings } from "@nsgfw/model";
 import { afterDraftWrite } from "./draft-events.js";
 import { useText } from "./messages.js";
 import { RuleEditor } from "./RuleEditor.js";
@@ -13,6 +13,7 @@ export function FlowRuleAction({
   direction,
   days,
   token,
+  settings,
   onWrite,
 }: {
   path: string;
@@ -20,6 +21,7 @@ export function FlowRuleAction({
   direction: FlowDirection;
   days: FlowDays;
   token?: string;
+  settings?: ZoneSettings;
   onWrite?: (token: string) => void;
 }) {
   const t = useText();
@@ -37,6 +39,7 @@ export function FlowRuleAction({
         body: JSON.stringify({
           key: ruleKey,
           direction,
+          settings,
           days,
           token: token ?? (await readWorkspace()).token,
         }),

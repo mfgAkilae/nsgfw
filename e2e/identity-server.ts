@@ -265,7 +265,7 @@ if (!adminSetup) {
       .execute();
   }
 
-  if (coverage || settings) await seedCoverage(db, zone);
+  if (coverage || settings) await seedCoverage(db, zone, flowHelpers);
   if (settings)
     await db
       .updateTable("instance_commit_policy")
@@ -420,7 +420,7 @@ const app = await buildAppServer(undefined, {
   flows: {
     async read(target, direction, days) {
       if (flowHelpers)
-        return flowHelperTraffic(zone).read(target, direction, days);
+        return flowHelperTraffic(zone, true).read(target, direction, days);
       if (days === 7) return { status: "noAccess" };
       const lastSeen = new Date(Date.now() - 22 * 60000).toISOString();
       const records = await db
