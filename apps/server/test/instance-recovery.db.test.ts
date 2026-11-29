@@ -302,17 +302,11 @@ it.each(["version", "object", "client"] as const)(
           : "Tool identity changed",
     });
     const id = randomUUID();
-    await db
-      .insertInto("scope_assignment")
-      .values({
-        tenant_id: tenantId,
-        kind: "servicePrincipal",
-        principal_id: id,
-        scope: "instance",
-        role: "admin",
-        assigned_by: adminId,
-      })
-      .execute();
+    await sql`insert into scope_assignment
+      (tenant_id, kind, principal_id, scope, role, assigned_by)
+      values (${tenantId}, 'servicePrincipal', ${id}, 'instance', 'admin', ${adminId})`.execute(
+      db,
+    );
     await restartServer("replica", {
       verifyBearer: (token) =>
         Promise.resolve({
