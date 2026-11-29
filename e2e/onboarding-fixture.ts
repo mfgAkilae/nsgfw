@@ -100,3 +100,44 @@ export function importFixture() {
   observation.naming.nsgIds = nsgs.map((n) => n.id);
   return observation;
 }
+
+export const repositoryWriterFixture: import("../packages/model/dist/index.js").ReadRepositoryWriters =
+  (target) =>
+    Promise.resolve({
+      source: "repository",
+      status: "complete",
+      findings: [
+        {
+          resourceId: target.nsgId ?? target.subnetId,
+          value: "network/legacy.tf",
+          operation: "terraform configuration",
+        },
+      ],
+    });
+
+export function writerFixture(
+  version: number,
+): import("../packages/model/dist/index.js").ReadWriterEvidence {
+  return (target) =>
+    Promise.resolve([
+      { source: "markers", status: "complete", findings: [] },
+      {
+        source: "resourceChanges",
+        status: "unknown",
+        findings: [],
+      },
+      {
+        source: "activityLog",
+        status: "complete",
+        findings: [
+          {
+            resourceId: target.subnetId,
+            value: "bicep-pipeline-" + String(version),
+            operation: "Microsoft.Network/virtualNetworks/write",
+            at: "2026-11-26T01:00:00.000Z",
+            recordId: "event-" + String(version),
+          },
+        ],
+      },
+    ]);
+}

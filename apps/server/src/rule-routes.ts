@@ -288,6 +288,7 @@ export function ruleRoutes(
         edit,
         options.toolSubnetIds,
         options.flowIdentity,
+        options.readWriterEvidence,
       );
     }
     for (const path of [

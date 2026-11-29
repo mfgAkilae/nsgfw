@@ -51,6 +51,7 @@ import { type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
   certificatePath?: string;
+  readWriterEvidence?: import("@nsgfw/model").ReadWriterEvidence;
   checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;
   recoveryArm?: Pick<
     ReturnType<typeof import("@nsgfw/azure").deploymentArm>,
@@ -530,6 +531,7 @@ export async function sessionRoutes(
         ?.groups(principal.objectId)
         .catch(() => null),
       attempt.step_up_intent ?? undefined,
+      options.readWriterEvidence,
     );
     if (!result.rotated)
       return "recovery" in result && !stepUp ? reply.redirect("/") : fail(403);
