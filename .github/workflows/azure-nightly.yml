@@ -21,11 +21,6 @@ jobs:
       NSGFW_AZURE_NIGHTLY: "1"
       NSGFW_TEST_SUBSCRIPTION_ID: ${{ vars.NSGFW_TEST_SUBSCRIPTION_ID }}
       NSGFW_TEST_REGION: ${{ vars.NSGFW_TEST_REGION }}
-      NSGFW_HOSTING_NAME: ${{ vars.NSGFW_HOSTING_NAME }}
-      NSGFW_HOSTING_IMAGE: ${{ vars.NSGFW_HOSTING_IMAGE }}
-      NSGFW_HOSTING_EXECUTION: ${{ vars.NSGFW_HOSTING_EXECUTION }}
-      NSGFW_HOSTING_DATABASE_HOST: ${{ vars.NSGFW_HOSTING_DATABASE_HOST }}
-      NSGFW_HOSTING_DATABASE_GENERATION: ${{ vars.NSGFW_HOSTING_DATABASE_GENERATION }}
       NSGFW_TEST_RESOURCE_GROUP: ${{ vars.NSGFW_TEST_RESOURCE_GROUP }}
       AZURE_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
       ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
@@ -40,4 +35,85 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc -b packages/azure
-      - run: pnpm exec vitest run --project azure
+      - run: pnpm exec vitest run --project azure --exclude 'packages/azure/test/hosting.azure.test.ts'
+
+  hosting-network:
+    if: github.repository == 'mfgAkilae/nsgfw' && github.ref == 'refs/heads/main' && vars.NSGFW_AZURE_NIGHTLY == '1'
+    environment: azure-nightly
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [private, public-allowed, public-denied]
+    runs-on:
+      [self-hosted, linux, "${{ format('nsgfw-hosting-{0}', matrix.profile) }}"]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe the installed app from the assigned network
+        env:
+          PROFILE: ${{ matrix.profile }}
+          PRIVATE_ORIGIN: ${{ vars.NSGFW_HOSTING_PRIVATE_ORIGIN }}
+          PUBLIC_ORIGIN: ${{ vars.NSGFW_HOSTING_PUBLIC_ORIGIN }}
+        run: |
+          origin="$PUBLIC_ORIGIN"
+          if [[ "$PROFILE" == private ]]; then origin="$PRIVATE_ORIGIN"; fi
+          node scripts/probe-hosting-network.mjs "$PROFILE" "$origin" > "$RUNNER_TEMP/$PROFILE.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hosting-${{ github.run_attempt }}-${{ matrix.profile }}
+          path: ${{ runner.temp }}/${{ matrix.profile }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  hosting:
+    needs: hosting-network
+    if: github.repository == 'mfgAkilae/nsgfw' && github.ref == 'refs/heads/main' && vars.NSGFW_AZURE_NIGHTLY == '1'
+    runs-on: ubuntu-latest
+    environment: azure-nightly
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NSGFW_AZURE_NIGHTLY: "1"
+      NSGFW_TEST_SUBSCRIPTION_ID: ${{ vars.NSGFW_TEST_SUBSCRIPTION_ID }}
+      NSGFW_TEST_REGION: ${{ vars.NSGFW_TEST_REGION }}
+      NSGFW_TEST_RESOURCE_GROUP: ${{ vars.NSGFW_TEST_RESOURCE_GROUP }}
+      AZURE_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      NSGFW_HOSTING_NAME: ${{ vars.NSGFW_HOSTING_NAME }}
+      NSGFW_HOSTING_IMAGE: ${{ vars.NSGFW_HOSTING_IMAGE }}
+      NSGFW_HOSTING_EXECUTION: ${{ vars.NSGFW_HOSTING_EXECUTION }}
+      NSGFW_HOSTING_DATABASE_HOST: ${{ vars.NSGFW_HOSTING_DATABASE_HOST }}
+      NSGFW_HOSTING_DATABASE_GENERATION: ${{ vars.NSGFW_HOSTING_DATABASE_GENERATION }}
+      NSGFW_HOSTING_PRIVATE_NAME: ${{ vars.NSGFW_HOSTING_PRIVATE_NAME }}
+      NSGFW_HOSTING_PRIVATE_ORIGIN: ${{ vars.NSGFW_HOSTING_PRIVATE_ORIGIN }}
+      NSGFW_HOSTING_PUBLIC_NAME: ${{ vars.NSGFW_HOSTING_PUBLIC_NAME }}
+      NSGFW_HOSTING_PUBLIC_ORIGIN: ${{ vars.NSGFW_HOSTING_PUBLIC_ORIGIN }}
+      NSGFW_HOSTING_PUBLIC_CIDRS: ${{ vars.NSGFW_HOSTING_PUBLIC_CIDRS }}
+      NSGFW_HOSTING_PUBLIC_IMAGE: ${{ vars.NSGFW_HOSTING_PUBLIC_IMAGE }}
+      NSGFW_HOSTING_PUBLIC_EXECUTION: ${{ vars.NSGFW_HOSTING_PUBLIC_EXECUTION }}
+      NSGFW_HOSTING_PUBLIC_DATABASE_HOST: ${{ vars.NSGFW_HOSTING_PUBLIC_DATABASE_HOST }}
+      NSGFW_HOSTING_PUBLIC_DATABASE_GENERATION: ${{ vars.NSGFW_HOSTING_PUBLIC_DATABASE_GENERATION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -b packages/azure
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: hosting-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/hosting-evidence
+          merge-multiple: true
+      - name: Verify serving revisions, migrations and network reports
+        env:
+          NSGFW_HOSTING_NETWORK_EVIDENCE_DIR: ${{ runner.temp }}/hosting-evidence
+        run: pnpm exec vitest run --project azure packages/azure/test/hosting.azure.test.ts

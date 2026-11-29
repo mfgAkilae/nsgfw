@@ -32,7 +32,7 @@ set -eu
 case "$*" in
   'containerapp job start '*) echo run-42 ;;
   'containerapp job execution show '*'--job-execution-name run-42 -o json')
-    jq -n '{properties:{status:env.FIXTURE_STATUS,template:{containers:[{image:env.TF_VAR_image,name:"migrate",env:[{name:"DATABASE_URL",value:env.EXPECTED_DATABASE},{name:"NSGFW_DATABASE_GENERATION",value:env.EXPECTED_GENERATION}]}]}}}' ;;
+    jq -n '{properties:{status:env.FIXTURE_STATUS,template:{containers:[{image:env.TF_VAR_image,name:"migrate",args:["--role","migrate"],env:[{name:"DATABASE_URL",value:env.EXPECTED_DATABASE},{name:"NSGFW_DATABASE_GENERATION",value:env.EXPECTED_GENERATION}]}]}}}' ;;
   *) exit 1 ;;
 esac
 MOCK

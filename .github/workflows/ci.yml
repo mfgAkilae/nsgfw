@@ -81,11 +81,14 @@ jobs:
           echo '{"credHelpers":{"ghcr.io":"actions"}}' > "$DOCKER_CONFIG/config.json"
           target="ghcr.io/${GITHUB_REPOSITORY,,}:main"
           docker tag nsgfw:ci "$target"
-          docker push "$target"
-          repo_digest=$(docker image inspect "$target" --format '{{index .RepoDigests 0}}')
-          [[ $repo_digest =~ ^ghcr\.io/${GITHUB_REPOSITORY,,}@sha256:[0-9a-f]{64}$ ]]
+          set -o pipefail
+          docker push "$target" | tee "$RUNNER_TEMP/image-push.log"
+          digest=$(awk '$1 == "main:" && $2 == "digest:" {print $3}' "$RUNNER_TEMP/image-push.log")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          repo_digest="${target%:main}@$digest"
           mkdir -p "$RUNNER_TEMP/installation"
-          git archive "$GITHUB_SHA" infra scripts packages/azure/src/roles.json | tar -x -C "$RUNNER_TEMP/installation"
+          git archive "$GITHUB_SHA" infra scripts packages/azure/src/roles.json \
+            docs/runbooks/backup-recovery-exit.md docs/version-export.md docs/adr | tar -x -C "$RUNNER_TEMP/installation"
           jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
           tar -C "$RUNNER_TEMP/installation" -czf "$RUNNER_TEMP/nsgfw-installation.tar.gz" .
       - name: Attach the installation pinned to the verified image

@@ -16,6 +16,8 @@ for ((attempt=0; attempt<120; attempt++)); do
       jq -e '
         .properties.template.containers | length == 1 and (.[0] |
           .name == "migrate" and .image == env.EXPECTED_IMAGE and
+          (.command == null or .command == [] or .command == ["node","apps/server/dist/index.js"]) and
+          .args == ["--role","migrate"] and
           ([.env[] | select(.name=="DATABASE_URL").value] == [env.EXPECTED_DATABASE]) and
           ([.env[] | select(.name=="NSGFW_DATABASE_GENERATION").value] == [env.EXPECTED_GENERATION]))
       ' <<<"$result" >/dev/null

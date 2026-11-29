@@ -3,6 +3,8 @@ import { expect } from "vitest";
 interface Container {
   name: string;
   image: string;
+  command?: string[] | null;
+  args?: string[] | null;
   env?: { name: string; value?: string }[];
 }
 export interface HostingResource {
@@ -31,8 +33,15 @@ function workload(
   const container = containers[0];
   if (!container) throw new Error("Missing workload container");
   expect(container.name).toBe(role === "tool" ? "nsgfw" : "migrate");
+  if (role === "migrator") {
+    expect([[], ["node", "apps/server/dist/index.js"]]).toContainEqual(
+      container.command ?? [],
+    );
+    expect(container.args).toEqual(["--role", "migrate"]);
+  }
+  const environment = container.env;
   function value(name: string) {
-    const fields = container.env?.filter((field) => field.name === name);
+    const fields = environment?.filter((field) => field.name === name);
     if (fields?.length !== 1 || !fields[0]?.value)
       throw new Error("Missing " + name);
     return fields[0].value;
