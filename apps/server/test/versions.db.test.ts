@@ -111,6 +111,7 @@ import {
   allowCommit,
   previousPublisher,
   previous031Module,
+  deploymentWorkerTest,
   options,
   restartServer,
   type Cookies,
@@ -7945,7 +7946,13 @@ it("runs independent local work and fences replanning while a paired older PUT i
   expect(fake.writes).not.toContain(openingId);
 }, 20000);
 
-it("resumes from a resource checkpoint without a peer ARM receipt only after the observed policy matches", async () => {
+deploymentWorkerTest(
+  "resumes from a resource checkpoint without a peer ARM receipt only after the observed policy matches",
+  resumeFromResourceCheckpoint,
+  30000,
+);
+
+async function resumeFromResourceCheckpoint() {
   const peer = randomUUID();
   const {
     owner,
@@ -8019,18 +8026,55 @@ it("resumes from a resource checkpoint without a peer ARM receipt only after the
   await worker.deploy(tenantId, peer);
   expect((await jobFor(peer)).status).toBe("running");
   expect(fake.writes).not.toContain(openingId);
+  const opener = "nsg:" + openingId;
+  const barriers = () => armWriteWaits(db, tenantId, peer, 1, [opener]);
+  const [settling] = await barriers();
+  expect(settling?.seconds).toBe(2);
+  assert.instanceOf(settling?.readyAt, Date);
+  // Settle needs only the database clock. Run the worker when the opener is eligible.
+  await expect
+    .poll(barriers, {
+      timeout: 5000,
+      interval: 150,
+    })
+    .toEqual([]);
+  await worker.deploy(tenantId, peer);
+  expect(fake.writes).toEqual([openingId]);
+  fake.control.completed = true;
   await expect
     .poll(
       async () => {
-        await worker.deploy(tenantId, peer);
-        return fake.writes;
+        const result =
+          await sql`select from arm_resource_write where environment_id=${peer} and version=1 and id=${opener}
+          and status='inflight' and due_at<=clock_timestamp()`.execute(db);
+        return result.rows.length;
       },
-      { timeout: 5000 },
+      { timeout: 4000 },
     )
-    .toEqual([openingId]);
-}, 15000);
+    .toBe(1);
+  await worker.deploy(tenantId, peer);
+  expect((await jobFor(peer)).status).toBe("deployed");
+  expect(fake.writes).toEqual([openingId]);
+  const receipt = await deployments
+    .selectFrom("arm_resource_write")
+    .select(["status", "retry_started_at"])
+    .where("environment_id", "=", peer)
+    .where("version", "=", 1)
+    .where("id", "=", opener)
+    .executeTakeFirstOrThrow();
+  expect(receipt.status).toBe("confirmed");
+  expect(receipt.retry_started_at.getTime()).toBeGreaterThanOrEqual(
+    settling.readyAt.getTime(),
+  );
+}
 
-it("durably checkpoints Succeeded, takes a full Settle time on restart and releases the opening write once", async () => {
+deploymentWorkerTest(
+  "durably checkpoints Succeeded, takes a full Settle time on restart and releases the opening write once",
+  checkSettleAfterRestart,
+  30000,
+);
+
+async function checkSettleAfterRestart() {
   const {
     owner,
     request,
@@ -8138,7 +8182,7 @@ it("durably checkpoints Succeeded, takes a full Settle time on restart and relea
     takeoverDue,
   );
   expect(fake.writes).toEqual([closingId, openingId]);
-}, 30000);
+}
 
 it("starts a plain subnet dependency after confirmation without a Settle time on restart", async () => {
   const owner = await armSession();
