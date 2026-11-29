@@ -243,7 +243,15 @@ it("retains only one direct pinned translation under its current database identi
     .execute(async (trx) => {
       const first = await read(trx, "tenant", 1);
       expect(first).toStrictEqual(await view(1));
+      const inbound = first?.stored.nsgs.find(
+        (nsg) => nsg.managedNsgId === "ä",
+      )?.inbound;
+      const rule = inbound?.[0];
+      if (!rule) throw new Error("Missing cached inbound rule");
+      expect(Reflect.set(rule, "name", "changed by caller")).toBe(false);
+      expect(Reflect.deleteProperty(inbound, "0")).toBe(false);
       expect(await read(trx, "tenant", 1)).toBe(first);
+      expect(await read(trx, "tenant", 1)).toStrictEqual(await view(1));
 
       const otherTenant = await read(trx, "another-tenant", 1);
       expect(otherTenant).toStrictEqual(first);

@@ -87,6 +87,13 @@ function retainable(value: unknown, budget: { remaining: number }): boolean {
   return true;
 }
 
+// The retained value is JSON shared by subsequent drafts on this worker.
+function freezeTranslation(value: unknown): void {
+  if (value === null || typeof value !== "object") return;
+  for (const entry of Object.values(value)) freezeTranslation(entry);
+  Object.freeze(value);
+}
+
 /** One published translation per Preview worker. Drafts, provider observations,
  * and legacy views are always read from the current transaction. */
 export function previewTranslationReader() {
@@ -135,6 +142,7 @@ export function previewTranslationReader() {
       translation &&
       retainable(translation, { remaining: previewTranslationMaxUnits })
     ) {
+      freezeTranslation(translation);
       cached = { key, translation };
       expiry = setTimeout(clear, previewTranslationLifetimeMs).unref();
     }
