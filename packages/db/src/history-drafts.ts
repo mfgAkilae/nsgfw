@@ -602,6 +602,11 @@ export async function prepareEmergencyRevert(
     .values({ tenant_id: tenant, object_id: actor.id })
     .onConflict((c) => c.columns(["tenant_id", "object_id"]).doNothing())
     .execute();
+  const head = await trx
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirstOrThrow();
   const set = await writeHistoryDraft(
     trx,
     tenant,
@@ -609,7 +614,7 @@ export async function prepareEmergencyRevert(
     actor.id,
     "revert",
     version,
-    version,
+    head.number,
     plan,
     plan.zoneChanges,
     "Revert V" + String(version),
@@ -619,11 +624,6 @@ export async function prepareEmergencyRevert(
     .set({ revision: set.revision })
     .where("id", "=", set.id)
     .execute();
-  const head = await trx
-    .selectFrom("rule_base_version")
-    .select("number")
-    .orderBy("number", "desc")
-    .executeTakeFirstOrThrow();
   if (head.number > version) {
     const latest = await baseline(trx, head.number);
     const { inventory, internal_address_space } = await trx
@@ -643,7 +643,7 @@ export async function prepareEmergencyRevert(
       inventory,
       actor,
       record,
-      set.id,
+      { id: set.id, inverseBase: version },
     );
   }
   await sql`insert into change_set_submission(set_id,revision,policy_pending,submitted_by)

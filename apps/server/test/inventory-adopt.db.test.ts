@@ -24,7 +24,6 @@ import {
   app,
   db,
   previous036Module,
-  replica,
   schema,
   tenantId,
   envId,
