@@ -21,7 +21,11 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { recoveryStatus } from "./instance-recovery.js";
-import { prepareDeployment, publicationLock } from "./deployment-plan.js";
+import {
+  hasDeploymentPlan,
+  prepareDeployment,
+  publicationLock,
+} from "./deployment-plan.js";
 import {
   armBaseline,
   deployedArmCheckpoint,
@@ -696,7 +700,7 @@ async function runWrites(
     ) select version,
     (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('failed','uncertain') order by w.position limit 1) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
-    where environment_id=${env} and status='running' and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
+    where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
     and (w.status='inflight' or (w.status='pending' and not exists(
       select from blocked b where (b.version,b.id)=(w.version,w.id)))) )`.execute(

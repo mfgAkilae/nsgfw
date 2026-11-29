@@ -28,6 +28,10 @@ import { versionEntities } from "./version-values.js";
 import type { LeaseGuard } from "./deployment-lease.js";
 
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
+// Modern plans record even an empty plan. Before that marker existed, only
+// ordinary resource writes prove the worker actually materialized a plan.
+export const hasDeploymentPlan = sql`(d.write_order_recorded or exists(select from arm_resource_write planned
+  where (planned.environment_id,planned.version)=(d.environment_id,d.version) and planned.id not like 'overwrite/%'))`;
 export function plannedArmTarget(
   value:
     | TranslationSnapshot["nsgs"][number]
@@ -69,19 +73,24 @@ export async function prepareDeployment(
       version: number;
       status: string;
       write_order_recorded: boolean;
+      has_plan: boolean;
       latest: number;
       held: boolean;
       plan_version: number | null;
-    }>`select version,status,write_order_recorded,plan_version,${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
+    }>`select version,status,write_order_recorded,plan_version,
+        ${hasDeploymentPlan} as has_plan,
+        ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
     );
     if (!job || job.held) return;
-    if (job.status === "waiting") {
+    if (
+      job.status === "waiting" ||
+      (job.status === "running" && !job.has_plan)
+    ) {
       const resumed =
-        await sql<DeploymentChange>`update arm_deployment d set status=case when replan_hold is not null and not write_order_recorded and not exists(
-          select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)) then 'queued' else 'running' end,
+        await sql<DeploymentChange>`update arm_deployment d set status=${job.has_plan ? "running" : "queued"},
           replan_hold=null,settle_from=clock_timestamp()
-        where environment_id=${env} and version=${job.version} and (replan_hold is not null or not ${onlyPeerWork(tenant)})
+        where environment_id=${env} and version=${job.version} and (d.status='running' or replan_hold is not null or not ${onlyPeerWork(tenant)})
         returning environment_id,version,status`.execute(trx);
       if (resumed.rows[0]) job.status = resumed.rows[0].status;
       await auditDeployment(trx, record, tenant, resumed.rows);
@@ -116,13 +125,7 @@ export async function prepareDeployment(
         where environment_id=${env} and version=${job.version} and status in ('failed','uncertain') and id in(select id from resumed)`.execute(
         trx,
       );
-      // With zero planned writes the failure was in planning. A failed final
-      // verification already has its plan and repeats only the readbacks.
-      const plan =
-        await sql`select from arm_resource_write where environment_id=${env} and version=${job.version} limit 1`.execute(
-          trx,
-        );
-      job.status = plan.rows.length ? "running" : "queued";
+      job.status = job.has_plan ? "running" : "queued";
       if (job.status === "queued")
         await sql`update arm_resource_write set rechecked_for=null where environment_id=${env} and version<${job.version} and status='uncertain'`.execute(
           trx,
@@ -154,12 +157,12 @@ export async function prepareDeployment(
         );
       if (probes.rows.length) {
         const resumed =
-          await sql<DeploymentChange>`update arm_deployment set status='running',error=null
+          await sql<DeploymentChange>`update arm_deployment set status=${job.has_plan ? "running" : "queued"},error=null
           where environment_id=${env} and version=${job.version} returning environment_id,version,status`.execute(
             trx,
           );
         await auditDeployment(trx, record, tenant, resumed.rows);
-        job.status = "running";
+        job.status = job.has_plan ? "running" : "queued";
       }
     }
     // Preserve materialized plans from earlier workers. At the same Version
@@ -340,7 +343,7 @@ export async function prepareDeployment(
     }>`select d.version,d.settle_from::text as floor,array(select w.id from arm_resource_write w
         where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('pending','inflight','superseded')) as ids
       from arm_deployment d where d.environment_id=${env} and (d.version<${version} or (${replan} and d.version=${version})) and exists(select from arm_resource_write w
-        where (w.environment_id,w.version)=(d.environment_id,d.version)) order by d.version desc limit 1`.execute(
+        where (w.environment_id,w.version)=(d.environment_id,d.version) and w.id not like 'overwrite/%') order by d.version desc limit 1`.execute(
       trx,
     );
     const active = prior
@@ -556,13 +559,11 @@ export async function prepareDeployment(
           ...planWrites(projected, target, facts).edges,
         ];
         paired = edges.some((edge) => {
-          const before = ownerOf(
-            edge.before.slice(edge.before.indexOf(":") + 1),
-          );
-          const after = ownerOf(edge.after.slice(edge.after.indexOf(":") + 1));
+          const before = edge.before.slice(edge.before.indexOf(":") + 1);
+          const after = edge.after.slice(edge.after.indexOf(":") + 1);
           return (
-            (before === pending.environment_id && after === env) ||
-            (after === pending.environment_id && before === env)
+            (before === id && ownerOf(after) === env) ||
+            (after === id && ownerOf(before) === env)
           );
         });
       } catch {
@@ -642,7 +643,7 @@ export async function prepareDeployment(
       );
     }
     const started =
-      await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,
+      await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
         settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
           ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
         trx,

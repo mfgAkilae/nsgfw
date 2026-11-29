@@ -7548,6 +7548,269 @@ it("reports an independent local failure while a sibling write still waits for i
   expect(fake.writes).toEqual([]);
 }, 15000);
 
+async function expectPublishedNsg(
+  worker: typeof db,
+  resources: ReturnType<typeof deploymentFixture>["resources"],
+  resourceId: string,
+  version: number,
+) {
+  const { arm_state: checkpoint } = await worker
+    .selectFrom("deployed_state")
+    .select("arm_state")
+    .where("resource_id", "=", resourceId)
+    .executeTakeFirstOrThrow();
+  if (checkpoint?.kind !== "nsg") throw Error("Missing confirmed NSG");
+  const { nsgs } = await worker
+    .selectFrom("version_translation")
+    .select("nsgs")
+    .where("version", "=", version)
+    .executeTakeFirstOrThrow();
+  const policy = nsgs.find((n) => n.managedNsgId === resourceId);
+  assert.isDefined(policy);
+  expect(checkpoint.rules).toEqual(armSecurityRules(policy));
+  expect(checkpoint.tags["nsgfw-version"]).toBe(String(version));
+  const live = resources.get(resourceId);
+  assert.isDefined(live);
+  expect(armDifferences(live, checkpoint)).toEqual([]);
+}
+
+it("deploys the V2 closer while an unrelated NSG PUT is in flight in the opener's Environment", async () => {
+  const peer = randomUUID();
+  const {
+    owner,
+    request,
+    fake,
+    closingId,
+    openingId,
+    sideId,
+    restoreBaseline,
+  } = await crossingDeployment(false, peer, true);
+  await setCrossingSettle(owner, 1);
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await restoreBaseline();
+  await withDriftRoles(async (api, worker) => {
+    const jobs = armDeploymentJobs(
+      worker,
+      tenantId,
+      deploymentAccess(),
+      deploymentArm(fakeCredential, sharedReadBudget(worker), fake.transport),
+    );
+    const runtime = await buildAppServer(undefined, { ...options, db: api });
+    try {
+      await jobs.deploy(tenantId, peer);
+      expect(fake.writes).toEqual([sideId]);
+      const next = await edit(owner, "web-local", "Web local", "create", {
+        source: ["web"],
+        destination: ["vnet"],
+        service: ["rdp"],
+        action: "allow",
+      });
+      expect((await post(app, owner, next)).statusCode).toBe(201);
+      await jobs.deploy(tenantId, envId);
+      expect(fake.writes).toEqual([sideId, closingId]);
+      const detail = async (env: string, version: number) => {
+        const res = await runtime.inject({
+          url: `/api/deployments/${env}/${String(version)}`,
+          cookies: owner,
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        return res.json<DeploymentDetail>();
+      };
+      expect((await detail(peer, 1)).writes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ resourceId: sideId, status: "inflight" }),
+          expect.objectContaining({ resourceId: openingId, status: "pending" }),
+        ]),
+      );
+      expect(await detail(envId, 2)).toMatchObject({
+        status: "running",
+        writes: [{ resourceId: closingId, status: "inflight" }],
+      });
+      fake.control.completed = true;
+      await expect
+        .poll(
+          async () => {
+            await jobs.deploy(tenantId, envId);
+            return (await detail(envId, 2)).status;
+          },
+          { timeout: 7000 },
+        )
+        .toBe("deployed");
+      await expect
+        .poll(
+          async () => {
+            await jobs.deploy(tenantId, peer);
+            return (await detail(peer, 1)).status;
+          },
+          { timeout: 7000 },
+        )
+        .toBe("deployed");
+      await expectPublishedNsg(worker, fake.resources, closingId, 2);
+      await expectPublishedNsg(worker, fake.resources, openingId, 1);
+      expect(fake.writes).toEqual([sideId, closingId, openingId]);
+    } finally {
+      await runtime.close();
+    }
+  });
+}, 30000);
+
+it("materializes the V2 opener after an independent Overwrite completes during the initial peer wait", async () => {
+  const peer = randomUUID();
+  const {
+    owner,
+    request,
+    fake,
+    closingId,
+    openingId,
+    sideId,
+    restoreBaseline,
+  } = await crossingDeployment(false, peer, true);
+  await setCrossingSettle(owner, 1, 3);
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  await restoreBaseline();
+  await withDriftRoles(async (api, worker) => {
+    const jobs = armDeploymentJobs(
+      worker,
+      tenantId,
+      deploymentAccess(),
+      deploymentArm(fakeCredential, sharedReadBudget(worker), fake.transport),
+    );
+    const runtime = await buildAppServer(undefined, { ...options, db: api });
+    try {
+      fake.control.synchronous = true;
+      await expect
+        .poll(async () => {
+          await jobs.deploy(tenantId, peer);
+          return (await jobFor(peer)).status;
+        })
+        .toBe("waiting");
+      fake.control.synchronous = false;
+      await jobs.deploy(tenantId, envId);
+      expect(fake.writes).toEqual([sideId, closingId]);
+      const next = await edit(owner, "api-local", "API local", "create", {
+        source: ["api"],
+        destination: ["vnet"],
+        service: ["rdp"],
+        action: "allow",
+      });
+      expect((await post(app, owner, next)).statusCode).toBe(201);
+      await jobs.deploy(tenantId, peer);
+      expect(await jobFor(peer)).toMatchObject({
+        version: 2,
+        status: "waiting",
+        write_order_recorded: false,
+        replan_hold: { id: "nsg:" + closingId, version: 1 },
+      });
+      const side = fake.resources.get(sideId);
+      assert.isDefined(side?.tags);
+      delete side.tags["nsgfw-zone"];
+      const baseline = (
+        await db
+          .selectFrom("deployed_state")
+          .select("arm_state")
+          .where("resource_id", "=", sideId)
+          .executeTakeFirstOrThrow()
+      ).arm_state;
+      if (!baseline) throw Error("Missing confirmed side NSG");
+      const differences = armDifferences(side, baseline);
+      const stamp = new Date().toISOString();
+      await sql`insert into drift_check(environment_id,attempted_at,unavailable) values(${peer},${stamp},false)`.execute(
+        db,
+      );
+      await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+        values(${peer},'nsg',${sideId},${JSON.stringify(baseline)}::jsonb,${JSON.stringify(differences)}::jsonb,${stamp},${stamp},'reconcile')`.execute(
+        db,
+      );
+      const response = await runtime.inject({
+        method: "POST",
+        url: "/api/deployments/drift/overwrite",
+        cookies: owner,
+        headers: { origin },
+        payload: { environmentId: peer, resourceId: sideId, checkedAt: stamp },
+      });
+      expect(response.statusCode, response.body).toBe(202);
+      fake.control.synchronous = true;
+      await expect
+        .poll(async () => {
+          await jobs.deploy(tenantId, peer);
+          return (
+            await sql`select from arm_resource_write where environment_id=${peer} and version=2 and id like 'overwrite/%' and status='confirmed'`.execute(
+              worker,
+            )
+          ).rows.length;
+        })
+        .toBe(1);
+      expect(await jobFor(peer)).toMatchObject({
+        status: "waiting",
+        write_order_recorded: false,
+      });
+      expect(fake.writes).toEqual([sideId, closingId, sideId]);
+      fake.control.completed = true;
+      await expect
+        .poll(
+          async () => {
+            await jobs.deploy(tenantId, envId);
+            return (await jobFor(envId)).status;
+          },
+          { timeout: 7000 },
+        )
+        .toBe("deployed");
+      // Resume first materializes the opener, which inherits the pinned deadline.
+      await jobs.deploy(tenantId, peer);
+      expect(await jobFor(peer)).toMatchObject({
+        status: "running",
+        write_order_recorded: true,
+      });
+      const [barrier] = await armWriteWaits(worker, tenantId, peer, 2, [
+        "nsg:" + openingId,
+      ]);
+      assert.instanceOf(barrier?.readyAt, Date);
+      expect(fake.writes).not.toContain(openingId);
+      await expect
+        .poll(
+          async () => {
+            await jobs.deploy(tenantId, peer);
+            return (await jobFor(peer)).status;
+          },
+          { timeout: 7000 },
+        )
+        .toBe("deployed");
+      expect(await jobFor(peer)).toMatchObject({
+        version: 2,
+        write_order_recorded: true,
+        prechecked: true,
+      });
+      const view = await runtime.inject({
+        url: `/api/deployments/${peer}/2`,
+        cookies: owner,
+      });
+      expect(view.statusCode, view.body).toBe(200);
+      expect(view.json<DeploymentDetail>().writes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            resourceId: openingId,
+            status: "confirmed",
+          }),
+          expect.objectContaining({ resourceId: sideId, status: "confirmed" }),
+        ]),
+      );
+      expect(fake.writes).toEqual([sideId, closingId, sideId, openingId]);
+      const receipt = await sql<{
+        started: Date;
+      }>`select retry_started_at as started from arm_resource_write
+        where environment_id=${peer} and version=2 and id=${"nsg:" + openingId}`.execute(
+        worker,
+      );
+      expect(receipt.rows[0]?.started.getTime()).toBeGreaterThanOrEqual(
+        barrier.readyAt.getTime(),
+      );
+      await expectPublishedNsg(worker, fake.resources, openingId, 2);
+    } finally {
+      await runtime.close();
+    }
+  });
+}, 30000);
+
 it("runs independent local work and fences replanning while a paired older PUT is in flight", async () => {
   const peer = randomUUID();
   const {
@@ -7998,13 +8261,17 @@ it("carries a confirmed Crossing predecessor into a superseding Version and prot
   expect(fake.writes).toEqual([closingId]);
 }, 15000);
 
-async function setCrossingSettle(owner: Cookies, seconds: number) {
+async function setCrossingSettle(
+  owner: Cookies,
+  seconds: number,
+  privateEndpointSettleSeconds?: number,
+) {
   const changed = await app.inject({
     url: "/api/instance/settings",
     method: "PATCH",
     cookies: owner,
     headers: { origin },
-    payload: { settleSeconds: seconds },
+    payload: { settleSeconds: seconds, privateEndpointSettleSeconds },
   });
   expect(changed.statusCode).toBe(204);
 }
