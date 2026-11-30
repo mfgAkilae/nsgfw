@@ -26,6 +26,10 @@ export async function up(db: Kysely<unknown>) {
         or exists(select from object_operation where set_id=new.set_id and revision<=new.revision and asg_pin is not null)
         or exists(select from version_fact where kind='inventory' and end_version is null
           and value->>'field'='externalAsgs' and (value->'entry') ? 'members')
+        or exists(select from change_set s
+          join environment e on e.tenant_id=s.tenant_id and e.inventory='verified'
+          join inventory_poll p on p.environment_id=e.id and p.revision=e.revision and p.available
+          where s.id=new.set_id and (p.facts->'facts') @> '[{"kind":"externalAsg"}]'::jsonb)
       ) then
         raise exception 'External ASG publication requires an ASG-capable publisher';
       end if;
