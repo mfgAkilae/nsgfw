@@ -653,12 +653,13 @@ export async function claimExpiryProposal(
       }>`select s.owner_id as owner,s.base_version as base,r.value || '{"enabled":false}'::jsonb as proposed, r.end_version is null as live
       from rule_expiry_action a join change_set s on s.id=a.set_id join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version
       where a.tenant_id=${tenant} and s.id=${setId} and r.value->>'action'='deny'
+      and (s.owner_id=${toolActor} or (s.owner_id=${user} and s.id=${current?.set_id ?? null}::uuid))
       and (not s.discarded or (s.owner_id=${toolActor} and r.end_version is not null)) for update of s`.execute(
         trx,
       )
     ).rows[0];
-    const own = current?.set_id === setId && proposal?.owner === user;
-    if (!proposal || (!own && proposal.owner !== toolActor)) return 404;
+    if (!proposal) return 404;
+    const own = current?.set_id === setId && proposal.owner === user;
     if (!proposal.live)
       return own || hasRole(grants, "editor", ["instance"]) ? 409 : 404;
     const head = await latestVersion(trx);

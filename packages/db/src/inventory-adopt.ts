@@ -308,7 +308,7 @@ export function claimInventoryProposal(
     await lockDraftAuthor(trx, tenant, actor);
     await lockDraftPublication(trx);
     const person = { tenant, id: actor.id };
-    await lockSelection(trx, person, { toolTarget: id });
+    await lockSelection(trx, person);
     const {
       rows: [set],
     } = await sql<{

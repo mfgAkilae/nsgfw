@@ -78,21 +78,22 @@ export async function isChangeSetAuthor(
 export async function lockSelection(
   db: Db,
   person: Person,
-  options: { target?: string; discard?: boolean; toolTarget?: string } = {},
+  options: { target?: string; discard?: boolean; revertTarget?: string } = {},
 ) {
   const selected = options.discard
     ? open
     : sql`(s.id=${options.target ?? null}::uuid or s.id=(select set_id from current_change_set
       where tenant_id=${person.tenant} and owner_id=${person.id}))`;
-  // A tool proposal can be taken over before the editor is a participant.
-  // Lock it alongside the current draft in the same order as ordinary switches.
-  const toolTarget = options.toolTarget
-    ? sql`or (s.tenant_id=${person.tenant} and s.id=${options.toolTarget} and ${open}
-      and (s.owner_id=${inventoryActor} or ${toolRevert}))`
+  // A prepared Revert can also be a person's selected draft. Order its lock
+  // with the selection as for ordinary switches. The Inbox claim on older
+  // replicas locks the selection first and the tool-owned Inventory proposal second.
+  const revertTarget = options.revertTarget
+    ? sql`or (s.tenant_id=${person.tenant} and s.id=${options.revertTarget} and ${open}
+      and ${toolRevert})`
     : sql``;
   const locked = await sql<{
     id: string;
-  }>`select s.id from change_set s where (${participant(person)} and ${selected}) ${toolTarget}
+  }>`select s.id from change_set s where (${participant(person)} and ${selected}) ${revertTarget}
     order by s.id for no key update of s`.execute(db);
   return locked.rows;
 }
@@ -419,7 +420,7 @@ async function manageToolSet(
 ) {
   if (dismiss !== undefined && !dismiss.trim()) return 422;
   if ((await recoveryStatus(trx)).mode !== "normal") return 409;
-  await lockSelection(trx, author, { toolTarget: id });
+  await lockSelection(trx, author, { revertTarget: id });
   const target = (
     await sql<{ revision: number; inventory: boolean; escalated: boolean }>`
     select s.revision, s.owner_id=${inventoryActor} as inventory,

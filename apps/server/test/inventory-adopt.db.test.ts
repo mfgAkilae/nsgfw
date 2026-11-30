@@ -735,7 +735,7 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
 }, 30000);
 
 it.each(["management", "inbox"] as const)(
-  "locks a lower-ID Inventory proposal before the selected draft on %s takeover",
+  "locks the selected draft before a lower-ID Inventory proposal on %s takeover",
   async (route) => {
     const person = randomUUID();
     const editor = await session(person);
@@ -799,9 +799,9 @@ it.each(["management", "inbox"] as const)(
           await sql<{
             pid: number;
           }>`select pg_backend_pid() as pid from change_set
-          where id=${proposal.id} for no key update`.execute(holder)
+          where id=${draft} for no key update`.execute(holder)
         ).rows[0]?.pid;
-        if (!pid) throw new Error("Missing locked proposal");
+        if (!pid) throw new Error("Missing locked draft");
         pending = takeOver();
         await expect
           .poll(
@@ -813,7 +813,7 @@ it.each(["management", "inbox"] as const)(
               ).rows[0]?.waiting,
           )
           .toBe(true);
-        await sql`select id from change_set where id=${draft} for no key update nowait`.execute(
+        await sql`select id from change_set where id=${proposal.id} for update nowait`.execute(
           holder,
         );
       });

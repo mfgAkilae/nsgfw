@@ -766,6 +766,19 @@ it.each(["protected", "mixed", "rejected"] as const)(
       const claim = await takeOver();
       expect(claim.statusCode, claim.body).toBe(200);
       expect((await takeOver()).statusCode).toBe(200);
+      // The other editor's old Inbox must not wait for a draft already claimed by this editor.
+      await db.transaction().execute(async (holder) => {
+        await sql`select id from change_set where id=${row.id} for no key update`.execute(
+          holder,
+        );
+        const olderInbox = await app.inject({
+          url: "/api/instance/rule-expiry/" + row.id + "/claim",
+          method: "POST",
+          headers: { origin },
+          cookies: owner,
+        });
+        expect(olderInbox.statusCode, olderInbox.body).toBe(404);
+      });
       const list = async () =>
         (await app.inject({ url: "/api/change-sets", cookies: editor })).json<{
           sets: { id: string; ownerId: string; current: boolean }[];
