@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAppServer } from "../apps/server/dist/http.js";
 import {
+  submitPreparedExpiries,
+  publishApprovedExpiries,
   publishScheduledCommits,
   changeAssignment,
   migrate,
@@ -43,8 +45,10 @@ const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
 const layerWarnings = process.argv.includes("--layer-warnings");
 const scheduleFixture = process.argv.includes("--scheduled-commits");
+const retranslationFixture = process.argv.includes("--retranslation");
 const emergencyFixture = process.argv.includes("--emergency");
 const versionFixture =
+  retranslationFixture ||
   scheduleFixture ||
   emergencyFixture ||
   layerWarnings ||
@@ -55,11 +59,13 @@ const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const versionPort = scheduleFixture
-  ? (process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
-  : emergencyFixture
-    ? (process.env.EMERGENCY_PORT ?? 18120)
-    : (process.env.VERSIONS_PORT ?? 18084);
+const versionPort = retranslationFixture
+  ? (process.env.RETRANSLATION_PORT ?? 18136)
+  : scheduleFixture
+    ? (process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
+    : emergencyFixture
+      ? (process.env.EMERGENCY_PORT ?? 18120)
+      : (process.env.VERSIONS_PORT ?? 18084);
 const appPort = policyFixture
   ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
   : health
@@ -292,7 +298,7 @@ if (!adminSetup) {
         zoneId: zone.id,
         vnetId: zone.vnetId,
         prefixes: zone.prefixes,
-        nsgId: onboarding ? zone.managedNsgId : null,
+        nsgId: onboarding || retranslationFixture ? zone.managedNsgId : null,
       }),
     })
     .onConflict((oc) =>
@@ -400,12 +406,39 @@ if (!adminSetup) {
       outsideZonePrefixes: [],
       privateEndpointSubnetIds: [],
     });
+    // Recorded predecessor output. The worker must discover this difference
+    // from the pinned Version and build its own empty Change set.
+    const historic = snapshot.nsgs.map((n) => ({
+      ...n,
+      inbound: n.inbound.map((r) =>
+        retranslationFixture && r.name === "nsgfw-denyall-in"
+          ? { ...r, name: "historical-deny-all-in" }
+          : r,
+      ),
+    }));
+    if (retranslationFixture) {
+      await db
+        .updateTable("instance_commit_policy")
+        .set({ approval_level: "none" })
+        .execute();
+      await db
+        .insertInto("deployed_state")
+        .values(
+          historic.map((n) => ({
+            kind: "nsg" as const,
+            resource_id: n.managedNsgId,
+            environment_id: zone.environmentId,
+            value: JSON.stringify(n),
+          })),
+        )
+        .execute();
+    }
     await db
       .insertInto("legacy_version_translation")
       .values({
         version: 0,
         inventory: JSON.stringify(snapshot.inventory),
-        nsgs: JSON.stringify(snapshot.nsgs),
+        nsgs: JSON.stringify(historic),
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
@@ -539,6 +572,16 @@ if (!adminSetup) {
         first_version: 0,
         end_version: null,
       })
+      .execute();
+    // Keep the genesis translation aligned with the seeded baseline Rule.
+    await db
+      .updateTable("legacy_version_translation")
+      .set({
+        nsgs: JSON.stringify(initial.nsgs),
+        usage: JSON.stringify(initial.usage),
+        placements: JSON.stringify(initial.placements),
+      })
+      .where("version", "=", 0)
       .execute();
     await db
       .insertInto("deployed_state")
@@ -968,6 +1011,20 @@ const app = await buildAppServer(undefined, {
     },
   },
 });
+
+if (retranslationFixture)
+  app.post("/fixture/retranslation-worker", async () => {
+    await submitPreparedExpiries(
+      db,
+      tenantId,
+      () => Promise.resolve({ blocked: false, findings: [] }),
+      fixturePaths,
+    );
+    await publishApprovedExpiries(db, { tenantId, paths: fixturePaths }, () =>
+      Promise.resolve(null),
+    );
+    return {};
+  });
 
 const scheduleWorker =
   scheduleFixture && process.env.NSGFW_FIXTURE_WORKER_URL

@@ -4248,11 +4248,17 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
   };
   const dualStack = { ...adopted, subnets: [pinnedSubnet] };
   const laterZone = { ...zone, prefixes: ["10.0.2.0/24"], name: "New edge" };
-  const active = await db
-    .selectFrom("version_translation")
-    .selectAll()
-    .where("version", "=", 2)
-    .executeTakeFirstOrThrow();
+  // The historical Adopt wrote its translation for the new pinned prefixes.
+  // Reusing the preceding Version's NSGs would model an actual engine difference.
+  const beforeAdopt = await workspace(owner);
+  const adoptedTranslation = createTranslationSnapshot(
+    ruleBaseSchema.parse({
+      ...base,
+      zones: [laterZone],
+      rules: beforeAdopt.rules,
+    }),
+    dualStack,
+  );
   await db.transaction().execute(async (trx) => {
     await trx.insertInto("rule_base_version").values({ number: 3 }).execute();
     await trx
@@ -4276,8 +4282,8 @@ it("requires a separate Zone choice and keeps the Retired NSG associated through
       .values({
         version: 3,
         inventory: JSON.stringify(dualStack),
-        nsgs: JSON.stringify(active.nsgs),
-        usage: JSON.stringify(active.usage),
+        nsgs: JSON.stringify(adoptedTranslation.nsgs),
+        usage: JSON.stringify(adoptedTranslation.usage),
       })
       .execute();
   });

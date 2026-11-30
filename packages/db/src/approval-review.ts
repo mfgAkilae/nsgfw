@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Transaction, type Kysely, sql } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import {
+  engineVersion,
   armSecurityRules,
   computeDraftPreview,
   versionWriteState,
@@ -365,6 +366,8 @@ export async function applyReview(
     )
   )
     return { status: 403 } as const;
+  if (decision === "reject" && set.owner_id === "tool:retranslation")
+    return { status: 403 } as const;
   if (decision === "submit" && set.owner_id !== actor.id)
     return { status: 403 } as const;
   if (set.revision !== revision || (decision !== "submit" && !set.submitted))
@@ -669,14 +672,17 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         })[];
         unverifiedDeletes: string[];
       } | null;
-    }>`select s.id,s.revision,s.owner_id,u.policy_review,
+      base: number;
+      description: string;
+      policyPending: boolean;
+    }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
       p.set_id is not null as "hasPreview",
       coalesce(p.summary->>'status'='blocked',false) as blocked,
       coalesce(p.result#>>'{toolPaths,hold}'='closingToolPath',false) as closing_path,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
-      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and (not u.policy_pending or s.retranslation_engine is not null)
       left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
-      where s.tenant_id=${tenant} and not s.discarded and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
+      where s.tenant_id=${tenant} and not s.discarded and (s.retranslation_engine is null or s.retranslation_engine=${engineVersion}) and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
       trx,
     );
     const result = [];
@@ -709,7 +715,23 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
             !("kind" in actor && actor.kind === "servicePrincipal"))) &&
         manual.length > 0 &&
         manual.every((r) => hasRole(access.grants, "editor", r.path));
-      if (!row.participant && !eligible.length && !canClaim) continue;
+      const retranslation = row.owner_id === "tool:retranslation";
+      const manualCommit =
+        retranslation &&
+        !("kind" in actor && actor.kind === "servicePrincipal") &&
+        manual.length > 0 &&
+        manual.every((r) => hasRole(access.grants, "editor", r.path));
+      const admin =
+        retranslation &&
+        requirements.some((r) => hasRole(access.grants, "admin", r.path));
+      if (
+        !row.participant &&
+        !eligible.length &&
+        !canClaim &&
+        !manualCommit &&
+        !admin
+      )
+        continue;
       const valid = await validApprovals(
         trx,
         tenant,
@@ -758,14 +780,32 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         ...(row.owner_id === "tool:inventory-adopt" && {
           claimKind: "inventoryAdopt" as const,
         }),
+        ...(retranslation && { retranslation: true }),
+        ...(row.policyPending && { policyPending: true }),
+        ...(manualCommit &&
+          row.hasPreview &&
+          !blocked &&
+          !row.policyPending &&
+          !missing.length && {
+            proposalCommit: {
+              token: JSON.stringify([row.id, row.base]),
+              description: row.description,
+            },
+          }),
         canClaim,
-        canReview: row.hasPreview && (row.participant || eligible.length > 0),
-        state: blocked || missing.length ? "submitted" : "approved",
+        canReview:
+          row.hasPreview &&
+          (row.participant || eligible.length > 0 || manualCommit || admin),
+        state:
+          blocked || row.policyPending || missing.length
+            ? "submitted"
+            : "approved",
         canApprove:
           row.hasPreview &&
           !blocked &&
+          !row.policyPending &&
           eligible.some((r) => r.level !== "four-eyes" || !author),
-        canReject: eligible.length > 0,
+        canReject: !retranslation && eligible.length > 0,
         canWithdraw:
           (
             await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(

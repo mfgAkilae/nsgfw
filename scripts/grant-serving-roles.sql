@@ -83,3 +83,6 @@ grant select,insert on recovery_difference_decision to :"api_role";
 grant select,insert,update(verified_at) on recovery_handover_resource to :"api_role";
 grant select,insert,update on recovery_difference_snapshot to :"api_role";
 grant select,insert on recovery_adopted_field to :"api_role";
+
+-- Extend the configured column grants to the engine review fields.
+select grant_retranslation_runtime();

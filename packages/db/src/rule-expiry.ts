@@ -1,3 +1,4 @@
+import { publicationLock } from "./deployment-plan.js";
 import { nextVersionNumber, recoveryStatus } from "./instance-recovery.js";
 import {
   scopeApprovalLevels,
@@ -318,7 +319,13 @@ async function processRule(
   };
   const translation =
     snapshot &&
-    translateDraft({ baseline: base, candidate, stored: snapshot, edits: [] });
+    translateDraft({
+      baseline: base,
+      candidate,
+      stored: snapshot,
+      edits: [],
+      engineReview: "carry",
+    });
   const next = translation?.snapshot;
   const policy = await readToolPaths(db, tenant);
   const impact =
@@ -358,6 +365,7 @@ async function processRule(
     return;
   }
   await lockPublicationAuthors(db, tenant, toolActor);
+  await publicationLock.execute(db);
   const setId = await prepare(
     db,
     tenant,
@@ -393,6 +401,11 @@ async function processRule(
     reviewToolPaths(setId, 1, policy, settings.paths ?? []).reviewKey,
     next,
     record,
+    {
+      carryEnvironmentIds: base.zones
+        .filter((z) => translation.preview.affectedZoneIds.includes(z.id))
+        .map((z) => z.environmentId),
+    },
   );
   record({
     ...identity,

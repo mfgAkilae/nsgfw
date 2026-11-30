@@ -1,9 +1,15 @@
+import {
+  preparedRetranslation,
+  retranslationPublisher,
+  prepareRetranslation,
+} from "./retranslation.js";
 import { preparedRevert, revertPublisher } from "./prepared-revert.js";
 import { approvalRequirements, missingApprovals } from "./approval-review.js";
 import {
   blockingEffect,
   digestEvidence,
   emergencyAuthorized,
+  emergencyMissing,
   emergencyScopeKey,
   findingKey,
 } from "./emergency.js";
@@ -71,7 +77,7 @@ export async function draftPolicyCheck(
       join change_set_preview p on p.set_id=s.id and p.revision=s.revision
       where s.tenant_id=${tenant} and s.id=${setId} and not s.discarded and (
         (s.owner_id='tool:rule-expiry' and exists(select from rule_expiry_action a join rule_base_value r on r.kind='rule' and r.id=a.rule_id and r.first_version=a.rule_version and r.end_version is null where a.set_id=s.id and a.tenant_id=s.tenant_id))
-        or (${preparedRevert} and p.result #>> '{toolPaths,hold}' is null and not exists(select from rebase_conflict f where f.set_id=s.id and f.resolved_revision is null))
+        or ((${preparedRetranslation} or (${preparedRevert})) and p.result #>> '{toolPaths,hold}' is null and not exists(select from rebase_conflict f where f.set_id=s.id and f.resolved_revision is null))
         or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null))
       and not exists(select from version_commit c where c.set_id=s.id)`.execute(
         trx,
@@ -100,6 +106,7 @@ export async function draftPolicyCheck(
   const source = await loadPreview(db, { set_id: setId, revision }, paths);
   if (!source) return { status: 409 };
   const draft = materializePreview(source);
+  if (purpose === "emergency") draft.engineReview = "carry";
   const translation = translateDraft(draft);
   const preview = computeDraftPreview(draft, translation);
   if (preview.status !== "ready") return { status: 409 };
@@ -159,12 +166,9 @@ export async function draftPolicyCheck(
           draft,
           translation,
         );
-        const missing = await missingApprovals(
-          trx,
-          tenant,
-          setId,
-          revision,
-          requirements,
+        const missing = emergencyMissing(
+          await missingApprovals(trx, tenant, setId, revision, requirements),
+          translation.carriedZoneIds,
         );
         if (!emergencyAuthorized(access.grants, requirements, missing)) return;
         scopeKey = await emergencyScopeKey(trx, setId, requirements, missing);
@@ -396,6 +400,7 @@ export async function submitPreparedExpiries(
   check: CheckPlannedPolicies,
   paths?: readonly Flow[],
 ) {
+  await prepareRetranslation(db, tenant);
   const { rows } = await sql<{
     id: string;
     revision: number;
@@ -411,12 +416,12 @@ export async function submitPreparedExpiries(
   const reverts = await sql<{
     id: string;
     revision: number;
-    owner: typeof revertPublisher.id;
+    owner: string;
     rule: null;
     expiry: null;
   }>`
-    select s.id,s.revision,${revertPublisher.id}::text as owner,null as rule,null as expiry from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
-    where s.tenant_id=${tenant} and u.policy_pending and ${preparedRevert} and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)`.execute(
+    select s.id,s.revision,case when ${preparedRetranslation} then ${retranslationPublisher.id} else ${revertPublisher.id} end as owner,null as rule,null as expiry from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+    where s.tenant_id=${tenant} and u.policy_pending and ((${preparedRevert}) or (${preparedRetranslation})) and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)`.execute(
     db,
   );
   for (const row of [...rows, ...reverts.rows]) {
@@ -437,7 +442,7 @@ export async function submitPreparedExpiries(
       if ((await recoveryStatus(trx, "share")).mode !== "normal") return;
       const live =
         await sql`select from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
-       where s.id=${row.id} and ${row.owner === revertPublisher.id ? preparedRevert : sql`s.owner_id=${row.owner}`} and s.tenant_id=${tenant} and not s.discarded and s.revision=${row.revision}
+       where s.id=${row.id} and ${row.owner === retranslationPublisher.id ? preparedRetranslation : row.owner === revertPublisher.id ? preparedRevert : sql`s.owner_id=${row.owner}`} and s.tenant_id=${tenant} and not s.discarded and s.revision=${row.revision}
        and u.policy_pending and u.xmin::text=${token} for update of s,u`.execute(
           trx,
         );
@@ -463,7 +468,9 @@ export async function submitPreparedExpiries(
             ? "Azure inventory"
             : row.owner === revertPublisher.id
               ? revertPublisher.name
-              : "Rule expiry",
+              : row.owner === retranslationPublisher.id
+                ? retranslationPublisher.name
+                : "Rule expiry",
         kind: "changeSets",
         action: "submit",
         subject: row.id,
@@ -474,7 +481,9 @@ export async function submitPreparedExpiries(
             ? "Submit prepared Revert"
             : row.owner === inventoryActor
               ? "Submit prepared Change set"
-              : "Submit prepared expiry",
+              : row.owner === retranslationPublisher.id
+                ? "Submit Re-translation"
+                : "Submit prepared expiry",
         result: blocked ? "blocked" : "success",
         scopes: ["instance"],
       });

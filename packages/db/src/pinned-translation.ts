@@ -9,7 +9,7 @@ type Legacy = Selectable<Database["legacy_version_translation"]> & {
 };
 type Fact =
   | { kind: "legacy"; value: Legacy }
-  | { kind: "stamp"; value: string }
+  | { kind: "stamp"; value: string | null }
   | { kind: "nsg"; id: string; value: Omit<ManagedNsg, "inbound" | "outbound"> }
   | {
       kind: "nsgRule";
@@ -42,7 +42,7 @@ function fromView(row: Legacy) {
 async function readView(db: Db, version: number) {
   const engine = sql<
     string | null
-  >`(select engine_version from version_commit where number=${version})`;
+  >`(select case when not translation_pending then engine_version end as engine_version from version_commit where number=${version})`;
   const row = await db
     .selectFrom("version_translation")
     .selectAll()
@@ -75,7 +75,7 @@ export async function pinnedTranslation(db: Db, version: number) {
   const { rows } = await sql<Fact>`with legacy as (
       select * from legacy_version_translation where version=${version}
     ), stamp as (
-      select engine_version from version_commit where number=${version}
+      select case when not translation_pending then engine_version end as engine_version from version_commit where number=${version}
     ), modern as (
       select * from stamp where not exists(select from legacy)
     )
@@ -91,7 +91,7 @@ export async function pinnedTranslation(db: Db, version: number) {
       case when kind in ('nsg','usage','coverage') then id end,
       case when kind='inventory' then id end collate "C"`.execute(db);
 
-  let engineVersion: string | undefined;
+  let engineVersion: string | null | undefined;
   let internalAddressSpace: readonly string[] | null = null;
   const nsgs = new Map<string, ManagedNsg>();
   const usage: Stored["usage"][number][] = [];

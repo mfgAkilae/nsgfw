@@ -319,11 +319,14 @@ export function ChangeSets({
                   )}
                 </button>
               )}
+              {entry.retranslation && <strong>{t("retranslation")} · </strong>}
               {entry.id.slice(0, 8)} ·{" "}
               {t(
-                entry.state === "approved"
-                  ? "approvedReview"
-                  : "submittedReview",
+                entry.policyPending
+                  ? "retranslationPolicyPending"
+                  : entry.state === "approved"
+                    ? "approvedReview"
+                    : "submittedReview",
               )}{" "}
               {entry.canReview && (
                 <button

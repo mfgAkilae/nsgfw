@@ -28,6 +28,17 @@ export function findingKey(f: PolicyFinding & { resourceId: string }) {
 export function blockingEffect(effect: string) {
   return ["deny", "denyaction"].includes(effect.toLowerCase());
 }
+export function emergencyMissing(
+  approvalMissing: string[],
+  carriedZoneIds: readonly string[] | undefined,
+) {
+  return [
+    ...new Set([
+      ...approvalMissing,
+      ...(carriedZoneIds ?? []).map((id) => "zone:" + id),
+    ]),
+  ];
+}
 export function owedScopes(requirements: Requirements, missing: string[]) {
   return requirements
     .filter((r) => missing.includes(r.scope))

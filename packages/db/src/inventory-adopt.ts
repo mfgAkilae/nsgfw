@@ -89,6 +89,7 @@ export async function reconcileInventory(
       candidate: base,
       stored,
       inventoryAdopt: true,
+      engineReview: "ordinary",
       candidateInventory: applyFacts(original, base.zones, facts),
       edits: [],
     });

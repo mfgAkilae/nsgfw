@@ -12,7 +12,11 @@ import type {
   PreviewEdit,
   WriteState,
 } from "@nsgfw/engine";
-import { previewSummary, type PreviewSummary } from "@nsgfw/engine";
+import {
+  engineVersion,
+  previewSummary,
+  type PreviewSummary,
+} from "@nsgfw/engine";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
@@ -105,7 +109,7 @@ export async function finishPreview(
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
   ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,result,summary) select set_id,revision,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
-    || jsonb_build_object('readBaseVersion',(select base_version from current_set)) from owned on conflict do nothing returning set_id`.execute(
+    || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
   return result.rows.length === 1;
@@ -134,7 +138,7 @@ export async function currentPreview(
     affectedZoneIds: string[] | null;
     summary: PreviewSummary | null;
   }>`
-    select s.id as "setId",s.description,s.ticket,(select jsonb_build_object('id',q.id,'at',q.due_at) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action='reject' then reason end from audit_entry where "setId"=s.id and "tenantId"=s.tenant_id and action in ('reject','submit') and result='success' order by id desc limit 1) as rejection,s.owner_id=${author} as owned,s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
+    select s.id as "setId",s.description,s.ticket,(select jsonb_build_object('id',q.id,'at',q.due_at,'afterRetranslation',q.after_retranslation) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action='reject' then reason end from audit_entry where "setId"=s.id and "tenantId"=s.tenant_id and action in ('reject','submit') and result='success' order by id desc limit 1) as rejection,s.owner_id=${author} as owned,s.revision,c.token,s.base_version as base,p.summary-'readBaseVersion'-'reviewEngine' as summary,s.history_action as "historyAction",s.history_version as "historyVersion",
       p.result #> '{preview,affectedZoneIds}' as "affectedZoneIds",
       (select count(*)::integer from rebase_conflict where set_id=s.id and resolved_revision is null) as conflicts,
       coalesce((p.summary->>'edits')::integer,(
@@ -213,6 +217,7 @@ export async function loadPreviewSource(
       "base_version",
       "tenant_id",
       sql<InventoryProposal | null>`inventory_adopt`.as("adopt"),
+      sql<string | null>`retranslation_engine`.as("retranslationEngine"),
     ])
     .where("id", "=", claim.set_id)
     .where("revision", "=", claim.revision)
@@ -271,6 +276,7 @@ export async function loadPreviewSource(
       policy,
       deployment,
     ),
+    retranslationEngine: set.retranslationEngine,
     baseVersion: set.base_version,
     adopt: set.adopt,
     imports,
@@ -449,6 +455,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
   }
   return {
     ...(source.imports.length && { imports: source.imports }),
+    engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),

@@ -739,7 +739,7 @@ it("keeps the queued NSG write skipped across worker restarts when its Zone subn
   ).toEqual([]);
 });
 
-function pauseQuery(fragment: string) {
+function pauseQuery(fragment: string, armed = () => true) {
   let notify = () => {};
   let release = () => {};
   const arrived = new Promise<void>((resolve) => {
@@ -751,7 +751,8 @@ function pauseQuery(fragment: string) {
   const queries = new Set<object>();
   const plugin: KyselyPlugin = {
     transformQuery({ node, queryId }) {
-      if (JSON.stringify(node).includes(fragment)) queries.add(queryId);
+      if (armed() && JSON.stringify(node).includes(fragment))
+        queries.add(queryId);
       return node;
     },
     async transformResult({ result, queryId }) {
@@ -1055,8 +1056,20 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
         await legacyWorker.connection().execute(async (reader) => {
           const pid = await backendPid(reader);
           const blocker = await backendPid(publisher);
-          const checked = pauseQuery("p.current_adopt=s.id");
-          const publishing = publish(publisher.withPlugin(checked.plugin));
+          let stageOnePassed = false;
+          const checked = pauseQuery(
+            "p.current_adopt=s.id",
+            () => stageOnePassed,
+          );
+          const publishing = publishApprovedExpiries(
+            publisher.withPlugin(checked.plugin),
+            options,
+            async () => {
+              const result = await options.commitPrecheck();
+              stageOnePassed = true;
+              return result;
+            },
+          );
           let reading: Promise<void> | undefined;
           try {
             await Promise.race([

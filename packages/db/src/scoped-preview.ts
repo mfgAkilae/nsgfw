@@ -85,12 +85,15 @@ export function personalPreview(
       revision,
       hasRole(access.grants, "editor"),
     );
-    if (!row && hasRole(access.grants, "approver")) {
+    if (
+      !row &&
+      (hasRole(access.grants, "approver") || hasRole(access.grants, "editor"))
+    ) {
       const submission = await sql<{
         id: string;
         revision: number;
         result: DraftPreview;
-      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+      }>`select s.id,s.revision,p.result from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and (not u.policy_pending or s.retranslation_engine is not null)
         join change_set_preview p on p.set_id=s.id and p.revision=s.revision where s.id=${setId} and s.tenant_id=${tenant} and not s.discarded and s.revision=${revision} and p.result is not null and not exists(select from version_commit where set_id=s.id)`.execute(
         trx,
       );
@@ -116,6 +119,16 @@ export function personalPreview(
             translateDraft(draft),
           );
           if (
+            (source.retranslationEngine &&
+              (requirements.some((r) =>
+                hasRole(access.grants, "admin", r.path),
+              ) ||
+                (requirements.some((r) => r.level === "none") &&
+                  requirements
+                    .filter((r) => r.level === "none")
+                    .every((r) =>
+                      hasRole(access.grants, "editor", r.path),
+                    )))) ||
             requirements.some(
               (r) =>
                 r.level !== "none" &&
