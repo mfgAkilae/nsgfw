@@ -94,6 +94,7 @@ export function personalInbox(
             ruleId: row.ruleId,
             expiryDate: row.expiryDate,
             notice: row.kind,
+            ...(row.reason !== null && { reason: row.reason }),
           }),
         ),
         ...escalated.map(({ id, producer }) => ({

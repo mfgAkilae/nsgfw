@@ -448,6 +448,18 @@ it.each(["protected", "mixed", "rejected"] as const)(
       (await put(owner, "/api/instance/approval", { level: "none" }))
         .statusCode,
     ).toBe(204);
+    const ruleOwnerId = randomUUID();
+    expect(
+      (
+        await put(owner, "/api/access/assignments", {
+          scope: "instance",
+          kind: "user",
+          role: "viewer",
+          principalId: ruleOwnerId,
+        })
+      ).statusCode,
+    ).toBe(204);
+    const ruleOwner = await session(ruleOwnerId, false, ["net"]);
     const draft = await edit(owner, "temporary-deny", "Deny", "create", {
       expiryDate: "2099-03-15",
     });
@@ -508,7 +520,17 @@ it.each(["protected", "mixed", "rejected"] as const)(
         await app.inject({ url: "/api/change-sets/reviews", cookies: owner })
       ).json(),
     ).toEqual([]);
-    expect(await inbox(owner)).toEqual([]);
+    expect(await inbox(owner)).toEqual([
+      {
+        kind: "expiryNotice",
+        id: JSON.stringify(["temporary-deny", "2099-03-15", "held"]),
+        ruleId: "temporary-deny",
+        expiryDate: "2099-03-15",
+        notice: "held",
+        reason: "policyDenied",
+      },
+    ]);
+    expect(await inbox(ruleOwner)).toEqual([]);
     await submitPreparedExpiries(
       db,
       tenantId,

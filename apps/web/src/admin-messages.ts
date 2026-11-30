@@ -52,6 +52,8 @@ export const adminMessages = {
     alertRetry: "Retry scheduled",
     alertSent: "Accepted by transport",
     alertCancelled: "Cancelled",
+    alertChannelBusy:
+      "An alert is being delivered to the current channel. Try again in a few seconds.",
     inboxWaitingSet: "Waiting Change set",
     healthPermissions: "Azure permissions",
     healthJobs: "Background jobs",
@@ -141,6 +143,8 @@ export const adminMessages = {
     alertRetry: "Retry geplant",
     alertSent: "Vom Transport angenommen",
     alertCancelled: "Abgebrochen",
+    alertChannelBusy:
+      "Gerade läuft eine Delivery an den aktuellen Kanal. In ein paar Sekunden erneut versuchen.",
     inboxWaitingSet: "Wartendes Change set",
     healthPermissions: "Azure Permissions",
     healthJobs: "Hintergrundjobs",

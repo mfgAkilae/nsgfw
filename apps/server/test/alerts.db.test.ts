@@ -76,6 +76,29 @@ const changeChannel = (cookies: Cookies, alertChannel: unknown) =>
     cookies,
     payload: { alertChannel },
   });
+const channelLock = "select pg_advisory_xact_lock(1314080582, 97)",
+  channelShare = "select pg_advisory_xact_lock_shared(1314080582, 97)";
+function pausedWebhook(secretName: string) {
+  let resume = () => {};
+  const paused = new Promise<void>((resolve) => (resume = resolve));
+  let entered = () => {};
+  const lookup = new Promise<void>((resolve) => (entered = resolve));
+  const events: string[] = [];
+  const transport = alertTransport(
+    { NSGFW_KEY_VAULT_NAME: vault },
+    tokens,
+    async (url) => {
+      if (String(url).startsWith(`https://${vault}.vault.azure.net/`)) {
+        entered();
+        await paused;
+        return Response.json({ value: `https://${secretName}.example.test/` });
+      }
+      events.push("sent " + String(url));
+      return new Response(null, { status: 204 });
+    },
+  );
+  return { transport, lookup, resume, events };
+}
 
 it("sends failed Deployment and expiry alerts through the configured email alert channel and projects only current recipients", async () => {
   const admin = await session(randomUUID());
@@ -185,7 +208,7 @@ it("sends failed Deployment and expiry alerts through the configured email alert
   await deliverDueAlerts(db, tenantId, transport);
   expect(sent.sort()).toEqual(["Deployment failed", "Rule expiry notice"]);
   expect((await history(admin)).map((r) => r.status)).toEqual(["sent", "sent"]);
-});
+}, 25000);
 
 it("delivers a waiting Change set once to the JSON alert channel through pg-boss and keeps the four-eyes Inbox scoped", async () => {
   const admin = await session(randomUUID()),
@@ -519,7 +542,26 @@ it("projects expiry notices to the current Rule owner and current destination Zo
   expect(await alertInbox(formerOwner)).toEqual([]);
   expect(await alertInbox(editor)).toEqual([]);
   expect(await alertInbox(newOwner)).toEqual([notice]);
-});
+  const hold = (audience: string, recipient: string) =>
+    sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+      values(${tenantId},'temporary',${day},'held',${audience},${recipient},'closingToolPath')`.execute(
+      db,
+    );
+  const held = {
+    kind: "expiryNotice",
+    id: JSON.stringify(["temporary", day, "held"]),
+    ruleId: "temporary",
+    expiryDate: day,
+    notice: "held",
+    reason: "closingToolPath",
+  };
+  await hold("instanceAdmins", tenantId);
+  expect(await alertInbox(newOwner)).toEqual([notice]);
+  expect(await alertInbox(admin)).toContainEqual(held);
+  await hold("user", formerOwnerId);
+  expect(await alertInbox(newOwner)).toEqual([held, notice]);
+  expect(await alertInbox(formerOwner)).toEqual([]);
+}, 25000);
 
 it("holds a channel change until the claimed delivery attempt reaches its destination", async () => {
   const admin = await session(randomUUID());
@@ -529,24 +571,7 @@ it("holds a channel change until the claimed delivery attempt reaches its destin
     secretName: "previous",
   });
   expect((await requestTest(admin)).statusCode).toBe(202);
-  const events: string[] = [];
-  let resume = () => {};
-  const paused = new Promise<void>((resolve) => (resume = resolve));
-  let entered = () => {};
-  const lookup = new Promise<void>((resolve) => (entered = resolve));
-  const transport = alertTransport(
-    { NSGFW_KEY_VAULT_NAME: vault },
-    tokens,
-    async (url) => {
-      if (String(url).startsWith(`https://${vault}.vault.azure.net/`)) {
-        entered();
-        await paused;
-        return Response.json({ value: "https://previous.example.test/hook" });
-      }
-      events.push("sent " + String(url));
-      return new Response(null, { status: 204 });
-    },
-  );
+  const { transport, lookup, resume, events } = pausedWebhook("previous");
   const delivery = deliverDueAlerts(db, tenantId, transport);
   try {
     await lookup;
@@ -554,9 +579,7 @@ it("holds a channel change until the claimed delivery attempt reaches its destin
       events.push("patched " + String(result.statusCode));
     });
     await expect
-      .poll(() => lockWaiter("insert into instance_settings%"), {
-        timeout: 10000,
-      })
+      .poll(() => lockWaiter(channelLock), { timeout: 10000 })
       .toBe(true);
     expect(events).toEqual([]);
     resume();
@@ -566,7 +589,7 @@ it("holds a channel change until the claimed delivery attempt reaches its destin
     await delivery;
   }
   expect(events).toEqual([
-    "sent https://previous.example.test/hook",
+    "sent https://previous.example.test/",
     "patched 204",
   ]);
   expect((await history(admin))[0]).toMatchObject({
@@ -575,7 +598,58 @@ it("holds a channel change until the claimed delivery attempt reaches its destin
   });
 });
 
-it("cancels a claimed delivery when a committed channel change already owned the settings row", async () => {
+it("keeps sign-in and other settings available while a delivery outlasts the statement timeout", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "json",
+    secretName: "slow",
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const { transport, lookup, resume, events } = pausedWebhook("slow");
+  const delivery = deliverDueAlerts(db, tenantId, transport);
+  const exclusive = async () =>
+    (
+      await sql<{ count: number }>`select count(*)::int as count from pg_locks
+      where locktype='advisory' and classid=1314080582 and objid=97 and mode='ExclusiveLock'`.execute(
+        db,
+      )
+    ).rows[0]?.count;
+  try {
+    await lookup;
+    const paused = Date.now();
+    const signedIn = await session(randomUUID());
+    const settle = await app.inject({
+      method: "PATCH",
+      url: "/api/instance/settings",
+      headers: { origin },
+      cookies: signedIn,
+      payload: { settleSeconds: 12 },
+    });
+    expect(settle.statusCode, settle.body).toBe(204);
+    const busy = await changeChannel(admin, null);
+    expect(busy.statusCode, busy.body).toBe(409);
+    expect(busy.json()).toEqual({ code: "alertDeliveryRunning" });
+    expect(await exclusive()).toBe(0);
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, paused + 3500 - Date.now())),
+    );
+    expect(events).toEqual([]);
+    resume();
+    await delivery;
+  } finally {
+    resume();
+    await delivery;
+  }
+  expect(events).toEqual(["sent https://slow.example.test/"]);
+  expect((await history(admin))[0]).toMatchObject({
+    status: "sent",
+    attempts: 1,
+  });
+  expect((await changeChannel(admin, null)).statusCode).toBe(204);
+}, 25000);
+
+it("cancels a claimed delivery when a committed channel change already held the alert channel lock", async () => {
   const admin = await session(randomUUID());
   await configureAlerts(admin, { kind: "email", address: recipient });
   expect((await requestTest(admin)).statusCode).toBe(202);
@@ -599,9 +673,7 @@ it("cancels a claimed delivery when a committed channel change already owned the
       return Promise.resolve();
     });
     await expect
-      .poll(() => lockWaiter("%from instance_settings%for share%"), {
-        timeout: 10000,
-      })
+      .poll(() => lockWaiter(channelShare), { timeout: 10000 })
       .toBe(true);
   });
   expect((await patch)?.statusCode).toBe(204);

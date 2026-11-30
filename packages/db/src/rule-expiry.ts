@@ -643,7 +643,9 @@ export async function expiryNoticesFor(
 }
 
 // A notice is the receipt of an announcement. The Inbox resolves its audience
-// again from the current Rule owner, Coverage and Scopes (ADR 0012).
+// again from the current Rule owner, Coverage and Scopes (ADR 0012). The
+// owner counts only where the producer addressed the owner. A Policy denial
+// stays while the tool's Submit of that Rule interval remains blocked.
 export async function currentExpiryNoticesFor(
   db: Db,
   tenant: string,
@@ -655,13 +657,20 @@ export async function currentExpiryNoticesFor(
       ruleId: string;
       expiryDate: string;
       kind: "upcoming" | "held";
+      reason: string | null;
       owner: boolean;
-    }>`select distinct n.rule_id as "ruleId", n.expiry_date::text as "expiryDate", n.kind,
-    case r.value#>>'{owner,kind}' when 'user' then p.kind='user' and lower(r.value#>>'{owner,id}')=lower(p.object_id)
-      when 'group' then lower(r.value#>>'{owner,id}')=any(p.groups) else false end is true as owner
+    }>`select n.rule_id as "ruleId", n.expiry_date::text as "expiryDate", n.kind, min(n.reason) as reason,
+    bool_or(n.audience in ('user','group') and case r.value#>>'{owner,kind}'
+      when 'user' then p.kind='user' and lower(r.value#>>'{owner,id}')=lower(p.object_id)
+      when 'group' then lower(r.value#>>'{owner,id}')=any(p.groups) else false end is true) as owner
     from rule_expiry_notice n join rule_base_value r on r.kind='rule' and r.id=n.rule_id and r.end_version is null
     cross join (${activePrincipal(tenant, actor, true)}) p
     where n.tenant_id=${tenant} and r.value->>'enabled'='true' and r.value->>'expiryDate'=to_char(n.expiry_date,'YYYY-MM-DD')
+      and (n.reason is distinct from 'policyDenied' or exists(select from rule_expiry_action a
+        join change_set s on s.id=a.set_id join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+        where a.tenant_id=n.tenant_id and a.rule_id=n.rule_id and a.rule_version=r.first_version and u.policy_pending
+          and not s.discarded and not exists(select from version_commit v where v.set_id=s.id)))
+    group by n.rule_id,n.expiry_date,n.kind
     order by "expiryDate","ruleId",n.kind`.execute(db)
   ).rows;
   if (!notices.length) return [];
@@ -701,12 +710,13 @@ export async function currentExpiryNoticesFor(
       )
       .map((z) => z.id),
   );
-  const coverage = resolveCoverage(base, stored?.inventory ?? inventory);
+  let coverage: ReturnType<typeof resolveCoverage> | undefined;
   return notices.filter((n) => {
     if (visible && !visible.has(n.ruleId)) return false;
     if (n.owner) return true;
     if (n.kind === "held") return hasRole(access.grants, "admin", ["instance"]);
     const rule = rules.get(n.ruleId);
+    coverage ??= resolveCoverage(base, stored?.inventory ?? inventory);
     return (
       rule &&
       [...destinationZones(rule, coverage, !stored)].some((id) =>

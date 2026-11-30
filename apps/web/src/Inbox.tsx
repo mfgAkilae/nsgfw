@@ -5,7 +5,8 @@ import type { DraftManagement } from "./ChangeSets.js";
 import { draftChanged } from "./draft-events.js";
 import { deploymentLink } from "./deployment-api.js";
 import { Review } from "./DraftBar.js";
-import { useText } from "./messages.js";
+import { useText, type MessageId } from "./messages.js";
+import { rulesLink } from "./rule-api.js";
 import { isAccessFailure, request, sessionKey } from "./session.js";
 
 type InboxRow =
@@ -23,6 +24,7 @@ type InboxRow =
       ruleId: string;
       expiryDate: string;
       notice: "upcoming" | "held";
+      reason?: string;
     }
   | {
       id: string;
@@ -60,6 +62,19 @@ const labels = {
   expiryCommit: "inboxExpiryCommit",
   expiryEscalated: "inboxExpiryEscalated",
 } as const;
+const heldReasons: Partial<Record<string, MessageId>> = {
+  policyDenied: "heldPolicyDenied",
+  closingToolPath: "heldClosingToolPath",
+  unknownToolPath: "heldUnknownToolPath",
+  missingToolPaths: "heldMissingToolPaths",
+  missingTranslation: "heldMissingTranslation",
+};
+
+function HeldReason({ reason }: { reason: string | undefined }) {
+  const t = useText();
+  const id = reason === undefined ? undefined : heldReasons[reason];
+  return id ? <p>{t(id)}</p> : null;
+}
 
 export function useInbox(page: string) {
   const client = useQueryClient();
@@ -324,14 +339,20 @@ export function Inbox({
                     </a>
                   </li>
                 ) : row.kind === "expiryNotice" ? (
-                  <li key={row.id}>
-                    {t(
-                      row.notice === "held"
-                        ? "inboxExpiryHeld"
-                        : labels[row.kind],
-                    )}{" "}
-                    · {row.ruleId} ·{" "}
-                    <time dateTime={row.expiryDate}>{row.expiryDate}</time>
+                  <li key={row.id} className="set-row">
+                    <span>
+                      {t(
+                        row.notice === "held"
+                          ? "inboxExpiryHeld"
+                          : labels[row.kind],
+                      )}{" "}
+                      · {row.ruleId} ·{" "}
+                      <time dateTime={row.expiryDate}>{row.expiryDate}</time>
+                    </span>{" "}
+                    <a href={rulesLink(row.ruleId)}>{t("inboxShowRules")}</a>
+                    {row.notice === "held" && (
+                      <HeldReason reason={row.reason} />
+                    )}
                   </li>
                 ) : (
                   <li key={row.kind + "/" + row.id} className="set-row">

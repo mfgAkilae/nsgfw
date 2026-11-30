@@ -24,6 +24,22 @@ export type DeliverAlert = (
   message: AlertMessage,
 ) => Promise<void>;
 
+export class AlertChannelBusy extends Error {}
+
+/** Delivery attempts share this lock until the destination answers. A channel
+ * writer waits briefly for them; the runtime statement timeout is 3 seconds. */
+export async function lockAlertChannel(trx: Db) {
+  await sql`set local lock_timeout='2s'`.execute(trx);
+  try {
+    await sql`select pg_advisory_xact_lock(1314080582, 97)`.execute(trx);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "55P03")
+      throw new AlertChannelBusy();
+    throw error;
+  }
+  await sql`set local lock_timeout to default`.execute(trx);
+}
+
 export async function deliverDueAlerts(
   db: Db,
   tenant: string,
@@ -45,13 +61,17 @@ export async function deliverDueAlerts(
         order by a.due_at,a.id limit 1 for update of a skip locked`.execute(trx)
       ).rows;
       if (!row) return false;
-      // Settings writers update this row. A writer that holds it first makes
-      // READ COMMITTED recheck its committed channel; a later one waits for this ACK.
+      // A channel change holds this lock exclusively until it commits. Read the
+      // committed channel after it; a later change waits for this ACK or gives up.
+      if (row.current)
+        await sql`select pg_advisory_xact_lock_shared(1314080582, 97)`.execute(
+          trx,
+        );
       const currentChannel =
         row.current &&
         (
           await sql`select 1 from instance_settings where tenant_id=${tenant}
-          and overrides->'alertChannel'=${JSON.stringify(row.channel)}::jsonb for share`.execute(
+          and overrides->'alertChannel'=${JSON.stringify(row.channel)}::jsonb`.execute(
             trx,
           )
         ).rows.length > 0;

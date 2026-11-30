@@ -60,17 +60,16 @@ export function adminRoutes(
     const patch = instanceSettingsInput.partial().safeParse(req.body);
     if (!patch.success || !Object.keys(patch.data).length)
       return reply.code(400).send();
-    return reply
-      .code(
-        await updateInstanceSettings(
-          db,
-          tenantId,
-          actor(req),
-          accessContact,
-          patch.data,
-        ),
-      )
-      .send();
+    const status = await updateInstanceSettings(
+      db,
+      tenantId,
+      actor(req),
+      accessContact,
+      patch.data,
+    );
+    return status === 409
+      ? reply.code(409).send({ code: "alertDeliveryRunning" })
+      : reply.code(status).send();
   });
   app.get("/api/instance/alerts", async (req, reply) => {
     reply.header("Cache-Control", "no-store");

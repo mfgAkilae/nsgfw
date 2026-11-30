@@ -12,7 +12,7 @@ import {
   type Environment,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
-import { request, isAccessFailure } from "./session.js";
+import { request, isAccessFailure, SessionRequestError } from "./session.js";
 import { ApprovalSetting } from "./Versions.js";
 
 export async function readAdmin<T>(
@@ -78,11 +78,13 @@ function SettingsForm({
   patch,
   children,
   queryKey,
+  conflict,
 }: {
   url: string;
   patch: (form: FormData, fields: DraftFields) => object;
   children: (fields: DraftFields) => ReactNode;
   queryKey: string;
+  conflict?: "alertChannelBusy";
 }) {
   const client = useQueryClient(),
     t = useText();
@@ -124,7 +126,17 @@ function SettingsForm({
         {children(fields)}
         <button type="submit">{t("saveSettings")}</button>
       </fieldset>
-      {save.isError && <p role="alert">{t("settingsInvalid")}</p>}
+      {save.isError && (
+        <p role="alert">
+          {t(
+            conflict &&
+              save.error instanceof SessionRequestError &&
+              save.error.status === 409
+              ? conflict
+              : "settingsInvalid",
+          )}
+        </p>
+      )}
       {save.isSuccess && <p role="status">{t("settingsSaved")}</p>}
     </form>
   );
@@ -348,6 +360,7 @@ function ChannelForm({
     <SettingsForm
       url={path}
       queryKey="admin-instance"
+      conflict="alertChannelBusy"
       patch={(f, fields) => {
         if (!Array.from(f.keys()).some(fields.isEdited)) return {};
         const kind = str(f, "kind");

@@ -27,3 +27,16 @@ export async function revokeExpiryAccess(
   await sql`update auth_session set group_checked_at=now()-interval '16 minutes'
     where tenant_id=${tenant} and object_id='group-owner'`.execute(db);
 }
+
+export async function recordHeldExpiry(
+  db: Kysely<Database>,
+  tenant: string,
+  rule: string,
+  expiryDate: string,
+  reason: string,
+) {
+  await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+    values(${tenant},${rule},${expiryDate},'held','instanceAdmins',${tenant},${reason})`.execute(
+    db,
+  );
+}
