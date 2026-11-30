@@ -16,6 +16,13 @@ export default defineConfig({
       {
         test: { name: "azure", include: ["packages/azure/**/*.azure.test.ts"] },
       },
+      {
+        test: {
+          name: "perf",
+          include: ["packages/**/*.perf.test.ts"],
+          testTimeout: 0,
+        },
+      },
     ],
   },
 });

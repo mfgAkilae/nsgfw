@@ -204,6 +204,129 @@ function subsets<T>(items: readonly T[]) {
   return result;
 }
 
+/** Issue 209: network interfaces that no address set of the member step
+ * tells apart. Swapping the addresses of two interfaces of one class maps
+ * every subnet, VirtualNetwork space, NSG rule literal and pinned member
+ * list onto itself, so both pass or fail each check alike. An interface that
+ * shares an address with another, or changes its IPv4 addresses, stays alone. */
+function memberClasses(
+  input: MemberStepInput,
+  nics: ReadonlyMap<string, NicMembership>,
+  managed: ReadonlySet<string>,
+) {
+  const sets: { first: bigint; last: bigint; id: number }[] = [];
+  const names = new Map<string, number>();
+  const add = (name: string, ranges: () => readonly AddressRange[]) => {
+    if (names.has(name)) return;
+    const id = names.size;
+    names.set(name, id);
+    for (const r of ranges())
+      if (r.family === "ipv4") sets.push({ first: r.first, last: r.last, id });
+  };
+  const parsed = new Map<string, AddressRange | null>();
+  const literal = (value: string) => {
+    let range = parsed.get(value);
+    if (range === undefined) {
+      try {
+        range = addressRange(value);
+      } catch {
+        range = null;
+      }
+      parsed.set(value, range);
+    }
+    return range;
+  };
+  for (const state of [input.deployed, input.target]) {
+    for (const s of state.subnets) {
+      add("subnet\0" + s.prefixes.join("\0"), () => ipv4(s.prefixes));
+      add("local\0" + key(s.vnetId), () => input.local(s.vnetId));
+    }
+    // An NSG rule side unites its literals, as the IP fallback lists members.
+    for (const nsg of state.nsgs)
+      for (const row of [...nsg.inbound, ...nsg.outbound])
+        for (const side of ["source", "destination"] as const)
+          if (row[`${side}Partition`]?.[0] !== "asg")
+            add("literal\0" + row[side].join("\0"), () =>
+              row[side].flatMap((value) => literal(value) ?? []),
+            );
+  }
+  for (const [id, ips] of input.asgs)
+    if (!managed.has(key(id))) add("pinned\0" + key(id), () => ipv4(ips));
+
+  const holders = new Map<bigint, Set<string>>();
+  const repeated = new Set<string>();
+  for (const member of [...input.deployedMembers, ...input.targetMembers]) {
+    const id = key(member.nicId);
+    for (const ip of member.ips) {
+      if (ip.includes(":")) continue;
+      const point = addressRange(ip).first;
+      holders.set(point, (holders.get(point) ?? new Set<string>()).add(id));
+    }
+  }
+  for (const list of [input.deployedMembers, input.targetMembers]) {
+    const seen = new Set<string>();
+    for (const member of list) {
+      const id = key(member.nicId);
+      if (seen.has(id)) repeated.add(id);
+      seen.add(id);
+    }
+  }
+
+  // One sweep over the sorted addresses keeps the sets that contain each.
+  const points = [...holders.keys()].sort((a, b) => (a < b ? -1 : 1));
+  const byFirst = [...sets].sort((a, b) => (a.first < b.first ? -1 : 1));
+  const byLast = [...sets].sort((a, b) => (a.last < b.last ? -1 : 1));
+  const active = new Map<number, number>();
+  const signature = new Map<bigint, string>();
+  let i = 0,
+    j = 0;
+  for (const point of points) {
+    for (; i < byFirst.length && (byFirst[i]?.first ?? point) <= point; i++) {
+      const id = byFirst[i]?.id ?? 0;
+      active.set(id, (active.get(id) ?? 0) + 1);
+    }
+    for (; j < byLast.length && (byLast[j]?.last ?? point) < point; j++) {
+      const id = byLast[j]?.id ?? 0;
+      const count = (active.get(id) ?? 0) - 1;
+      if (count) active.set(id, count);
+      else active.delete(id);
+    }
+    signature.set(point, [...active.keys()].sort((a, b) => a - b).join(","));
+  }
+
+  const deployed = new Map(input.deployedMembers.map((m) => [key(m.nicId), m]));
+  const target = new Map(input.targetMembers.map((m) => [key(m.nicId), m]));
+  const ipv4Set = (m: NicMembership | undefined) =>
+    m && [...new Set(m.ips.filter((ip) => !ip.includes(":")))].sort();
+  const classes = new Map<string, number>();
+  const result = new Map<string, number>();
+  for (const [id, nic] of nics) {
+    const before = deployed.get(id),
+      after = target.get(id);
+    const was = ipv4Set(before),
+      will = ipv4Set(after);
+    const points = nic.ips.map((ip) => addressRange(ip).first);
+    const alone =
+      repeated.has(id) ||
+      (was && will && was.join() !== will.join()) ||
+      points.some((p) => (holders.get(p)?.size ?? 0) > 1);
+    const name = alone
+      ? "\0" + id
+      : JSON.stringify([
+          points.map((p) => signature.get(p) ?? "").sort(),
+          (before?.asgs ?? []).map(key).sort(),
+          (after?.asgs ?? []).map(key).sort(),
+        ]);
+    let index = classes.get(name);
+    if (index === undefined) {
+      index = classes.size;
+      classes.set(name, index);
+    }
+    result.set(id, index);
+  }
+  return { of: (id: string) => result.get(id) ?? -1, count: classes.size };
+}
+
 /** ADR 0024: plan membership as atoms in two member steps and test every
  * combination of each step's atoms per pair of endpoints. */
 export function planMemberSteps(input: MemberStepInput) {
@@ -246,11 +369,16 @@ export function planMemberSteps(input: MemberStepInput) {
   );
   const targetMembers = membershipFor(input.asgs, input.targetMembers, managed);
   const context = (state: MemberState) => memberContext(state, input.local);
+  const classes = atoms.length
+    ? memberClasses(input, nics, managed)
+    : { of: () => -1, count: 0 };
 
+  const exceeds = (group: readonly MemberAtom[], ctx: Context) =>
+    group.length > Math.log2(memberCombinationLimit) &&
+    group.some((a) => ctx.denied.has(a.asg));
   function combinations(group: readonly MemberAtom[], ctx: Context) {
     if (!group.some((a) => ctx.denied.has(a.asg)))
       return [group.filter((a) => a.join)];
-    if (group.length > Math.log2(memberCombinationLimit)) return null;
     return subsets(group);
   }
 
@@ -383,32 +511,78 @@ export function planMemberSteps(input: MemberStepInput) {
       new MemberStepError("memberCombinationLimit", [
         { step, nics: ids, atoms, witness: null },
       ]);
+    // Only a class that fails is checked interface by interface, so the
+    // failures keep their order and witnesses.
+    const opens = new Map<number, boolean>();
     for (const [id, own] of byNic) {
       const nic = nics.get(id);
       if (!nic) continue;
-      const combos = combinations(own, ctx);
-      if (!combos) throw limit([id], own);
-      const found = single(nic, own, combos, ctx, base, reference);
+      if (exceeds(own, ctx)) throw limit([id], own);
+      const c = classes.of(id);
+      if (opens.get(c) === false) continue;
+      const found = single(
+        nic,
+        own,
+        combinations(own, ctx),
+        ctx,
+        base,
+        reference,
+      );
+      opens.set(c, !!found);
       if (found) failures.push({ step, nics: [id], ...found });
     }
     const ids = [...byNic.keys()].sort();
-    for (let i = 0; i < ids.length; i++)
-      for (let j = i + 1; j < ids.length; j++) {
-        const a = nics.get(ids[i] ?? ""),
-          b = nics.get(ids[j] ?? "");
-        const atomsA = byNic.get(ids[i] ?? "") ?? [],
-          atomsB = byNic.get(ids[j] ?? "") ?? [];
-        if (!a || !b) continue;
-        const asgsA = new Set(atomsA.map((x) => x.asg)),
-          asgsB = new Set(atomsB.map((x) => x.asg));
-        if (!affects(asgsA, a, b, [ctx]) || !affects(asgsB, a, b, [ctx]))
+    const pair = (i: number, j: number) => {
+      const a = nics.get(ids[i] ?? ""),
+        b = nics.get(ids[j] ?? "");
+      const atomsA = byNic.get(ids[i] ?? "") ?? [],
+        atomsB = byNic.get(ids[j] ?? "") ?? [];
+      if (!a || !b) return;
+      const asgsA = new Set(atomsA.map((x) => x.asg)),
+        asgsB = new Set(atomsB.map((x) => x.asg));
+      if (!affects(asgsA, a, b, [ctx]) || !affects(asgsB, a, b, [ctx])) return;
+      const both = [...atomsA, ...atomsB];
+      if (exceeds(both, ctx)) return { limit: limit([a.nicId, b.nicId], both) };
+      const found = joint(a, b, combinations(both, ctx), ctx, base, reference);
+      return found && { flow: { step, nics: [a.nicId, b.nicId], ...found } };
+    };
+    const members = new Map<number, number[]>();
+    ids.forEach((id, i) => {
+      const c = classes.of(id);
+      members.set(c, [...(members.get(c) ?? []), i]);
+    });
+    const groups = [...members.values()];
+    let first: [number, number] | undefined;
+    const joints: { i: number; j: number; flow: MemberStepFlow }[] = [];
+    for (let x = 0; x < groups.length; x++)
+      for (let y = x; y < groups.length; y++) {
+        const p = groups[x] ?? [],
+          q = groups[y] ?? [];
+        const [i = -1, j = -1] =
+          x === y ? p : [p[0] ?? -1, q[0] ?? -1].sort((a, b) => a - b);
+        if (i < 0 || j < 0) continue;
+        const found = pair(i, j);
+        if (!found) continue;
+        if ("limit" in found) {
+          if (!first || i < first[0] || (i === first[0] && j < first[1]))
+            first = [i, j];
           continue;
-        const both = [...atomsA, ...atomsB];
-        const combos = combinations(both, ctx);
-        if (!combos) throw limit([a.nicId, b.nicId], both);
-        const found = joint(a, b, combos, ctx, base, reference);
-        if (found) failures.push({ step, nics: [a.nicId, b.nicId], ...found });
+        }
+        for (const a of p)
+          for (const b of q) {
+            if (x === y && a >= b) continue;
+            const [m, n] = a < b ? [a, b] : [b, a];
+            const exact = pair(m, n);
+            if (exact && "flow" in exact)
+              joints.push({ i: m, j: n, flow: exact.flow });
+          }
       }
+    if (first) {
+      const found = pair(...first);
+      if (found && "limit" in found) throw found.limit;
+    }
+    joints.sort((a, b) => a.i - b.i || a.j - b.j);
+    failures.push(...joints.map((f) => f.flow));
     if (failures.length)
       throw new MemberStepError("memberCombination", failures);
   }
@@ -419,17 +593,23 @@ export function planMemberSteps(input: MemberStepInput) {
   // Deployed NSG contents goes first. Every other atom goes last.
   const first: MemberAtom[] = [],
     last: MemberAtom[] = [];
+  const alone = new Map<string, boolean>();
   for (const atom of atoms) {
     const nic = nics.get(atom.nicId);
     if (!nic) continue;
-    const opens = single(
-      nic,
-      [atom],
-      [[atom]],
-      before,
-      deployedMembers,
-      deployedMembers,
-    );
+    const name = JSON.stringify([classes.of(atom.nicId), atom.asg, atom.join]);
+    let opens = alone.get(name);
+    if (opens === undefined) {
+      opens = !!single(
+        nic,
+        [atom],
+        [[atom]],
+        before,
+        deployedMembers,
+        deployedMembers,
+      );
+      alone.set(name, opens);
+    }
     (opens ? last : first).push(atom);
   }
   validate(1, first, before, deployedMembers, deployedMembers);
@@ -483,18 +663,29 @@ export function planMemberSteps(input: MemberStepInput) {
         (into.get(atom.nicId) ?? new Set<string>()).add(atom.asg),
       );
   const boundaries: [string, string][] = [];
-  for (const [a, asgsA] of firstNics)
+  const linked = new Map<number, boolean>();
+  for (const [a, asgsA] of firstNics) {
+    const x = nics.get(a);
+    if (!x) continue;
+    const row = classes.of(a) * classes.count;
     for (const [b, asgsB] of lastNics) {
-      const x = nics.get(a),
-        y = nics.get(b);
-      if (!x || !y) continue;
-      if (
-        a === b ||
-        (affects(asgsA, x, y, [before, after]) &&
-          affects(asgsB, x, y, [before, after]))
-      )
+      const y = nics.get(b);
+      if (!y) continue;
+      if (a === b) {
         boundaries.push([a, b]);
+        continue;
+      }
+      const cell = row + classes.of(b);
+      let link = linked.get(cell);
+      if (link === undefined) {
+        link =
+          affects(asgsA, x, y, [before, after]) &&
+          affects(asgsB, x, y, [before, after]);
+        linked.set(cell, link);
+      }
+      if (link) boundaries.push([a, b]);
     }
+  }
   return {
     atoms: { first, last },
     writes,
