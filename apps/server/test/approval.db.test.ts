@@ -623,6 +623,43 @@ it.each(["protected", "mixed", "rejected"] as const)(
           canDismiss: true,
         },
       ]);
+      const selectedToken = async () =>
+        (await app.inject({ url: "/api/change-sets", cookies: owner })).json<{
+          token: string;
+        }>().token;
+      const action = (
+        path: string,
+        payload: { token: string; reason?: string },
+      ) =>
+        app.inject({
+          method: "POST",
+          url: path,
+          cookies: owner,
+          headers: { origin },
+          payload,
+        });
+      const path = "/api/change-sets/" + row.id;
+      const claim = await action(path + "/take-over-expiry", {
+        token: await selectedToken(),
+      });
+      expect(claim.statusCode, claim.body).toBe(204);
+      const token = await selectedToken();
+      const sameDraft = "/api/change-sets/" + row.id.toUpperCase();
+      const retry = await action(sameDraft + "/take-over-expiry", { token });
+      expect(retry.statusCode, retry.body).toBe(204);
+      expect(await selectedToken()).toBe(token);
+      const dismiss = await action(sameDraft + "/dismiss-expiry", {
+        token,
+        reason: "Already claimed",
+      });
+      expect(dismiss.statusCode, dismiss.body).toBe(409);
+      const receipts = await sql<{
+        action: string;
+      }>`select action from audit_entry where "setId"=${row.id}
+        and action in ('claimExpiredDeny','dismissExpiredDeny') and result='success'`.execute(
+        db,
+      );
+      expect(receipts.rows).toEqual([{ action: "claimExpiredDeny" }]);
       return;
     }
     await expect.poll(async () => (await approve()).statusCode).toBe(204);

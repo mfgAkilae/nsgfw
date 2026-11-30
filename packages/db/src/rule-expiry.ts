@@ -659,7 +659,7 @@ export async function claimExpiryProposal(
       )
     ).rows[0];
     if (!proposal) return 404;
-    const own = current?.set_id === setId && proposal.owner === user;
+    const own = proposal.owner === user;
     if (!proposal.live)
       return own || hasRole(grants, "editor", ["instance"]) ? 409 : 404;
     const head = await latestVersion(trx);
