@@ -49,3 +49,9 @@ The targeted PostgreSQL and REST run passed 15 tests. The runtime and pool unit 
 To reproduce, build product commit `9bf743f2` from a clean Git archive using the historical offline build recipe. With its local dependency image available, prepare the harness and run `python <output>/runner/run.py full <candidate-image-id> five`. The runner takes the Windows Heavy lock and starts a fresh database and API. The measurement used image `sha256:9ce12de69aae3fdfea5e9c0fc73ebe100759c5b1df521bc1305671ffe0e2b106`. [Harness preparation](../preview-slots-a8c80045/prepare.py) · [Offline build recipe](https://github.com/mfgAkilae/nsgfw/blob/cd27ef87a317b15f0e6ebfa39554c968afacc130/docs/performance/api-sizing-debffecd/Dockerfile.offline)
 
 The runner removed the four containers and their internal network. The isolated PostgreSQL stores used tmpfs. Container, network and volume readbacks were empty, the candidate image tag was removed, and the Heavy lock was reacquired and released. The two-slot release decision and broader acceptance measurements remain open.
+
+## Post-screen review correction
+
+The measured build also accepted a matching Ack from a worker whose pending write had just lost its claim. A two-slot PostgreSQL regression held the original finish, let another claimant commit the same revision after the parent observed a renew miss, and delivered the rejected writer's Ack before the next tick. The measured build assigned the next job to the losing thread.
+
+The follow-up checks the committed publication state and the deadline in the Ack handler after an observed miss. The regression now observes the losing thread exit, the next job succeed on a different thread, and the winner's Artifact remain intact. The delayed-success case continues to reuse its original thread. The follow-up passed 16 PostgreSQL/REST and 24 unit tests. The Full Estate timings above apply to the earlier measured build.

@@ -45,7 +45,17 @@ export function startPreviewPool(
     worker.unref();
     slot.worker = worker;
     worker.on("message", (claim: string) => {
-      if (worker === slot.worker && slot.job?.claim === claim) delete slot.job;
+      const job = slot.job;
+      if (worker !== slot.worker || !job || job.claim !== claim) return;
+      // The worker also acknowledges rejected writes. After a missed renew,
+      // only its own successful publication can keep this thread in the pool.
+      if (
+        job.ackDeadline !== undefined &&
+        (performance.now() >= job.ackDeadline ||
+          Atomics.load(job.publication, 0) !== Publication.Committed)
+      )
+        return;
+      delete slot.job;
     });
     worker.on("error", () => {
       /* exit releases this claim */

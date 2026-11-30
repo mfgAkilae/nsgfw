@@ -32,6 +32,10 @@ const renew = vi.fn<() => Promise<boolean>>();
 const release = vi
   .fn<(job: PreviewClaim) => Promise<void>>()
   .mockResolvedValue(undefined);
+vi.mock("node:os", async (original) => ({
+  ...(await original<typeof import("node:os")>()),
+  availableParallelism: () => 1,
+}));
 vi.mock("node:worker_threads", () => ({
   get Worker() {
     return Thread;
@@ -61,7 +65,7 @@ beforeEach(async () => {
   );
   renew.mockReset().mockResolvedValue(false);
   release.mockClear();
-  stop = startPreviewPool(db, [], 1);
+  stop = startPreviewPool(db);
   await tick();
 });
 afterEach(async () => {
@@ -102,9 +106,44 @@ it("cancels a rejected publication at the next tick after a miss", async () => {
   Atomics.store(first.job.publication, 0, Publication.Pending);
   await tick();
   Atomics.store(first.job.publication, 0, Publication.Inactive);
+  first.ack();
   await tick();
   expect(first.terminate).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledWith(first.job);
+});
+
+it("ignores a premature or mismatched Ack through the retirement deadline", async () => {
+  const first = threads[0];
+  assert(first);
+  Atomics.store(first.job.publication, 0, Publication.Pending);
+  await tick();
+  first.ack();
+  Atomics.store(first.job.publication, 0, Publication.Committed);
+  first.emit("message", "a different claim");
+  await vi.advanceTimersByTimeAsync(900);
+  expect(claim).toHaveBeenCalledTimes(1);
+  expect(first.terminate).not.toHaveBeenCalled();
+  await tick();
+  expect(first.terminate).toHaveBeenCalledOnce();
+});
+
+it("rejects even a committed Ack delivered past the deadline before the next heartbeat", async () => {
+  const first = threads[0];
+  assert(first);
+  Atomics.store(first.job.publication, 0, Publication.Committed);
+  await tick();
+  // The event loop can deliver a message before a delayed interval callback.
+  const clock = vi
+    .spyOn(performance, "now")
+    .mockReturnValue(performance.now() + 1001);
+  try {
+    first.ack();
+    await tick();
+    expect(first.terminate).toHaveBeenCalledOnce();
+    expect(claim).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("accepts the matching Ack during an asynchronous renew", async () => {
