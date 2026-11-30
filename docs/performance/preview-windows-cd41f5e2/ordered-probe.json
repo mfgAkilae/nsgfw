@@ -1,0 +1,146 @@
+{
+  "probePassed": true,
+  "preflight": {
+    "commit": "355b9ac5f17d49923d5dcf8d1b8e3620ec565231",
+    "sourceTree": "24d005e1f1bbb219186e1985ddaefd5dfec93ad8",
+    "imageId": "sha256:0770380d4e5d1ad4e5d80c4e882ef1372694b1218142fd023b627831dbabe3f0",
+    "beforeBuild": {
+      "availableMiB": 141096,
+      "commitFreeBytes": 103655088128,
+      "cFreeBytes": 37746606080,
+      "eFreeBytes": 1165408026624,
+      "vmAvailableKiB": 122499224,
+      "engine": [
+        "2",
+        "32",
+        "130665095168",
+        "linux"
+      ]
+    },
+    "beforeProbe": {
+      "availableMiB": 140597,
+      "commitFreeBytes": 100550209536,
+      "cFreeBytes": 37532041216,
+      "eFreeBytes": 1165215703040,
+      "vmAvailableKiB": 122366980,
+      "engine": [
+        "2",
+        "32",
+        "130665095168",
+        "linux"
+      ]
+    }
+  },
+  "enginePreflight": [
+    "npipe:////./pipe/dockerDesktopLinuxEngine",
+    "linux 32 130665095168",
+    "sha256:0770380d4e5d1ad4e5d80c4e882ef1372694b1218142fd023b627831dbabe3f0 amd64 [\"nsgfw@sha256:0770380d4e5d1ad4e5d80c4e882ef1372694b1218142fd023b627831dbabe3f0\"]",
+    "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+  ],
+  "retentionLimitUnitsPerWorker": 134217728,
+  "warmFollowUp": {
+    "phase": "snapshot warm follow-up",
+    "resources": 40000,
+    "retainedRowUnits": 125145044,
+    "sameRetainedResources": true,
+    "coldFullReads": 1,
+    "warmFullReads": 0,
+    "coldTupleReads": 0,
+    "warmTupleReads": 1
+  },
+  "cgroups": {
+    "probe": {
+      "memoryPeakBytes": 290553856,
+      "cpuMax": "200000 100000",
+      "memoryMaxBytes": 4294967296,
+      "swapMaxBytes": 0,
+      "counters": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 1257505,
+        "user_usec": 995690,
+        "system_usec": 261814,
+        "nr_periods": 12,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    },
+    "seed": {
+      "memoryPeakBytes": 465260544,
+      "cpuMax": "200000 100000",
+      "memoryMaxBytes": 6442450944,
+      "swapMaxBytes": 0,
+      "counters": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 6779599,
+        "user_usec": 5968505,
+        "system_usec": 811094,
+        "nr_periods": 256,
+        "nr_throttled": 6,
+        "throttled_usec": 383401,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    },
+    "db": {
+      "memoryPeakBytes": 773697536,
+      "cpuMax": "200000 100000",
+      "memoryMaxBytes": 4294967296,
+      "swapMaxBytes": 0,
+      "counters": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 84091139,
+        "user_usec": 79118738,
+        "system_usec": 4972401,
+        "nr_periods": 868,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    }
+  },
+  "cleanupRemaining": {
+    "container": [],
+    "network": [],
+    "volume": []
+  },
+  "rawDirectory": "E:/nsgfw-128-cache-correctness-20261130T022938Z/ordered-final/full-63f840d3",
+  "rawLogSha256": {
+    "cleanup.log": "b792488ef85b3b9948fe4c1f9c29bf9b0ea7634a3282fa2e53209bbd8a8275a4",
+    "db.log": "44f17d0667f863809264fc74f74b2c683c4f112b39e846f564e69c878b057ed8",
+    "final-db.log": "0d50c6ccba17c1cb424e6547216928b770099a27b927ecddff5f97d9d5e4b0c1",
+    "headroom.log": "77c557e4f47e9ac9299588e1443dc09876c522f1b742a6f87fc2a2df2fce0c4a",
+    "launch-db.log": "aad4f8cb4ba07be0e3d0a3e2a948fa3a45c67cc71d3234a643a7cc8288f33508",
+    "launch-probe.log": "d444341cf79c0d8c6fb0d656eec6c7d455bf7980662509ba4818c699a3e00223",
+    "launch-seed.log": "3d54bf5924c734d18019f1edb7525d623cb2368fad3c470ed81a85b0525f4b26",
+    "metrics-nsgfw-128-full-63f840d3-db.log": "b1e84e43b9aef0d7e2b705d0f1e53570b5f69aa5669e7f45cf72c6fc9c47f728",
+    "metrics-nsgfw-128-full-63f840d3-probe.log": "eb873f12781e5be23e15ee8766c529653b674601df0ba87537fb153e91208d45",
+    "metrics-nsgfw-128-full-63f840d3-seed.log": "7b3db9e0ba9bda2be4443a4bd0a4e145d10fee9064f8c18112cf87f6b72ac5f6",
+    "network.log": "b8fcacc73a16679b87a9dfd4c1853b399ed2ad1cfa38453feca77a41bad241dd",
+    "preflight.log": "74ae3467b4623ad3f3a6503ee5a6a4d5dc8d4c798902ff9baa3d6c9f8e0b4036",
+    "probe.log": "4acff4a49e46394fba2229ec27d31421465771a138a287bb3104645a6cf98f1a",
+    "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+    "seed.log": "6212116a4e73d753113f08d62a85583a5491310a806cd28819e0841baafd2a14",
+    "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+    "state-db.log": "2e073ed7db3f69d33c6a7998d660e6a3500252c8f997e398460ea85c4ee8c17b",
+    "state-probe.log": "209479069fbe7848d2de7358fb868ae5a833405bb099b0971f2479c09c10652d",
+    "state-seed.log": "845137d84484544c388936d6dc78cc12e87d4f39b7ef7318c2352e48ff64c301"
+  }
+}
