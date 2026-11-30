@@ -1,4 +1,5 @@
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
+import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { withDriftRoles } from "./drift-resolution-roles.js";
@@ -10,7 +11,7 @@ import { EventEmitter, once } from "node:events";
 import type { ArmWrite, DeploymentPrecheck } from "@nsgfw/db";
 import { randomUUID, createHash } from "node:crypto";
 import { sql } from "kysely";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import {
   approvalLevel,
   checkRecovery,
@@ -19,6 +20,7 @@ import {
   requestOverwrite,
   startInstanceWorker,
   migrateJobQueue,
+  openDatabase,
   type ApprovalLevel,
   sharedReadBudget,
   armWriteWaits,
@@ -10575,6 +10577,30 @@ it("rejects stale policy results after a concurrent flush setting change", async
   ).toEqual({ flush_connection: true });
 }, 20000);
 
+async function terraformObservationWorkerDb() {
+  const api = "api_" + schema;
+  const worker = "worker_" + schema;
+  const roles = sql.join([sql.id(api), sql.id(worker)]);
+  await sql.raw(await splitRoleGrants(api, worker)).execute(db);
+  await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(db);
+  const url = new URL(address);
+  url.searchParams.set(
+    "options",
+    "-c search_path=" + schema + " -c role=" + worker,
+  );
+  const restricted = openDatabase(url.href);
+  onTestFinished(async () => {
+    await restricted.destroy();
+    await sql`drop owned by ${roles}; drop role ${roles}`.execute(root);
+  });
+  const { rows } = await sql<{ readable: boolean; writable: boolean }>`
+    select has_column_privilege(${api}, 'terraform_stage', 'files', 'select') as readable,
+      has_table_privilege(${api}, 'terraform_stage', 'update') as writable
+  `.execute(db);
+  expect(rows).toEqual([{ readable: false, writable: false }]);
+  return restricted;
+}
+
 it.each([false, true])(
   "observes Terraform after Git merge until timeout (successor: %s)",
   async (successor) => {
@@ -10734,11 +10760,61 @@ it.each([false, true])(
       });
       expect(git.publish).toHaveBeenCalledTimes(2);
     }
+    if (successor)
+      await db
+        .updateTable("environment")
+        .set({ inventory: "unreadable" })
+        .where("id", "=", envId)
+        .execute();
     await sql`update terraform_stage set merged_at=clock_timestamp()-interval '121 minutes'
-    where environment_id=${envId} and version=1 and status='merged'`.execute(
+      where environment_id=${envId} and version=1 and status='merged'`.execute(
       db,
     );
-    await worker.deploy(tenantId, envId);
+    const offlineGit = terraformGitFixture().git;
+    const offlineRead = vi.fn(() =>
+      Promise.reject(new Error("ARM unavailable")),
+    );
+    const restarted = terraformGithubJobs(
+      await terraformObservationWorkerDb(),
+      tenantId,
+      offlineGit,
+      {
+        get: offlineRead,
+      },
+    );
+    const queueSchema = schema + "_tf";
+    await migrateJobQueue(address.href, queueSchema);
+    const stop = await startInstanceWorker(
+      address.href,
+      {
+        permissions: async () => {},
+        deployments: restarted,
+      },
+      queueSchema,
+    );
+    try {
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await sql<{
+              status: string;
+            }>`select status from terraform_stage
+          where environment_id=${envId} and version=1 and position=1`.execute(
+              db,
+            );
+            return rows[0]?.status;
+          },
+          { timeout: 6000 },
+        )
+        .toBe("applyTimeout");
+    } finally {
+      await stop();
+      await root.schema.dropSchema(queueSchema).cascade().execute();
+    }
+    expect(offlineRead).not.toHaveBeenCalled();
+    expect(offlineGit.readFile).not.toHaveBeenCalled();
+    expect(offlineGit.pullRequest).not.toHaveBeenCalled();
+    expect(offlineGit.publish).not.toHaveBeenCalled();
     const timedOut = await app.inject({
       url: "/api/deployments/" + envId + "/1",
       cookies: owner,
@@ -10753,8 +10829,34 @@ it.each([false, true])(
       ],
       canRetry: !successor,
     });
+    if (successor) {
+      await restarted.deploy(tenantId, envId);
+      expect(await jobFor(envId)).toMatchObject({
+        version: 2,
+        status: "queued",
+      });
+      await db
+        .updateTable("environment")
+        .set({ inventory: "verified" })
+        .where("id", "=", envId)
+        .execute();
+      await worker.deploy(tenantId, envId);
+      expect(await jobFor(envId)).not.toMatchObject({ status: "queued" });
+    } else {
+      const afterTimeout = await app.inject({
+        method: "POST",
+        url: "/api/deployments/" + envId + "/1/retry",
+        headers: { origin },
+        cookies: owner,
+      });
+      expect(afterTimeout.statusCode, afterTimeout.body).toBe(202);
+      await worker.deploy(tenantId, envId);
+      await worker.deploy(tenantId, envId);
+      expect(pulls.get(3)?.state).toBe("open");
+    }
     expect(armWrite).not.toHaveBeenCalled();
   },
+  20000,
 );
 
 it("keeps later Terraform steps at Deployed content until the observed predecessor and Settle", async () => {
@@ -10848,9 +10950,19 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   await jobs.deploy(tenantId, envId);
   expect(pulls.size).toBe(1);
 
-  const mergedFiles = files(1);
-  const bytes = mergedFiles?.get("nsgfw.contract.json");
-  if (!bytes) throw new Error("Missing merged contract");
+  const publishedBytes = files(1)?.get("nsgfw.contract.json");
+  if (!publishedBytes) throw new Error("Missing merged contract");
+  // This stage and immutable merge were produced by an older engine.
+  const bytes = publishedBytes.replace(
+    JSON.stringify(engineVersion),
+    JSON.stringify("previous-engine"),
+  );
+  const olderFiles = { "nsgfw.contract.json": bytes };
+  await sql`update terraform_stage set files=${JSON.stringify(olderFiles)}::jsonb
+    where environment_id=${envId} and version=1 and status='merged'`.execute(
+    db,
+  );
+  revisions.set("merge-1", new Map(Object.entries(olderFiles)));
   const contract = JSON.parse(bytes) as {
     nsgs: Record<
       string,
@@ -10867,11 +10979,32 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
     resource.tags = target.tags;
     resource.properties.securityRules = target.securityRules;
   }
-  const restartedObserver = terraformGithubJobs(db, tenantId, git, { get });
+  const restricted = await terraformObservationWorkerDb();
+  const foreignTenant = randomUUID();
+  const foreign = terraformGithubJobs(restricted, foreignTenant, git, { get });
+  const previousReads = git.readFile.mock.calls.length;
+  expect(await foreign.due()).toEqual([]);
+  await foreign.deploy(foreignTenant, envId);
+  expect(git.readFile).toHaveBeenCalledTimes(previousReads);
+  const restartedObserver = terraformGithubJobs(restricted, tenantId, git, {
+    get,
+  });
   expect(await restartedObserver.due()).toContainEqual({
     id: envId,
     tenant_id: tenantId,
   });
+  await db
+    .updateTable("environment")
+    .set({ checked_at: new Date(0) })
+    .where("id", "=", envId)
+    .execute();
+  await restartedObserver.deploy(tenantId, envId);
+  expect(git.readFile).toHaveBeenCalledTimes(previousReads);
+  await db
+    .updateTable("environment")
+    .set({ checked_at: new Date() })
+    .where("id", "=", envId)
+    .execute();
   revisions.set("merge-1", new Map([["nsgfw.contract.json", bytes + "\n"]]));
   await restartedObserver.deploy(tenantId, envId);
   const mismatched = await app.inject({
@@ -10883,6 +11016,28 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
     terraformPullRequests: [{ status: "merged" }],
   });
   revisions.set("main", new Map([["nsgfw.contract.json", "{}"]]));
+  revisions.delete("merge-1");
+  const beforeMissing = get.mock.calls.length;
+  await restartedObserver.deploy(tenantId, envId);
+  expect(get).toHaveBeenCalledTimes(beforeMissing);
+
+  // Even identical Git and stored bytes must describe the persisted plan.
+  const wrongBytes = bytes.replaceAll(
+    closingId.toLowerCase(),
+    closingId.toLowerCase() + "-unexpected",
+  );
+  const wrongFiles = { "nsgfw.contract.json": wrongBytes };
+  await sql`update terraform_stage set files=${JSON.stringify(wrongFiles)}::jsonb
+    where environment_id=${envId} and version=1 and status='merged'`.execute(
+    db,
+  );
+  revisions.set("merge-1", new Map(Object.entries(wrongFiles)));
+  await restartedObserver.deploy(tenantId, envId);
+  expect(get).toHaveBeenCalledTimes(beforeMissing);
+  await sql`update terraform_stage set files=${JSON.stringify(olderFiles)}::jsonb
+    where environment_id=${envId} and version=1 and status='merged'`.execute(
+    db,
+  );
   revisions.set("merge-1", new Map([["nsgfw.contract.json", bytes]]));
   const unchanged = fake.resources.get(openingId);
   if (!unchanged) throw new Error("Missing unchanged root resource");
