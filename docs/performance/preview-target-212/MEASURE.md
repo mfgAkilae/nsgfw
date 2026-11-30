@@ -121,9 +121,43 @@ Commit thread.
 * Per arm, compare `putMs`, `putEndToClaimMs`, `dueToClaimMs` and the warm
   `serviceMs` with the #128 breakdown, `putBytes` for the response size and
   `claims` and `jobs` for one Preview per Editor. Each Editor edits once, so
-  the wave does not exercise coalescing; `packages/db/test/preview-debounce.db.test.ts`
-  covers it.
+  the wave does not exercise coalescing; see the
+  [optional arm](#optional-arm-edits-inside-the-debounce).
 * No lease release, statement timeout, connection timeout or OOM, as in #128.
+* The pool reserve of four connections is a heuristic, not a measured value.
+  In container arms with a raised admission, poll each container's
+  `/readyz` during the wave and count 503 answers, and count failed Preview
+  claim renewals and lease releases in `out/LABEL/<container>.log`. Any of
+  them means the reserve is too small for that limit and pool size.
+
+## Limits of the comparison
+
+* `dueToClaimMs` is not comparable between full and minimal arms.
+  `summarize.py` takes the Editor's audit entry as the commit time, and the
+  API writes that entry at the end of the write transaction. With a full
+  answer the API assembles the workspace between the revision update, which
+  sets `due_at`, and that entry, so the commit time comes late by the
+  assembly time and `dueToClaimMs` comes out short by the same amount. The
+  minimal arm has almost no gap. Compare `putEndToClaimMs` across response
+  modes instead; `commitToPutEndMs` has the same bias.
+* A later harness should measure `claim − due_at` directly: let the patched
+  worker log the request's `due_at` in its claim record next to the claim's
+  wall time, and compute `dueToClaimMs` from both without the audit entry or
+  the arm's debounce. This needs a harness change, so the running
+  measurement keeps the current definition.
+
+## Optional arm: edits inside the debounce
+
+Each Editor of the waves above edits once. An optional arm has each Editor
+write two or three edits 200 to 400 ms apart, so later edits land inside the
+debounce of the earlier ones. It shows whether a shorter debounce computes
+revisions that a later edit replaces at once (more than one claim per
+Editor, cancelled jobs) and how long the last edit takes to its ready
+Preview. `editor.mjs` would need an edit count and interval, and
+`summarize.py` would need to check the last revision instead of revision 1,
+so the arm waits for a later harness change.
+`packages/db/test/preview-debounce.db.test.ts` covers coalescing of
+separately committed edits in the meantime.
 
 ## Write-up
 

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import { assert, expect, it } from "vitest";
-import { anyAddress, anyService, type Rule } from "@nsgfw/model";
+import { anyAddress, anyService, type Rule, type RuleHit } from "@nsgfw/model";
+import { withFixturePublicationLock } from "../../../e2e/fixture-publication.js";
 import {
   mergeWrittenRules,
   type RuleWorkspace,
@@ -8,7 +10,10 @@ import {
 } from "../../web/src/rule-api.js";
 import {
   app,
+  db,
+  envId,
   origin,
+  restartServer,
   session,
   workspace,
   zone,
@@ -201,4 +206,128 @@ it("keeps the full workspace for a scoped Editor that asks for the written rows"
   const full = response.json<RuleWorkspace>();
   expect(full.zoneNames).toContainEqual({ id: zone.id, name: zone.name });
   expect(full.rules.map((r) => r.id)).toContain("scoped");
+}, 30000);
+
+it("answers with the full workspace once an Editor's Instance scope is narrowed to a Zone during the session", async () => {
+  const owner = await session(randomUUID());
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  const assign = async (method: "PUT" | "DELETE", scope: string) => {
+    const response = await app.inject({
+      url: "/api/access/assignments",
+      method,
+      cookies: owner,
+      headers: { origin },
+      payload: {
+        scope,
+        principalId: editorId,
+        kind: "user",
+        ...(method === "PUT" && { role: "editor" }),
+      },
+    });
+    expect(response.statusCode, response.body).toBe(204);
+  };
+  await assign("PUT", "instance");
+  const state = await workspace(editor);
+  expect(state.scoped).toBe(false);
+  await assign("PUT", "zone:" + zone.id);
+  await assign("DELETE", "instance");
+  const response = await put(editor, state.token, rule("narrowed"), "create", {
+    prefer: "return=minimal",
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.headers["preference-applied"]).toBeUndefined();
+  const full = response.json<RuleWorkspace>();
+  expect(full.scoped).toBe(true);
+  expect(full.zoneNames).toContainEqual({ id: zone.id, name: zone.name });
+  expect(full.rules.map((r) => r.id)).toContain("narrowed");
+}, 30000);
+
+it("merges a Rule created without a position among existing Folders into the workspace a new read returns", async () => {
+  const editor = await session(randomUUID());
+  let state = await workspace(editor);
+  for (const id of ["a", "b"]) {
+    const response = await put(editor, state.token, rule(id), "create");
+    expect(response.statusCode, response.body).toBe(200);
+    state = response.json<RuleWorkspace>();
+  }
+  const folder = (await folderAction(editor, { action: "create", name: "Web" }))
+    .folders?.[0];
+  assert(folder);
+  await folderAction(editor, {
+    action: "place",
+    ids: ["b"],
+    folderId: folder.id,
+  });
+  state = await workspace(editor);
+  expect(state.ruleFolders).toEqual({ b: folder.id });
+  const created = await put(editor, state.token, rule("z"), "create", {
+    prefer: "return=minimal",
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  expect(created.headers["preference-applied"]).toBe("return=minimal");
+  const fresh = await workspace(editor);
+  expect(fresh.rules.map((r) => r.id)).toContain("z");
+  expect(mergeWrittenRules(state, created.json<WrittenRules>())).toEqual(fresh);
+}, 30000);
+
+it("keeps Rule hits of committed Rules when merging written rows, as a new read does", async () => {
+  await restartServer("app", { flowIdentity: "tool" });
+  const hit: RuleHit = {
+    count: 7,
+    oldest: "2026-11-01T00:00:00.000Z",
+    newest: "2026-11-29T00:00:00.000Z",
+    checkedAt: "2026-11-30T00:00:00.000Z",
+  };
+  await withFixturePublicationLock(db, (trx) =>
+    trx
+      .insertInto("rule_base_value")
+      .values([
+        {
+          id: "measured",
+          kind: "rule",
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify(rule("measured")),
+        },
+        {
+          id: "measured",
+          kind: "placement",
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify({ position: 0 }),
+        },
+      ])
+      .execute(),
+  );
+  await sql`insert into environment_rule_hits
+    (environment_id,identity,window_days,next_read_at,result)
+    values (${envId},'tool',30,clock_timestamp()+interval '1 hour',
+      ${JSON.stringify([{ zone, rules: [["measured", hit]] }])}::jsonb)`.execute(
+    db,
+  );
+  const editor = await session(randomUUID());
+  let state = await workspace(editor);
+  expect(state.ruleHits).toEqual({ measured: hit });
+  const edited = await put(
+    editor,
+    state.token,
+    rule("measured", { name: "Measured, renamed" }),
+    "edit",
+    { prefer: "return=minimal" },
+  );
+  expect(edited.statusCode, edited.body).toBe(200);
+  expect(edited.headers["preference-applied"]).toBe("return=minimal");
+  let fresh = await workspace(editor);
+  expect(fresh.ruleHits).toEqual({ measured: hit });
+  expect(mergeWrittenRules(state, edited.json<WrittenRules>())).toEqual(fresh);
+  state = fresh;
+  const created = await put(editor, state.token, rule("unmeasured"), "create", {
+    after: "measured",
+    prefer: "return=minimal",
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  fresh = await workspace(editor);
+  expect(fresh.ruleHits).toEqual({ measured: hit, unmeasured: null });
+  expect(mergeWrittenRules(state, created.json<WrittenRules>())).toEqual(fresh);
 }, 30000);

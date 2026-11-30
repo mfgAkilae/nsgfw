@@ -111,9 +111,11 @@ it("admits the configured number of Rule PUTs and passes a minimal-response pref
   });
   vi.mocked(ruleWorkspace).mockImplementation(async (...args) => {
     await activeEdits;
-    return args[6] === "minimal"
-      ? { status: 200, minimal: true, body: { token: "next" } }
-      : { status: 204 };
+    return (
+      args[6] === "minimal"
+        ? { status: 200, minimal: true, body: { token: "next" } }
+        : { status: 204 }
+    ) as Awaited<ReturnType<typeof ruleWorkspace>>;
   });
   await app.ready();
   const put = (id: number, prefer?: string) =>

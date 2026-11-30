@@ -30,7 +30,9 @@ export function RuleWorkspace({
 }) {
   const t = useText();
   const [data, setData] = useState<Workspace>(),
-    [failure, setFailure] = useState<"workspaceFailure" | "stale" | null>(null),
+    [failure, setFailure] = useState<
+      "workspaceFailure" | "refreshFailure" | "stale" | null
+    >(null),
     [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<{ rule: Rule; creating: boolean } | null>(
     null,
@@ -93,7 +95,11 @@ export function RuleWorkspace({
               : "badField",
         );
       } else if (!response.ok) setEditError("editFailure");
-      else setData(await writtenWorkspace(response, data));
+      else {
+        const next = await writtenWorkspace(response, data, data.token);
+        if (next.workspace) setData(next.workspace);
+        else setFailure("refreshFailure");
+      }
     } catch {
       setEditError("editFailure");
     } finally {

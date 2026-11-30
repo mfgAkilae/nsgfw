@@ -87,23 +87,69 @@ it("does not merge rows that do not fit the workspace", () => {
   ).toBeUndefined();
 });
 
+const minimal = (body: object) =>
+  Response.json(body, {
+    headers: { "Preference-Applied": "return=minimal" },
+  });
+function stubRead(response: () => Promise<Response>) {
+  const read = vi.fn(response);
+  vi.stubGlobal("fetch", read);
+  return read;
+}
+
 it("reads the workspace again when written rows do not fit, and uses a full answer as is", async () => {
   const fresh = { ...base, token: "fresh" };
-  const read = vi.fn(() => Promise.resolve(Response.json(fresh)));
-  vi.stubGlobal("fetch", read);
-  const minimal = (body: object) =>
-    Response.json(body, {
-      headers: { "Preference-Applied": "return=minimal" },
-    });
+  const read = stubRead(() => Promise.resolve(Response.json(fresh)));
   await expect(
-    writtenWorkspace(minimal({ ...written, totalRules: 9 }), base),
-  ).resolves.toEqual(fresh);
+    writtenWorkspace(minimal({ ...written, totalRules: 9 }), base, "before"),
+  ).resolves.toEqual({ token: "fresh", workspace: fresh });
   expect(read).toHaveBeenCalledWith("/api/rule-base", { cache: "no-store" });
   await expect(
-    writtenWorkspace(Response.json({ ...base, token: "full" }), base),
-  ).resolves.toMatchObject({ token: "full" });
-  await expect(writtenWorkspace(minimal(written), base)).resolves.toMatchObject(
-    { token: "after", totalRules: 3 },
-  );
+    writtenWorkspace(Response.json({ ...base, token: "full" }), base, "before"),
+  ).resolves.toMatchObject({ token: "full", workspace: { token: "full" } });
+  await expect(
+    writtenWorkspace(minimal(written), base, "before"),
+  ).resolves.toMatchObject({
+    token: "after",
+    workspace: { token: "after", totalRules: 3 },
+  });
   expect(read).toHaveBeenCalledOnce();
+});
+
+it("reads the workspace again when the write was not based on the workspace it would merge into", async () => {
+  // An Object save in the Rule editor advanced the token past the workspace
+  // the editor kept, so that workspace lacks the new Object.
+  const fresh = { ...base, token: "fresh" };
+  const read = stubRead(() => Promise.resolve(Response.json(fresh)));
+  await expect(
+    writtenWorkspace(minimal(written), base, "after object save"),
+  ).resolves.toEqual({ token: "fresh", workspace: fresh });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("reads the workspace again when the answer has neither the written rows nor the workspace", async () => {
+  const fresh = { ...base, token: "fresh" };
+  const read = stubRead(() => Promise.resolve(Response.json(fresh)));
+  await expect(
+    writtenWorkspace(minimal({ token: "after" }), base, "before"),
+  ).resolves.toEqual({ token: "fresh", workspace: fresh });
+  await expect(
+    writtenWorkspace(Response.json(written), base, "before"),
+  ).resolves.toEqual({ token: "fresh", workspace: fresh });
+  expect(read).toHaveBeenCalledTimes(2);
+  await expect(
+    writtenWorkspace(minimal({ ...base, token: "full" }), base, "before"),
+  ).resolves.toMatchObject({ token: "full", workspace: { token: "full" } });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the written token when reading the workspace again fails", async () => {
+  stubRead(() => Promise.resolve(new Response(null, { status: 503 })));
+  await expect(
+    writtenWorkspace(minimal({ ...written, totalRules: 9 }), base, "before"),
+  ).resolves.toEqual({ token: "after", workspace: undefined });
+  stubRead(() => Promise.reject(new TypeError("offline")));
+  await expect(
+    writtenWorkspace(minimal(written), { ...base, scoped: true }, "before"),
+  ).resolves.toEqual({ token: "after", workspace: undefined });
 });

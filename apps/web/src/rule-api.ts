@@ -137,16 +137,35 @@ export function mergeWrittenRules(
   else delete next.folderPlacementNotices;
   return next;
 }
-/** The workspace after a successful Rule write. A minimal answer is merged
- * into `base`; when it does not fit, the workspace is read again. */
+/** The token and workspace after a successful Rule write sent with
+ * `sentToken`. A minimal answer is merged into `base` when the write was based
+ * on it; otherwise the workspace is read again. The workspace is undefined
+ * when that read fails, and the token is still the written one. */
 export async function writtenWorkspace(
   response: Response,
   base: RuleWorkspace,
-): Promise<RuleWorkspace> {
-  if (response.headers.get("Preference-Applied") !== "return=minimal")
-    return response.json() as Promise<RuleWorkspace>;
-  const written = (await response.json()) as WrittenRules;
-  return mergeWrittenRules(base, written) ?? readWorkspace();
+  sentToken: string,
+): Promise<{ token: string; workspace: RuleWorkspace | undefined }> {
+  const body = (await response.json()) as RuleWorkspace | Partial<WrittenRules>;
+  if ("zoneNames" in body) return { token: body.token, workspace: body };
+  const written =
+    response.headers.get("Preference-Applied") === "return=minimal" &&
+    Array.isArray(body.rules) &&
+    typeof body.token === "string"
+      ? (body as WrittenRules)
+      : undefined;
+  const merged =
+    written && base.token === sentToken
+      ? mergeWrittenRules(base, written)
+      : undefined;
+  if (merged) return { token: merged.token, workspace: merged };
+  try {
+    const workspace = await readWorkspace();
+    return { token: workspace.token, workspace };
+  } catch (error) {
+    if (typeof body.token !== "string") throw error;
+    return { token: body.token, workspace: undefined };
+  }
 }
 export function discardChangeSet(token: string) {
   return fetch("/api/change-sets/current", {

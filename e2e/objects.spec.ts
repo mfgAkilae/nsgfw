@@ -120,6 +120,50 @@ for (const de of [false, true])
     },
   );
 
+test("an Object created in the Rule editor stays listed after the next Rule write", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.getByRole("button", { name: "New Rule" }).click();
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Name", { exact: true });
+  await name.fill("Resolver access");
+  await dialog.getByRole("button", { name: "Add Rule" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Rule details · Resolver access" })
+    .click();
+  await dialog.getByRole("button", { name: "New Object" }).first().click();
+  const objectPanel = page.getByRole("dialog", { name: "New Object" });
+  await objectPanel.getByLabel("Name", { exact: true }).fill("Fresh resolver");
+  await objectPanel.getByLabel("IP address", { exact: true }).fill("10.0.0.9");
+  await objectPanel.getByRole("button", { name: "Save Object" }).click();
+  await expect(objectPanel).toHaveCount(0);
+  const source = dialog.getByLabel("Source", { exact: true });
+  await expect(source.locator("option:checked")).toHaveText("Fresh resolver");
+  // Blurring the name writes the Rule; an Editor with Instance scope gets
+  // only the written rows back and keeps the rest of its workspace.
+  const [written] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname.startsWith("/api/rules/"),
+    ),
+    name.fill("Resolver access revised").then(() => name.blur()),
+  ]);
+  expect(written.status()).toBe(200);
+  expect(written.headers()["preference-applied"]).toBe("return=minimal");
+  await expect(
+    page.locator(".ag-row", { hasText: "Resolver access revised" }),
+  ).toHaveCount(1);
+  await expect(source.locator("option:checked")).toHaveText("Fresh resolver");
+  await expect(
+    source.locator("option", { hasText: "Fresh resolver" }),
+  ).toHaveCount(1);
+});
+
 test("changing between IP and CIDR preserves the visible VNet binding in the saved draft", async ({
   page,
 }) => {

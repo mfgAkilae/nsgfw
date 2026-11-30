@@ -338,6 +338,8 @@ const en = {
   badField: "Enter a valid value.",
   editFailure: "The edit could not be recorded. Try again.",
   stale: "Your workspace has changed. Reload it before editing again.",
+  refreshFailure:
+    "The edit was recorded, but the Rule workspace could not be refreshed. It refreshes when you close the editor or reload.",
   close: "Close",
   done: "Done",
   addRule: "Add Rule",
@@ -744,6 +746,8 @@ const de: Record<keyof typeof en, string> = {
     "Die Änderung konnte nicht gespeichert werden. Versuche es erneut.",
   stale:
     "Dein Workspace wurde geändert. Lade ihn vor der nächsten Änderung erneut.",
+  refreshFailure:
+    "Die Änderung wurde gespeichert, aber der Rule-Workspace konnte nicht aktualisiert werden. Er wird beim Schließen des Editors oder beim Neuladen aktualisiert.",
   close: "Schließen",
   done: "Fertig",
   addRule: "Rule hinzufügen",
