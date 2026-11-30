@@ -72,3 +72,24 @@ python E:/guard-baseline/run.py full sha256:<verified-baseline-image-id>
 python docs/performance/preview-guard-3d360a0d/prepare.py E:/guard-candidate wave
 python E:/guard-candidate/run.py full sha256:<verified-candidate-image-id>
 ```
+
+## Cold-fill SQL plan
+
+On a fresh Full Estate, the probe captured the production cold-fill SELECT and its bound parameters from `3d360a0d`. In the same repeatable-read transaction it compared that statement with the `NOT MATERIALIZED` form used by `9c3105c7`. Both returned 40,000 ordered rows with identical SHA-256 digests over all returned fields, including tuple identities. PostgreSQL 17.10 used its normal 4 MiB `work_mem`. Each plan had one warm-up. Four measured pairs alternated which plan ran first. [Probe](cold-fill-plan.mjs) · [Per-run results](cold-fill-plan.json)
+
+| Cold-fill metric                           | Materialized |    Inlined |
+| ------------------------------------------ | -----------: | ---------: |
+| Median SQL execution time across four runs |   129.176 ms | 113.138 ms |
+| Temp blocks read per run                   |       16,267 |     10,854 |
+| Temp blocks written per run                |       16,286 |     10,873 |
+| Shared blocks read per run                 |       12,057 |     18,085 |
+
+Inlining lets PostgreSQL project just the fields needed by the count. Both CTE scans disappeared. Each execution saved 42.3 MiB of temp writes at the cost of an additional scan. Both plans still used an external merge sort with 43,440 KiB of disk space. This experiment measures the cold SQL statement. The editor Wave above used the original materialized statement. [PostgreSQL 17 CTE materialization](https://www.postgresql.org/docs/17/queries-with.html#QUERIES-WITH-CTE-MATERIALIZATION)
+
+To repeat the SQL-only probe, use a fresh benchmark directory and the same verified image. The harness seeds PostgreSQL and runs the probe without starting the API or any editors.
+
+```powershell
+python docs/performance/preview-windows-cd41f5e2/prepare.py E:/guard-cold-plan --warm-only
+Copy-Item docs/performance/preview-guard-3d360a0d/cold-fill-plan.mjs E:/guard-cold-plan/harness/apps/server/bench/warm-follow-up.mjs -Force
+python E:/guard-cold-plan/run.py full sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1
+```
