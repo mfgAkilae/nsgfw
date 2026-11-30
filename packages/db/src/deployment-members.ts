@@ -186,13 +186,17 @@ export async function seedAdoptedAsgs(
   }
 }
 
-/** Target, Deployed value and dispatch baseline of one membership write. */
+/** Target, Deployed value and dispatch baseline of one membership write.
+ * The Managed ASGs of the interface's VNet are compared and written too, so
+ * a membership someone added in Azure is Drift at Stage 2 (ADR 0022). An ASG
+ * adopted in place is written against its adopted state (ADR 0006). */
 export function memberWrite(
   write: ResourceWrite,
   instanceId: string,
   version: number,
   deployed: ReadonlyMap<string, DeployedNic>,
   target: ReadonlyMap<string, DeployedNic>,
+  asgs: readonly { id: string; vnetId: string }[] = [],
   adopted: ReadonlyMap<string, ArmBaseline> = new Map(),
 ) {
   const markers = {
@@ -231,7 +235,10 @@ export function memberWrite(
   const before = new Set(after);
   for (const asg of member.join) before.delete(key(asg));
   for (const asg of member.leave) before.add(key(asg));
-  const managed = [...new Set([...before, ...after])].sort();
+  const local = asgs.flatMap((a) =>
+    key(a.vnetId) === key(member.value.vnetId) ? [key(a.id)] : [],
+  );
+  const managed = [...new Set([...before, ...after, ...local])].sort();
   const region = target.get(id)?.region ?? deployed.get(id)?.region ?? null;
   return {
     environmentId: member.value.environmentId,

@@ -41,6 +41,20 @@ export const deploymentMessages = {
     driftAdopt: "Prepare Adopt Change set",
     driftOverwriteFailure:
       "Overwrite could not be queued. Refresh the finding and check the Deployment status.",
+    driftOverwriteVnetNsgBusy:
+      "Membership Overwrite is locked: NSG Drift, unfinished writes or another membership Overwrite are open in this VNet. Resolve or wait for them, then refresh the finding.",
+    driftOverwriteVnetMemberBusy:
+      "NSG Overwrite is locked: membership Drift or unfinished membership writes are open in this VNet. Overwrite the membership first or wait for the writes, then refresh the finding.",
+    driftOverwriteWorkerUpgrade:
+      "Membership Overwrite waits for the upgrade: an older worker still holds this Environment. Try again once every worker runs the current release.",
+    driftOverwriteMembers:
+      "The Overwrite restores the membership of every network interface with membership Drift in this VNet:",
+    driftIpv6Leave:
+      "Azure may apply the leave of a Managed ASG from an IPv6 IP configuration late.",
+    driftNicDeleted:
+      "The network interface is deleted in Azure. The newest Version still holds it in an ASG object; the adoption of member changes removes it there.",
+    driftAsgHandover:
+      "Someone else marked this ASG before nsgfw marked it after the adoption in place. An Overwrite would remove that marker, so only a Handover takes the ASG over.",
     driftAdoptFailure:
       "Could not prepare this change. Check the current Drift, your open Change set and the Rule placement.",
     driftEmpty: "No confirmed Drift in this view.",
@@ -178,6 +192,20 @@ export const deploymentMessages = {
     driftAdopt: "Adopt Change set vorbereiten",
     driftOverwriteFailure:
       "Overwrite konnte nicht gestartet werden. Aktualisiere den Drift und prüfe den Deployment-Status.",
+    driftOverwriteVnetNsgBusy:
+      "Membership-Overwrite gesperrt: In dieser VNet sind NSG-Drift, offene Writes oder ein anderer Membership-Overwrite offen. Löse sie auf oder warte auf sie und aktualisiere dann den Drift.",
+    driftOverwriteVnetMemberBusy:
+      "NSG-Overwrite gesperrt: In dieser VNet sind Membership-Drift oder offene Membership-Writes offen. Überschreibe zuerst die Membership oder warte auf die Writes und aktualisiere dann den Drift.",
+    driftOverwriteWorkerUpgrade:
+      "Membership-Overwrite wartet auf das Upgrade: Ein älterer Worker hält dieses Environment noch. Versuche es erneut, sobald alle Worker das aktuelle Release ausführen.",
+    driftOverwriteMembers:
+      "Der Overwrite stellt die Membership aller Network Interfaces mit Membership-Drift in dieser VNet wieder her:",
+    driftIpv6Leave:
+      "Azure wendet das Entfernen einer Managed ASG aus einer IPv6 IP Configuration womöglich verzögert an.",
+    driftNicDeleted:
+      "Das Network Interface ist in Azure gelöscht. Die neueste Version hält es noch in einem ASG-Objekt; das Adopt der Member-Änderungen entfernt es dort.",
+    driftAsgHandover:
+      "Jemand anderes hat diese ASG markiert, bevor nsgfw sie nach dem Adopt in place markiert hat. Ein Overwrite würde diesen Marker entfernen; nur ein Handover übernimmt die ASG.",
     driftAdoptFailure:
       "Change set konnte nicht vorbereitet werden. Prüfe den aktuellen Drift, dein offenes Change set und das Rule Placement.",
     driftEmpty: "Kein bestätigter Drift in dieser Ansicht.",

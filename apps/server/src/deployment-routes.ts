@@ -97,10 +97,12 @@ export function deploymentRoutes(
         },
       },
     },
-    async (req, reply) =>
-      reply
-        .code(await requestOverwrite(db, tenantId, actor(req), req.body))
-        .send(),
+    async (req, reply) => {
+      const result = await requestOverwrite(db, tenantId, actor(req), req.body);
+      return typeof result === "number"
+        ? reply.code(result).send()
+        : reply.code(result.status).send({ reason: result.reason });
+    },
   );
   app.post<{ Body: TerraformOverwriteSelection }>(
     "/api/deployments/drift/terraform-overwrite",

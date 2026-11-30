@@ -185,9 +185,16 @@ export const driftReportSchema = z.object({
       environmentId: z.string(),
       environmentName: z.string(),
       resourceId: z.string(),
-      kind: z.enum(["nsg", "subnet"]),
+      kind: z.enum(["nsg", "subnet", "asg", "nic"]),
       deploymentMode: z.enum(["ARM", "Terraform"]),
       canResolve: z.boolean().optional(),
+      /** The network interfaces whose membership the Overwrite restores. */
+      overwrites: z.array(z.string()).optional(),
+      /** A deleted network interface that the newest Version still pins. */
+      deleted: z.boolean().optional(),
+      /** A Managed ASG adopted in place that someone else marked before the
+       * tool did: only a Handover takes it over. */
+      handover: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
         .optional(),
