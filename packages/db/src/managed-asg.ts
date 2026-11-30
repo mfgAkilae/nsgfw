@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { RuleBase, Workload, Zone } from "@nsgfw/model";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
@@ -204,6 +205,27 @@ export async function bindWorkloads(
   const retained = new Map(
     [...conflictMembers, ...previous].map((w) => [key(w.id), w]),
   );
+  // The merge editor sends displayed JSON. Only an exact server-retained
+  // conflict variant can select a different immutable pin for the same ID.
+  const variants = new Map<string, Workload[]>();
+  for (const w of conflictMembers) {
+    const matched = variants.get(key(w.id)) ?? [];
+    matched.push(w);
+    variants.set(key(w.id), matched);
+  }
+  for (const item of input.workloads as unknown[]) {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      !("id" in item) ||
+      typeof item.id !== "string"
+    )
+      continue;
+    const trusted = variants
+      .get(key(item.id))
+      ?.find((w) => isDeepStrictEqual(item, w));
+    if (trusted) retained.set(key(trusted.id), trusted);
+  }
   const groups = new Map(
     [...retained.values()].flatMap((w) =>
       w.managedAsgId ? [[key(w.vnetId), w.managedAsgId] as const] : [],
@@ -258,6 +280,15 @@ export async function bindWorkloads(
       groups.set(w.vnetId, managedAsgId);
     }
     selected.set(w.id, w.kind === "nic" ? { ...w, managedAsgId } : w);
+  }
+  const groupOfVnet = new Map<string, string>();
+  for (const w of selected.values()) {
+    if (!w.managedAsgId) continue;
+    const id = key(w.managedAsgId),
+      vnet = key(w.vnetId),
+      existing = groupOfVnet.get(vnet);
+    if (used.has(id) || (existing && existing !== id)) return invalid;
+    groupOfVnet.set(vnet, id);
   }
   return {
     value: {

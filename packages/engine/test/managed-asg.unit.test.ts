@@ -3,6 +3,8 @@ import { ruleBaseSchema, type Workload } from "@nsgfw/model";
 import {
   armSecurityRules,
   createTranslationSnapshot,
+  computeDraftPreview,
+  versionWriteState,
   translateIncremental,
   pinnedAsgMembers,
 } from "../src/index.js";
@@ -175,4 +177,90 @@ it("binds PE-only before and after review to the changed member Zones; an unused
     { kind: "removed", before: { objectId: asg.id, member: workloads[2] } },
   ]);
   expect(onlyNics.preview.affectedZoneIds).toEqual([pe.id]);
+});
+
+it("requires the pending NIC writer for a Prefix decision change and admits a disjoint Rule with the same held Version", () => {
+  const n = zone("owner", "10.0.1.0/24", "vn-a"),
+    b = zone("consumer", "10.0.2.0/24", "vn-b"),
+    c = zone("other", "10.0.3.0/24", "vn-c");
+  const zones = [n, b, c];
+  const inventory = {
+    ...compact,
+    privateEndpointSubnetIds: [],
+    vnets: zones.map((z) => ({
+      id: z.vnetId,
+      addressSpaces: z.prefixes,
+      peerings: [],
+    })),
+    subnets: zones.map((z) => ({
+      id: z.subnetId,
+      vnetId: z.vnetId,
+      prefixes: z.prefixes,
+      privateEndpointIps: [],
+    })),
+  };
+  const owner = "owner-env",
+    sub = "/subscriptions/network";
+  const nic = {
+    id: sub + "/nic-a",
+    environmentId: owner,
+    name: "boundary",
+    kind: "nic" as const,
+    vnetId: n.vnetId,
+    addresses: [{ subnetId: n.subnetId, address: "10.0.1.7" }],
+    managedAsgId: sub + "/asg-a",
+  };
+  const held = ruleBaseSchema.parse({
+    zones,
+    rules: [],
+    services: [],
+    serviceGroups: [],
+    addresses: [
+      { id: "managed", name: "Managed", kind: "managedAsg", workloads: [nic] },
+      { id: "prefix", name: "NIC prefix", kind: "cidr", prefix: "10.0.1.0/28" },
+      {
+        id: "outside",
+        name: "Internet test IP",
+        kind: "ip",
+        address: "198.51.100.7",
+      },
+    ],
+  });
+  const stored = createTranslationSnapshot(held, inventory);
+  const compute = (
+    source: string,
+    destination: string,
+    writers: string[] = [],
+  ) =>
+    computeDraftPreview({
+      baseline: held,
+      candidate: { ...held, rules: [rule("access", source, destination)] },
+      stored,
+      writerScopes: writers,
+      deployed: versionWriteState(stored),
+      observedVnets: inventory.vnets,
+      edits: [
+        {
+          revision: 1,
+          kind: "rule",
+          verb: "create",
+          id: "access",
+          name: "access",
+        },
+      ],
+      toolPaths: { reviewKey: "test", paths: [] },
+    });
+  expect(compute("prefix", b.id)).toMatchObject({
+    status: "blocked",
+    reason: "managedAsgWriterRequired",
+    resources: [nic.managedAsgId],
+  });
+  expect(compute("managed", n.id)).toMatchObject({
+    status: "blocked",
+    reason: "managedAsgWriterRequired",
+  });
+  expect(compute("prefix", b.id, [owner + "|" + sub])).toMatchObject({
+    status: "ready",
+  });
+  expect(compute("outside", c.id)).toMatchObject({ status: "ready" });
 });

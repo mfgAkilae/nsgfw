@@ -13,7 +13,12 @@ import {
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
-import { managedAsgs, membershipLimitFindings } from "./managed-asg.js";
+import {
+  managedAsgBoundaryMembers,
+  managedAsgWriteDependencies,
+  type ManagedAsgBoundaryMember,
+} from "./managed-asg-dependencies.js";
+import { membershipLimitFindings } from "./managed-asg.js";
 import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
 import { policyDeltas } from "./flow-space.js";
@@ -102,6 +107,7 @@ export interface PreviewEdit {
 }
 export interface DraftInput {
   writerScopes?: readonly string[];
+  pendingMembers?: readonly ManagedAsgBoundaryMember[];
   releaseZoneIds?: readonly string[];
   inventoryAdopt?: boolean;
   engineReview?: "ordinary" | "proposal" | "carry";
@@ -384,31 +390,50 @@ export function computeDraftPreview(
       ...("before" in change ? [change.before] : []),
       ...("after" in change ? [change.after] : []),
     ]);
-    const desired = managedAsgs(snapshot.base.addresses);
-    for (const nsg of preview.nsgs)
-      for (const diff of nsg.rules) {
-        if (!("after" in diff)) continue;
-        const rule = diff.after.rule;
-        for (const id of [...rule.source, ...rule.destination]) {
-          const group = desired.get(id.toLowerCase());
-          if (group) changedGroups.push(group);
-        }
-      }
     const missingWriters = new Set<string>();
     const writers = new Set(input.writerScopes);
-    for (const group of changedGroups) {
-      const targets = [group.id, ...group.members.map((member) => member.id)];
-      if (
-        targets.some(
-          (id) =>
-            !writers.has(
-              group.environmentId +
-                "|" +
-                id.split("/").slice(0, 3).join("/").toLowerCase(),
-            ),
-        )
-      )
-        missingWriters.add(group.id);
+    const checkWriter = (owner: string, group: string, nic: string) => {
+      for (const id of [group, nic]) {
+        const subscription = id.split("/").slice(0, 3).join("/").toLowerCase();
+        if (!writers.has(owner + "|" + subscription)) missingWriters.add(group);
+      }
+    };
+    for (const group of changedGroups)
+      for (const member of group.members)
+        checkWriter(group.environmentId, group.id, member.id);
+    const target = versionWriteState(snapshot);
+    const members = managedAsgBoundaryMembers(
+      input.pendingMembers ?? [],
+      snapshot.base.addresses,
+    );
+    const asgs = pinnedAsgMembers(snapshot.inventory, snapshot.base.addresses);
+    for (const m of members) if (!asgs.has(m.asg)) asgs.set(m.asg, []);
+    if (
+      members.length &&
+      (preview.nsgs.length || preview.associations.length)
+    ) {
+      const dependencies = managedAsgWriteDependencies(
+        deployed,
+        target,
+        members,
+        asgs,
+        snapshot.inventory.vnets,
+        (m) => m.asg,
+      );
+      const resources = [
+        ...preview.nsgs.map((n) => n.managedNsgId),
+        ...preview.associations.map(
+          (c) => ("after" in c ? c.after : c.before).subnetId,
+        ),
+      ];
+      const groups = new Set(
+        resources.flatMap((id) => [
+          ...(dependencies.get(id.toLowerCase()) ?? []),
+        ]),
+      );
+      for (const member of members)
+        if (groups.has(member.asg))
+          checkWriter(member.owner, member.asg, member.nic);
     }
     if (missingWriters.size)
       return {
@@ -419,7 +444,6 @@ export function computeDraftPreview(
         edits,
         preview,
       } as const;
-    const target = versionWriteState(snapshot);
     for (const entry of details ?? []) {
       const nsg = snapshot.nsgs.find((n) => n.zoneId === entry.zoneId);
       const original = deployed.nsgs.find(
@@ -551,10 +575,7 @@ export function computeDraftPreview(
     try {
       const plan = planWrites(deployed, target, {
         pinnedVnets: snapshot.inventory.vnets ?? [],
-        asgMembers: pinnedAsgMembers(
-          snapshot.inventory,
-          snapshot.base.addresses,
-        ),
+        asgMembers: asgs,
         observedVnets,
       });
       const toolPaths = {

@@ -1,3 +1,4 @@
+import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
 import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
@@ -287,7 +288,9 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
+  const pendingMembers = await pendingManagedAsgMembers(trx, []);
   const writerScopes =
+    pendingMembers.length ||
     base.addresses.some((o) => o.kind === "managedAsg") ||
     objects.some((o) => o.value?.kind === "managedAsg")
       ? await readManagedAsgWriterScopes(trx, set.tenant_id)
@@ -304,6 +307,7 @@ export async function loadPreviewSource(
       deployment,
     ),
     writerScopes,
+    pendingMembers,
     retranslationEngine: set.retranslationEngine,
     baseVersion: set.base_version,
     adopt: set.adopt,
@@ -481,6 +485,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
   return {
     ...(source.imports.length && { imports: source.imports }),
     writerScopes: source.writerScopes,
+    pendingMembers: source.pendingMembers,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

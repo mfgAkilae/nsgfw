@@ -4,7 +4,12 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
-import { migrate, openDatabase } from "@nsgfw/db";
+import {
+  migrate,
+  openDatabase,
+  setupStatus,
+  environmentCatalog,
+} from "@nsgfw/db";
 import { previousSplitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import {
   address,
@@ -19,6 +24,7 @@ import {
   replica,
   restartServer,
   schema,
+  subscriptionId,
   session,
   tenantId,
   workspace,
@@ -85,6 +91,11 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
     );
     const legacy = oldDb.openDatabase(url.href),
       current = openDatabase(url.href);
+    url.searchParams.set(
+      "options",
+      "-c search_path=" + schema + " -c role=" + workerRole,
+    );
+    const legacyWorker = oldDb.openDatabase(url.href);
     try {
       await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(
         db,
@@ -161,12 +172,57 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         return response.body;
       };
       await checkPublic(replica);
+      await sql`alter table rebase_conflict enable row level security;
+        create policy operator_conflict_filter on rebase_conflict using(entity_id<>'site-hidden')`.execute(
+        db,
+      );
       await migrate(db);
       expect((await ledger()).slice(0, -1)).toEqual(history);
       expect((await ledger()).at(-1)?.name).toBe("039c-managed-asg");
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);
       await restartServer("app", { db: current });
+      await sql`insert into permission_check(environment_id,scope,role,missing,unverified,asg_writer)
+        values (${envId},${"/subscriptions/" + subscriptionId},'Reader','{}','{}',null),
+               (${envId},${"/subscriptions/" + subscriptionId},'Writer','{}','{}','{"missing":["optional"],"unverified":[]}')`.execute(
+        db,
+      );
+      expect((await setupStatus(current, tenantId, adminId)).permissions).toBe(
+        true,
+      );
+      const oldCatalog = await oldDb.environmentCatalog(legacyWorker, tenantId);
+      const entry = oldCatalog[0];
+      if (!entry) throw new Error("Missing 039b Environment");
+      expect(entry.environment.check.roles.map((r) => r.role)).toEqual([
+        "Reader",
+        "Writer",
+      ]);
+      expect(
+        (await environmentCatalog(current, tenantId))[0]?.environment.check
+          .roles,
+      ).toContainEqual({
+        role: "ASG Writer",
+        scope: "/subscriptions/" + subscriptionId,
+        missing: ["optional"],
+        unverified: [],
+      });
+      await sql`update permission_check set asg_writer='{"missing":[],"unverified":[]}' where environment_id=${envId} and role='Writer'`.execute(
+        db,
+      );
+      expect(
+        await oldDb.saveObservations(legacyWorker, tenantId, oldCatalog, [
+          { environment: entry.environment, members: entry.members },
+        ]),
+      ).toBe(true);
+      expect(
+        (
+          await sql<{ fresh: boolean; due: boolean }>`select
+        exists(select from permission_check where environment_id=${envId} and asg_writer is not null) fresh,
+        next_check_at<=clock_timestamp()+interval '1 minute' due from environment where id=${envId}`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual([{ fresh: false, due: true }]);
       const selector = await app.inject({
         url: "/api/objects/workloads",
         cookies: viewer,
@@ -197,6 +253,43 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         name: "Mixed endpoints",
         workloads: [visible, hidden],
       };
+      // An old Preview worker can finish an ordinary revision again after the
+      // only new Object was created then deleted. Its historical revision still needs 039c.
+      const fenceSet = (
+        await db
+          .insertInto("change_set")
+          .values({
+            owner_id: adminId,
+            tenant_id: tenantId,
+            base_version: 1,
+            revision: 1,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow()
+      ).id;
+      await sql`insert into object_operation(set_id,revision,object_id,author_tenant,author_id,kind,verb,value)
+        values(${fenceSet},1,${object.id},${tenantId},${adminId},'addresses','create',${JSON.stringify(object)}::jsonb)`.execute(
+        db,
+      );
+      const oldFinish = (revision: number) =>
+        sql`insert into change_set_preview(set_id,revision,read_external_asgs,read_inventory_adopt,result,summary)
+        values(${fenceSet},${revision},true,true,'{"status":"blocked","reason":"invalidInputs","edits":[]}','{}')`.execute(
+          legacy,
+        );
+      await expect(oldFinish(1)).rejects.toThrow(
+        "Managed ASG requires a capable Preview worker",
+      );
+      await sql`insert into object_operation(set_id,revision,object_id,author_tenant,author_id,kind,verb)
+        values(${fenceSet},2,${object.id},${tenantId},${adminId},'addresses','delete')`.execute(
+        db,
+      );
+      await sql`update change_set set revision=2 where id=${fenceSet}`.execute(
+        db,
+      );
+      await oldFinish(2);
+      await sql`update change_set set discarded=true where id=${fenceSet}`.execute(
+        db,
+      );
       const ours = await edit(admin, "control-two", "Control two", "create", {
         enabled: false,
       });
@@ -279,7 +372,8 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       );
       await sql`insert into rebase_conflict(set_id,kind,entity_id,base_version,theirs_version,base,ours,theirs)
       values(${pending.setId},'object',${object.id},1,2,null,${JSON.stringify(object)}::jsonb,${JSON.stringify(object)}::jsonb),
-            (${pending.setId},'object','public-control',1,2,null,'{"kind":"ip","id":"public-control","address":"10.1.1.1"}',null)`.execute(
+            (${pending.setId},'object','public-control',1,2,null,'{"kind":"ip","id":"public-control","address":"10.1.1.1"}',null),
+            (${pending.setId},'object','site-hidden',1,2,null,'{"kind":"ip","id":"site-hidden","address":"10.1.2.3"}',null)`.execute(
         db,
       );
       for (const server of [app, replica]) {
@@ -291,7 +385,60 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         expect(conflicts.statusCode, conflicts.body).toBe(200);
         expect(conflicts.body).toContain("public-control");
         expect(conflicts.body).not.toContain(hidden.id);
+        expect(conflicts.body).not.toContain("site-hidden");
       }
+      const mine = {
+        ...visible,
+        addresses: [{ subnetId: zone.subnetId, address: "10.0.4.99" }],
+      };
+      const branch = { ...object, workloads: [mine, hidden] };
+      const adminDraft = await edit(
+        admin,
+        "merge-control",
+        "Merge control",
+        "create",
+        { enabled: false },
+      );
+      const conflictId = randomUUID();
+      await sql`insert into rebase_conflict(id,set_id,kind,entity_id,base_version,theirs_version,base,ours,theirs)
+        values(${conflictId},${adminDraft.setId},'object',${object.id},1,2,null,${JSON.stringify(branch)}::jsonb,${JSON.stringify(object)}::jsonb)`.execute(
+        db,
+      );
+      const merged = await app.inject({
+        url: "/api/change-sets/current/conflicts/" + conflictId,
+        method: "POST",
+        cookies: admin,
+        headers: { origin },
+        payload: {
+          revision: adminDraft.revision,
+          token: adminDraft.token,
+          choice: "edit",
+          value: { ...branch, name: "Merged rename" },
+        },
+      });
+      expect(merged.statusCode, merged.body).toBe(204);
+      expect((await workspace(admin)).objects).toContainEqual({
+        ...branch,
+        name: "Merged rename",
+        workloads: [hidden, mine],
+      });
+      // A custom policy installed after 039c keeps its original restrictive
+      // visibility for all serving roles, including the capable API.
+      await sql`insert into object_operation(set_id,revision,object_id,author_tenant,author_id,kind,verb,value)
+        values(${pending.setId},2,'site-hidden',${tenantId},${scopedId},'addresses','create','{"id":"site-hidden","kind":"ip","address":"10.1.2.3"}')`.execute(
+        db,
+      );
+      await sql`create policy operator_object_filter on object_operation using(object_id<>'site-hidden')`.execute(
+        db,
+      );
+      for (const conn of [current, legacy])
+        expect(
+          (
+            await sql`select object_id from object_operation where set_id=${pending.setId} and object_id='site-hidden'`.execute(
+              conn,
+            )
+          ).rows,
+        ).toEqual([]);
       const legacyWrite = () =>
         sql`insert into object_operation(set_id,revision,object_id,author_tenant,author_id,kind,verb)
       values(${pending.setId},2,${object.id},${tenantId},${scopedId},'addresses','delete')`.execute(
@@ -303,7 +450,11 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       expect(await receipts()).toEqual(receipt);
     } finally {
       await Promise.all([app.close(), replica.close()]);
-      await Promise.all([current.destroy(), legacy.destroy()]);
+      await Promise.all([
+        current.destroy(),
+        legacy.destroy(),
+        legacyWorker.destroy(),
+      ]);
       await sql`drop owned by ${roles}; drop role ${roles}`.execute(db);
     }
   },

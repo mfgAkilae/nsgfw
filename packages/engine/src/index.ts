@@ -63,3 +63,9 @@ export {
   securityLayerWarnings,
   type SecurityLayerWarning,
 } from "./security-layer-warnings.js";
+
+export {
+  managedAsgBoundaryMembers,
+  managedAsgWriteDependencies,
+  type ManagedAsgBoundaryMember,
+} from "./managed-asg-dependencies.js";

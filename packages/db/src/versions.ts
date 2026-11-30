@@ -1,3 +1,4 @@
+import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
 import {
   engineTransition,
   scopeTranslationPublication,
@@ -1233,17 +1234,25 @@ async function publishReviewedVersion(
       : [];
     // saveObservations takes the exclusive access lock for both membership
     // ownership and permission evidence. Re-read under its shared counterpart.
+    const pendingMembers = await pendingManagedAsgMembers(trx, []);
     const writerScopes =
+      pendingMembers.length ||
       reviewedDraft.candidate.addresses.some((o) => o.kind === "managedAsg") ||
       reviewedDraft.baseline.addresses.some((o) => o.kind === "managedAsg")
         ? await readManagedAsgWriterScopes(trx, tenantId)
         : [];
     const changed =
+      !isDeepStrictEqual(pendingMembers, source.pendingMembers) ||
       !isDeepStrictEqual(writerScopes, source.writerScopes) ||
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
     const draft = changed
-      ? materializePreview({ ...source, ...observed, writerScopes })
+      ? materializePreview({
+          ...source,
+          ...observed,
+          writerScopes,
+          pendingMembers,
+        })
       : reviewedDraft;
     if (request.emergency) draft.engineReview = "carry";
     const ordinary =

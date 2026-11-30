@@ -53,6 +53,9 @@ export async function up(db: Kysely<unknown>) {
         or exists(select from (select distinct on (object_id) value from object_operation
           where set_id=s.id and kind='addresses' and revision<=new.revision order by object_id,revision desc) latest
           where latest.value->>'kind'='managedAsg')
+        or exists(select from version_fact f join environment e on e.id::text=f.id
+          where f.kind='managedAsgHold' and e.tenant_id=s.tenant_id and f.first_version<=s.base_version
+            and (f.end_version is null or f.end_version>s.base_version))
       )) then raise exception 'Managed ASG requires a capable Preview worker and publisher'; end if;
       return new;
     end $$`.execute(db);
@@ -81,10 +84,26 @@ export async function up(db: Kysely<unknown>) {
     ["approved_preview", previewPayload],
   ] as const) {
     const relation = sql.table(table);
+    if (table === "rule_base_value") {
+      await sql`create policy normal_access on ${relation} using(true) with check(true)`.execute(
+        db,
+      );
+    } else {
+      const prior = await sql<{
+        enabled: boolean;
+      }>`select relrowsecurity as enabled from pg_catalog.pg_class
+        where oid=${sql.lit(table)}::regclass`.execute(db);
+      if (!prior.rows[0]?.enabled) {
+        // Preserve the previous GRANT-only default until the operator adds a
+        // policy. An existing RLS default-deny or a future custom policy must
+        // retain its PostgreSQL role/command semantics.
+        await sql`create policy nsgfw_managed_payload_default on ${relation} using(not exists(
+          select from pg_catalog.pg_policy where polrelid=${sql.lit(table)}::regclass
+          and polname not in ('nsgfw_managed_payload_default','managed_asg_payload')
+        ))`.execute(db);
+      }
+    }
     await sql`alter table ${relation} enable row level security`.execute(db);
-    await sql`create policy normal_access on ${relation} using(true) with check(true)`.execute(
-      db,
-    );
     await sql`create policy managed_asg_payload on ${relation} as restrictive for select
       using (${capable} or (${payload}) is not true)`.execute(db);
   }

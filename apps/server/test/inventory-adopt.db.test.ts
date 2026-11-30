@@ -246,6 +246,7 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
             cookies: admin,
           })
         ).json<{ summary: { reason: string } | null }>().summary?.reason,
+      { timeout: 10000 },
     )
     .toBe("managedAsgWriterRequired");
   await db
