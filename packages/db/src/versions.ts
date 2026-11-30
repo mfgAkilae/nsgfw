@@ -77,6 +77,7 @@ import {
   materializePreview,
 } from "./draft-previews.js";
 import {
+  ruleBaseIntervals,
   ruleBaseValues,
   translationValues,
   translationFactKinds,
@@ -409,8 +410,29 @@ async function replaceValues(
   values: VersionValue[],
 ) {
   const name = sql.table(table);
-  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value
-    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item))`;
+  const base = table === "rule_base_value";
+  const stored = base
+    ? values.map((row) => {
+        if (
+          row.kind !== "address" ||
+          !row.value ||
+          typeof row.value !== "object" ||
+          !("kind" in row.value) ||
+          row.value.kind !== "managedAsg"
+        )
+          return row;
+        return {
+          kind: "managedAddress",
+          id: row.id,
+          value: { id: row.id },
+          managed_asg: row.value,
+        };
+      })
+    : values;
+  const writesPins =
+    base && stored.some((row) => row.kind === "managedAddress");
+  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value,item->'managed_asg' as managed_asg
+    from jsonb_array_elements(${JSON.stringify(stored)}::jsonb) as items(item))`;
   const sameKey = sql`wanted.kind=prev.kind and wanted.id=prev.id`;
   // Replace complete engine/catalog collections, including any removed members.
   // For other fact kinds, only a supplied key can supersede an open interval.
@@ -422,11 +444,12 @@ async function replaceValues(
     or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
   await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
-    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value)`.execute(
+    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value
+      ${writesPins ? sql`and wanted.managed_asg is not distinct from prev.managed_asg` : sql``})`.execute(
     db,
   );
-  await sql`${wanted} insert into ${name} (kind,id,first_version,value)
-    select wanted.kind,wanted.id,${next},wanted.value from wanted
+  await sql`${wanted} insert into ${name} (kind,id,first_version,value${writesPins ? sql`,managed_asg` : sql``})
+    select wanted.kind,wanted.id,${next},wanted.value${writesPins ? sql`,wanted.managed_asg` : sql``} from wanted
     where not exists(select from ${name} prev where ${sameKey} and prev.end_version is null)`.execute(
     db,
   );
@@ -1809,9 +1832,10 @@ async function publishReviewedVersion(
 }
 
 async function historicalValues(db: Db, version: number) {
+  const intervals = await ruleBaseIntervals(db);
   const rows = (
     await sql<VersionValue>`
-    select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
+    select kind,id,value from ${intervals} v where int4range(first_version,end_version,'[)') @> ${version}::int
     union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
       and kind not in ('usage','coverage','environmentSettingsRecorded')`.execute(
       db,
@@ -1856,6 +1880,7 @@ async function storedVersionDifferences(
   if (result.rows.length !== (from === to ? 1 : 2)) return;
   if (from === to) return { from, to, changes: [] };
   if (result.rows.every((row) => row.published)) {
+    const intervals = await ruleBaseIntervals(db);
     // Only interval boundaries between the two Versions can produce a difference.
     // A value changed and restored between them still compares equal.
     const lo = Math.min(from, to),
@@ -1868,7 +1893,7 @@ async function storedVersionDifferences(
       after: unknown;
     }>`
       with vals as not materialized (
-        select kind,id,first_version,end_version,value from rule_base_value
+        select kind,id,first_version,end_version,value from ${intervals} v
         union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage','environmentSettingsRecorded')
       ), touched as (
         select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})

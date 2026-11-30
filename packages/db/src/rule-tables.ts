@@ -7,6 +7,7 @@ export interface RuleTables {
       | "rule"
       | "zone"
       | "address"
+      | "managedAddress"
       | "service"
       | "serviceGroup"
       | "folder"
@@ -15,6 +16,11 @@ export interface RuleTables {
     first_version: number;
     end_version: number | null;
     value: JSONColumnType<Record<string, unknown>>;
+    managed_asg: JSONColumnType<
+      Record<string, unknown> | null,
+      string | null | undefined,
+      string | null
+    >;
   };
   rule_base_version: { number: number };
   version_fact: {

@@ -91,6 +91,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       );
       // The installer applies these two psql drivers after the historical
       // table grants. Run their own role-safety checks for both serving roles.
+      const sslMode = address.searchParams.get("sslmode");
       for (const [role, worker] of [
         [apiRole, false],
         [workerRole, true],
@@ -137,9 +138,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
                 PGPASSWORD: decodeURIComponent(address.password),
               }),
               PGOPTIONS: "-c search_path=" + schema,
-              ...(address.searchParams.get("sslmode") && {
-                PGSSLMODE: address.searchParams.get("sslmode"),
-              }),
+              ...(sslMode && { PGSSLMODE: sslMode }),
             },
           },
         );
@@ -240,7 +239,9 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         ).rows,
       ).toEqual([]);
       expect(await receipts()).toEqual(receipt);
-      expect(await checkPublic(replica)).not.toContain(hidden.id);
+      const legacyWorkspace = await checkPublic(replica);
+      expect(legacyWorkspace).not.toContain(object.id);
+      expect(legacyWorkspace).not.toContain(hidden.id);
       const modernWorkspace = await checkPublic(app);
       expect(modernWorkspace).toContain(visible.id);
       expect(modernWorkspace).not.toContain(hidden.id);
@@ -252,6 +253,37 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         expect(diff.statusCode, diff.body).toBe(200);
         expect(diff.body).not.toContain(hidden.id);
       }
+      const legacyDiff = await read(
+        replica,
+        "/api/versions/compare?from=1&to=2",
+        admin,
+      );
+      expect(legacyDiff.statusCode, legacyDiff.body).toBe(200);
+      expect(
+        legacyDiff
+          .json<{ changes: { id: string }[] }>()
+          .changes.filter(({ id }) => id === object.id),
+      ).toEqual([
+        {
+          kind: "managedAddress",
+          id: object.id,
+          change: "added",
+          after: { id: object.id },
+        },
+      ]);
+      const legacyExport = await read(replica, "/api/versions/2/export", admin);
+      expect(legacyExport.statusCode, legacyExport.body).toBe(200);
+      expect(legacyExport.body).not.toContain(hidden.id);
+      expect(
+        legacyExport
+          .json<{ objects: { id: string }[] }>()
+          .objects.some(({ id }) => id === object.id),
+      ).toBe(false);
+      const modernExport = await read(app, "/api/versions/2/export", admin);
+      expect(modernExport.statusCode, modernExport.body).toBe(200);
+      expect(
+        modernExport.json<{ objects: unknown[] }>().objects,
+      ).toContainEqual(object);
       expect(
         (await read(app, "/api/versions/compare?from=1&to=2", admin)).body,
       ).toContain(hidden.id);

@@ -39,7 +39,7 @@ import {
   type AccessActor,
 } from "./access.js";
 import { type AuditEvent } from "@nsgfw/model";
-import { versionEntities } from "./version-values.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
@@ -381,11 +381,16 @@ async function processRule(
     current.first_version,
   );
   // Preserve Folder layout and every other stored Rule base value verbatim.
-  const values = (await versionEntities(db, head.number).execute()).map(
-    (row) =>
-      row.kind === "rule" && row.id === id
-        ? { ...row, value: { ...row.value, enabled: false } }
-        : row,
+  const values = (
+    await versionEntities(
+      db,
+      head.number,
+      await ruleBaseIntervals(db),
+    ).execute()
+  ).map((row) =>
+    row.kind === "rule" && row.id === id
+      ? { ...row, value: { ...row.value, enabled: false } }
+      : row,
   );
   const number = await nextVersionNumber(db, head.number);
   await publishVersion(
