@@ -529,44 +529,11 @@ export async function publishVersion(
       trx,
     );
   await replaceValues(trx, "rule_base_value", number, baseValues);
-  // Hold precisely the Environments which own a planned membership or consume
-  // its local reference / remote IP fallback until member steps are executable.
-  const objectIds = new Set<string>(),
-    asgIds = new Set<string>(),
-    holds = new Set<string>();
-  for (const object of snapshot.base.addresses) {
-    if (object.kind !== "managedAsg") continue;
-    for (const member of object.workloads) {
-      if (!member.managedAsgId) continue;
-      holds.add(member.environmentId);
-      objectIds.add(object.id);
-      asgIds.add(member.managedAsgId);
-    }
-  }
-  if (asgIds.size) {
-    const owners = new Map(
-      snapshot.base.zones.map((z) => [z.id, z.environmentId]),
-    );
-    for (const nsg of snapshot.nsgs) {
-      const env = owners.get(nsg.zoneId);
-      if (
-        env &&
-        [...nsg.inbound, ...nsg.outbound].some(
-          (r) =>
-            "sourcePartition" in r &&
-            ([r.sourcePartition, r.destinationPartition].some(
-              (p) => p[0] === "fallback" && objectIds.has(p[1]),
-            ) ||
-              [...r.source, ...r.destination].some((id) =>
-                asgIds.has(id.toLowerCase()),
-              )),
-        )
-      )
-        holds.add(env);
-    }
-  }
-  for (const env of holds)
-    facts.push({ kind: "managedAsgHold", id: env, value: true });
+  const { managedAsgExecutionFacts } =
+    await import("./deployment-managed-asg.js");
+  facts.push(
+    ...(await managedAsgExecutionFacts(trx, snapshot, tenant.tenant_id)),
+  );
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
     trx,

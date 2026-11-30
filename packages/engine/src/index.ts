@@ -1,6 +1,7 @@
 export { resolveCoverage } from "./coverage.js";
 export { readableRules } from "./read-coverage.js";
 export { addressRange, addressUnion, firstOverlap } from "./prefixes.js";
+export { policyDeltas } from "./flow-space.js";
 export { armSecurityRules } from "./arm-rules.js";
 export { placementOverlap } from "./import/intersection.js";
 export { filtersPrivateEndpoints } from "./private-endpoints.js";

@@ -184,10 +184,12 @@ function retryStateQuery(tenant: string, grants: AccessGrant[], key: Key) {
   return sql<RetryState>`with ${editable}, failures as (
     select w.id,w.scopes,exists(select from visible_writes v where (v.environment_id,v.version,v.id)=(w.environment_id,w.version,w.id)) editable
     from arm_resource_write w where w.environment_id=${key.environmentId} and w.version=${key.version}
-      and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'))
+        and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'
+          and w.error is distinct from 'Managed ASG member steps required.'))
   )
   select c.set_id as "setId",c.ticket,r.version is not null as queued,exists(select from envs where id=d.environment_id and whole) as whole,
-    (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures))) and r.version is null and
+      (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures)))
+        and (d.error is distinct from 'Managed ASG member steps required.' or exists(select from failures)) and r.version is null and
        not exists(select from arm_deployment later where later.environment_id=d.environment_id and later.version>d.version) eligible,
     coalesce((select jsonb_agg(to_jsonb(f)) from failures f),'[]'::jsonb) failures
   from arm_deployment d join environment e on e.id=d.environment_id join version_commit c on c.number=d.version
