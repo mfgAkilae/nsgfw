@@ -28,6 +28,13 @@ export interface InventorySubnet {
 
 /** Supplied collections represent a complete inventory snapshot. */
 export interface PlacementInventory {
+  readonly networkInterfaces?: readonly import("@nsgfw/model/inventory").NetworkObservation["networkInterfaces"][number][];
+  readonly privateEndpoints?: readonly import("@nsgfw/model/inventory").NetworkObservation["privateEndpoints"][number][];
+  readonly subscriptions?: readonly { id: string; environmentId: string }[];
+  readonly externalAsgs?: readonly {
+    id: string;
+    addresses: readonly string[];
+  }[];
   readonly vnets?: readonly InventoryVnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** Prefixes of unmanaged subnets and host addresses of private endpoints without NSG filtering. */

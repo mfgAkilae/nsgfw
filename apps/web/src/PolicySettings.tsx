@@ -220,8 +220,8 @@ function SettingsForm({
         return;
       }
       const data = (await res.json()) as Detail;
-      await saved(data);
       afterDraftWrite(res);
+      await saved(data);
     } catch {
       setError("saveFailure");
     } finally {

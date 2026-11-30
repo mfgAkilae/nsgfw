@@ -1,7 +1,9 @@
 import { anyAddress } from "@nsgfw/model";
 import { expect, it, vi } from "vitest";
 import {
+  closingAdoptEnvironments,
   createTranslationSnapshot,
+  translateDraft,
   previewResources,
   translateIncremental,
   translateWithDiagnostics,
@@ -33,6 +35,31 @@ it.each([
   );
   expect(next.preview.affectedZoneIds).toEqual(affected);
 });
+
+it.each([
+  ["env-a", "env-a", ["env-a"]],
+  ["env-b", "env-a", ["env-a", "env-b"]],
+] as const)(
+  "reports deduplicated closing Adopt Environments for %s and %s",
+  (appEnvironment, dbEnvironment, expected) => {
+    const baseline = example([rule("1", "web", "app"), rule("2", "app", "db")]);
+    for (const item of baseline.zones) {
+      item.environmentId =
+        item.id === "app"
+          ? appEnvironment
+          : item.id === "db"
+            ? dbEnvironment
+            : "unchanged";
+    }
+    const result = translateDraft({
+      baseline,
+      candidate: { ...baseline, rules: [] },
+      stored: createTranslationSnapshot(baseline, compact),
+      edits: [],
+    });
+    expect(closingAdoptEnvironments(result)).toEqual(expected);
+  },
+);
 
 it("example 18: a Service port edit changes one stable rule through a Service group", () => {
   const base = example([

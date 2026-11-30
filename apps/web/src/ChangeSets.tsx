@@ -25,9 +25,11 @@ interface List {
 }
 export function useChangeSets(onSwitch: () => void) {
   const [list, setList] = useState<List | null>(null),
-    [busy, setBusy] = useState(false),
+    [changing, setChanging] = useState(false),
+    [refreshingAfterWrite, setRefreshingAfterWrite] = useState(false),
     [error, setError] = useState(false),
     [loadFailed, setLoadFailed] = useState(false);
+  const busy = changing || refreshingAfterWrite;
   useEffect(() => {
     let controller: AbortController | undefined;
     let expectedFirstDraft: string | undefined;
@@ -62,6 +64,7 @@ export function useChangeSets(onSwitch: () => void) {
           localFirstWrite = false;
           previousId = currentId;
           setList(data);
+          setRefreshingAfterWrite(false);
           setLoadFailed(false);
         }
       } catch {
@@ -69,6 +72,8 @@ export function useChangeSets(onSwitch: () => void) {
       }
     }
     const refresh = (event?: Event) => {
+      // A local draft write can rotate the selection token before this load.
+      if (event) setRefreshingAfterWrite(true);
       if (event instanceof DraftWriteEvent && previousId === null) {
         localFirstWrite = true;
         expectedFirstDraft = event.changeSetId ?? expectedFirstDraft;
@@ -90,7 +95,7 @@ export function useChangeSets(onSwitch: () => void) {
     extra: Record<string, string> = {},
   ) {
     if (!list || busy) return false;
-    setBusy(true);
+    setChanging(true);
     setError(false);
     try {
       await request("/api/change-sets" + path, {
@@ -103,8 +108,8 @@ export function useChangeSets(onSwitch: () => void) {
       setError(true);
       return false;
     } finally {
-      setBusy(false);
       window.dispatchEvent(new Event(draftChanged));
+      setChanging(false);
     }
   }
   return {
@@ -272,10 +277,14 @@ export function ChangeSets({
     (entry) => entry.id === reviewId && entry.canReview,
   );
   const [claimError, setClaimError] = useState(false);
-  async function claim(id: string) {
+  async function claim(id: string, kind?: "inventoryAdopt") {
     try {
       const response = await fetch(
-        "/api/instance/rule-expiry/" + id + "/claim",
+        "/api/instance/" +
+          (kind === "inventoryAdopt" ? "inventory-adopt" : "rule-expiry") +
+          "/" +
+          id +
+          "/claim",
         { method: "POST" },
       );
       setClaimError(!response.ok);
@@ -297,9 +306,17 @@ export function ChangeSets({
               {entry.canClaim && (
                 <button
                   className="basic-button"
-                  onClick={() => void claim(entry.id)}
+                  disabled={
+                    entry.claimKind === "inventoryAdopt" &&
+                    entry.state !== "approved"
+                  }
+                  onClick={() => void claim(entry.id, entry.claimKind)}
                 >
-                  {t("claimExpiryReview")}
+                  {t(
+                    entry.claimKind === "inventoryAdopt"
+                      ? "claimInventoryReview"
+                      : "claimExpiryReview",
+                  )}
                 </button>
               )}
               {entry.id.slice(0, 8)} ·{" "}

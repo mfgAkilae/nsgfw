@@ -79,6 +79,18 @@ export async function projectPreview(
     resources.add(value.managedNsgId.toLowerCase());
   }
   for (const id of denied) resources.delete(id);
+  if (denied.size) {
+    const recorded = await sql<{
+      prefixes: string[];
+    }>`select subnet->'prefixes' prefixes
+      from version_translation t, lateral jsonb_array_elements(t.inventory->'subnets') subnet
+      where t.version=${snapshot.version} and lower(subnet->>'id')=any(${[...denied]}::text[])
+      union all select f#>'{value,prefixes}' from change_set s,lateral jsonb_array_elements(s.inventory_adopt->'facts') f
+      where s.id=${setId} and f->>'kind'='subnet' and jsonb_typeof(f#>'{value,prefixes}')='array' and f->>'id'=any(${[...denied]}::text[])`.execute(
+      db,
+    );
+    for (const row of recorded.rows) hiddenPrefixes.push(...row.prefixes);
+  }
   const swappedSources = new Map<string, string>();
   if ("imports" in artifact) {
     const imports = artifact.imports
@@ -119,7 +131,7 @@ export async function projectPreview(
     },
   );
   const edits = artifact.edits
-    .filter((e) => visible.has(e.revision))
+    .filter((e) => e.kind === "inventory" || visible.has(e.revision))
     .map((e) => {
       if (e.pins && !readableZoneEdits.has(e.revision)) {
         return {

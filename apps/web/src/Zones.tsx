@@ -137,6 +137,9 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
                               {s.name}
                             </button>
                           )}
+                          {s.classification === "zone" && s.inventoryFlag && (
+                            <p>{t(s.inventoryFlag)}</p>
+                          )}
                           {s.classification === "zone" && s.canRemove && (
                             <button
                               className="basic-button"

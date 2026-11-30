@@ -299,15 +299,14 @@ if (!adminSetup) {
       oc.columns(["environment_id", "kind", "resource_id"]).doNothing(),
     )
     .execute();
-  if (health || layerWarnings) {
-    await db
-      .insertInto("environment_member")
-      .values({
-        environment_id: zone.environmentId,
-        resource: "/subscriptions/" + subscription,
-      })
-      .execute();
-  }
+  // A verified Environment includes its configured subscription in the checked catalog.
+  await db
+    .insertInto("environment_member")
+    .values({
+      environment_id: zone.environmentId,
+      resource: "/subscriptions/" + subscription,
+    })
+    .execute();
   if (health) {
     const peers = [
       { ...zone, id: "fixture-second", name: "Second subnet" },
@@ -384,15 +383,6 @@ if (!adminSetup) {
         );
     }
   }
-  if (versionFixture)
-    await db
-      .insertInto("environment_member")
-      .values({
-        environment_id: zone.environmentId,
-        resource: "/subscriptions/" + subscription,
-      })
-      .onConflict((c) => c.doNothing())
-      .execute();
   if (
     (versionFixture || onboarding || deploymentFixture) &&
     !coverage &&
@@ -559,13 +549,6 @@ if (!adminSetup) {
         value: JSON.stringify(initial.nsgs[0]),
       })
       .execute();
-    await db
-      .insertInto("environment_member")
-      .values({
-        environment_id: zone.environmentId,
-        resource: "/subscriptions/aaa00000-0000-4000-8000-000000000002",
-      })
-      .execute();
     const snapshot = importFixture();
     for (const subnet of snapshot.subnets) {
       if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
@@ -643,13 +626,7 @@ if (deploymentFixture) {
   );
   const { startBrowserRecovery } =
     await import("./deployment-retry-fixture.ts");
-  stopRecovery = await startBrowserRecovery(
-    db,
-    tenantId,
-    zone,
-    subscription,
-    offlineAccess,
-  );
+  stopRecovery = await startBrowserRecovery(db, tenantId, zone, offlineAccess);
   const { observeBrowserDrift } = await import("./drift-fixture.ts");
   const fixture = await observeBrowserDrift(
     db,

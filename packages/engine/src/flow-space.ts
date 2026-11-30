@@ -43,6 +43,8 @@ export interface PolicyDelta {
   access: PolicyRow["access"];
 }
 export interface PolicyFacts {
+  /** Include traffic from Azure Load Balancer when proving whole-policy equivalence. */
+  includeLoadBalancer?: boolean;
   local: readonly AddressRange[];
   /** Complete IPv4 memberships at the step being planned. */
   asgs?: ReadonlyMap<string, readonly string[]>;
@@ -185,7 +187,7 @@ function addressCases(
     }
     const tag = value.toLowerCase();
     // Only traffic between Zone endpoints contributes to Crossing flows.
-    if (tag === "azureloadbalancer") continue;
+    if (tag === "azureloadbalancer" && !facts.includeLoadBalancer) continue;
     const term = JSON.stringify([nsg.toLowerCase(), axis, tag]);
     if (tag === "virtualnetwork" || tag === "internet") {
       const known = facts.local.filter((r) => r.family === family);

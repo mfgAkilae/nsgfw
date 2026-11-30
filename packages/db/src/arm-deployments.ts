@@ -190,7 +190,7 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' order by w.position`.execute(
+        and w.status='pending' and w.id not like 'overwrite/%' and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId'))) order by w.position`.execute(
     db,
   );
   let decision: Awaited<ReturnType<StartCheck>>;
@@ -225,7 +225,7 @@ async function checkDeploymentStart(
     const failure =
       typeof decision === "object" && decision ? decision.failure : decision;
     const result =
-      await sql<DeploymentChange>`update arm_deployment set precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
+      await sql<DeploymentChange>`update arm_deployment set inventory_skipped=array(select id from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and id not like 'overwrite/%' and not(lower(resource_id)=any(${writes.map((w) => w.resource_id.toLowerCase())}::text[]))),precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
         where environment_id=${env} and version=${job.version} and status='running' and not exists
         (select from arm_deployment where environment_id=${env} and version>${job.version})
         returning environment_id,version,status,error`.execute(trx);
@@ -317,7 +317,7 @@ async function runWrites(
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
-    where w.environment_id=${env} and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
+    where w.environment_id=${env} and (w.status='inflight' or not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))) and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
@@ -390,6 +390,23 @@ async function runWrites(
         and c.number>d.plan_version))`.execute(trx);
       if (step.readOnlyProbe) return "busy" as const;
       if (!step.overwrite && stale.rows.length)
+        return "precheckRequired" as const;
+      if (
+        (
+          await sql`select from inventory_zone_flag where environment_id=${env} and ${step.resource_id.toLowerCase()} in (lower(value->>'subnetId'),lower(value->>'managedNsgId'))`.execute(
+            trx,
+          )
+        ).rows.length
+      )
+        return "busy" as const;
+      if (
+        !step.overwrite &&
+        (
+          await sql`update arm_deployment set prechecked=false where environment_id=${env} and version=${step.version} and ${step.id}=any(inventory_skipped) returning version`.execute(
+            trx,
+          )
+        ).rows.length
+      )
         return "precheckRequired" as const;
       const membership =
         await sql`select from environment_member m join environment e on m.environment_id=e.id where e.id=${env} and e.tenant_id=${tenant}

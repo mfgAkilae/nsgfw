@@ -12,6 +12,7 @@ import {
   setToolPaths,
   expiryReport,
   claimExpiryProposal,
+  claimInventoryProposal,
   expiryNoticesFor,
   expiryProposalsFor,
   endSession,
@@ -192,7 +193,11 @@ export async function sessionRoutes(
     }
     return payload;
   });
-  async function session(request: FastifyRequest, preferences?: Preferences) {
+  async function session(
+    request: FastifyRequest,
+    preferences?: Preferences,
+    currentMembership = false,
+  ) {
     const hash = cookieHash(request, sessionCookie);
     if (!options || !hash) return undefined;
     const active = await accessSession(
@@ -201,6 +206,7 @@ export async function sessionRoutes(
       hash,
       preferences,
       options.identityProvider.directory?.groups,
+      currentMembership,
     );
     if (
       active &&
@@ -250,10 +256,10 @@ export async function sessionRoutes(
     if (browserOnly(req.routeOptions.url ?? "", req.method))
       return reply.code(403).send();
   });
-  const principal: ResolvePrincipal = async (request) => {
+  const principal: ResolvePrincipal = async (request, currentMembership) => {
     const bearer = bearerPrincipals.get(request);
     if (bearer) return bearer;
-    const active = await session(request);
+    const active = await session(request, undefined, currentMembership);
     if (!active) return undefined;
     return {
       actor: {
@@ -376,6 +382,34 @@ export async function sessionRoutes(
       if (!active) return reply.code(401).send();
       if (!hasRole(active.grants, "editor")) return reply.code(403).send();
       const status = await claimExpiryProposal(
+        options.db,
+        options.tenantId,
+        active.actor,
+        request.params.id,
+      );
+      return reply
+        .code(status)
+        .send(status === 200 ? { setId: request.params.id } : undefined);
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    "/api/instance/inventory-adopt/:id/claim",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: { id: { type: "string", format: "uuid" } },
+          required: ["id"],
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!options || !acceptsOrigin(request, options.origin))
+        return reply.code(403).send();
+      const active = await principal(request, true);
+      if (!active) return reply.code(401).send();
+      if (!hasRole(active.grants, "editor")) return reply.code(403).send();
+      const status = await claimInventoryProposal(
         options.db,
         options.tenantId,
         active.actor,

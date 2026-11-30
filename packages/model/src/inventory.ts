@@ -104,6 +104,12 @@ export interface ZoneOnboardingInput {
   preserveBehaviour?: boolean;
 }
 export interface ZoneRemovalProposal {
+  flag?: {
+    reason: "subscriptionLeft" | "subnetDeleted";
+    admin: boolean;
+    unavailable?: true;
+    destination?: string;
+  };
   token: string;
   gateway: boolean;
   rules: { id: string; name: string; deleted: boolean }[];
@@ -147,6 +153,7 @@ type SubnetSummary = Pick<
 type ManagedZoneEntry = SubnetSummary &
   Partial<ObservedSubnet> & {
     classification: "zone";
+    inventoryFlag?: "subscriptionLeft" | "subnetDeleted";
     canRemove?: boolean;
     zoneId: string;
     zoneName: string;

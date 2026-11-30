@@ -58,7 +58,7 @@ function visibility(tenant: string, grants: AccessGrant[]) {
     where e.tenant_id=${tenant} group by e.id
   `;
   return sql`envs as (${envs}), visible_writes as not materialized (
-    select w.environment_id,w.version,w.id,w.position,w.resource_id,w.kind,w.status,
+    select w.environment_id,w.version,w.id,w.position,w.resource_id,w.kind,case when w.status='pending' and exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId'))) then 'skipped' else w.status end status,
       w.error,w.last_error,w.attempts,w.confirmed_at,w.dependencies
     from arm_resource_write w join envs e on e.id=w.environment_id
     where ${resourceVisible}
