@@ -76,7 +76,9 @@ import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstra
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
+import * as memberSteps from "./migrations/042-asg-member-steps.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
+import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
@@ -113,6 +115,14 @@ export {
   type ScheduleTime,
 } from "./commit-schedules.js";
 export { personalInbox } from "./inbox.js";
+export {
+  deliverDueAlerts,
+  recentAlerts,
+  queueTestAlert,
+  type AlertChannel,
+  type DeliverAlert,
+  type AlertMessage,
+} from "./alert-delivery.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
@@ -242,6 +252,8 @@ const migrations = {
   "040b-terraform-settings": terraformSettingsUpgrade,
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,
   "040d-terraform-publication-grants": terraformPublicationGrants,
+  "041-alert-notifications": alerts,
+  "042-asg-member-steps": memberSteps,
   "043-precheck-waivers": precheckWaivers,
 } satisfies Record<string, Migration>;
 
@@ -272,6 +284,9 @@ export function openDatabase(
       async onCreateConnection(connection) {
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.managed_asg_reader = '039c'"),
+        );
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.managed_asg_planner = '042'"),
         );
       },
     }),

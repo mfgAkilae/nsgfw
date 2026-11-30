@@ -64,8 +64,12 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
           db,
         )
       ).rows;
+    // 040b adds terraform_close_only with its default to existing receipts.
     const receipts = async () =>
-      (await sql`select * from version_commit where number=1`.execute(db)).rows;
+      (
+        await sql`select to_jsonb(c) - 'terraform_close_only' as receipt
+          from version_commit c where number=1`.execute(db)
+      ).rows;
     const history = await ledger(),
       receipt = await receipts();
     expect(history.at(-1)?.name).toBe("039b-external-asg");
@@ -190,6 +194,8 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
+        "041-alert-notifications",
+        "042-asg-member-steps",
         "043-precheck-waivers",
       ]);
       expect(await receipts()).toEqual(receipt);
@@ -417,6 +423,38 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       await sql`insert into managed_asg_hold(id,first_version,value) values (${envId},2,${JSON.stringify(hold)}::jsonb)`.execute(
         current,
       );
+      // An ARM Leave stays pending while the Deployed membership has the NIC.
+      const confirmed = [
+        [
+          "asg",
+          nic.asg,
+          {
+            id: nic.asg,
+            environmentId: envId,
+            vnetId: nic.vnet,
+            location: null,
+          },
+          { kind: "asg", location: null, tags: {} },
+        ],
+        [
+          "nic",
+          nic.nic,
+          {
+            nicId: nic.nic,
+            environmentId: envId,
+            vnetId: nic.vnet,
+            ips: nic.ips,
+            asgs: [nic.asg],
+            region: null,
+          },
+          { kind: "nic", asgs: [nic.asg], managed: [nic.asg] },
+        ],
+      ] as const;
+      for (const [kind, resource, value, state] of confirmed)
+        await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+          values(${envId},${kind},${resource},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+          db,
+        );
       expect(
         await pendingManagedAsgMembers(currentWorker, tenantId, []),
       ).toEqual([nic]);

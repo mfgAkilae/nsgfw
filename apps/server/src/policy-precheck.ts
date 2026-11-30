@@ -18,6 +18,9 @@ const targetKinds = new Map<string, ArmTarget["kind"] | null>([
   ["updateNsg", "nsg"],
   ["associateSubnet", "subnet"],
   ["deleteNsg", null],
+  ["createAsg", "asg"],
+  ["deleteAsg", null],
+  ["updateNic", "nic"],
 ]);
 
 export interface ResourcePolicyFinding extends PolicyFinding {

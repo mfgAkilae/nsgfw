@@ -15,6 +15,7 @@ import {
   publishApprovedExpiries,
   publishScheduledCommits,
   startInstanceWorker,
+  deliverDueAlerts,
   sharedReadBudget,
   openDatabase,
 } from "@nsgfw/db";
@@ -216,6 +217,18 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       const hits = credential && read && trafficRuleHits(credential, read);
       const { driftJobs } = await import("./drift-worker.js");
       const arm = credential && deploymentArm(credential, budget);
+      const alerts =
+        identity &&
+        credential &&
+        (await import("./alerts.js")).alertTransport(process.env, {
+          graph: (await import("./identity.js")).graphAppToken(identity),
+          vault: async () =>
+            (
+              await credential.getToken("https://vault.azure.net/.default", {
+                abortSignal: AbortSignal.timeout(10000),
+              })
+            ).token,
+        });
       const gitJobs =
         identity &&
         git &&
@@ -228,6 +241,10 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         policies &&
         armDeploymentJobs(db, identity.tenantId, azure, arm, policyGate);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
+        ...(identity &&
+          alerts && {
+            alerts: () => deliverDueAlerts(db, identity.tenantId, alerts),
+          }),
         ...(identity &&
           hits && {
             ruleHits: () =>

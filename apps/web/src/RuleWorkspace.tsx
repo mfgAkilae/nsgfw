@@ -20,7 +20,13 @@ import {
 import type { MessageId } from "./messages.js";
 import "./rules.css";
 
-export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
+export function RuleWorkspace({
+  readOnly,
+  query,
+}: {
+  readOnly: boolean;
+  query?: string;
+}) {
   const t = useText();
   const [data, setData] = useState<Workspace>(),
     [failure, setFailure] = useState<"workspaceFailure" | "stale" | null>(null),
@@ -145,6 +151,7 @@ export function RuleWorkspace({ readOnly }: { readOnly: boolean }) {
         <RuleGrid
           data={data}
           readOnly={readOnly}
+          initialQuery={query}
           update={setData}
           busy={busy}
           create={create}

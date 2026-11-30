@@ -69,3 +69,23 @@ export {
   managedAsgWriteDependencies,
   type ManagedAsgBoundaryMember,
 } from "./managed-asg-dependencies.js";
+export {
+  planMemberSteps,
+  memberCombinationLimit,
+  MemberStepError,
+  type ManagedAsgState,
+  type MemberAtom,
+  type MemberStepFlow,
+  type MemberStepPlan,
+  type MemberStepWrite,
+  type NicMembership,
+} from "./member-steps.js";
+export {
+  memberStepFailure,
+  memberStepStates,
+  membershipIn,
+  targetMembership,
+  type MemberNic,
+  type MemberState,
+} from "./member-state.js";
+export { managedAsgs } from "./managed-asg.js";

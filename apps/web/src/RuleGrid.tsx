@@ -70,6 +70,7 @@ export function RuleGrid(
     update: (data: GridControls["data"]) => void;
     create: (after?: string) => void;
     folderAction: (action: FolderAction) => void;
+    initialQuery?: string | undefined;
   },
 ) {
   const intl = useIntl(),
@@ -80,7 +81,7 @@ export function RuleGrid(
   const current = useRef(props);
   const editedCell = useRef<{ ruleId: string; column: string } | null>(null);
   const [focusedRule, setFocusedRule] = useState<string>();
-  const [query, setQuery] = useState(""),
+  const [query, setQuery] = useState(props.initialQuery ?? ""),
     [active, setActive] = useState(new Set<RuleFilter>());
   const [objectFilter, setObjectFilter] = useState<string | undefined>();
   const [counts, setCounts] = useState({

@@ -380,6 +380,95 @@ export function policyDeltas(
   return result;
 }
 
+export interface FlowSide {
+  policy: PlanPolicy | null;
+  facts: PolicyFacts;
+}
+export interface FlowSides {
+  outbound: FlowSide;
+  inbound: FlowSide;
+}
+type Ranges = readonly Pick<AddressRange, "first" | "last">[];
+export const allIpv4: Ranges = all.ipv4;
+export function ipv4Minus(a: Ranges, b: Ranges) {
+  return minus(a, b);
+}
+export function ipv4Overlaps(a: Ranges, b: Ranges) {
+  return intersect(unionSpans([...a]), unionSpans([...b])).length > 0;
+}
+
+function ipv4Universes(source: Ranges, destination: Ranges) {
+  if (!source.length || !destination.length) return [];
+  return protocols.map((protocol): Box => ({
+    family: "ipv4",
+    protocol,
+    source,
+    destination,
+    sourcePort: allPorts,
+    destinationPort: allPorts,
+    terms: noTerms,
+  }));
+}
+function sideDecisions(s: FlowSide, direction: Direction, universe: Box) {
+  return decisions(s.policy, ordered(s.policy, direction), universe, s.facts);
+}
+
+/** The IPv4 boxes one NSG side allows in the candidate and denies in the reference. */
+export function sideOpenings(
+  candidate: FlowSide,
+  reference: FlowSide,
+  direction: Direction,
+  source: Ranges,
+  destination: Ranges,
+) {
+  const result: Box[] = [];
+  for (const universe of ipv4Universes(source, destination)) {
+    const denied = sideDecisions(reference, direction, universe).filter(
+      (d) => d.access === "deny",
+    );
+    if (!denied.length) continue;
+    for (const a of sideDecisions(candidate, direction, universe))
+      if (a.access === "allow")
+        for (const d of denied) {
+          const hit = intersection(a.box, d.box);
+          if (hit) result.push(hit);
+        }
+  }
+  return result;
+}
+
+/** ADR 0024. A flow passes the source's outbound and the destination's
+ * inbound side. Find an IPv4 flow between the two address sets that the
+ * candidate state allows and the reference denies. */
+export function openedFlow(
+  source: Ranges,
+  destination: Ranges,
+  candidate: FlowSides,
+  reference: FlowSides,
+): Box | undefined {
+  for (const universe of ipv4Universes(source, destination)) {
+    const allowed = (s: FlowSide, direction: Direction) =>
+      sideDecisions(s, direction, universe).filter((d) => d.access === "allow");
+    const outbound = allowed(candidate.outbound, "outbound");
+    if (!outbound.length) continue;
+    const inbound = allowed(candidate.inbound, "inbound");
+    if (!inbound.length) continue;
+    const denied = [
+      ...sideDecisions(reference.outbound, "outbound", universe),
+      ...sideDecisions(reference.inbound, "inbound", universe),
+    ].filter((d) => d.access === "deny");
+    for (const a of outbound)
+      for (const b of inbound) {
+        const both = intersection(a.box, b.box);
+        if (!both) continue;
+        for (const d of denied) {
+          const hit = intersection(both, d.box);
+          if (hit) return hit;
+        }
+      }
+  }
+}
+
 export interface CrossingWitness {
   source: string;
   destination: string;

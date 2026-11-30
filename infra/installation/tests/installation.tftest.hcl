@@ -75,6 +75,26 @@ run "private_install" {
 }
 run "identity_and_database_boundary" {
   command = plan
+  variables {
+    alert_mail = {
+      sender               = "alerts@example.invalid"
+      smtp_host            = "relay.example.invalid"
+      smtp_user            = "alerts"
+      smtp_password_secret = "smtp-password"
+    }
+  }
+  assert {
+    condition = { for item in azurerm_container_app.instance.template[0].container[0].env : item.name => item.value
+      if item.name == "NSGFW_KEY_VAULT_NAME" || item.name == "NSGFW_MAIL_SENDER" || startswith(item.name, "NSGFW_SMTP_") } == {
+      NSGFW_KEY_VAULT_NAME       = azurerm_key_vault.instance.name
+      NSGFW_MAIL_SENDER          = "alerts@example.invalid"
+      NSGFW_SMTP_HOST            = "relay.example.invalid"
+      NSGFW_SMTP_PORT            = "587"
+      NSGFW_SMTP_USER            = "alerts"
+      NSGFW_SMTP_PASSWORD_SECRET = "smtp-password"
+    }
+    error_message = "The worker must receive the sender, relay and Key Vault secret reference."
+  }
   assert {
     condition = (
       azurerm_postgresql_flexible_server.instance.authentication[0].active_directory_auth_enabled &&
