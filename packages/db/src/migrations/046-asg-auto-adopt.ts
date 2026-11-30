@@ -1,7 +1,24 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // A previous replica parses every Object strictly and cannot read one that
+  // adopts member changes. The migration owner enables the switch, and with
+  // it adoption in place, after the last previous replica has drained.
+  await sql`alter table instance_commit_policy add column asg_auto_adopt_enabled boolean not null default false`.execute(
+    db,
+  );
+  await sql`create function asg_auto_adopt_enabled() returns boolean language sql stable security definer as $$
+    select coalesce((select asg_auto_adopt_enabled from instance_commit_policy where singleton),false)
+    $$`.execute(db);
+  await sql`do $$ begin
+    execute format('alter function asg_auto_adopt_enabled() set search_path to pg_catalog,%I,pg_temp',current_schema());
+  end $$`.execute(db);
   await sql`alter table change_set_preview add column read_asg_auto_adopt boolean not null default false`.execute(
+    db,
+  );
+  // The Adopt that goes ahead of a stalled automatic one. A previous
+  // publisher only knows current_adopt and leaves this one unpublished.
+  await sql`alter table inventory_poll add column fallback_adopt uuid references change_set(id) on delete set null`.execute(
     db,
   );
   // Also preserve column-scoped INSERT for existing Preview writers.

@@ -180,6 +180,7 @@ export interface Database
   instance_commit_policy: {
     singleton: boolean;
     sharing_enabled: Generated<boolean>;
+    asg_auto_adopt_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };

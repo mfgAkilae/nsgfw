@@ -32,6 +32,7 @@ import {
   publishedRuleBaseReader,
 } from "./published-rule-base.js";
 import { baseline } from "./version-values.js";
+import { asgAutoAdoptEnabled } from "./member-adopt.js";
 export { baseline } from "./version-values.js";
 import { visibleRuleHits } from "./rule-hits.js";
 import type { Database } from "./index.js";
@@ -525,6 +526,7 @@ export async function ruleWorkspace(
             externalAsgWarnings: external
               .filter((o) => ipv6OnlyAsgs.has(o.asgId.toLowerCase()))
               .map((o) => o.id),
+            asgAutoAdopt: await asgAutoAdoptEnabled(trx),
             rules: rules.filter((r) => visible.has(r.id)),
             totalRules: rules.length,
             folders: projected.folders,

@@ -7,6 +7,7 @@ import type {
 } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import type { CoverageAccess } from "./coverage-access.js";
+import { asgAutoAdoptEnabled } from "./member-adopt.js";
 
 type Base = Pick<RuleBase, "addresses" | "zones">;
 const key = (value: string) => value.toLowerCase();
@@ -196,6 +197,15 @@ export async function bindWorkloads(
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
   if (previous.some((w) => !readableWorkload(w, base.zones, access)))
     return { status: 403 } as const;
+  const switching =
+    !!input &&
+    typeof input === "object" &&
+    (("adoptMemberChanges" in input &&
+      input.adoptMemberChanges !== undefined &&
+      !(old && "adoptMemberChanges" in old && old.adoptMemberChanges)) ||
+      ("adoptAsgId" in input && input.adoptAsgId !== undefined));
+  if (switching && !(await asgAutoAdoptEnabled(db)))
+    return { status: 409, body: { code: "asgAutoAdoptDisabled" } } as const;
   if (
     !input ||
     typeof input !== "object" ||

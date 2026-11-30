@@ -45,6 +45,8 @@ export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
   workloadCatalogComplete?: true;
+  /** Members an ARM GET answered with 404. Only these count as deleted. */
+  deletedMembers?: string[];
   asgCatalogComplete?: true;
   // Pre-catalog publishers consume Import prefix evidence from this array.
   externalAsgs: { id: string; addresses: string[] }[];
@@ -60,6 +62,7 @@ const subscription = (id: string) => key(id).split("/")[2] ?? "";
 export function pollFacts(
   network: NetworkObservation,
   members: readonly string[],
+  deleted: readonly string[] = [],
 ): PollFacts {
   const endpoint = new Set(network.privateEndpointSubnetIds.map(key));
   const vnetBySubnet = new Map(
@@ -161,6 +164,9 @@ export function pollFacts(
     )
   )
     throw new Error("Network resource outside observed subscriptions");
+  const proven = sorted(
+    deleted.map(key).filter((id) => allowed.includes(subscription(id))),
+  );
   const importPrefixes = new Map<string, string[]>();
   for (const nsg of [
     ...(network.nsgs ?? []),
@@ -175,6 +181,7 @@ export function pollFacts(
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
     ...(network.workloadCatalogComplete && { workloadCatalogComplete: true }),
+    ...(proven.length && { deletedMembers: proven }),
     externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
       id,
       addresses,

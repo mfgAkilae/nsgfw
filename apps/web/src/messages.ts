@@ -221,6 +221,20 @@ const en = {
   externalAsg: "External ASG",
   externalAsgIpv6Only:
     "An IPv6-only interface is excluded from IP fallback and may still match an ASG reference.",
+  adoptMemberChanges: "Adopt member changes automatically",
+  adoptMemberChangesHint:
+    "New members are adopted without Approval. Deleted members and changed member IPs are always adopted.",
+  asgAutoAdoptDisabled:
+    "Automatic adoption is not enabled for this instance yet. An operator enables it once every replica runs this version.",
+  asgPrivateEndpoint:
+    "This ASG holds a private endpoint and cannot be adopted in place.",
+  asgIpv6Configuration:
+    "This ASG holds an IPv6 IP configuration and cannot be adopted in place.",
+  asgTagged:
+    "Another nsgfw instance manages this ASG. Hand it over before adopting it.",
+  asgMemberUnsupported:
+    "A member of this ASG is not a network interface the tool can manage.",
+  asgWithoutMembers: "This ASG has no members to adopt.",
   cidr: "CIDR prefix",
   ipExample: "192.0.2.1 or 2001:db8::1",
   cidrExample: "192.0.2.0/24 or 2001:db8::/64",
@@ -625,6 +639,20 @@ const de: Record<keyof typeof en, string> = {
   externalAsg: "External ASG",
   externalAsgIpv6Only:
     "Ein IPv6-only Interface fehlt im IP-Fallback und kann weiterhin auf eine ASG Reference passen.",
+  adoptMemberChanges: "Member-Änderungen automatisch übernehmen",
+  adoptMemberChangesHint:
+    "Neue Members werden ohne Approval übernommen. Gelöschte Members und geänderte Member-IPs werden immer übernommen.",
+  asgAutoAdoptDisabled:
+    "Die automatische Übernahme ist für diese Instanz noch nicht freigeschaltet. Ein Operator schaltet sie frei, sobald alle Replicas diese Version ausführen.",
+  asgPrivateEndpoint:
+    "Diese ASG enthält einen Private Endpoint und kann nicht in place übernommen werden.",
+  asgIpv6Configuration:
+    "Diese ASG enthält eine IPv6-IP-Configuration und kann nicht in place übernommen werden.",
+  asgTagged:
+    "Eine andere nsgfw-Instanz verwaltet diese ASG. Übergib sie zuerst per Handover.",
+  asgMemberUnsupported:
+    "Ein Member dieser ASG ist kein Network Interface, das das Tool verwalten kann.",
+  asgWithoutMembers: "Diese ASG hat keine Members zum Übernehmen.",
   cidr: "CIDR-Präfix",
   ipExample: "192.0.2.1 oder 2001:db8::1",
   cidrExample: "192.0.2.0/24 oder 2001:db8::/64",

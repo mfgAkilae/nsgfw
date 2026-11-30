@@ -32,6 +32,9 @@ const rejected = sql<boolean>`coalesce((select a.action='reject' from audit_entr
   where a."setId"=s.id and a."tenantId"=s.tenant_id and a.action in ('submit','reject') and a.result='success'
   order by a.id desc limit 1),false)
   and not exists(select from change_set_submission u where u.set_id=s.id and u.revision=s.revision)`;
+/** A tool Change set an approver rejected or a Rebase left in conflict. The
+ * inbox escalates it to administrators. */
+export const escalatedToolSet = sql<boolean>`(${rejected} or ${conflict})`;
 // A prepared Revert keeps its human owner on the draft while the tool owns
 // publication. A rejected tool submission has no submission row left.
 const toolRevert = sql<boolean>`exists(select from emergency_commit e where e.revert_id=s.id and (

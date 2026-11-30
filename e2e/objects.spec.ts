@@ -160,3 +160,37 @@ test("changing between IP and CIDR preserves the visible VNet binding in the sav
     vnetBinding: ["spoke-1", "spoke-2"],
   });
 });
+
+test("Object editor switches automatic adoption of ASG member changes", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.getByRole("link", { name: "Objects", exact: true }).click();
+  await page.getByRole("button", { name: "New Object" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Batch hosts");
+  await dialog
+    .getByRole("combobox", { name: "Object type" })
+    .selectOption("managedAsg");
+  const toggle = dialog.getByRole("checkbox", {
+    name: "Adopt member changes automatically",
+  });
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await dialog.getByRole("button", { name: "Save Object" }).click();
+  await expect(dialog).toHaveCount(0);
+  const response = await page.request.get("/api/rule-base");
+  expect(response.ok()).toBe(true);
+  const saved = (await response.json()) as RuleWorkspace;
+  expect(
+    saved.objects.find((object) => object.name === "Batch hosts"),
+  ).toMatchObject({ kind: "managedAsg", adoptMemberChanges: true });
+  await page.getByRole("button", { name: "Batch hosts" }).click();
+  await expect(
+    dialog.getByRole("checkbox", {
+      name: "Adopt member changes automatically",
+    }),
+  ).toBeChecked();
+});

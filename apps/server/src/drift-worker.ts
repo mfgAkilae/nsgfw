@@ -1,6 +1,7 @@
 import {
   armDifferences,
   changedNetworkResources,
+  deletedResources,
   readAvnmRules,
   readNetworkInventory,
   readSubnetLayers,
@@ -30,6 +31,7 @@ export function driftJobs(
 ) {
   const reader: DriftReader = {
     inventory: (subs) => readNetworkInventory(read, subs, toolSubnets),
+    deletedMembers: (ids) => deletedResources(read, ids),
     authorizeMembership: (env) => verifyEnvironmentMembership(azure, env),
     authorize: (env) => verifyInventoryReader(azure, env),
     changes: (subscriptions, since, until) =>

@@ -60,6 +60,7 @@ export function inventoryJobs(
     tenantId: string;
     azure: EnvironmentAccess;
     read(subscriptions: string[]): Promise<NetworkObservation>;
+    deletedMembers?: (ids: string[]) => Promise<readonly string[]>;
   },
 ) {
   return {
@@ -81,7 +82,13 @@ export function inventoryJobs(
       } catch {
         // Keep the last complete observation. Persist only the outcome, never Azure response bodies.
       }
-      await saveNetworkRead(db, environmentId, revision, snapshot);
+      await saveNetworkRead(
+        db,
+        environmentId,
+        revision,
+        snapshot,
+        source?.deletedMembers,
+      );
     },
   };
 }

@@ -4,8 +4,16 @@ import { sql } from "kysely";
 import {
   publishApprovedExpiries,
   saveNetworkRead,
+  sharedReadBudget,
   submitPreparedExpiries,
 } from "@nsgfw/db";
+import {
+  azureEnvironmentAccess,
+  azureRead,
+  deletedResources,
+  deploymentArm,
+} from "@nsgfw/azure";
+import { armSecurityRules, type WriteState } from "@nsgfw/engine";
 import type { Workload } from "@nsgfw/model";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import {
@@ -24,6 +32,11 @@ import {
   zone,
   type Cookies,
 } from "./publication-fixture.js";
+import { armStatusFixture } from "../../../packages/azure/test/arm-status-fixture.js";
+import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
+import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
+import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import { armDeploymentJobs } from "../src/arm-deployment.js";
 
 const group = zone.vnetId.split("/providers/")[0] ?? "";
 const memberVnet = zone.vnetId.replace(/estate$/, "members");
@@ -95,6 +108,32 @@ function nic(name: string, subnetId: string, address: string) {
     ipConfigurations: [{ subnetId, address }],
   };
 }
+
+/** ARM GETs against a fake ARM that answers each named member with its status. */
+function armProbe(statuses: Record<string, number> = {}) {
+  const arm = armStatusFixture(
+    Object.fromEntries(
+      Object.entries(statuses).map(([name, status]) => [nicId(name), status]),
+    ),
+  );
+  return {
+    gets: arm.gets,
+    probe: (ids: string[]) =>
+      deletedResources(
+        azureRead(fakeCredential, sharedReadBudget(db), arm.transport),
+        ids,
+      ),
+  };
+}
+const deleted = (...names: string[]) =>
+  armProbe(Object.fromEntries(names.map((n) => [n, 404]))).probe;
+
+/** The operator switch an InstanceAdmin's migration owner sets after the
+ * last previous replica has drained. */
+const enableAutoAdopt = () =>
+  sql`update instance_commit_policy set asg_auto_adopt_enabled=true`.execute(
+    db,
+  );
 
 async function writerEvidence() {
   await db
@@ -257,7 +296,7 @@ it.each(["none", "approver", "four-eyes"])(
     network.networkInterfaces = network.networkInterfaces.filter(
       (n) => n.name !== "app-1",
     );
-    await saveNetworkRead(db, envId, 1, network);
+    await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
     const [adopt] = await openAdopts();
     if (!adopt) throw new Error("Missing member Adopt");
     expect(adopt.adopt).toMatchObject({
@@ -277,8 +316,49 @@ it.each(["none", "approver", "four-eyes"])(
     const nsgs = await latestNsgs();
     expect(nsgs).not.toContain("10.1.1.10");
     expect(nsgs).toContain("10.1.1.11");
-    await saveNetworkRead(db, envId, 1, network);
+    await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
     expect(await openAdopts()).toEqual([]);
+  },
+  60000,
+);
+
+it.each([
+  [200, "Resource Graph omitted an existing network interface"],
+  [403, "ARM refused the read"],
+  [500, "ARM failed"],
+  [undefined, "no ARM reader proved anything"],
+])(
+  "keeps a member that a Resource Graph read lacks unless ARM answers 404 (%s: %s)",
+  async (status) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    await publishPayments(admin);
+    const network = observed();
+    network.networkInterfaces = network.networkInterfaces.filter(
+      (n) => n.name !== "app-1",
+    );
+    const arm = armProbe(status ? { "app-1": status } : {});
+    await saveNetworkRead(
+      db,
+      envId,
+      1,
+      network,
+      status ? arm.probe : undefined,
+    );
+    expect(arm.gets).toEqual(status ? [nicId("app-1").toLowerCase()] : []);
+    expect(await openAdopts()).toEqual([]);
+    expect((await paymentsMembers()).map((w) => w.name)).toEqual([
+      "app-1",
+      "app-2",
+    ]);
+    expect(await latestNsgs()).toContain("10.1.1.10");
+    // A later read whose ARM GET answers 404 adopts the deletion.
+    await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
+    const [adopt] = await openAdopts();
+    expect(adopt?.adopt).toMatchObject({
+      automatic: true,
+      facts: [{ kind: "member", id: nicId("app-1"), value: null }],
+    });
   },
   60000,
 );
@@ -332,21 +412,71 @@ it("goes ahead of an Adopt that waits for Approval and leaves it open", async ()
   if (!waiting) throw new Error("Missing inventory Adopt");
   expect(waiting.adopt.automatic).toBeUndefined();
   expect(waiting.adopt.closesOnly).toBeUndefined();
-  const deleted = structuredClone(widened);
-  deleted.networkInterfaces = deleted.networkInterfaces.filter(
+  const gone = structuredClone(widened);
+  gone.networkInterfaces = gone.networkInterfaces.filter(
     (n) => n.name !== "app-1",
   );
-  await saveNetworkRead(db, envId, 1, deleted);
+  await saveNetworkRead(db, envId, 1, gone, deleted("app-1"));
   const adopts = await openAdopts();
   const member = adopts.find((a) => a.adopt.automatic);
   expect(adopts.map((a) => a.id)).toContain(waiting.id);
   if (!member) throw new Error("Missing member Adopt");
   await runToolCommits(member.id);
-  await saveNetworkRead(db, envId, 1, deleted);
+  await saveNetworkRead(db, envId, 1, gone, deleted("app-1"));
   const remaining = await openAdopts();
   expect(remaining.map((a) => a.id)).toEqual([waiting.id]);
   expect(await commitsOf(waiting.id)).toEqual([]);
 }, 60000);
+
+it("proposes the other changes for Approval once an automatic Adopt has stalled", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await publishPayments(admin);
+  await setLevel(admin, "approver");
+  const network = observed();
+  network.networkInterfaces = network.networkInterfaces.filter(
+    (n) => n.name !== "app-1",
+  );
+  await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
+  const [automatic] = await openAdopts();
+  if (!automatic) throw new Error("Missing member Adopt");
+  expect(automatic.adopt.automatic).toBe(true);
+  // The automatic Adopt hangs, for example on a tool path hold, while a
+  // widened subnet waits behind it.
+  const [zoneSubnet] = network.subnets;
+  if (!zoneSubnet) throw new Error("Missing fixture subnet");
+  zoneSubnet.prefixes = ["10.0.0.0/23"];
+  await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
+  expect((await openAdopts()).map((a) => a.id)).toEqual([automatic.id]);
+  await sql`update change_set_submission set submitted_at=clock_timestamp()-interval '61 minutes'
+    where set_id=${automatic.id}`.execute(db);
+  await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
+  const adopts = await openAdopts();
+  expect(adopts.map((a) => a.id)).toContain(automatic.id);
+  const waiting = adopts.find((a) => a.id !== automatic.id);
+  if (!waiting) throw new Error("Missing Adopt for the other changes");
+  expect(waiting.adopt.automatic).toBeUndefined();
+  expect(waiting.adopt.closesOnly).toBeUndefined();
+  const facts = JSON.stringify(waiting.adopt.facts);
+  expect(facts).toContain("10.0.0.0/23");
+  expect(facts).not.toContain('"kind":"member"');
+  expect(
+    (
+      await sql`select current_adopt,fallback_adopt from inventory_poll where environment_id=${envId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ current_adopt: automatic.id, fallback_adopt: waiting.id }]);
+  // A further poll keeps both. The automatic one still commits once it can,
+  // and the other one waits for its Approval.
+  await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
+  expect((await openAdopts()).map((a) => a.id).sort()).toEqual(
+    [automatic.id, waiting.id].sort(),
+  );
+  await waitForSubmission(waiting.id);
+  await runToolCommits(automatic.id);
+  expect(await commitsOf(waiting.id)).toEqual([]);
+}, 90000);
 
 const aks = asgId("aks");
 function externalNetwork(members: string[]) {
@@ -397,6 +527,7 @@ it.each([false, true])(
   async (automatic) => {
     const admin = await session(randomUUID());
     await allowCommit(admin);
+    if (automatic) await enableAutoAdopt();
     await publishNodes(admin, automatic);
     await setLevel(admin, "approver");
     await saveNetworkRead(db, envId, 1, externalNetwork(["node-1", "node-2"]));
@@ -446,6 +577,7 @@ it("adopts an External ASG member change that only closes traffic without the sw
 it("counts the Zones that hold an object's members when its switch for automatic adoption changes", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);
+  await enableAutoAdopt();
   const network = observed();
   network.networkInterfaces.push(nic("edge-1", zone.subnetId, "10.0.0.10"));
   await saveNetworkRead(db, envId, 1, network);
@@ -506,6 +638,7 @@ it("counts the Zones that hold an object's members when its switch for automatic
 it("adopts an existing ASG in place unless it holds a private endpoint or an IPv6 IP configuration", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);
+  await enableAutoAdopt();
   const network = observed();
   const endpointNic = {
     ...nic("endpoint", appSubnet, "10.1.1.40"),
@@ -614,7 +747,7 @@ it("keeps an older Preview worker and publisher away from a member Adopt", async
   network.networkInterfaces = network.networkInterfaces.filter(
     (n) => n.name !== "app-1",
   );
-  await saveNetworkRead(db, envId, 1, network);
+  await saveNetworkRead(db, envId, 1, network, deleted("app-1"));
   const [adopt] = await openAdopts();
   if (!adopt) throw new Error("Missing member Adopt");
   // A 042 worker names every capability it has, but not this one.
@@ -639,3 +772,253 @@ it("keeps an older Preview worker and publisher away from a member Adopt", async
     }),
   ).rejects.toThrow("ASG member adoption requires a capable Preview worker");
 }, 60000);
+
+it("refuses the switch for automatic adoption and adoption in place until the operator enables them", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const network = externalNetwork(["node-1"]);
+  network.externalAsgs?.push({
+    id: asgId("legacy"),
+    ipv6OnlyMemberIds: [],
+    members: [
+      {
+        id: nicId("app-1"),
+        addresses: [{ subnetId: appSubnet, address: "10.1.1.10" }],
+      },
+    ],
+  });
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const nodes = {
+    id: "aks",
+    name: "AKS nodes",
+    kind: "externalAsg",
+    asgId: aks,
+  };
+  const adopt = {
+    id: "legacy-hosts",
+    name: "Legacy",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: asgId("legacy"),
+  };
+  for (const object of [{ ...nodes, adoptMemberChanges: true }, adopt]) {
+    const refused = await putObject(admin, object);
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toEqual({ code: "asgAutoAdoptDisabled" });
+  }
+  // Objects without either keep working while previous replicas drain.
+  expect((await putObject(admin, nodes)).statusCode).toBe(200);
+  expect((await workspace(admin)).asgAutoAdopt).toBe(false);
+  await enableAutoAdopt();
+  expect((await workspace(admin)).asgAutoAdopt).toBe(true);
+  const switched = await editObject(admin, {
+    ...nodes,
+    adoptMemberChanges: true,
+  });
+  expect(switched.statusCode, switched.body).toBe(200);
+  const adopted = await putObject(admin, adopt);
+  expect(adopted.statusCode, adopted.body).toBe(200);
+}, 60000);
+
+it("deploys an ASG adopted in place by writing its marker, without creating it or joining its members again", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const settle = await app.inject({
+    method: "PATCH",
+    url: "/api/instance/settings",
+    headers: { origin },
+    cookies: admin,
+    payload: { settleSeconds: 1 },
+  });
+  expect(settle.statusCode, settle.body).toBe(204);
+  const legacy = asgId("legacy");
+  const network = observed();
+  network.networkInterfaces.push(nic("app-3", appSubnet, "10.1.1.12"));
+  network.externalAsgs = [
+    {
+      id: legacy,
+      ipv6OnlyMemberIds: [],
+      members: [
+        ["app-1", "10.1.1.10"],
+        ["app-2", "10.1.1.11"],
+      ].map(([name, address]) => ({
+        id: nicId(name ?? ""),
+        addresses: [{ subnetId: appSubnet, address: address ?? "" }],
+      })),
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopted = await putObject(admin, {
+    id: "legacy-hosts",
+    name: "Legacy",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: legacy,
+  });
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  // Before the Commit, app-2 leaves the Object and app-3 joins it.
+  const changed = await editObject(admin, {
+    id: "legacy-hosts",
+    name: "Legacy",
+    kind: "managedAsg",
+    workloads: [nicId("app-1"), nicId("app-3")],
+  });
+  expect(changed.statusCode, changed.body).toBe(200);
+  const draft = await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const members = async () =>
+    (
+      await sql<{
+        kind: string;
+        id: string;
+        asgs: string[] | null;
+        tags: Record<string, string> | null;
+      }>`select kind,lower(resource_id) id,value->'asgs' asgs,arm_state->'tags' tags from deployed_member order by kind,resource_id`.execute(
+        db,
+      )
+    ).rows;
+  // The Commit itself writes no Deployed state. The deployment worker seeds
+  // the ASG and its current IPv4 members before it plans.
+  expect(await members()).toEqual([]);
+
+  const fake = deploymentFixture(zone.subnetId);
+  fake.control.visible = true;
+  fake.control.synchronous = true;
+  const { rows } = await sql<{
+    value: WriteState["nsgs"][number];
+  }>`select value from deployed_state where environment_id=${envId} and kind='nsg'`.execute(
+    db,
+  );
+  const policy = rows[0]?.value;
+  if (!policy) throw new Error("Missing deployed NSG");
+  const baseline = {
+    kind: "nsg",
+    location: "eastus",
+    rules: armSecurityRules(policy),
+    tags: { "nsgfw-zone": zone.id },
+    flushConnection: false,
+  };
+  await sql`update deployed_state set arm_state=${JSON.stringify(baseline)}::jsonb
+    where environment_id=${envId} and kind='nsg'`.execute(db);
+  fake.resources.set(zone.subnetId, {
+    id: zone.subnetId,
+    etag: '"subnet"',
+    properties: {
+      addressPrefix: zone.prefixes[0],
+      networkSecurityGroup: { id: zone.managedNsgId },
+      provisioningState: "Succeeded",
+    },
+  });
+  fake.resources.set(zone.managedNsgId, {
+    id: zone.managedNsgId,
+    etag: '"before"',
+    location: "eastus",
+    tags: baseline.tags,
+    properties: {
+      securityRules: baseline.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  fake.resources.set(legacy, {
+    id: legacy,
+    etag: '"legacy"',
+    location: "eastus",
+    tags: { team: "legacy" },
+    properties: { provisioningState: "Succeeded" },
+  });
+  for (const [name, address] of [
+    ["app-1", "10.1.1.10"],
+    ["app-2", "10.1.1.11"],
+    ["app-3", "10.1.1.12"],
+  ] as const)
+    fake.resources.set(nicId(name), {
+      id: nicId(name),
+      etag: '"' + name + '"',
+      location: "eastus",
+      properties: {
+        provisioningState: "Succeeded",
+        ipConfigurations: [
+          {
+            name: "primary",
+            properties: {
+              privateIPAddress: address,
+              privateIPAddressVersion: "IPv4",
+              subnet: { id: appSubnet },
+              applicationSecurityGroups:
+                name === "app-3" ? [] : [{ id: legacy }],
+            },
+          },
+        ],
+      },
+    });
+  const budget = sharedReadBudget(db);
+  const jobs = armDeploymentJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(
+      tenantId,
+      azureRead(fakeCredential, budget, driftFixture(zone.subnetId).transport),
+    ),
+    deploymentArm(fakeCredential, budget, fake.transport),
+    options.commitPrecheck,
+  );
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+            error: string | null;
+          }>`select status,error from arm_deployment where environment_id=${envId} order by version desc limit 1`.execute(
+            db,
+          )
+        ).rows[0];
+      },
+      { timeout: 45000, interval: 100 },
+    )
+    .toEqual({ status: "deployed", error: null });
+  const writes = fake.history
+    .filter((h) => h.method !== "GET")
+    .map((h) => h.method + " " + h.id.toLowerCase());
+  expect([...writes].sort()).toEqual(
+    [
+      "PUT " + legacy,
+      "PUT " + nicId("app-2"),
+      "PUT " + nicId("app-3"),
+      "PUT " + zone.managedNsgId.toLowerCase(),
+    ].sort(),
+  );
+  // The write kept the ASG and its other tags and added the marker.
+  const asg = fake.resources.get(legacy);
+  expect(asg?.tags?.team).toBe("legacy");
+  expect(typeof asg?.tags?.["nsgfw-managed-by"]).toBe("string");
+  const nicAsgs = (name: string) =>
+    (
+      fake.resources.get(nicId(name))?.properties.ipConfigurations as {
+        properties: { applicationSecurityGroups: { id: string }[] };
+      }[]
+    ).flatMap((c) => c.properties.applicationSecurityGroups.map((g) => g.id));
+  expect(nicAsgs("app-1")).toEqual([legacy]);
+  expect(nicAsgs("app-2")).toEqual([]);
+  expect(nicAsgs("app-3").map((id) => id.toLowerCase())).toEqual([legacy]);
+  const [deployedAsg, ...deployedNics] = await members();
+  expect(deployedAsg).toMatchObject({ kind: "asg", id: legacy, asgs: null });
+  expect(deployedAsg?.tags?.["nsgfw-managed-by"]).toBe(
+    asg?.tags?.["nsgfw-managed-by"],
+  );
+  expect(deployedNics).toEqual([
+    { kind: "nic", id: nicId("app-1"), asgs: [legacy], tags: null },
+    { kind: "nic", id: nicId("app-2"), asgs: [], tags: null },
+    { kind: "nic", id: nicId("app-3"), asgs: [legacy], tags: null },
+  ]);
+}, 90000);

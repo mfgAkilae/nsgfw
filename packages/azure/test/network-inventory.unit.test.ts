@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import type { AzureReadBudget } from "@nsgfw/model/inventory";
 import { azureRead } from "../src/read.js";
 import { readNetworkInventory } from "../src/resource-graph.js";
+import { deletedResources } from "../src/deleted-resources.js";
+import { armStatusFixture } from "./arm-status-fixture.js";
 import {
   estate,
   fakeCredential,
@@ -519,4 +521,39 @@ it("records the IPv4 members whose IPv6 IP configuration is in the same ASG", as
   expect(snapshot.dualStackAsgMembers).toEqual({
     [asgId.toLowerCase()]: [nic("dual", []).id.toLowerCase()],
   });
+});
+
+it("counts a member as deleted only when its ARM GET answers 404", async () => {
+  const group =
+    "/subscriptions/" +
+    randomUUID() +
+    "/resourcegroups/rg/providers/microsoft.network/";
+  const nic = (name: string) => group + "networkinterfaces/" + name;
+  const endpoint = group + "privateendpoints/db";
+  const arm = armStatusFixture({
+    [nic("gone")]: 404,
+    [nic("forbidden")]: 403,
+    [nic("failing")]: 500,
+    [endpoint]: 404,
+  });
+  const deleted = await deletedResources(
+    azureRead(fakeCredential, budget, arm.transport),
+    [
+      nic("present"),
+      nic("gone"),
+      nic("forbidden"),
+      nic("failing"),
+      endpoint,
+      group + "networksecuritygroups/nsg",
+      nic("../../networksecuritygroups/nsg"),
+    ],
+  );
+  expect(deleted).toEqual([nic("gone"), endpoint]);
+  expect(arm.gets).toEqual([
+    nic("present"),
+    nic("gone"),
+    nic("forbidden"),
+    nic("failing"),
+    endpoint,
+  ]);
 });

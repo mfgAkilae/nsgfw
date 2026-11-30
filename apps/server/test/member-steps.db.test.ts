@@ -1100,14 +1100,14 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
   },
 );
 
-it("records the leave of a deleted network interface without writing it", async () => {
-  const fake = await estate();
-  const jobs = worker(fake);
-  await publish(1, v1);
-  await deploy(jobs, 1);
-  fake.history.length = 0;
-  // Azure deleted vm-web2, and an Adopt took it out of batch.
-  fake.resources.delete(nicId("vm-web2"));
+/** Version 2 of the estate after Resource Graph stopped showing vm-web2 and
+ * an Adopt took it out of batch. */
+async function withoutWeb2(proven: boolean) {
+  if (proven)
+    await sql`insert into inventory_poll(environment_id,revision,facts,available)
+      values(${envId},1,${JSON.stringify({ deletedMembers: [nicId("vm-web2")] })}::jsonb,false)`.execute(
+      db,
+    );
   const adopted = version(
     [object("admins", ["vm-web1"]), object("batch", [])],
     [rule("rdp", 101, asgId("admins"), 3389)],
@@ -1130,6 +1130,17 @@ it("records the leave of a deleted network interface without writing it", async 
       })),
     },
   });
+}
+
+it("records the leave of a deleted network interface without writing it", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  fake.history.length = 0;
+  // Azure deleted vm-web2, and an ARM GET proved it with a 404.
+  fake.resources.delete(nicId("vm-web2"));
+  await withoutWeb2(true);
   await deploy(jobs, 2);
   expect(methods(fake)).toEqual([
     "PUT " + data.managedNsgId.toLowerCase(),
@@ -1151,4 +1162,22 @@ it("records the leave of a deleted network interface without writing it", async 
     },
     { kind: "nic", id: nicId("vm-web2"), asgs: [], armed: [] },
   ]);
+}, 60000);
+
+it("writes the leave of a network interface that only Resource Graph lost", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  fake.history.length = 0;
+  await withoutWeb2(false);
+  await deploy(jobs, 2);
+  expect(methods(fake)).toContain("PUT " + nicId("vm-web2"));
+  expect(
+    (
+      await sql`select value->'asgs' asgs from deployed_member where kind='nic' and lower(resource_id)=${nicId("vm-web2")}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ asgs: [] }]);
 }, 60000);

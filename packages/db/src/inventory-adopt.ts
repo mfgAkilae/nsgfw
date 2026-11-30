@@ -27,7 +27,7 @@ import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { lockDraftAuthor } from "./draft-author.js";
 import { lockDraftPublication } from "./effective-operations.js";
-import { lockSelection, selectDraft } from "./change-sets.js";
+import { escalatedToolSet, lockSelection, selectDraft } from "./change-sets.js";
 import { approvalRequirements, missingApprovals } from "./approval-review.js";
 import {
   ancillaryFacts,
@@ -79,7 +79,7 @@ export async function reconcileInventory(
     };
   }
   await sql`insert into inventory_poll(environment_id,revision,facts) values(${environment},${revision},${JSON.stringify(poll)}::jsonb)
-    on conflict(environment_id) do update set revision=excluded.revision,facts=excluded.facts,available=true,current_adopt=null`.execute(
+    on conflict(environment_id) do update set revision=excluded.revision,facts=excluded.facts,available=true,current_adopt=null,fallback_adopt=null`.execute(
     db,
   );
   if ((await recoveryStatus(db)).mode !== "normal") return;
@@ -177,7 +177,7 @@ export async function reconcileInventory(
       ? classifyFacts({ baseline: base, stored }, followed).impactful
       : []),
   ]);
-  let proposal: InventoryProposal | undefined =
+  const proposal: InventoryProposal | undefined =
     automatic.reviewed &&
     !automatic.reviewed.findings &&
     automatic.eligible.length
@@ -188,9 +188,26 @@ export async function reconcileInventory(
           zones: automatic.reviewed.zones,
         }
       : undefined;
-  const { eligible, reviewed } = proposal
-    ? { eligible: [], reviewed: undefined }
-    : select([...changes, ...members]);
+  // An automatic Adopt can hang on a tool path hold, missing ASG Writer
+  // evidence or a failing publication. Once it is stalled or escalated, the
+  // other changes go ahead as an Adopt that waits for Approval.
+  const stalled =
+    proposal &&
+    (
+      await sql`select from change_set s where s.tenant_id=${tenant} and s.owner_id=${inventoryActor}
+        and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)
+        and s.inventory_adopt=${JSON.stringify(proposal)}::jsonb
+        and (exists(select from change_set_submission u where u.set_id=s.id
+          and u.submitted_at<=clock_timestamp()-${automaticAdoptStall}::interval) or ${escalatedToolSet})`.execute(
+        db,
+      )
+    ).rows.length > 0;
+  const taken = new Set(stalled ? proposal.facts.map((f) => f.id) : []);
+  const { eligible, reviewed } =
+    proposal && !stalled
+      ? { eligible: [], reviewed: undefined }
+      : select([...changes, ...members].filter((f) => !taken.has(f.id)));
+  let ordinary: InventoryProposal | undefined;
   if (
     reviewed &&
     (reviewed.findings ||
@@ -219,7 +236,7 @@ export async function reconcileInventory(
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
     }
-    proposal = {
+    ordinary = {
       environment,
       facts,
       zones: reviewed.zones,
@@ -230,6 +247,13 @@ export async function reconcileInventory(
           }),
     };
   }
+  // The current Adopt, and the one that goes ahead of a stalled automatic one.
+  const proposals = (
+    [
+      ["current_adopt", proposal ?? ordinary],
+      ["fallback_adopt", proposal && ordinary],
+    ] as const
+  ).flatMap(([column, value]) => (value ? [{ column, value }] : []));
   const open = await sql<{
     id: string;
     owner_id: string;
@@ -238,35 +262,49 @@ export async function reconcileInventory(
     and not exists(select from version_commit c where c.set_id=s.id) order by (owner_id=${inventoryActor}),s.id for no key update`.execute(
     db,
   );
-  let matching: string | undefined;
+  const matching = new Map<string, string>();
   for (const row of open.rows) {
-    if (
-      !matching &&
-      proposal &&
-      isDeepStrictEqual(proposal, row.inventory_adopt)
-    )
-      matching = row.id;
+    const match = proposals.find(
+      (p) =>
+        !matching.has(p.column) &&
+        isDeepStrictEqual(p.value, row.inventory_adopt),
+    );
+    if (match) matching.set(match.column, row.id);
     else if (
       row.owner_id === inventoryActor &&
-      !(proposal?.automatic && !row.inventory_adopt.automatic)
+      !(proposal && !ordinary && !row.inventory_adopt.automatic)
     )
       await sql`update change_set set discarded=true where id=${row.id}`.execute(
         db,
       );
   }
-  if (matching) {
-    await sql`update inventory_poll set current_adopt=${matching} where environment_id=${environment}`.execute(
+  for (const { column, value } of proposals) {
+    let id = matching.get(column);
+    if (!id) {
+      const dismissed = await sql`select from change_set s
+        where s.tenant_id=${tenant} and s.discarded and s.inventory_adopt=${JSON.stringify(value)}::jsonb
+        and exists(select from audit_entry a where a."setId"=s.id and a.action='dismissToolChangeSet' and a.result='success')`.execute(
+        db,
+      );
+      if (dismissed.rows.length) continue;
+      id = await prepareAdopt(db, tenant, head.number, value, record);
+    }
+    await sql`update inventory_poll set ${sql.ref(column)}=${id} where environment_id=${environment}`.execute(
       db,
     );
-    return;
   }
-  if (!proposal) return;
-  const dismissed = await sql`select from change_set s
-    where s.tenant_id=${tenant} and s.discarded and s.inventory_adopt=${JSON.stringify(proposal)}::jsonb
-    and exists(select from audit_entry a where a."setId"=s.id and a.action='dismissToolChangeSet' and a.result='success')`.execute(
-    db,
-  );
-  if (dismissed.rows.length) return;
+}
+
+/** How long an automatic Adopt may wait before the other changes go ahead. */
+const automaticAdoptStall = "1 hour";
+
+async function prepareAdopt(
+  db: Db,
+  tenant: string,
+  base: number,
+  proposal: InventoryProposal,
+  record: (event: AuditEvent) => void,
+) {
   await sql`insert into user_preferences(tenant_id,object_id) values(${tenant},${inventoryActor}) on conflict do nothing`.execute(
     db,
   );
@@ -275,13 +313,10 @@ export async function reconcileInventory(
   } = await sql<{
     id: string;
   }>`insert into change_set(tenant_id,owner_id,base_version,revision,description,inventory_adopt)
-    values(${tenant},${inventoryActor},${head.number},1,'Adopt Azure inventory',${JSON.stringify(proposal)}::jsonb) returning id`.execute(
+    values(${tenant},${inventoryActor},${base},1,'Adopt Azure inventory',${JSON.stringify(proposal)}::jsonb) returning id`.execute(
     db,
   );
   if (!set) throw new Error("Missing inventory Adopt Change set");
-  await sql`update inventory_poll set current_adopt=${set.id} where environment_id=${environment}`.execute(
-    db,
-  );
   await sql`insert into change_set_submission(set_id,revision,submitted_by,policy_pending) values(${set.id},1,${inventoryActor},true)`.execute(
     db,
   );
@@ -301,6 +336,7 @@ export async function reconcileInventory(
         : "Observed inventory changes translated NSGs",
     scopes: proposal.zones.map((id) => "zone:" + id),
   });
+  return set.id;
 }
 
 export async function neutralSnapshot(
