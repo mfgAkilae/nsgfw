@@ -42,6 +42,7 @@ import {
 import { regionalWriteBudget } from "./write-budget.js";
 import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
+import { memberStepsRequired } from "./deployment-managed-asg.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -143,6 +144,8 @@ export async function dueArmDeployments(db: Db, tenant: string) {
       and exists(select from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id
         and c.number>coalesce(w.rechecked_for,d.version)))
     or exists(select from arm_deployment_retry r where r.environment_id=e.id)
+    or exists(select from arm_deployment d where d.environment_id=e.id and d.status='failed' and d.error=${memberStepsRequired}
+      and not d.member_steps_planned and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version))
     or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`.execute(
     db,
   );
@@ -182,7 +185,8 @@ async function checkDeploymentStart(
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,w.target,s.arm_state,s.value,
+  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,
+    case when w.kind not in ('createAsg','deleteAsg','updateNic') then s.value end as value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
     when s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg' then
@@ -190,9 +194,10 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId'))) order by w.position`.execute(
-    db,
-  );
+        and w.status='pending' and w.id not like 'overwrite/%' and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
+        -- The first member step checks the Deployed membership of a network interface.
+        and not (w.id like 'nic2:%' and exists(select from arm_resource_write first where first.version=w.version and first.id='nic1:'||substr(w.id,6)))
+        order by w.position`.execute(db);
   let decision: Awaited<ReturnType<StartCheck>>;
   try {
     decision = writes.length
@@ -313,7 +318,9 @@ async function runWrites(
     w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
-    case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior, coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) as previous
+    case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior,
+    case when w.kind in ('createAsg','deleteAsg','updateNic') then w.member_baseline
+      else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
@@ -652,7 +659,25 @@ async function runWrites(
             trx,
           );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
-        if (!step.overwrite && step.target)
+        const member =
+          step.kind === "updateNic"
+            ? "nic"
+            : step.kind === "createAsg" || step.kind === "deleteAsg"
+              ? "asg"
+              : null;
+        // A network interface that left every Managed ASG keeps its row. A
+        // wait in another Environment confirms the empty membership by it.
+        if (member && step.target)
+          await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+            values(${env},${member},${step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(step.target)}::jsonb,clock_timestamp())
+            on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
+            trx,
+          );
+        else if (member)
+          await sql`delete from deployed_member where environment_id=${env} and kind=${member} and lower(resource_id)=lower(${step.resource_id})`.execute(
+            trx,
+          );
+        else if (!step.overwrite && step.target)
           await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state,confirmed_at)
           values(${env},${kind},${step.previous_id ?? step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(outcome.observed ?? step.target)}::jsonb,clock_timestamp())
           on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
@@ -719,9 +744,8 @@ async function runWrites(
         and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
           where dep.id=b.id and coalesce(dep.version,w.version)=b.version)
     ) select version,
-    coalesce((select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-      and w.status in ('failed','uncertain') order by w.position limit 1),
-      (select 'Managed ASG member steps required.' where managed_asg_members_held(d.environment_id))) failure,
+    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status in ('failed','uncertain') order by w.position limit 1) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
     where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
@@ -741,6 +765,7 @@ async function runWrites(
       }>`
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
+        union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
         union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
         db,
       );

@@ -87,11 +87,13 @@ function Blocker({
                     ? "openImport"
                     : summary.reason === "notOrderable"
                       ? "previewCycle"
-                      : summary.reason === "missingDeployedState"
-                        ? "previewMissing"
-                        : summary.reason === "handoverRequired"
-                          ? "historyHandover"
-                          : "previewInvalid",
+                      : summary.reason === "memberSteps"
+                        ? "previewMemberSteps"
+                        : summary.reason === "missingDeployedState"
+                          ? "previewMissing"
+                          : summary.reason === "handoverRequired"
+                            ? "historyHandover"
+                            : "previewInvalid",
           )}
     </div>
   );
@@ -701,6 +703,35 @@ export function Review({
               </ol>
             </>
           )}
+          {artifact.status === "blocked" &&
+            artifact.reason === "memberSteps" && (
+              <>
+                {artifact.limit && <p>{t("previewMemberLimit")}</p>}
+                <ul>
+                  {artifact.flows.map((flow) => (
+                    <li
+                      key={
+                        String(flow.step) + flow.nics.map((n) => n.id).join()
+                      }
+                    >
+                      {t("previewMemberStep", { step: String(flow.step) })} ·{" "}
+                      {flow.nics.map((n) => n.id).join(" ↔ ")}
+                      {flow.atoms.map((atom) => (
+                        <div key={atom.nicId + atom.asg}>
+                          {atom.join ? "+" : "−"} {atom.asg}
+                        </div>
+                      ))}
+                      {flow.witness && (
+                        <div>
+                          {flow.witness.source} → {flow.witness.destination} ·{" "}
+                          {flow.witness.protocol}/{flow.witness.destinationPort}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           {artifact.status === "blocked" &&
             artifact.reason === "notOrderable" && (
               <ul>

@@ -902,7 +902,8 @@ async function publishReviewedVersion(
   if (
     !("automatic" in actor) &&
     !("scheduleId" in actor) &&
-    current.summary?.reason === "notOrderable"
+    (current.summary?.reason === "notOrderable" ||
+      current.summary?.reason === "memberSteps")
   ) {
     const review = await personalPreview(
       db,
@@ -918,6 +919,15 @@ async function publishReviewedVersion(
       return {
         status: 409,
         body: { reason: artifact.reason, cycle: artifact.cycle },
+      } as const;
+    if (artifact?.status === "blocked" && artifact.reason === "memberSteps")
+      return {
+        status: 409,
+        body: {
+          reason: artifact.reason,
+          limit: artifact.limit,
+          flows: artifact.flows,
+        },
       } as const;
   }
   if ("scheduleId" in actor && !current.summary)
@@ -1271,6 +1281,11 @@ async function publishReviewedVersion(
       !isDeepStrictEqual(pendingMembers, source.pendingMembers) ||
       !isDeepStrictEqual(writerScopes, source.writerScopes) ||
       !isDeepStrictEqual(observed.resources, source.resources) ||
+      !isDeepStrictEqual(observed.members, source.members) ||
+      !isDeepStrictEqual(
+        observed.memberEnvironments,
+        source.memberEnvironments,
+      ) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
     const draft = changed
       ? materializePreview({

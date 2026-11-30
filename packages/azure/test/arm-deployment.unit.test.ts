@@ -1,6 +1,10 @@
 import { createHttpHeaders, type HttpClient } from "@azure/core-rest-pipeline";
 import { expect, it, vi } from "vitest";
-import { armMatches, deploymentArm } from "../src/arm-deployment.js";
+import {
+  armMatches,
+  armWritePayload,
+  deploymentArm,
+} from "../src/arm-deployment.js";
 import { fakeCredential } from "./inventory-fixture.js";
 
 const id =
@@ -169,3 +173,98 @@ it.each(["networkSecurityGroups", "applicationSecurityGroups"])(
     expect(writes).toHaveLength(1);
   },
 );
+
+it("writes Managed ASG membership on the IPv4 IP configurations only and sends IPv6 back unchanged", () => {
+  const nic =
+    "/subscriptions/00221100-0000-4000-8000-00000000f001/resourceGroups/review/providers/Microsoft.Network/networkInterfaces/vm-web1";
+  const group = (name: string) =>
+    "/subscriptions/00221100-0000-4000-8000-00000000f001/resourcegroups/review/providers/microsoft.network/applicationsecuritygroups/" +
+    name;
+  const ipv6 = {
+    name: "v6",
+    properties: {
+      privateIPAddress: "2001:db8::4",
+      privateIPAddressVersion: "IPv6",
+      applicationSecurityGroups: [{ id: group("admins") }],
+    },
+  };
+  const live = {
+    id: nic,
+    etag: '"nic"',
+    location: "westeurope",
+    tags: { owner: "team" },
+    properties: {
+      provisioningState: "Succeeded",
+      ipConfigurations: [
+        {
+          name: "primary",
+          properties: {
+            privateIPAddress: "10.1.1.4",
+            privateIPAddressVersion: "IPv4",
+            applicationSecurityGroups: [
+              { id: group("external") },
+              { id: group("batch") },
+            ],
+          },
+        },
+        {
+          name: "secondary",
+          properties: {
+            privateIPAddress: "10.1.1.5",
+            applicationSecurityGroups: [{ id: group("batch") }],
+          },
+        },
+        ipv6,
+      ],
+    },
+  };
+  const target = {
+    kind: "nic" as const,
+    asgs: [group("admins")],
+    managed: [group("admins"), group("batch")],
+  };
+  expect(armMatches(live, target)).toBe(false);
+  expect(armMatches(live, { ...target, asgs: [group("batch")] })).toBe(true);
+  const payload = armWritePayload(live, target) as {
+    properties: { ipConfigurations: unknown[] };
+  };
+  expect(payload.properties.ipConfigurations).toEqual([
+    {
+      name: "primary",
+      properties: {
+        privateIPAddress: "10.1.1.4",
+        privateIPAddressVersion: "IPv4",
+        applicationSecurityGroups: [
+          { id: group("external") },
+          { id: group("admins") },
+        ],
+      },
+    },
+    {
+      name: "secondary",
+      properties: {
+        privateIPAddress: "10.1.1.5",
+        applicationSecurityGroups: [{ id: group("admins") }],
+      },
+    },
+    ipv6,
+  ]);
+  expect(payload).toMatchObject({ tags: { owner: "team" } });
+  expect(
+    armMatches(
+      { ...live, properties: { ...live.properties, ...payload.properties } },
+      target,
+    ),
+  ).toBe(true);
+  expect(
+    armWritePayload(null, {
+      kind: "asg",
+      location: "westeurope",
+      tags: { "nsgfw-managed-by": "instance" },
+    }),
+  ).toEqual({
+    location: "westeurope",
+    tags: { "nsgfw-managed-by": "instance" },
+    properties: {},
+  });
+});

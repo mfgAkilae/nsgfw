@@ -76,6 +76,7 @@ import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstra
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
+import * as memberSteps from "./migrations/042-asg-member-steps.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
@@ -251,6 +252,7 @@ const migrations = {
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,
   "040d-terraform-publication-grants": terraformPublicationGrants,
   "041-alert-notifications": alerts,
+  "042-asg-member-steps": memberSteps,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -280,6 +282,9 @@ export function openDatabase(
       async onCreateConnection(connection) {
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.managed_asg_reader = '039c'"),
+        );
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.managed_asg_planner = '042'"),
         );
       },
     }),
