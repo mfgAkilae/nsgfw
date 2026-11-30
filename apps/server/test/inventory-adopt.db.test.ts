@@ -188,7 +188,7 @@ const putExternalAsg = async (
     },
   });
 
-it("publishes pinned Managed ASG memberships and fences ARM execution after a scoped REST review", async () => {
+it("publishes pinned Managed ASG memberships and plans member steps after a scoped REST review", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);
   const network = externalAsgNetwork();
@@ -378,15 +378,27 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     options.commitPrecheck,
   ).deploy(tenantId, envId);
   expect(fake.writes).toEqual([]);
+  // The member steps are planned: the ASG first, then the join, then the
+  // NSG write that references it. Azure lacks the network interface, so the
+  // Deployment pre-check stops before any write.
+  expect(
+    (
+      await sql`select id from arm_resource_write where version=2 order by position`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { id: "asg:" + asgId },
+    { id: "nic1:" + nic.id },
+    { id: "nsg:" + zone.managedNsgId.toLowerCase() },
+  ]);
   expect(
     (
       await sql`select status,error from arm_deployment where version=2`.execute(
         db,
       )
     ).rows,
-  ).toEqual([
-    { status: "failed", error: "Managed ASG member steps required." },
-  ]);
+  ).toEqual([{ status: "failed", error: "Drift: " + nic.id }]);
   const renamed = await put(admin, [nic.id, pe.id], "edit", "Renamed");
   expect(renamed.statusCode, renamed.body).toBe(200);
   expect(renamed.body).toContain(asgId);
@@ -988,6 +1000,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
         "041-alert-notifications",
+        "042-asg-member-steps",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

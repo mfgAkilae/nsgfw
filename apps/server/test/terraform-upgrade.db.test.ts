@@ -79,6 +79,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
         "041-alert-notifications",
+        "042-asg-member-steps",
       ]);
       expect(
         (

@@ -17,21 +17,30 @@ export {
 } from "@nsgfw/engine";
 export const memberStepsRequired = "Managed ASG member steps required.";
 
-// A Version is desired state. Only a future member-step executor can confirm a
-// leave. Keep its old IPv4 pins across subsequent commits and supersession.
+async function mayReadHolds(db: Kysely<Database>) {
+  const access = await sql<{
+    allowed: boolean;
+  }>`select may_read_managed_asg_holds() as allowed`.execute(db);
+  return access.rows[0]?.allowed === true;
+}
+
+// A Version is desired state. Keep the old IPv4 pins of a leave across
+// subsequent commits until a member step confirms it (ADR 0024). Terraform
+// Environments run no member steps and keep them (#201).
 export async function pendingManagedAsgMembers(
   db: Kysely<Database>,
   tenant: string,
   addresses: RuleBase["addresses"],
 ) {
-  const access = await sql<{
-    allowed: boolean;
-  }>`select may_read_managed_asg_holds() as allowed`.execute(db);
-  if (!access.rows[0]?.allowed) return managedAsgBoundaryMembers([], addresses);
+  if (!(await mayReadHolds(db)))
+    return managedAsgBoundaryMembers([], addresses);
   const prior =
     await sql<ManagedAsgBoundaryMember>`select m.* from managed_asg_hold f join environment e on e.id::text=f.id,
     lateral jsonb_to_recordset(f.value->'members') m(nic text,asg text,vnet text,owner text,ips jsonb,desired boolean)
-    where e.tenant_id=${tenant} and f.end_version is null`.execute(db);
+    where e.tenant_id=${tenant} and f.end_version is null and (e.deployment_mode<>'ARM' or exists(select from deployed_member d
+      where d.environment_id=e.id and d.kind='nic' and lower(d.resource_id)=m.nic and d.value->'asgs' ? m.asg))`.execute(
+      db,
+    );
   return managedAsgBoundaryMembers(prior.rows, addresses);
 }
 
@@ -46,8 +55,22 @@ export async function storeManagedAsgHolds(
     tenant,
     snapshot.base.addresses,
   );
-  // Unconfirmed Leaves remain in members. An empty set has no prior holds to close.
-  if (!members.length) return;
+  // Unconfirmed Leaves remain in members. Without members only a 039c
+  // worker's fence can remain open. A publisher that cannot read holds
+  // leaves them open, and one that finds none needs no hold privileges.
+  if (!members.length) {
+    if (!(await mayReadHolds(db))) return;
+    const { rows: open } = await sql<{
+      id: string;
+    }>`select h.id from managed_asg_hold h join environment e on e.id::text=h.id
+      where h.end_version is null and e.tenant_id=${tenant}`.execute(db);
+    if (open.length)
+      await sql`update managed_asg_hold set end_version=${version}
+        where end_version is null and id=any(${open.map((h) => h.id)}::text[])`.execute(
+        db,
+      );
+    return;
+  }
   const rows = await db
     .selectFrom("deployed_state as d")
     .innerJoin("environment as e", "e.id", "d.environment_id")

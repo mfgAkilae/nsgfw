@@ -78,6 +78,62 @@ function markerTags(resource: Document) {
   );
 }
 
+function isIpv4(config: Document) {
+  const p = record(config.properties ?? {});
+  return p.privateIPAddressVersion === undefined
+    ? !(
+        typeof p.privateIPAddress === "string" &&
+        p.privateIPAddress.includes(":")
+      )
+    : key(p.privateIPAddressVersion) === "ipv4";
+}
+function ipConfigurations(props: Document) {
+  const configs = props.ipConfigurations;
+  if (!Array.isArray(configs) || !configs.length)
+    throw new Error("Missing network interface IP configurations.");
+  return configs.map(record);
+}
+function ipv4Configurations(props: Document) {
+  return ipConfigurations(props).filter(isIpv4);
+}
+function configAsgs(config: Document) {
+  const refs = record(config.properties ?? {}).applicationSecurityGroups ?? [];
+  if (!Array.isArray(refs)) throw new Error("Invalid ASG references.");
+  return refs.map((r: unknown) => String(key(record(r).id)));
+}
+function managedMembership(
+  config: Document,
+  target: Extract<ArmTarget, { kind: "nic" }>,
+) {
+  const managed = new Set(target.managed.map((id) => id.toLowerCase()));
+  return configAsgs(config)
+    .filter((id) => managed.has(id))
+    .sort();
+}
+function memberDifferences(
+  resource: Document,
+  target: Extract<ArmTarget, { kind: "nic" }>,
+) {
+  const expected = [
+    ...new Set(target.asgs.map((id) => id.toLowerCase())),
+  ].sort();
+  return ipv4Configurations(record(resource.properties)).flatMap((config) => {
+    const actual = managedMembership(config, target);
+    return isDeepStrictEqual(actual, expected)
+      ? []
+      : [
+          {
+            field:
+              "ipConfigurations/" +
+              String(key(config.name)) +
+              "/applicationSecurityGroups",
+            deployed: JSON.stringify(expected),
+            azure: JSON.stringify(actual),
+          },
+        ];
+  });
+}
+
 export function armDifferences(resource: Document | null, target: ArmBaseline) {
   const changes: { field: string; deployed: string; azure: string }[] = [];
   function compare(field: string, deployed: unknown, azure: unknown) {
@@ -98,6 +154,16 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
     if (association === undefined || association === "")
       throw new Error("Incomplete subnet association.");
     compare("networkSecurityGroup", key(target.nsgId), association);
+    return changes;
+  }
+  if (target.kind === "nic") return memberDifferences(resource, target);
+  if (target.kind === "asg") {
+    const tags = markerTags(resource);
+    for (const name of markers)
+      if (name in target.tags)
+        compare("tags/" + name, target.tags[name], tags[name]);
+    if (target.location !== null && typeof resource.location === "string")
+      compare("location", key(target.location), key(resource.location));
     return changes;
   }
   const expected = new Map(
@@ -142,6 +208,8 @@ export function armMatches(
   if (!resource || !target) return resource === target;
   if (target.kind === "subnet")
     return subnetAssociation(record(resource.properties)) === key(target.nsgId);
+  if (target.kind === "nic" || target.kind === "asg")
+    return armDifferences(resource, target).length === 0;
   const props = record(resource.properties);
   const rulesMatch = isDeepStrictEqual(
     normalizeRules(props.securityRules),
@@ -169,6 +237,47 @@ export function armWritePayload(live: Document | null, target: ArmTarget) {
   const properties = { ...(live ? record(live.properties) : {}) };
   for (const name of ["provisioningState", "resourceGuid"])
     Reflect.deleteProperty(properties, name);
+  const tags = () => ({
+    ...Object.fromEntries(
+      Object.entries(record(live?.tags ?? {})).filter(
+        ([name]) => !markers.includes(name.toLowerCase()),
+      ),
+    ),
+    ...(target.kind === "nsg" || target.kind === "asg" ? target.tags : {}),
+  });
+  if (target.kind === "asg")
+    return {
+      location: target.location ?? live?.location,
+      tags: tags(),
+      properties,
+    };
+  if (target.kind === "nic") {
+    if (!live) throw new Error("Missing network interface.");
+    const managed = new Set(target.managed.map((id) => id.toLowerCase()));
+    // The write sends the IPv6 IP configurations back with the ASGs they hold.
+    properties.ipConfigurations = ipConfigurations(properties).map((config) => {
+      if (!isIpv4(config)) return config;
+      const kept = configAsgs(config).filter((id) => !managed.has(id));
+      const asgs = [
+        ...new Set([...kept, ...target.asgs.map((id) => id.toLowerCase())]),
+      ];
+      return {
+        ...config,
+        properties: {
+          ...record(config.properties ?? {}),
+          applicationSecurityGroups: asgs.map((id) => ({ id })),
+        },
+      };
+    });
+    return {
+      ...(live.extendedLocation != null && {
+        extendedLocation: live.extendedLocation,
+      }),
+      location: live.location,
+      ...(live.tags != null && { tags: live.tags }),
+      properties,
+    };
+  }
   if (target.kind === "subnet") {
     if (!live) throw new Error("Missing subnet.");
     for (const name of [
@@ -195,14 +304,7 @@ export function armWritePayload(live: Document | null, target: ArmTarget) {
       extendedLocation: live.extendedLocation,
     }),
     location: target.location ?? live?.location,
-    tags: {
-      ...Object.fromEntries(
-        Object.entries(record(live?.tags ?? {})).filter(
-          ([name]) => !markers.includes(name.toLowerCase()),
-        ),
-      ),
-      ...target.tags,
-    },
+    tags: tags(),
     properties: {
       ...properties,
       securityRules: target.rules,
@@ -281,7 +383,7 @@ export function deploymentArm(
   const read = azureRead(credential, budget, transport);
   function resourceUrl(id: string) {
     if (
-      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:(?:networkSecurityGroups|applicationSecurityGroups)\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
+      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:(?:networkSecurityGroups|applicationSecurityGroups|networkInterfaces)\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
         id,
       ) ||
       id.split("/").some((p) => p === "." || p === "..")
@@ -496,7 +598,7 @@ export function deploymentArm(
     ) {
       if (live && !usableEtag(live.etag))
         throw new ArmFailure("Missing or invalid ARM resource ETag.");
-      if (!live && target?.kind !== "nsg")
+      if (!live && target?.kind !== "nsg" && target?.kind !== "asg")
         throw new ArmFailure("Missing ARM resource for conditional write.");
       const { response, delay } = await request(
         resourceUrl(id),
