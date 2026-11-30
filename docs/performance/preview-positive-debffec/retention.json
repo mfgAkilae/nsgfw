@@ -1,0 +1,68 @@
+{
+  "probe": {
+    "observed": 20000,
+    "desired": 20000,
+    "policyPairs": 19999,
+    "samples": [
+      {
+        "count": 1,
+        "heap": 183332280
+      },
+      {
+        "count": 0,
+        "heap": 182191568
+      },
+      {
+        "count": 1,
+        "heap": 183242448
+      },
+      {
+        "count": 4,
+        "heap": 186398008
+      },
+      {
+        "count": 8,
+        "heap": 190601696
+      },
+      {
+        "count": 4,
+        "heap": 186405144
+      },
+      {
+        "count": 1,
+        "heap": 183257624
+      },
+      {
+        "count": 0,
+        "heap": 182201368
+      }
+    ],
+    "rotated": 8,
+    "survivors": 0
+  },
+  "externalReview": {
+    "paths": [
+      {
+        "source": {
+          "address": "198.51.100.7",
+          "asgIds": [
+            "external-review-asg"
+          ]
+        },
+        "destination": {
+          "address": "10.0.0.10",
+          "managedNsgId": "n0"
+        },
+        "protocol": "tcp",
+        "port": 443
+      }
+    ],
+    "artifact": {
+      "id": "86bf1c73-6d89-4fb7-b788-40e15765184a",
+      "revision": 1,
+      "digest": "f4787cb76f40b281c2cbe456e51258122cb97d0046f72052ae4c3582fe4dcb9e",
+      "rules": 1,
+      "reviewPaths": 1
+    }
+  }
+}
