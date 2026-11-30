@@ -66,6 +66,7 @@ import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
+import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
@@ -225,6 +226,7 @@ const migrations = {
   "039-folder-history": folderHistory,
   "039a-rule-base-generation": ruleBaseGeneration,
   "039b-external-asg": externalAsg,
+  "043-precheck-waivers": precheckWaivers,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -298,8 +300,11 @@ export {
   findingKey,
   blockingEffect,
   waivedPolicyKeys,
+  precheckWaivers,
+  type PrecheckWaiver,
   freshEmergencySession,
 } from "./emergency.js";
+export * from "./precheck-waivers.js";
 export * from "./emergency-reviews.js";
 
 export { createPreviewLoader } from "./draft-previews.js";

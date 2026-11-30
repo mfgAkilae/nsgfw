@@ -32,6 +32,7 @@ import {
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
 import { validInventoryProposal } from "./inventory-flags.js";
+import { findingKey, precheckWaivers } from "./emergency.js";
 import { reviewedProjection } from "./preview-projection.js";
 import {
   scopedRead,
@@ -834,6 +835,10 @@ export async function submittedReviewReport(
     );
     const visibleResource = (id: string) =>
       access.instance || visibleResources.has(id.toLowerCase());
+    const waivers = (await precheckWaivers(trx, row.id)).filter((w) =>
+      visibleResource(w.resourceId),
+    );
+    const waived = new Map(waivers.map((w) => [w.key, w]));
     const ready = row.ready === true && !blocked && !row.policyPending;
     result.push({
       waitingForApproval:
@@ -856,14 +861,37 @@ export async function submittedReviewReport(
           revision: row.policy_review.revision,
           findings: row.policy_review.findings
             .filter((f) => visibleResource(f.resourceId))
-            .map((f) =>
-              access.instance
-                ? f
-                : { resourceId: f.resourceId, effect: f.effect },
-            ),
+            .map((f) => {
+              const waiver = waived.get(findingKey(f));
+              return {
+                ...(access.instance
+                  ? f
+                  : { resourceId: f.resourceId, effect: f.effect }),
+                ...(waiver && {
+                  waiver: {
+                    reason: waiver.reason,
+                    grantedBy: waiver.grantedBy,
+                    grantedAt: waiver.grantedAt,
+                  },
+                }),
+              };
+            }),
           unverifiedDeletes:
             row.policy_review.unverifiedDeletes.filter(visibleResource),
         },
+      }),
+      ...(waivers.length && {
+        waivers: waivers.map((w) =>
+          access.instance
+            ? w
+            : {
+                ...w,
+                finding: {
+                  resourceId: w.finding.resourceId,
+                  effect: w.finding.effect,
+                },
+              },
+        ),
       }),
       ...(row.owner_id === "tool:inventory-adopt" && {
         claimKind: "inventoryAdopt" as const,

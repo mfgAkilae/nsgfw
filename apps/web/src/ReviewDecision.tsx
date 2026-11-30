@@ -12,6 +12,12 @@ import {
   writerCheckIds,
 } from "./WriterHandover.js";
 import { draftChanged } from "./draft-events.js";
+import {
+  WaivedBy,
+  WaiverList,
+  type PrecheckWaiver,
+  type WaiverNote,
+} from "./PrecheckWaivers.js";
 
 export interface ReviewEntry {
   id: string;
@@ -32,9 +38,11 @@ export interface ReviewEntry {
       effect: string;
       displayName?: string;
       reason?: string;
+      waiver?: WaiverNote;
     }[];
     unverifiedDeletes: string[];
   };
+  waivers?: PrecheckWaiver[];
   canReject: boolean;
   canWithdraw: boolean;
   scopes: {
@@ -351,6 +359,7 @@ export function ReviewDecision({
                     {f.effect} · {f.resourceId}
                     {f.displayName && " · " + f.displayName}
                     {f.reason && " · " + f.reason}
+                    {f.waiver && <WaivedBy waiver={f.waiver} />}
                   </li>
                 ))}
                 {entry.policy.unverifiedDeletes.map((id) => (
@@ -359,6 +368,12 @@ export function ReviewDecision({
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+          {entry.waivers && (
+            <section>
+              <h4>{t("precheckWaivers")}</h4>
+              <WaiverList waivers={entry.waivers} />
             </section>
           )}
           {entry.proposalCommit && (

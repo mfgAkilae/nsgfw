@@ -355,7 +355,7 @@ type Change =
     }
   | { kind: "details"; id: string; description: string; ticket: string };
 
-async function managementScopes(
+export async function managementScopes(
   db: Db,
   tenant: string,
   id: string,
@@ -368,7 +368,7 @@ async function managementScopes(
     : [];
 }
 
-function administers(
+export function administers(
   grants: AccessGrant[],
   affected: Awaited<ReturnType<typeof managementScopes>>,
 ) {

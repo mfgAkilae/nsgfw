@@ -14,6 +14,16 @@ import { request } from "./session.js";
 import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
+import {
+  blockingFinding,
+  usePrecheckWaivers,
+  WaivedBy,
+  WaiverDialog,
+  WaiverList,
+  withdrawWaiver,
+  type WaivableFinding,
+  type WaiverNote,
+} from "./PrecheckWaivers.js";
 import { Conflicts } from "./Conflicts.js";
 import { formatPorts } from "./format-ports.js";
 
@@ -106,19 +116,18 @@ function ruleLine(rule: PolicyRow) {
 interface PolicyResult {
   unverifiedDeletes?: string[];
   blocked: boolean;
-  findings: {
-    resourceId: string;
-    effect: string;
-    assignmentId?: string;
-    displayName?: string;
-    reason?: string;
-    ruleId?: string | null;
-  }[];
+  canWaive?: boolean;
+  findings: WaivableFinding[];
 }
 function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
   const t = useText();
   const [result, setResult] = useState<PolicyResult | null>(null);
   const [state, setState] = useState<"idle" | "running" | "failed">("idle");
+  const [waiving, setWaiving] = useState<WaivableFinding>();
+  // Grants and withdrawals since the last check, by finding key.
+  const [changed, setChanged] = useState<Record<string, WaiverNote | null>>({});
+  const [withdrawFailed, setWithdrawFailed] = useState(false);
+  const { waivers, refresh } = usePrecheckWaivers(set.setId);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   async function run() {
@@ -126,6 +135,7 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
     const run = new AbortController();
     controller.current = run;
     setResult(null);
+    setChanged({});
     setState("running");
     try {
       const response = await request(
@@ -145,6 +155,23 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
       if (!run.signal.aborted) setState("failed");
     }
   }
+  const waiverOf = (f: WaivableFinding) =>
+    f.key !== undefined && f.key in changed ? changed[f.key] : f.waiver;
+  const order = (f: WaivableFinding) =>
+    !blockingFinding(f.effect) ? 2 : waiverOf(f) ? 1 : 0;
+  async function withdraw(key: string) {
+    setWithdrawFailed(false);
+    const ok = await withdrawWaiver(set.setId, key).catch(() => false);
+    if (!ok) setWithdrawFailed(true);
+    else setChanged((current) => ({ ...current, [key]: null }));
+    refresh();
+  }
+  const findings = [...(result?.findings ?? [])].sort(
+    (a, b) => order(a) - order(b),
+  );
+  const blocked = findings.some(
+    (f) => blockingFinding(f.effect) && !waiverOf(f),
+  );
   return (
     <section>
       <h3>{t("policyFindings")}</h3>
@@ -160,11 +187,13 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
         <>
           <p role="status">
             {t(
-              result.blocked
+              blocked
                 ? "policyDenied"
-                : result.findings.length
-                  ? "policyInformation"
-                  : "noPolicyFindings",
+                : findings.some((f) => waiverOf(f))
+                  ? "policyWaived"
+                  : result.findings.length
+                    ? "policyInformation"
+                    : "noPolicyFindings",
             )}
           </p>
           <ul>
@@ -173,19 +202,69 @@ function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
                 {t("policyDeleteUnknown")} · {id}
               </li>
             ))}
-            {result.findings.map((f, i) => (
-              <li key={i}>
-                <strong>
-                  {f.effect} · {f.displayName ?? f.resourceId}
-                </strong>
-                {f.assignmentId && <p>{f.assignmentId}</p>}
-                {f.displayName && <p>{f.resourceId}</p>}
-                {f.reason && <p>{f.reason}</p>}
-                {f.ruleId && <p>Rule {f.ruleId}</p>}
-              </li>
-            ))}
+            {findings.map((f, i) => {
+              const waiver = waiverOf(f);
+              return (
+                <li key={f.key ?? i}>
+                  <strong>
+                    {f.effect} · {f.displayName ?? f.resourceId}
+                  </strong>
+                  {f.assignmentId && <p>{f.assignmentId}</p>}
+                  {f.displayName && <p>{f.resourceId}</p>}
+                  {f.reason && <p>{f.reason}</p>}
+                  {f.ruleId && <p>Rule {f.ruleId}</p>}
+                  {waiver ? (
+                    <WaivedBy waiver={waiver} />
+                  ) : (
+                    result.canWaive &&
+                    f.key &&
+                    blockingFinding(f.effect) && (
+                      <button
+                        type="button"
+                        className="basic-button"
+                        onClick={() => {
+                          setWaiving(f);
+                        }}
+                      >
+                        {t("waiveDialog")}
+                      </button>
+                    )
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </>
+      )}
+      {waivers.length > 0 && (
+        <>
+          <h4>{t("precheckWaivers")}</h4>
+          <WaiverList
+            waivers={waivers}
+            {...((!result || result.canWaive) && {
+              withdraw: (key: string) => void withdraw(key),
+            })}
+          />
+        </>
+      )}
+      {withdrawFailed && <p role="alert">{t("workspaceFailure")}</p>}
+      {waiving && (
+        <WaiverDialog
+          setId={set.setId}
+          revision={set.revision}
+          finding={waiving}
+          close={() => {
+            setWaiving(undefined);
+          }}
+          granted={({ key, reason, grantedBy, grantedAt }) => {
+            setWaiving(undefined);
+            setChanged((current) => ({
+              ...current,
+              [key]: { reason, grantedBy, grantedAt },
+            }));
+            refresh();
+          }}
+        />
       )}
     </section>
   );

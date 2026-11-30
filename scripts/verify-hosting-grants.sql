@@ -31,6 +31,7 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
       ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
+      ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),

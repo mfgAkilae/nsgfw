@@ -27,6 +27,7 @@ import {
   zoneRules,
   refreshRuleHits,
   runRuleExpiry,
+  waivedPolicyKeys,
 } from "../packages/db/dist/index.js";
 import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -976,7 +977,9 @@ const app = await buildAppServer(undefined, {
     ),
   paths: fixturePaths,
   commitPrecheck: plannedPolicies
-    ? policyGate(plannedPolicies)
+    ? policyGate(plannedPolicies, (context) =>
+        waivedPolicyKeys(runtime, context),
+      )
     : () => Promise.resolve(null),
   db: runtime,
   ...(certificatePath && { certificatePath }),

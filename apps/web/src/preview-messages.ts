@@ -7,6 +7,21 @@ export const previewMessages = {
     policyDenied: "Azure Policy blocks this Commit.",
     policyInformation: "Informational Policy findings",
     noPolicyFindings: "No Policy findings.",
+    policyWaived:
+      "Every deny finding has a Pre-check waiver. Azure decides on the write.",
+    precheckWaivers: "Pre-check waivers",
+    waiveDialog: "Waive…",
+    waiverDialogTitle: "Pre-check waiver",
+    waiverExplanation:
+      "The waiver lets this one deny finding through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while the finding stays the same.",
+    waiverResource: "Resource",
+    waiverChangeSet: "Change set",
+    grantWaiver: "Grant waiver",
+    cancelWaiver: "Cancel",
+    waivedBy: "Waived by {name} · {reason}",
+    withdrawWaiver: "Withdraw waiver",
+    waiverFailed:
+      "The waiver was not saved. Check Azure Policy again and retry.",
     computingPreview: "Computing Preview…",
     previewUnavailable: "Preview unavailable. Retrying…",
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
@@ -45,6 +60,21 @@ export const previewMessages = {
     policyDenied: "Azure Policy blockiert diesen Commit.",
     policyInformation: "Informative Policy Findings",
     noPolicyFindings: "Keine Policy Findings.",
+    policyWaived:
+      "Jedes Deny Finding hat einen Pre-Check Waiver. Azure entscheidet über den Write.",
+    precheckWaivers: "Pre-Check Waivers",
+    waiveDialog: "Waiver erteilen…",
+    waiverDialogTitle: "Pre-Check Waiver",
+    waiverExplanation:
+      "Der Waiver lässt genau dieses Deny Finding für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange das Finding gleich bleibt.",
+    waiverResource: "Resource",
+    waiverChangeSet: "Change set",
+    grantWaiver: "Waiver erteilen",
+    cancelWaiver: "Abbrechen",
+    waivedBy: "Waiver von {name} · {reason}",
+    withdrawWaiver: "Waiver zurückziehen",
+    waiverFailed:
+      "Der Waiver wurde nicht gespeichert. Prüfe Azure Policy erneut und versuche es noch einmal.",
     computingPreview: "Preview wird berechnet…",
     previewUnavailable: "Preview nicht verfügbar. Neuer Versuch läuft…",
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",

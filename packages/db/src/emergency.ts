@@ -72,13 +72,51 @@ export async function freshEmergencySession(
     ).rows.length > 0
   );
 }
-export async function waivedPolicyKeys(db: Kysely<Database>, version: number) {
+export async function waivedPolicyKeys(
+  db: Kysely<Database>,
+  context: import("./precheck.js").PrecheckContext,
+) {
+  const { rows } =
+    context.stage === "commit"
+      ? await sql<{
+          key: string;
+        }>`select finding_key as key from precheck_waiver where set_id=${context.setId}`.execute(
+          db,
+        )
+      : await sql<{ key: string }>`
+    select jsonb_object_keys(request->'waivers') as key from emergency_commit where version=${context.version}
+    union select w.finding_key from precheck_waiver w join version_commit c on c.set_id=w.set_id where c.number=${context.version}`.execute(
+          db,
+        );
+  return new Set(rows.map((row) => row.key));
+}
+export interface PrecheckWaiver {
+  key: string;
+  resourceId: string;
+  finding: PolicyFinding & { resourceId: string; ruleId?: string | null };
+  reason: string;
+  grantedBy: string;
+  grantedAt: string;
+}
+export async function precheckWaivers(
+  db: Kysely<Database>,
+  setId: string,
+): Promise<PrecheckWaiver[]> {
   const { rows } = await sql<{
     key: string;
-  }>`select jsonb_object_keys(request->'waivers') as key from emergency_commit where version=${version}`.execute(
+    resourceId: string;
+    finding: PrecheckWaiver["finding"];
+    reason: string;
+    grantedBy: string;
+    grantedAt: Date;
+  }>`select finding_key as key,resource_id as "resourceId",finding,reason,granted_by_name as "grantedBy",granted_at as "grantedAt"
+    from precheck_waiver where set_id=${setId} order by granted_at,finding_key`.execute(
     db,
   );
-  return new Set(rows.map((row) => row.key));
+  return rows.map((row) => ({
+    ...row,
+    grantedAt: row.grantedAt.toISOString(),
+  }));
 }
 export async function emergencyScopeKey(
   db: Kysely<Database>,

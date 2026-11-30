@@ -12,7 +12,9 @@ import {
   emergencyMissing,
   emergencyScopeKey,
   findingKey,
+  precheckWaivers,
 } from "./emergency.js";
+import { administers } from "./change-sets.js";
 import { heldResourceIds } from "./inventory-flags.js";
 import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
@@ -161,6 +163,13 @@ export async function draftPolicyCheck(
       )
         return;
       let scopeKey;
+      const canWaive =
+        purpose === "preview" &&
+        !!access &&
+        administers(
+          access.grants,
+          await approvalRequirements(trx, tenant, draft, translation),
+        );
       if (purpose === "emergency") {
         if (!access || !actor || !("sessionHash" in actor)) return;
         const requirements = await approvalRequirements(
@@ -232,6 +241,7 @@ export async function draftPolicyCheck(
       if (head.number !== source.baseVersion) return;
       return {
         scopeKey,
+        canWaive,
         instanceId: instance.id,
         version: await nextVersionNumber(trx, head.number),
         verified,
@@ -323,6 +333,27 @@ export async function draftPolicyCheck(
       ? digestEvidence(writes.map((w) => [w.resourceId, w.kind, w.target]))
       : "";
   const keys = result.findings.map(findingKey);
+  const waivers = new Map(
+    (await precheckWaivers(db, setId)).map((w) => [w.key, w]),
+  );
+  const denied = keys.filter((_, i) =>
+    blockingEffect(result.findings[i]?.effect ?? ""),
+  );
+  const blocked =
+    result.blocked &&
+    !(denied.length && denied.every((key) => waivers.has(key)));
+  const waiverOf = (i: number) => {
+    const waiver = waivers.get(keys[i] ?? "");
+    return (
+      waiver && {
+        waiver: {
+          reason: waiver.reason,
+          grantedBy: waiver.grantedBy,
+          grantedAt: waiver.grantedAt,
+        },
+      }
+    );
+  };
   if (
     purpose === "emergency" &&
     result.findings.some(
@@ -353,17 +384,19 @@ export async function draftPolicyCheck(
             keys,
             unverifiedDeletes,
             result.blocked,
+            keys.filter((k) => waivers.has(k)).sort(),
           ]),
           blockingKeys: [
             ...new Set(
               result.findings
                 .filter((f) => blockingEffect(f.effect))
-                .map(findingKey),
+                .map(findingKey)
+                .filter((k) => !waivers.has(k)),
             ),
           ].sort(),
         }
       : undefined;
-  if (emergency && result.blocked && !emergency.blockingKeys.length)
+  if (emergency && blocked && !emergency.blockingKeys.length)
     return { status: 503 };
   return {
     status: 200,
@@ -371,16 +404,24 @@ export async function draftPolicyCheck(
     token: current.token,
     evidence: { revision, findings: evidence, unverifiedDeletes },
     body: {
-      blocked: result.blocked,
+      blocked,
+      ...(purpose === "preview" && { canWaive: configAfter.canWaive }),
       findings: emergency
-        ? findings.map((f, i) => ({
+        ? findings.map((f, i) => {
+            const visible = configAfter.visible.has(f.resourceId.toLowerCase());
+            return {
+              ...f,
+              resourceId: visible ? f.resourceId : "",
+              key: keys[i],
+              ...(visible && waiverOf(i)),
+            };
+          })
+        : findings.map((f, i) => ({
             ...f,
-            resourceId: configAfter.visible.has(f.resourceId.toLowerCase())
-              ? f.resourceId
-              : "",
-            key: keys[i],
-          }))
-        : findings,
+            // Only a reader who sees the details or may waive needs the key.
+            ...((configAfter.full || configAfter.canWaive) && { key: keys[i] }),
+            ...waiverOf(i),
+          })),
       ...(emergency && {
         resourceIds: [...configAfter.visible],
         reviewKey: emergency.reviewKey,

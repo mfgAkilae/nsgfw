@@ -92,8 +92,8 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       );
     const policyGate =
       policies &&
-      (await import("./policy-precheck.js")).policyGate(policies, (version) =>
-        waivedPolicyKeys(db, version),
+      (await import("./policy-precheck.js")).policyGate(policies, (context) =>
+        waivedPolicyKeys(db, context),
       );
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);

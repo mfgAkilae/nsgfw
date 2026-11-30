@@ -39,6 +39,7 @@ do $$ begin
         or exists (
           select from (values ('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
             ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
+            ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
             ('approved_preview','SELECT'),
             ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
             ('scheduled_commit','SELECT'),('scheduled_commit','DELETE'),

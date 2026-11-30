@@ -21,6 +21,7 @@ import type { PreviewSummary } from "@nsgfw/engine";
 import { useIntl } from "react-intl";
 import { useText, type MessageId } from "./messages.js";
 import { request } from "./session.js";
+import { usePrecheckWaivers, WaivedBy, WaiverList } from "./PrecheckWaivers.js";
 import "./versions.css";
 import { VersionDeploymentBadges } from "./Deployments.js";
 import { useDeploymentRead } from "./deployment-api.js";
@@ -197,6 +198,7 @@ export function CommitDialog({
     dialog.current?.showModal();
   }, []);
   const comparisons = useApprovalComparison(draft.setId, draft.revision);
+  const { waivers: waiversInForce } = usePrecheckWaivers(draft.setId);
   const action = useEmergencyAction();
   const [emergencyReason, setEmergencyReason] = useState(""),
     [policy, setPolicy] = useState<EmergencyPolicy>(),
@@ -378,6 +380,7 @@ export function CommitDialog({
                       {f.assignmentId && <small>{f.assignmentId}</small>}
                       {f.ruleId && <small>Rule {f.ruleId}</small>}
                     </p>
+                    {f.waiver && <WaivedBy waiver={f.waiver} />}
                     {policy.blockingKeys.includes(f.key) && (
                       <>
                         <label>
@@ -460,6 +463,12 @@ export function CommitDialog({
               }}
             />
           </label>
+        )}
+        {waiversInForce.length > 0 && (
+          <section>
+            <h3>{t("waiversInForce")}</h3>
+            <WaiverList waivers={waiversInForce} />
+          </section>
         )}
         {!!draft.folderEditsSinceApproval?.length && (
           <section>

@@ -1,4 +1,9 @@
-import { blockingEffect, findingKey } from "@nsgfw/db";
+import {
+  blockingEffect,
+  findingKey,
+  type DeploymentPrecheck,
+  type PrecheckContext,
+} from "@nsgfw/db";
 import { checkPolicyRestrictions, type PolicyFinding } from "@nsgfw/azure";
 import type { ArmTarget } from "@nsgfw/model/environments";
 
@@ -50,18 +55,14 @@ export function policyPrecheck(
 
 export function policyGate(
   check: ReturnType<typeof policyPrecheck>,
-  waivers?: (version: number) => Promise<Set<string>>,
-): import("@nsgfw/db").DeploymentPrecheck {
+  waivers?: (context: PrecheckContext) => Promise<Set<string>>,
+): DeploymentPrecheck {
   return async (writes, context) => {
     const result = await check(writes);
     if (!result.blocked) return null;
-    if (
-      context.stage === "deployment" &&
-      waivers &&
-      !writes.some((w) => w.reviewedDrift)
-    ) {
+    if (waivers && !writes.some((w) => w.reviewedDrift)) {
       const denied = result.findings.filter((f) => blockingEffect(f.effect));
-      const keys = await waivers(context.version);
+      const keys = await waivers(context);
       if (denied.length && denied.every((f) => keys.has(findingKey(f))))
         return null;
     }

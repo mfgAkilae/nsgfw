@@ -206,3 +206,86 @@ test("shows scoped Policy evidence to the selected co-editor and withdraws acces
   expect(owned.status()).toBe(200);
   expect(await owned.text()).toContain("Subnet guardrail");
 });
+
+// Runs last in this file: the Commit onboards the shared "blue" candidate.
+test("waives a deny Policy finding in Review with a reason and commits the Change set", async ({
+  page,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await openPolicyReview(page);
+  const review = page.getByRole("dialog", { name: "Review" });
+  await review.getByRole("button", { name: "Check Azure Policy" }).click();
+  await expect(review).toContainText("Azure Policy blocks this Commit.");
+  await review.getByRole("button", { name: "Waive…" }).click();
+  const waiver = page.getByRole("dialog", { name: "Pre-check waiver" });
+  await expect(waiver).toContainText("Deny · Subnet guardrail");
+  await expect(waiver).toContainText(
+    "Management access requires an exception.",
+  );
+  await expect(waiver).toContainText(/networkSecurityGroups\/nsg-blue/i);
+  await expect(waiver).toContainText(
+    "The tool then sends the write, and Azure decides",
+  );
+  const grant = waiver.getByRole("button", { name: "Grant waiver" });
+  await expect(grant).toBeDisabled();
+  await waiver.getByLabel("Waiver reason").fill("   ");
+  await expect(grant).toBeDisabled();
+  await waiver
+    .getByLabel("Waiver reason")
+    .fill("Exception EX-116 covers the management subnet");
+  const granted = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" && r.url().endsWith("/precheck-waivers"),
+  );
+  await grant.click();
+  expect((await granted).status()).toBe(201);
+  await expect(waiver).toHaveCount(0);
+  await expect(review.getByRole("status")).toHaveText(
+    "Every deny finding has a Pre-check waiver. Azure decides on the write.",
+  );
+  await expect(review).toContainText(
+    "Waived by Test administrator · Exception EX-116 covers the management subnet",
+  );
+  await expect(
+    review.getByRole("list", { name: "Pre-check waivers" }),
+  ).toBeVisible();
+  await review.getByRole("button", { name: "Close Review" }).click();
+
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  const german = page.getByRole("dialog", { name: "Review" });
+  await expect(
+    german.getByRole("heading", { name: "Pre-Check Waivers" }),
+  ).toBeVisible();
+  await expect(german).toContainText(
+    "Waiver von Test administrator · Exception EX-116 covers the management subnet",
+  );
+  await expect(
+    german.getByRole("button", { name: "Waiver zurückziehen" }),
+  ).toBeVisible();
+  await german.getByRole("button", { name: "Review schließen" }).click();
+
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  const commit = page.getByRole("dialog", { name: "Change set committen" });
+  await expect(
+    commit.getByRole("heading", { name: "Gültige Pre-Check Waivers" }),
+  ).toBeVisible();
+  await expect(commit).toContainText(
+    "Waiver von Test administrator · Exception EX-116 covers the management subnet",
+  );
+  await commit
+    .getByRole("textbox", { name: "Beschreibung", exact: true })
+    .fill("Onboard blue with a Pre-check waiver");
+  const published = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/api/versions"),
+  );
+  await commit.getByRole("button", { name: "Version erstellen" }).click();
+  expect((await published).status()).toBe(201);
+  await expect(page).toHaveURL(/#\/versions$/);
+  await expect(
+    page.getByRole("row").filter({
+      hasText: "Onboard blue with a Pre-check waiver",
+    }),
+  ).toContainText("V1");
+});
