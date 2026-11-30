@@ -3,6 +3,20 @@ import { parseArgs } from "node:util";
 
 export class StartupError extends Error {}
 
+/** Upper bound for NSGFW_PREVIEW_WORKERS. Each slot retains its own copy of
+ * the published Rule base, translation and deployed state. */
+export const maxPreviewWorkers = 16;
+
+function readPreviewWorkers(value: string | undefined) {
+  if (value === undefined) return;
+  const count = Number(value);
+  if (!/^\d+$/.test(value) || count < 1 || count > maxPreviewWorkers)
+    throw new StartupError(
+      `NSGFW_PREVIEW_WORKERS must be an integer from 1 through ${String(maxPreviewWorkers)}.`,
+    );
+  return count;
+}
+
 function readPort(
   value: string | undefined,
   fallback: number,
@@ -50,7 +64,9 @@ export function readConfig(args: string[], env: NodeJS.ProcessEnv) {
   const appPort = readPort(env.APP_PORT, 8080, "APP_PORT");
   if (appPort === healthPort)
     throw new StartupError("APP_PORT and HEALTH_PORT must differ.");
-  return { role, databaseUrl, healthPort, appPort } as const;
+  // Unset derives the slot count from the container's CPU limit at startup.
+  const previewWorkers = readPreviewWorkers(env.NSGFW_PREVIEW_WORKERS);
+  return { role, databaseUrl, healthPort, appPort, previewWorkers } as const;
 }
 
 export function readToolPathsConfig(input: string | undefined) {

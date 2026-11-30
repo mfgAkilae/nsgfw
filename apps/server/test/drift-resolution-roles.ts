@@ -48,7 +48,7 @@ export async function withDriftRoles(
       );
       await sql`grant insert on audit_entry to ${role}`.execute(db);
       await sql`grant update(delivered) on audit_stdout to ${role}`.execute(db);
-      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces) on drift_overwrite to ${role}`.execute(
+      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces,members) on drift_overwrite to ${role}`.execute(
         db,
       );
     }

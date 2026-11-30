@@ -1047,13 +1047,18 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
       expect(methods(fake)).toEqual([]);
 
       await migrate(db);
-      expect((await ledger()).slice(-7)).toEqual([
+      expect((await ledger()).slice(-12)).toEqual([
         "040-terraform-github",
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
         "041-alert-notifications",
         "042-asg-member-steps",
+        "043-precheck-waivers",
+        "044-terraform-drift",
+        "045-terraform-azure-devops",
+        "046-asg-auto-adopt",
+        "047-asg-membership-drift",
         "048-preview-member-writes",
       ]);
       // The replica that is still running cannot claim the Environment.
@@ -1100,3 +1105,85 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
     }
   },
 );
+
+/** Version 2 of the estate after Resource Graph stopped showing vm-web2 and
+ * an Adopt took it out of batch. */
+async function withoutWeb2(proven: boolean) {
+  if (proven)
+    await sql`insert into inventory_poll(environment_id,revision,facts,available)
+      values(${envId},1,${JSON.stringify({ deletedMembers: [nicId("vm-web2")] })}::jsonb,false)`.execute(
+      db,
+    );
+  const adopted = version(
+    [object("admins", ["vm-web1"]), object("batch", [])],
+    [rule("rdp", 101, asgId("admins"), 3389)],
+  );
+  await publish(2, {
+    ...adopted,
+    inventory: {
+      ...adopted.inventory,
+      subscriptions: [
+        { id: "/subscriptions/" + subscriptionId, environmentId: envId },
+      ],
+      networkInterfaces: ["vm-web1", "vm-app1"].map((name) => ({
+        id: nicId(name),
+        name,
+        ipForwarding: false,
+        privateEndpointId: null,
+        ipConfigurations: [
+          { subnetId: zone.subnetId, address: ips[name] ?? "" },
+        ],
+      })),
+    },
+  });
+}
+
+it("records the leave of a deleted network interface without writing it", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  fake.history.length = 0;
+  // Azure deleted vm-web2, and an ARM GET proved it with a 404.
+  fake.resources.delete(nicId("vm-web2"));
+  await withoutWeb2(true);
+  await deploy(jobs, 2);
+  expect(methods(fake)).toEqual([
+    "PUT " + data.managedNsgId.toLowerCase(),
+    "DELETE " + asgId("batch"),
+  ]);
+  expect(
+    (
+      await sql`select kind,lower(resource_id) id,value->'asgs' asgs,arm_state->'asgs' armed from deployed_member order by kind,resource_id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "asg", id: asgId("admins"), asgs: null, armed: null },
+    {
+      kind: "nic",
+      id: nicId("vm-web1"),
+      asgs: [asgId("admins")],
+      armed: [asgId("admins")],
+    },
+    { kind: "nic", id: nicId("vm-web2"), asgs: [], armed: [] },
+  ]);
+}, 60000);
+
+it("writes the leave of a network interface that only Resource Graph lost", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  fake.history.length = 0;
+  await withoutWeb2(false);
+  await deploy(jobs, 2);
+  expect(methods(fake)).toContain("PUT " + nicId("vm-web2"));
+  expect(
+    (
+      await sql`select value->'asgs' asgs from deployed_member where kind='nic' and lower(resource_id)=${nicId("vm-web2")}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ asgs: [] }]);
+}, 60000);

@@ -1,4 +1,6 @@
 import { terraformGitFixture } from "./terraform-git-fixture.js";
+import { azureDevOpsFake } from "./azure-devops-fake.js";
+import { azureDevOps, gitProviders } from "@nsgfw/git";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
@@ -76,6 +78,14 @@ const grant = (
   flowTableCondition: false,
 });
 const { git, pulls } = terraformGitFixture();
+const devops = azureDevOpsFake();
+const providers = gitProviders({
+  GitHub: git,
+  AzureDevOps: azureDevOps({
+    credential: devops.credential,
+    fetch: devops.fetch,
+  }),
+});
 let app: Awaited<ReturnType<typeof buildAppServer>>;
 async function session(admin: boolean, objectId: string = randomUUID()) {
   const token = randomBytes(32).toString("base64url");
@@ -110,7 +120,7 @@ beforeAll(async () => {
   await checkRecovery(db, recoveryProbe);
   app = await buildAppServer(undefined, {
     ...ctx,
-    git,
+    git: providers,
     origin,
     accessContact: "admin@example.test",
     identityProvider: { authorizationUrl: vi.fn(), redeem: vi.fn() },
@@ -1087,6 +1097,16 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
         trx,
       );
     expect(previousTerraform.rows).toEqual([]);
+    // A 040c worker would send an Overwrite stage through the Deployment pre-check.
+    await sql`select set_config('nsgfw.terraform_worker','040c',true)`.execute(
+      trx,
+    );
+    const bootstrapTerraform =
+      await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+      values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+        trx,
+      );
+    expect(bootstrapTerraform.rows).toEqual([]);
   });
   const jobs = terraformGithubJobs(db, tenantId, git, { get: vi.fn() });
   expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
@@ -1307,4 +1327,314 @@ it("retires an unscoped legacy Terraform bootstrap with upstream auto-merge befo
     "roots/" + next + "/nsgfw.contract.json",
     "roots/" + next + "/nsgfw.tf",
   ]);
+});
+
+it("onboards an Azure DevOps repository through the Tool identity and bootstraps it like GitHub", async () => {
+  const subscription = randomUUID();
+  const settings = {
+    ...devops.settings,
+    pathPattern: "roots/{subscriptionId}",
+  };
+  const config = {
+    ...input(subscription),
+    deploymentMode: "Terraform",
+    terraform: settings,
+  };
+  const check = (terraform: object) =>
+    create({ ...config, terraform }, "/api/environments/check");
+  const withoutProject = { ...settings, project: undefined };
+  for (const invalid of [
+    { ...settings, project: "_hidden" },
+    { ...settings, project: "a/b" },
+    { ...settings, name: "web" },
+    { ...settings, owner: "-contoso" },
+    withoutProject,
+    {
+      owner: "contoso",
+      name: "infra",
+      baseBranch: "main",
+      pathPattern: ".",
+      project: "p",
+    },
+  ])
+    expect((await check(invalid)).statusCode).toBe(400);
+  const sent = devops.requests.length;
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  const disabled = await check(settings);
+  expect(disabled.statusCode).toBe(409);
+  expect(disabled.json()).toMatchObject({ code: "azureDevOpsDisabled" });
+  expect(devops.requests).toHaveLength(sent);
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
+  const checks = git.allowsAutoMerge.mock.calls.length;
+  const preview = await check(settings);
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.json()).toMatchObject({ repositoryAllowsAutoMerge: true });
+  expect(git.allowsAutoMerge).toHaveBeenCalledTimes(checks);
+  expect(
+    (await check({ ...settings, project: "Elsewhere" })).json(),
+  ).toMatchObject({ code: "gitRepositoryAccess" });
+  const saved = await create(config);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const env = environmentView.parse(saved.json());
+  expect(env.terraform).toMatchObject({
+    provider: "AzureDevOps",
+    owner: "contoso",
+    project: "Network Platform",
+    name: "landing zones",
+    autoMerge: false,
+  });
+  expect(
+    (
+      await create({
+        ...input(randomUUID()),
+        deploymentMode: "Terraform",
+        terraform: { ...settings, owner: "CONTOSO", name: "Landing Zones" },
+      })
+    ).json(),
+  ).toMatchObject({ code: "terraformRepositoryInUse" });
+
+  // Migration 045: the same organization and name in another project is
+  // another repository, and the previous worker cannot lease this one.
+  const row = (project: string) => ({
+    id: randomUUID(),
+    tenant_id: tenantId,
+    name: "Index " + project,
+    scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+    deployment_mode: "Terraform" as const,
+    terraform_settings: JSON.stringify({ ...settings, project }),
+    nsg_pattern: "nsg",
+    resource_group_pattern: "rg",
+    inventory: "unreadable" as const,
+    checked_at: new Date(),
+    next_check_at: new Date(),
+  });
+  const sibling = row("Shared Services");
+  await db.insertInto("environment").values(sibling).execute();
+  await expect(
+    db.insertInto("environment").values(row("network platform")).execute(),
+  ).rejects.toMatchObject({ code: "23505" });
+  await db.deleteFrom("environment").where("id", "=", sibling.id).execute();
+  const lease = (...configured: [string, string][]) =>
+    db.transaction().execute(async (trx) => {
+      await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
+        trx,
+      );
+      for (const [name, value] of configured)
+        await sql`select set_config(${name},${value},true)`.execute(trx);
+      const { rows } =
+        await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+        values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+          trx,
+        );
+      await sql`delete from arm_environment_lease where environment_id=${env.id}`.execute(
+        trx,
+      );
+      return rows.length;
+    });
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  // Migration 044 still fences a worker without Overwrite stages.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "040c"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "044"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(1);
+
+  const githubOnly = terraformGithubJobs(
+    db,
+    tenantId,
+    gitProviders({ GitHub: git }),
+    { get: vi.fn() },
+  );
+  expect(await githubOnly.due()).not.toContainEqual({
+    id: env.id,
+    tenant_id: tenantId,
+  });
+  await githubOnly.deploy(tenantId, env.id);
+  expect(devops.pulls.size).toBe(0);
+  const jobs = terraformGithubJobs(db, tenantId, providers, { get: vi.fn() });
+  expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
+  const published = git.publish.mock.calls.length;
+  await Promise.all([
+    jobs.deploy(tenantId, env.id),
+    jobs.deploy(tenantId, env.id),
+  ]);
+  await jobs.deploy(tenantId, env.id);
+  expect(git.publish).toHaveBeenCalledTimes(published);
+  expect(devops.pulls.size).toBe(1);
+  const pull = devops.pulls.get(1);
+  if (!pull) throw new Error("Expected bootstrap pull request");
+  const branch = pull.sourceRefName.slice("refs/heads/".length);
+  expect(branch).toMatch(
+    new RegExp("^nsgfw/" + env.id + "/bootstrap/[a-f0-9]{16}$"),
+  );
+  expect(pull).toMatchObject({
+    title: "Bootstrap nsgfw Terraform",
+    status: "active",
+  });
+  expect(pull.autoCompleteSetBy).toBeUndefined();
+  expect(devops.files(branch)).toEqual([
+    "README.md",
+    "roots/" + subscription + "/nsgfw.contract.json",
+    "roots/" + subscription + "/nsgfw.tf",
+  ]);
+  expect(devops.file(branch, "roots/" + subscription + "/nsgfw.tf")).toContain(
+    "required_providers",
+  );
+  const persisted = await db
+    .selectFrom("environment")
+    .select("terraform_bootstrap_state")
+    .where("id", "=", env.id)
+    .executeTakeFirstOrThrow();
+  expect(persisted.terraform_bootstrap_state?.intent?.repository).toEqual({
+    provider: "AzureDevOps",
+    project: "Network Platform",
+    owner: "contoso",
+    name: "landing zones",
+    baseBranch: "main",
+  });
+  expect(
+    (await list()).find((entry) => entry.id === env.id)?.terraformBootstrap,
+  ).toEqual({
+    number: 1,
+    url: "https://dev.azure.com/contoso/Network%20Platform/_git/landing%20zones/pullrequest/1",
+    headSha: devops.head(branch),
+    state: "open",
+  });
+
+  const edit = (terraform: object) =>
+    app.inject({
+      url: "/api/environments/" + env.id + "/settings",
+      method: "PATCH",
+      headers: { origin },
+      cookies: admin,
+      payload: { terraform },
+    });
+  expect((await edit({ project: "Elsewhere" })).statusCode).toBe(409);
+  expect((await edit({ autoMerge: true })).statusCode).toBe(204);
+  await jobs.deploy(tenantId, env.id);
+  expect(pull.status).toBe("completed");
+  expect(devops.files("main")).toContain("roots/" + subscription + "/nsgfw.tf");
+  await jobs.deploy(tenantId, env.id);
+  expect(await jobs.due()).not.toContainEqual({
+    id: env.id,
+    tenant_id: tenantId,
+  });
+  expect((await list()).find((entry) => entry.id === env.id)).toMatchObject({
+    terraformBootstrap: { number: 1, state: "merged" },
+    repositoryAllowsAutoMerge: true,
+  });
+
+  expect(
+    (await edit({ provider: "GitHub", owner: "test", name: "moved" }))
+      .statusCode,
+  ).toBe(204);
+  const moved = (await list()).find((entry) => entry.id === env.id);
+  expect(moved).toMatchObject({
+    terraform: { owner: "test", name: "moved", autoMerge: true },
+    repositoryAllowsAutoMerge: false,
+  });
+  expect(moved?.terraform?.project).toBeUndefined();
+  expect(moved?.terraformBootstrap).toBeUndefined();
+  // A previous replica parses GitHub settings without a provider.
+  const stored = await db
+    .selectFrom("environment")
+    .select(sql<boolean>`terraform_settings ? 'provider'`.as("provider"))
+    .where("id", "=", env.id)
+    .executeTakeFirstOrThrow();
+  expect(stored.provider).toBe(false);
+  await sql`delete from arm_environment_lease where environment_id=${env.id}`.execute(
+    db,
+  );
+  expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(1);
+});
+
+it("keeps Azure DevOps onboarding off until the migration owner enables it and leaves existing Azure DevOps Environments editable", async () => {
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  const terraform = {
+    pathPattern: ".",
+    autoMerge: false,
+    contractVersion: 1,
+    applyTimeoutMinutes: 120,
+  };
+  const row = (settings: object) => ({
+    id: randomUUID(),
+    tenant_id: tenantId,
+    name: "Rollout",
+    scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+    deployment_mode: "Terraform" as const,
+    terraform_settings: JSON.stringify({ ...terraform, ...settings }),
+    nsg_pattern: "nsg",
+    resource_group_pattern: "rg",
+    inventory: "unreadable" as const,
+    checked_at: new Date(),
+    next_check_at: new Date(),
+  });
+  await expect(
+    db.insertInto("environment").values(row(devops.settings)).execute(),
+  ).rejects.toThrow("Azure DevOps Environments are not enabled");
+  const github = row({ owner: "test", name: "rollout", baseBranch: "main" });
+  await db.insertInto("environment").values(github).execute();
+  await expect(
+    db
+      .updateTable("environment")
+      .set({
+        terraform_settings: JSON.stringify({
+          ...terraform,
+          ...devops.settings,
+        }),
+      })
+      .where("id", "=", github.id)
+      .execute(),
+  ).rejects.toThrow("Azure DevOps Environments are not enabled");
+  const settings = (patch: object) =>
+    app.inject({
+      url: "/api/environments/" + github.id + "/settings",
+      method: "PATCH",
+      headers: { origin },
+      cookies: admin,
+      payload: { terraform: patch },
+    });
+  expect((await settings(devops.settings)).statusCode).toBe(409);
+
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
+  expect((await settings(devops.settings)).statusCode).toBe(204);
+  // Rolling back the switch must not lock the Environment or its daily check.
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  expect((await settings({ autoMerge: true })).statusCode).toBe(204);
+  await db
+    .insertInto("environment")
+    .values({ ...row(devops.settings), id: github.id })
+    .onConflict((conflict) =>
+      conflict.column("id").doUpdateSet({
+        revision: sql<number>`environment.revision + 1`,
+      }),
+    )
+    .execute();
+  expect(
+    (
+      await db
+        .selectFrom("environment")
+        .select("terraform_settings")
+        .where("id", "=", github.id)
+        .executeTakeFirstOrThrow()
+    ).terraform_settings,
+  ).toMatchObject({ provider: "AzureDevOps", autoMerge: true });
 });

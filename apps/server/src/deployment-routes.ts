@@ -5,8 +5,12 @@ import {
   deploymentOverview,
   driftReport,
   adoptDrift,
+  recoveryStatus,
   requestOverwrite,
+  requestTerraformOverwrite,
+  terraformDriftView,
   type OverwriteSelection,
+  type TerraformOverwriteSelection,
   type DriftSelection,
   scopedDeploymentRead,
   retryArmDeployment,
@@ -59,7 +63,21 @@ export function deploymentRoutes(
     "/api/deployments/drift",
     { schema: { response: { 200: driftReportSchema.toJSONSchema() } } },
     (req, reply) =>
-      read(req, reply, (trx, grants) => driftReport(trx, tenantId, grants)),
+      read(req, reply, async (trx, grants) => {
+        const report = await driftReport(trx, tenantId, grants);
+        const recovery = await recoveryStatus(trx);
+        const terraform = await terraformDriftView(
+          trx,
+          tenantId,
+          grants,
+          !recovery.checkComplete || recovery.identityDecisionRequired
+            ? "held"
+            : recovery.mode === "recovery"
+              ? "recovery"
+              : "normal",
+        );
+        return terraform.length ? { ...report, terraform } : report;
+      }),
   );
   app.post<{ Body: OverwriteSelection }>(
     "/api/deployments/drift/overwrite",
@@ -79,9 +97,50 @@ export function deploymentRoutes(
         },
       },
     },
+    async (req, reply) => {
+      const result = await requestOverwrite(db, tenantId, actor(req), req.body);
+      return typeof result === "number"
+        ? reply.code(result).send()
+        : reply.code(result.status).send({ reason: result.reason });
+    },
+  );
+  app.post<{ Body: TerraformOverwriteSelection }>(
+    "/api/deployments/drift/terraform-overwrite",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["environmentId", "root", "reviewed"],
+          properties: {
+            environmentId: { type: "string", format: "uuid" },
+            root: { type: "string", minLength: 1, maxLength: 1024 },
+            reviewed: { type: "string", pattern: "^[a-f0-9]{64}$" },
+          },
+        },
+        response: {
+          202: { type: "null", description: "Overwrite pull request queued" },
+          403: {
+            type: "null",
+            description: "The editor Role is missing in an affected Zone",
+          },
+          404: {
+            type: "null",
+            description: "Root module absent or outside the granted Scope",
+          },
+          409: {
+            type: "null",
+            description:
+              "The reviewed Drift changed, or the Environment cannot take a pull request now",
+          },
+        },
+      },
+    },
     async (req, reply) =>
       reply
-        .code(await requestOverwrite(db, tenantId, actor(req), req.body))
+        .code(
+          await requestTerraformOverwrite(db, tenantId, actor(req), req.body),
+        )
         .send(),
   );
   app.post<{ Body: DriftSelection }>(

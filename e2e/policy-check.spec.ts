@@ -206,3 +206,123 @@ test("shows scoped Policy evidence to the selected co-editor and withdraws acces
   expect(owned.status()).toBe(200);
   expect(await owned.text()).toContain("Subnet guardrail");
 });
+
+// Runs last in this file: the Commit onboards the shared "blue" candidate.
+test("waives a deny Policy finding in Review with a reason and commits the Change set", async ({
+  page,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await openPolicyReview(page);
+  const review = page.getByRole("dialog", { name: "Review" });
+  // Azure can report one evaluation twice; the waiver names its key once.
+  const twice = async (route: import("@playwright/test").Route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { findings: unknown[] };
+    await route.fulfill({
+      response,
+      json: { ...body, findings: [...body.findings, ...body.findings] },
+    });
+  };
+  await page.route("**/policy-check", twice);
+  await review.getByRole("button", { name: "Check Azure Policy" }).click();
+  await expect(review).toContainText("Azure Policy blocks this Commit.");
+  await page.unroute("**/policy-check", twice);
+  await expect(review.getByRole("button", { name: "Waive…" })).toHaveCount(1);
+  await review.getByRole("button", { name: "Waive…" }).click();
+  const waiver = page.getByRole("dialog", { name: "Pre-check waiver" });
+  await expect(
+    waiver.getByRole("listitem").filter({ hasText: "Subnet guardrail" }),
+  ).toHaveCount(2);
+  await expect(waiver).toContainText("Deny · Subnet guardrail");
+  await expect(waiver).toContainText(
+    "Management access requires an exception.",
+  );
+  await expect(waiver).toContainText(/networkSecurityGroups\/nsg-blue/i);
+  await expect(waiver).toContainText(
+    "The tool then sends the write, and Azure decides",
+  );
+  const grant = waiver.getByRole("button", { name: "Grant waiver" });
+  await expect(grant).toBeDisabled();
+  await waiver.getByLabel("Waiver reason").fill("   ");
+  await expect(grant).toBeDisabled();
+  await waiver
+    .getByLabel("Waiver reason")
+    .fill("Exception EX-116 covers the management subnet");
+  // A refused grant names the missing admin role instead of a generic failure.
+  const refuse = (route: import("@playwright/test").Route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ reason: "adminRequired" }),
+        })
+      : route.continue();
+  await page.route("**/precheck-waivers", refuse);
+  await grant.click();
+  await expect(waiver.getByRole("alert")).toHaveText(
+    "Only an admin of an Affected Zone of this Change set can grant or withdraw a Pre-check waiver.",
+  );
+  await page.unroute("**/precheck-waivers", refuse);
+  const granted = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" && r.url().endsWith("/precheck-waivers"),
+  );
+  await grant.click();
+  const response = await granted;
+  expect(response.status()).toBe(201);
+  const { keys } = response.request().postDataJSON() as { keys: string[] };
+  expect(keys).toHaveLength(1);
+  await expect(waiver).toHaveCount(0);
+  await expect(review.getByRole("status")).toHaveText(
+    "Every deny finding has a Pre-check waiver. Azure decides on the write.",
+  );
+  await expect(review).toContainText(
+    "Waived by Test administrator · Exception EX-116 covers the management subnet",
+  );
+  await expect(
+    review.getByRole("list", { name: "Pre-check waivers" }),
+  ).toBeVisible();
+  await review.getByRole("button", { name: "Close Review" }).click();
+
+  await page.getByRole("button", { name: "Deutsch" }).click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  const german = page.getByRole("dialog", { name: "Review" });
+  await expect(
+    german.getByRole("heading", { name: "Pre-Check Waivers" }),
+  ).toBeVisible();
+  await expect(german).toContainText(
+    "Waiver von Test administrator · Exception EX-116 covers the management subnet",
+  );
+  // Withdraw appears once the check confirms the admin may waive.
+  const withdrawWaiver = german.getByRole("button", {
+    name: "Waiver zurückziehen",
+  });
+  await expect(withdrawWaiver).toHaveCount(0);
+  await german.getByRole("button", { name: "Azure Policy prüfen" }).click();
+  await expect(withdrawWaiver).toBeVisible();
+  await german.getByRole("button", { name: "Review schließen" }).click();
+
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  const commit = page.getByRole("dialog", { name: "Change set committen" });
+  await expect(
+    commit.getByRole("heading", { name: "Gültige Pre-Check Waivers" }),
+  ).toBeVisible();
+  await expect(commit).toContainText(
+    "Waiver von Test administrator · Exception EX-116 covers the management subnet",
+  );
+  await commit
+    .getByRole("textbox", { name: "Beschreibung", exact: true })
+    .fill("Onboard blue with a Pre-check waiver");
+  const published = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/api/versions"),
+  );
+  await commit.getByRole("button", { name: "Version erstellen" }).click();
+  expect((await published).status()).toBe(201);
+  await expect(page).toHaveURL(/#\/versions$/);
+  await expect(
+    page.getByRole("row").filter({
+      hasText: "Onboard blue with a Pre-check waiver",
+    }),
+  ).toContainText("V1");
+});

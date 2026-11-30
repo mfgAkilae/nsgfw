@@ -18,6 +18,9 @@ import {
   freshEmergencySession,
   type EmergencyRequest,
   findingKey,
+  precheckWaiverKey,
+  precheckWaivers,
+  waiverKey,
 } from "./emergency.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
 import type { draftPolicyCheck } from "./policy-preview.js";
@@ -33,6 +36,7 @@ import {
 } from "./inventory-flags.js";
 import { neutralSnapshot } from "./inventory-adopt.js";
 import { inventoryActor } from "./inventory-delta.js";
+import { automaticAdoptEnvironments } from "./member-adopt.js";
 import {
   importedBaseline,
   deployedBaseline,
@@ -513,7 +517,7 @@ export async function publishVersion(
     ];
   }
   await sql`select set_config('nsgfw.managed_asg_publication',${request.setId},true),set_config('nsgfw.external_asg_publication',${request.setId},true),
-    set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
+    set_config('nsgfw.inventory_publication',${request.setId},true),set_config('nsgfw.asg_auto_adopt_publication',${request.setId},true)`.execute(
     trx,
   );
   const publication = await scopeTranslationPublication(
@@ -696,7 +700,8 @@ export async function publishApprovedExpiries(
   }>`select s.id,s.revision,s.base_version as base,s.description,s.owner_id as owner, (${preparedRevert}) as revert,(${preparedRetranslation}) as retranslation
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
     where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert}) or (${preparedRetranslation}) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
-    and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
+    and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or s.inventory_adopt @> '{"automatic": true}'::jsonb
+      or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
   );
@@ -954,7 +959,12 @@ async function publishReviewedVersion(
     !!source.adopt &&
     reviewedDraft.edits.every((e) => e.kind === "inventory");
   const reviewedAuto =
-    qualifiesForAutomaticAdopt && closingAdoptEnvironments(reviewedOrdinary);
+    qualifiesForAutomaticAdopt &&
+    automaticAdoptEnvironments(
+      source.adopt,
+      reviewedDraft.candidate,
+      reviewedOrdinary,
+    );
   if (
     reviewedAuto &&
     !(await validInventoryProposal(db, tenantId, request.setId))
@@ -1037,6 +1047,7 @@ async function publishReviewedVersion(
   let writeKey = digestEvidence([]);
   const writeEnvironments = new Map<string, string>();
   let precheckFailure: string | null = null;
+  let checkedWaivers: string | undefined;
   // Resolution can deliberately release a held NSG. Other writes must use
   // the same hold state when collecting evidence and when publishing.
   const heldWrites = async (connection: Db) => {
@@ -1178,13 +1189,19 @@ async function publishReviewedVersion(
           w.resourceId.split("/")[2]?.toLowerCase() ?? "",
           w.environmentId,
         );
-    } else
+    } else {
+      // Stage 1 checks these waivers and no others, so the Commit sees any
+      // waiver change after this read.
+      const waivers = await precheckWaivers(db, request.setId);
+      checkedWaivers = waiverKey(waivers);
       precheckFailure = await check(resources, {
         stage: "commit",
         setId: request.setId,
         revision: request.revision,
         baseVersion: source.baseVersion,
+        waivers: waivers.map(({ id, keys }) => ({ id, keys })),
       }).catch(() => "Deployment pre-check unavailable.");
+    }
   }
   const publish = async (
     trx: Transaction<Database>,
@@ -1313,7 +1330,7 @@ async function publishReviewedVersion(
     const automaticAdoptEnvironmentIds =
       qualifiesForAutomaticAdopt &&
       draft.edits.every((e) => e.kind === "inventory") &&
-      closingAdoptEnvironments(ordinary);
+      automaticAdoptEnvironments(source.adopt, draft.candidate, ordinary);
     if (!isDeepStrictEqual(automaticAdoptEnvironmentIds, reviewedAuto))
       return { status: 409, body: { reason: "inventoryChanged" } } as const;
     const translated = automaticAdoptEnvironmentIds
@@ -1395,6 +1412,23 @@ async function publishReviewedVersion(
       return {
         status: 409,
         body: { reason: "precheckFailed", detail: precheckFailure },
+      } as const;
+    // Stage 1 and the Emergency dialog read the waivers outside this
+    // transaction. A grant or withdrawal waits for this lock or sees the Commit.
+    if (
+      checkedWaivers !== undefined ||
+      (request.emergency && emergencyEvidence)
+    )
+      await sql`select from change_set where id=${request.setId} for key share`.execute(
+        trx,
+      );
+    if (
+      checkedWaivers !== undefined &&
+      (await precheckWaiverKey(trx, request.setId)) !== checkedWaivers
+    )
+      return {
+        status: 409,
+        body: { reason: "precheckWaiversChanged" },
       } as const;
     const onboardingPins = await refreshOnboardingPins(
       trx,
@@ -1615,6 +1649,8 @@ async function publishReviewedVersion(
       if (
         writeKey !== emergencyEvidence.writeKey ||
         plannedVersion !== emergencyEvidence.version ||
+        (await precheckWaiverKey(trx, request.setId)) !==
+          emergencyEvidence.waiverKey ||
         [...writeEnvironments].some(
           ([sub, env]) => verified.get(sub) !== env,
         ) ||

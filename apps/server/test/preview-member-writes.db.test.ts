@@ -356,7 +356,7 @@ it("pre-checks Managed ASG and network interface writes in the Policy pre-check 
     headers: { origin },
   });
   expect(policy.statusCode, policy.body).toBe(200);
-  expect(policy.json()).toEqual({ blocked: false, findings: [] });
+  expect(policy.json()).toMatchObject({ blocked: false, findings: [] });
   const marker = { "nsgfw-managed-by": expect.any(String) as string };
   const created = {
     kind: "createAsg",

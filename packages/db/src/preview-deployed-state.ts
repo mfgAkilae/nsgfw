@@ -283,8 +283,11 @@ export function previewDeployedRowsReader<R extends Relation>(relation: R) {
     const cached = retained;
     if (cached?.tenant === tenant && cached.projection === binding.key) {
       const signature = await tupleSignature(trx, relation, tenant, binding);
-      if (retained === cached && signature === cached.signature)
+      if (retained === cached && signature === cached.signature) {
+        // Reuse extends retention. The tuple signature is checked every read.
+        expiry?.refresh();
         return cached.resources;
+      }
     }
     clear();
     const loaded = await loadRows(trx, relation, tenant, binding);

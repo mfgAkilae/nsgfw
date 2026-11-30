@@ -95,7 +95,7 @@ export async function validInventoryProposal(
   id: string,
 ) {
   const current =
-    await sql`select from change_set s join inventory_poll p on p.current_adopt=s.id
+    await sql`select from change_set s join inventory_poll p on s.id in (p.current_adopt,p.fallback_adopt)
     join environment e on e.id=p.environment_id and e.revision=p.revision and e.inventory='verified'
     where s.id=${id} and s.tenant_id=${tenant} and e.tenant_id=s.tenant_id and p.available
     and not (s.inventory_adopt ? 'validationFindings')

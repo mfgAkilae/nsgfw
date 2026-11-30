@@ -90,6 +90,11 @@ it("rechecks version, current database visibility and transactional changes befo
       "040d-terraform-publication-grants",
       "041-alert-notifications",
       "042-asg-member-steps",
+      "043-precheck-waivers",
+      "044-terraform-drift",
+      "045-terraform-azure-devops",
+      "046-asg-auto-adopt",
+      "047-asg-membership-drift",
       "048-preview-member-writes",
     ]);
     const restricted = (version: number) =>

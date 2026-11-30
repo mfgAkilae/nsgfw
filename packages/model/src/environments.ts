@@ -73,9 +73,32 @@ const environmentFields = z.strictObject({
     );
   }),
 });
-export const terraformSettings = z.strictObject({
-  owner: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}$/i),
-  name: z.string().regex(/^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i),
+export const repositoryProviders = ["GitHub", "AzureDevOps"] as const;
+const githubOwner = /^[a-z0-9][a-z0-9-]{0,38}$/i;
+const githubName = /^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i;
+// Azure DevOps naming restrictions for organizations, projects and repositories.
+const azureDevOpsOrganization = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/i;
+const azureDevOpsReserved =
+  /^(?:aux|com(?:[1-9]|10)|con|defaultcollection|lpt[1-9]|nul|prn|server|signalr|web|app_(?:browsers|code|data|globalresources|localresources|themes|webresources)|bin|web\.config)$/i;
+function azureDevOpsName(name: string, forbidden: RegExp) {
+  return (
+    name.length <= 64 &&
+    !forbidden.test(name) &&
+    !/\p{Cc}/u.test(name) &&
+    name.trim() === name &&
+    !name.startsWith("_") &&
+    !name.startsWith(".") &&
+    !name.endsWith(".") &&
+    !azureDevOpsReserved.test(name)
+  );
+}
+const terraformSettingsFields = z.strictObject({
+  // Absent on settings recorded before Azure DevOps support: GitHub.
+  provider: z.enum(repositoryProviders).optional(),
+  // The GitHub owner or the Azure DevOps organization.
+  owner: z.string().min(1).max(50),
+  project: z.string().min(1).max(64).optional(),
+  name: z.string().min(1).max(100),
   baseBranch: z
     .string()
     .min(1)
@@ -108,10 +131,76 @@ export const terraformSettings = z.strictObject({
   autoMerge: z.boolean().default(false),
   applyTimeoutMinutes: z.int().min(1).max(1440).default(120),
 });
+export const terraformSettings = terraformSettingsFields.superRefine(
+  (settings, ctx) => {
+    const azureDevOps = settings.provider === "AzureDevOps";
+    const invalid = (field: string) => {
+      ctx.addIssue({ code: "custom", path: [field], message: "Invalid" });
+    };
+    if (
+      !(azureDevOps ? azureDevOpsOrganization : githubOwner).test(
+        settings.owner,
+      )
+    )
+      invalid("owner");
+    if (azureDevOps) {
+      if (
+        settings.project === undefined ||
+        !azureDevOpsName(settings.project, /[\\/:*?"'<>;#${},+=[\]|]/)
+      )
+        invalid("project");
+      if (!azureDevOpsName(settings.name, /[\\/:*?"<>;#${},+=[\]|]/))
+        invalid("name");
+    } else {
+      if (settings.project !== undefined) invalid("project");
+      if (!githubName.test(settings.name)) invalid("name");
+    }
+  },
+);
 export type TerraformSettings = z.infer<typeof terraformSettings>;
+export type RepositoryProvider = (typeof repositoryProviders)[number];
 
 export function terraformRoot(pattern: string, subscription: string) {
   return pattern.replaceAll("{subscriptionId}", subscription);
+}
+
+type RepositoryIdentity = Pick<
+  TerraformSettings,
+  "provider" | "owner" | "project" | "name" | "baseBranch"
+>;
+
+/** Stored settings. A previous replica parses only the 040 shape of GitHub. */
+export function storedTerraformSettings(settings: TerraformSettings) {
+  if (settings.provider !== "GitHub") return settings;
+  const stored = { ...settings };
+  delete stored.provider;
+  return stored;
+}
+
+/** The repository a pull request goes to. A GitHub repository keeps its 040 shape. */
+export function terraformRepository(settings: RepositoryIdentity) {
+  return {
+    ...(settings.provider === "AzureDevOps" && {
+      provider: settings.provider,
+      ...(settings.project !== undefined && { project: settings.project }),
+    }),
+    owner: settings.owner,
+    name: settings.name,
+    baseBranch: settings.baseBranch,
+  };
+}
+
+export function sameTerraformRepository(
+  a: RepositoryIdentity,
+  b: RepositoryIdentity,
+) {
+  return (
+    (a.provider ?? "GitHub") === (b.provider ?? "GitHub") &&
+    a.owner.toLowerCase() === b.owner.toLowerCase() &&
+    (a.project ?? "").toLowerCase() === (b.project ?? "").toLowerCase() &&
+    a.name.toLowerCase() === b.name.toLowerCase() &&
+    a.baseBranch === b.baseBranch
+  );
 }
 
 export const environmentInput = environmentFields
@@ -145,7 +234,7 @@ export const environmentSettingsInput = environmentFields
     flushConnection: z.boolean(),
     automaticOverwrite: z.boolean(),
     hitsWindowDays: z.int().min(1).max(730),
-    terraform: terraformSettings
+    terraform: terraformSettingsFields
       .extend({
         autoMerge: z.boolean(),
         contractVersion: z.literal(1),
@@ -222,10 +311,16 @@ export type ArmTarget =
   | { kind: "asg"; tags: Record<string, unknown>; location: string | null }
   | {
       /** Every IPv4 IP configuration holds exactly `asgs` out of `managed`.
-       * IPv6 IP configurations go back unchanged (ADR 0024). */
+       * IPv6 IP configurations hold none of `managed` (ADR 0006) and keep
+       * their other ASGs (ADR 0024). Only the baseline of an Overwrite that
+       * takes a Managed ASG off them again lists the ones they hold. */
       kind: "nic";
       asgs: string[];
       managed: string[];
+      ipv6?: string[];
+      /** Only in an Overwrite's baseline: Managed ASGs that only some IPv4
+       * IP configurations hold. */
+      partial?: string[];
     };
 
 export type ArmBaseline =

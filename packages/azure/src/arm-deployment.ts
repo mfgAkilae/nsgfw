@@ -93,9 +93,6 @@ function ipConfigurations(props: Document) {
     throw new Error("Missing network interface IP configurations.");
   return configs.map(record);
 }
-function ipv4Configurations(props: Document) {
-  return ipConfigurations(props).filter(isIpv4);
-}
 function configAsgs(config: Document) {
   const refs = record(config.properties ?? {}).applicationSecurityGroups ?? [];
   if (!Array.isArray(refs)) throw new Error("Invalid ASG references.");
@@ -110,28 +107,65 @@ function managedMembership(
     .filter((id) => managed.has(id))
     .sort();
 }
+function nicManaged(target: Extract<ArmTarget, { kind: "nic" }>) {
+  return new Set(
+    [
+      ...target.managed,
+      ...target.asgs,
+      ...(target.ipv6 ?? []),
+      ...(target.partial ?? []),
+    ].map((id) => id.toLowerCase()),
+  );
+}
+/** One difference per Managed ASG, so Drift names the network interface and
+ * the ASG. "partial" marks an ASG on only some IPv4 IP configurations. A
+ * Managed ASG on an IPv6 IP configuration is a difference of its own (ADR
+ * 0006). */
 function memberDifferences(
   resource: Document,
   target: Extract<ArmTarget, { kind: "nic" }>,
 ) {
-  const expected = [
-    ...new Set(target.asgs.map((id) => id.toLowerCase())),
-  ].sort();
-  return ipv4Configurations(record(resource.properties)).flatMap((config) => {
-    const actual = managedMembership(config, target);
-    return isDeepStrictEqual(actual, expected)
-      ? []
-      : [
-          {
-            field:
-              "ipConfigurations/" +
-              String(key(config.name)) +
-              "/applicationSecurityGroups",
-            deployed: JSON.stringify(expected),
-            azure: JSON.stringify(actual),
-          },
-        ];
-  });
+  const asgs = new Set(target.asgs.map((id) => id.toLowerCase()));
+  const partial = new Set((target.partial ?? []).map((id) => id.toLowerCase()));
+  const expected = (asg: string) =>
+    partial.has(asg) ? ("partial" as const) : asgs.has(asg);
+  const all = ipConfigurations(record(resource.properties));
+  const configs = all
+    .filter(isIpv4)
+    .map((config) => new Set(managedMembership(config, target)));
+  const managed = [...nicManaged(target)].sort();
+  const ipv6 = new Set((target.ipv6 ?? []).map((id) => id.toLowerCase()));
+  const held6 = new Set(
+    all.filter((config) => !isIpv4(config)).flatMap(configAsgs),
+  );
+  return [
+    ...managed.flatMap((asg) => {
+      if (!configs.length) return [];
+      const held = configs.filter((c) => c.has(asg)).length;
+      const actual =
+        held === configs.length ? true : held === 0 ? false : "partial";
+      return actual === expected(asg)
+        ? []
+        : [
+            {
+              field: "applicationSecurityGroups/" + asg,
+              deployed: JSON.stringify(expected(asg)),
+              azure: JSON.stringify(actual),
+            },
+          ];
+    }),
+    ...managed.flatMap((asg) =>
+      held6.has(asg) === ipv6.has(asg)
+        ? []
+        : [
+            {
+              field: "ipv6ApplicationSecurityGroups/" + asg,
+              deployed: JSON.stringify(ipv6.has(asg)),
+              azure: JSON.stringify(held6.has(asg)),
+            },
+          ],
+    ),
+  ];
 }
 
 export function armDifferences(resource: Document | null, target: ArmBaseline) {
@@ -159,9 +193,10 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
   if (target.kind === "nic") return memberDifferences(resource, target);
   if (target.kind === "asg") {
     const tags = markerTags(resource);
+    // A null marker expects the ASG untagged, as when it is adopted in place.
     for (const name of markers)
       if (name in target.tags)
-        compare("tags/" + name, target.tags[name], tags[name]);
+        compare("tags/" + name, target.tags[name], tags[name] ?? null);
     if (target.location !== null && typeof resource.location === "string")
       compare("location", key(target.location), key(resource.location));
     return changes;
@@ -253,11 +288,25 @@ export function armWritePayload(live: Document | null, target: ArmTarget) {
     };
   if (target.kind === "nic") {
     if (!live) throw new Error("Missing network interface.");
-    const managed = new Set(target.managed.map((id) => id.toLowerCase()));
-    // The write sends the IPv6 IP configurations back with the ASGs they hold.
+    const managed = nicManaged(target);
+    const ipv6 = new Set((target.ipv6 ?? []).map((id) => id.toLowerCase()));
+    // The write sends the IPv6 IP configurations back with the ASGs they
+    // hold, except a Managed ASG someone put there (ADR 0006).
     properties.ipConfigurations = ipConfigurations(properties).map((config) => {
-      if (!isIpv4(config)) return config;
-      const kept = configAsgs(config).filter((id) => !managed.has(id));
+      const held = configAsgs(config);
+      const kept = held.filter((id) => !managed.has(id));
+      if (!isIpv4(config)) {
+        const asgs = held.filter((id) => !managed.has(id) || ipv6.has(id));
+        return asgs.length === held.length
+          ? config
+          : {
+              ...config,
+              properties: {
+                ...record(config.properties ?? {}),
+                applicationSecurityGroups: asgs.map((id) => ({ id })),
+              },
+            };
+      }
       const asgs = [
         ...new Set([...kept, ...target.asgs.map((id) => id.toLowerCase())]),
       ];

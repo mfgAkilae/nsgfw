@@ -148,9 +148,13 @@ export async function withRecoveryWrite<T>(
     if (intent !== "automatic" && s.since) {
       const { rows } =
         await sql`select 1 from (${activePrincipal(intent.tenantId, intent.actor)}) principal
-        where principal.instance_admin and exists(select from deployed_state d join environment e on e.id=d.environment_id
-          where e.tenant_id=${intent.tenantId} and e.deployment_mode='ARM' and e.id=${intent.environmentId}
-            and lower(d.resource_id)=lower(${intent.resourceId}))`.execute(trx);
+        where principal.instance_admin and exists(select from environment e where e.tenant_id=${intent.tenantId}
+          and e.deployment_mode='ARM' and e.id=${intent.environmentId} and (
+            exists(select from deployed_state d where d.environment_id=e.id and lower(d.resource_id)=lower(${intent.resourceId}))
+            or exists(select from deployed_member d where d.environment_id=e.id and lower(d.resource_id)=lower(${intent.resourceId}))
+            or exists(select from resource_drift d where d.environment_id=e.id and d.kind='nic' and d.resource_id=lower(${intent.resourceId}))))`.execute(
+          trx,
+        );
       if (!rows.length)
         throw new RecoveryWriteHeld(
           "Recovery Overwrite requires InstanceAdmin and a deployed ARM resource",

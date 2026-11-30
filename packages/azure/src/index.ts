@@ -5,6 +5,7 @@ export { trafficAnalytics, trafficRuleHits } from "./traffic-analytics.js";
 export { recoveryObservation } from "./recovery-observation.js";
 export { azureRead } from "./read.js";
 export { changedNetworkResources } from "./resource-changes.js";
+export { armMemberEvidence } from "./deleted-resources.js";
 export {
   readNetworkInventory,
   readRecoveryResources,

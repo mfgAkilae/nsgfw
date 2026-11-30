@@ -16,7 +16,14 @@ export interface PrecheckResource {
 }
 
 export type PrecheckContext =
-  | { stage: "commit"; setId: string; revision: number; baseVersion: number }
+  | {
+      stage: "commit";
+      setId: string;
+      revision: number;
+      baseVersion: number;
+      /** The waivers whose digest the Commit compares in its transaction. */
+      waivers: readonly { id: string; keys: readonly string[] }[];
+    }
   | { stage: "deployment"; version: number; environmentId: string };
 
 export type DeploymentPrecheck = (
