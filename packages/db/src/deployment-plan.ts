@@ -271,8 +271,11 @@ export async function prepareDeployment(
       held: boolean;
       plan_version: number | null;
       member_steps_planned: boolean;
+      member_writes_held: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
+        exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
+          and w.status='failed' and w.error=${memberStepsRequired}) as member_writes_held,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -383,10 +386,13 @@ export async function prepareDeployment(
     }
     // A plan materialized by a worker without member steps held its
     // dependent writes. Plan it again with the member steps (ADR 0024).
+    // Only such plans: every Deployment from before 042 lacks the flag, and
+    // a plain Retry of those must keep its plan, payloads and history.
     const rematerialize =
       job.has_plan &&
       !job.member_steps_planned &&
-      (["running", "waiting"].includes(job.status) ||
+      ((["running", "waiting"].includes(job.status) &&
+        job.member_writes_held) ||
         (job.status === "failed" && job.error === memberStepsRequired));
     if (rematerialize && job.status === "failed") {
       const resumed =
