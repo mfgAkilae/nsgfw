@@ -41,4 +41,28 @@ The Pilot passed on 2026-11-29. The API published V2 in 1.362 s and made one quo
 
 The worker used about 0.036 CPU cores on average over its launch-through-verification window. PostgreSQL used 4.187 CPU seconds during the worker window. The API remained up and used 0.278 CPU seconds over that interval. The cumulative counters include container startup and evidence sampling. Lowest sampled NAS memory headroom was 12,951 MiB.
 
-The tested Pilot envelope of 1.5 vCPU and 1,280 MiB passed for the worker with one publisher, 204 Zones and four NSG updates. The Full profile needed 23,296 MiB available memory at preflight, above the 13,707 MiB measured on the NAS. Full worker sizing remains open pending the Windows run. Production sizing at the design target requires a passing Full workload. [Pilot evidence](worker-sizing-pilot.json)
+The tested Pilot envelope of 1.5 vCPU and 1,280 MiB passed for the worker with one publisher, 204 Zones and four NSG updates. The Full profile needed 23,296 MiB available memory at preflight, above the 13,707 MiB measured on the NAS. Windows Full results follow. [Pilot evidence](worker-sizing-pilot.json)
+
+## Windows Full result
+
+The Windows run passed on 2026-11-30 with all 20,000 Zones, 10,000 Rules, 10,000 Objects and 201 affected NSGs. It used the application tree `b3da5337334c013ee3bc0ee2bf9d7ce91a7be920` from revision `685b7c4a` and the locally verified image `sha256:109d10ede510825d390296c7c9acce97a74208b1abfd1444a5b9f1d5349ca160`. Checkout `9e5ebdb7` adds the earlier preflight report to the unchanged harness at `876adc9b`. Docker Desktop reported cgroup v2, 32 VM CPUs and 130,665,095,168 bytes of VM memory. The runner used local PostgreSQL and synthetic Entra and ARM responses on an internal Docker network.
+
+- Migration through the start of Seed took about 1.7 s. Seed through its cgroup capture took about 134.9 s, including 0.715 s of baseline translation. The first two windows use Windows artifact timestamps.
+- The Publication client took about 56.5 s through the cgroup boundary capture, including an edit and the Preview prerequisite. The REST Publication request itself took 49.907 s and returned HTTP 201 with Version 2. Stage 1 made one quota and 201 Policy requests. The Deployment was `queued` with zero ARM writes before the worker started.
+- The separate Deployment Worker took 63 min 38.875 s from launch through client verification. The client observed terminal `deployed` after 63 min 35.035 s of polling. Stage 2 was prechecked and made one additional quota and 201 additional Policy requests. The 201 dispatches and 201 confirmations matched by resource in the Audit log. The client checked the immutable V2 facts, all confirmed write timestamps, and agreement among the write target, PostgreSQL checkpoint and provider state. Each write had at least two post-write GETs. The provider observed 40,000 distinct final Readbacks and zero unsupported requests.
+- Dispatches ran from 00:35:18 through 00:55:06 UTC. The last confirmation preceded the terminal Audit event by 42 min 2.632 s. The single-subscription fixture used the production 61 ms ARM read spacing, which accounts for a floor of about 40 min 40 s for 40,000 reads. Preflight through cleanup and the pass marker took about 67 min 4 s.
+
+| Cgroup | CPU cap | Memory cap (MiB) | Lifetime peak (MiB) | CPU seconds | Throttled periods | Throttled seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PostgreSQL | 2 | 4,096 | 2,748.23 | 416.008 | 8 | 0.124 |
+| Seed | 2 | 6,144 | 545.29 | 7.966 | 7 | 0.312 |
+| API | 2 | 4,096 | 1,194.72 | 39.276 | 10 | 1.092 |
+| ARM fixture | 1 | 2,048 | 210.17 | 25.295 | 16 | 1.016 |
+| Worker | 2 | 4,096 | 445.29 | 157.175 | 5 | 0.257 |
+| Client | 1 | 768 | 191.14 | 7.488 | 13 | 0.441 |
+
+All roles had zero OOM events, OOM kills and memory-cap hits, with swap disabled at the cgroup level. The host and VM sampled minima were 126,216 MiB and 114,959 MiB available. The tighter drive stayed above 33.28 GiB free. The runner exited zero, wrote `passed`, and a separate Docker check found no containers, networks or named volumes for the run.
+
+At the post-Publication boundary the API had consumed 16.430 CPU seconds and reached its 1,194.72 MiB lifetime peak. PostgreSQL had consumed 149.273 CPU seconds through that boundary, including migration and Seed. During the worker window, PostgreSQL used another 266.735 CPU seconds and the still-running API used 22.846 CPU seconds. The worker averaged about 0.041 CPU cores over its full window. These CPU deltas include startup or background work and sampling. The lifetime memory peaks are separate per-cgroup maxima and may occur at different times.
+
+The 2 vCPU and 4 GiB worker cap passed at the registered target with one publisher, one Environment and synchronous successful writes. This run measures the separate Deployment Worker and its supporting services. The 20-editor Preview SLO is a separate benchmark. [Windows Full evidence](worker-sizing-windows-full.json)
