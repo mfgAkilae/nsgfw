@@ -23,4 +23,28 @@ export async function up(db: Kysely<unknown>) {
       end if;
       return new;
     end $$`.execute(db);
+  // A previous replica parses every Environment strictly. One Azure DevOps
+  // Environment fails its Commits and Rule expiry for the whole tenant, so
+  // the migration owner enables onboarding after the last one is drained.
+  await sql`alter table instance_commit_policy add column azure_devops_enabled boolean not null default false`.execute(
+    db,
+  );
+  await sql`create function azure_devops_enabled() returns boolean language sql stable security definer as $$
+    select coalesce((select azure_devops_enabled from instance_commit_policy where singleton),false)
+    $$`.execute(db);
+  await sql`create function require_azure_devops_enabled() returns trigger language plpgsql security definer as $$
+    begin
+      if azure_devops_enabled() or exists(select from environment where id=new.id
+        and terraform_settings->>'provider'='AzureDevOps') then
+        return new;
+      end if;
+      raise exception 'Azure DevOps Environments are not enabled';
+    end $$`.execute(db);
+  for (const name of ["azure_devops_enabled", "require_azure_devops_enabled"])
+    await sql`do $$ begin execute format('alter function %I() set search_path to pg_catalog,%I,pg_temp',${sql.lit(name)},current_schema()); end $$`.execute(
+      db,
+    );
+  await sql`create trigger require_azure_devops_enabled before insert or update of terraform_settings on environment
+    for each row when (new.terraform_settings->>'provider' is not distinct from 'AzureDevOps')
+    execute function require_azure_devops_enabled()`.execute(db);
 }

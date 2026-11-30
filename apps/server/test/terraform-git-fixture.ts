@@ -37,6 +37,9 @@ export function terraformGitFixture() {
       if (!pull) throw new Error("Missing fake pull request");
       return Promise.resolve({ ...pull });
     }),
+    changedFiles: vi.fn<RepositoryWriter["changedFiles"]>((_repo, revision) =>
+      Promise.resolve([...(revisions.get(revision)?.keys() ?? [])].sort()),
+    ),
     cancelAutoMerge: vi.fn(() => Promise.resolve()),
     close: vi.fn<RepositoryWriter["close"]>((_repo, number) => {
       const pull = pulls.get(number);

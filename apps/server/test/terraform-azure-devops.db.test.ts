@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { sql } from "kysely";
 import { azureDevOps, gitProviders } from "@nsgfw/git";
 import { armSecurityRules, createTranslationSnapshot } from "@nsgfw/engine";
 import { terraformGithubJobs } from "../src/terraform-github.js";
@@ -45,6 +46,9 @@ async function azureDevOpsEnvironment(files?: Record<string, string>) {
       fetch: devops.fetch,
     }),
   });
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
   await db
     .updateTable("environment")
     .set({
@@ -117,8 +121,7 @@ it("reads Handover evidence from the Azure DevOps repository at one pinned revis
   );
 });
 
-it("opens a pull request per step on Azure DevOps, follows auto-complete and observes the merge in Azure", async () => {
-  const { devops, github, git } = await azureDevOpsEnvironment();
+async function commitTerraformVersion() {
   const checkpoint = createTranslationSnapshot(base, inventory).nsgs.find(
     (nsg) => nsg.zoneId === zone.id,
   );
@@ -146,9 +149,43 @@ it("opens a pull request per step on Azure DevOps, follows auto-complete and obs
     "create",
   );
   expect((await post(app, owner, draft)).statusCode).toBe(201);
+  const view = async () => {
+    const response = await app.inject({
+      url: "/api/deployments/" + envId + "/1",
+      cookies: owner,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json<{
+      status: string;
+      error?: string;
+      confirmedWrites: number;
+      totalWrites: number;
+      terraformPullRequests: {
+        number: number;
+        url: string;
+        status: string;
+        autoMerge: boolean;
+        provider?: string;
+        rejectedByPolicy?: boolean;
+        foreignMerge?: boolean;
+      }[];
+    }>();
+  };
+  const retry = async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/deployments/" + envId + "/1/retry",
+      headers: { origin },
+      cookies: owner,
+    });
+    expect(response.statusCode, response.body).toBe(202);
+  };
+  return { view, retry };
+}
 
-  // Azure shows the Deployed state until the pipeline applies a merge.
-  const applied = new Map<string, unknown>();
+/** Azure shows the Deployed state until the pipeline applies a merge. */
+function azureView(read: (commit: string, path: string) => string | undefined) {
+  const applied = new Map<string, Record<string, unknown>>();
   const get = vi.fn(async (id: string) => {
     const done = applied.get(id.toLowerCase());
     if (done) return done;
@@ -172,7 +209,7 @@ it("opens a pull request per step on Azure DevOps, follows auto-complete and obs
       : null;
   });
   const apply = (commit: string) => {
-    const bytes = devops.file(commit, "nsgfw.contract.json");
+    const bytes = read(commit, "nsgfw.contract.json");
     if (!bytes) throw new Error("Missing merged Data contract");
     const contract = JSON.parse(bytes) as Contract;
     for (const [id, nsg] of Object.entries(contract.nsgs))
@@ -192,26 +229,13 @@ it("opens a pull request per step on Azure DevOps, follows auto-complete and obs
         properties: { networkSecurityGroup: { id: association.nsgKey } },
       });
   };
-  const view = async () => {
-    const response = await app.inject({
-      url: "/api/deployments/" + envId + "/1",
-      cookies: owner,
-    });
-    expect(response.statusCode).toBe(200);
-    return response.json<{
-      status: string;
-      error?: string;
-      confirmedWrites: number;
-      totalWrites: number;
-      terraformPullRequests: {
-        number: number;
-        url: string;
-        status: string;
-        autoMerge: boolean;
-        provider?: string;
-      }[];
-    }>();
-  };
+  return { get, apply };
+}
+
+it("opens a pull request per step on Azure DevOps, follows auto-complete and observes the merge in Azure", async () => {
+  const { devops, github, git } = await azureDevOpsEnvironment();
+  const { view, retry } = await commitTerraformVersion();
+  const { get, apply } = azureView((commit, path) => devops.file(commit, path));
 
   devops.policies.push({
     isEnabled: true,
@@ -269,13 +293,7 @@ it("opens a pull request per step on Azure DevOps, follows auto-complete and obs
     error: "Terraform pull request was closed.",
     terraformPullRequests: [{ number: 1, status: "closed" }],
   });
-  const retry = await app.inject({
-    method: "POST",
-    url: "/api/deployments/" + envId + "/1/retry",
-    headers: { origin },
-    cookies: owner,
-  });
-  expect(retry.statusCode, retry.body).toBe(202);
+  await retry();
   await worker.deploy(tenantId, envId);
   await worker.deploy(tenantId, envId);
   await worker.deploy(tenantId, envId);
@@ -325,4 +343,208 @@ it("opens a pull request per step on Azure DevOps, follows auto-complete and obs
     tenant_id: tenantId,
   });
   expect(devops.pulls.size).toBe(2);
+}, 60000);
+
+it("cancels auto-complete and closes a step someone pushed to, and fails one Azure DevOps completed with another head", async () => {
+  const { devops, git } = await azureDevOpsEnvironment();
+  const { view, retry } = await commitTerraformVersion();
+  const { get } = azureView((commit, path) => devops.file(commit, path));
+  devops.policies.push({
+    isEnabled: true,
+    isBlocking: true,
+    type: { id: reviewerPolicy },
+    settings: { minimumApproverCount: 1 },
+  });
+  devops.control.policiesSatisfied = false;
+  const worker = terraformGithubJobs(db, tenantId, git, { get });
+  const autoComplete = async (number: number) => {
+    for (let run = 0; run < 5 && !devops.pulls.get(number); run++)
+      await worker.deploy(tenantId, envId);
+    await worker.deploy(tenantId, envId);
+    const pull = devops.pulls.get(number);
+    expect(pull).toMatchObject({
+      status: "active",
+      autoCompleteSetBy: { id: devops.identity },
+    });
+    if (!pull) throw new Error("Missing step pull request");
+    return { pull, branch: pull.sourceRefName.slice("refs/heads/".length) };
+  };
+
+  const first = await autoComplete(1);
+  devops.pushAs(first.branch, "extra.tf", "resource {}\n");
+  await worker.deploy(tenantId, envId);
+  expect(first.pull.status).toBe("abandoned");
+  expect(first.pull.autoCompleteSetBy).toBeUndefined();
+  expect(
+    devops.requests.some(
+      (request) =>
+        request.method === "PATCH" &&
+        (request.body as { autoCompleteSetBy?: { id?: string } })
+          .autoCompleteSetBy?.id === "00000000-0000-0000-0000-000000000000",
+    ),
+  ).toBe(true);
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request branch changed after publication.",
+    terraformPullRequests: [
+      { number: 1, status: "closed", foreignMerge: false },
+    ],
+  });
+
+  // Azure DevOps has not yet moved lastMergeSourceCommit when it completes.
+  await retry();
+  const second = await autoComplete(2);
+  devops.pushAs(second.branch, "extra.tf", "resource {}\n", true);
+  await worker.deploy(tenantId, envId);
+  expect(second.pull.status).toBe("active");
+  devops.satisfyPolicies();
+  expect(devops.files("main")).toContain("extra.tf");
+  await worker.deploy(tenantId, envId);
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged with an unexpected head.",
+    terraformPullRequests: [
+      { number: 1, status: "closed" },
+      { number: 2, status: "closed", foreignMerge: true },
+    ],
+  });
+  const {
+    rows: [stage],
+  } = await sql<{
+    pull: unknown;
+  }>`select pull from terraform_stage where environment_id=${envId} and position=1`.execute(
+    db,
+  );
+  expect(stage?.pull).toMatchObject({
+    state: "merged",
+    headSha: devops.head(second.branch),
+  });
+  await worker.deploy(tenantId, envId);
+  expect((await view()).confirmedWrites).toBe(0);
+}, 60000);
+
+it("fails a step whose Azure DevOps merge commit changes files outside the step", async () => {
+  const { devops, git } = await azureDevOpsEnvironment();
+  const { view } = await commitTerraformVersion();
+  const { get } = azureView((commit, path) => devops.file(commit, path));
+  const parent = devops.head("main");
+  if (!parent) throw new Error("Missing base");
+  const worker = terraformGithubJobs(db, tenantId, git, { get });
+  for (
+    let run = 0;
+    run < 5 && devops.pulls.get(1)?.status !== "completed";
+    run++
+  )
+    await worker.deploy(tenantId, envId);
+  const pull = devops.pulls.get(1);
+  const merged = pull?.lastMergeCommit?.commitId;
+  if (!pull || !merged) throw new Error("Missing completed merge");
+  const files = new Map(
+    devops.files(merged).map((path) => [
+      path,
+      {
+        mode: "100644",
+        objectId: devops.blob(devops.file(merged, path) ?? ""),
+      },
+    ]),
+  );
+  files.set("extra.tf", { mode: "100644", objectId: devops.blob("x\n") });
+  const tampered = devops.commit(files, [parent], "Merged PR 1");
+  devops.refs.set("refs/heads/main", tampered);
+  pull.lastMergeCommit = { commitId: tampered };
+  await worker.deploy(tenantId, envId);
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged with files outside its step.",
+    terraformPullRequests: [
+      { number: 1, status: "closed", foreignMerge: true },
+    ],
+  });
+}, 60000);
+
+it("checks the head and the merged files of GitHub steps the same way", async () => {
+  const github = terraformGitFixture();
+  await db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
+      repository_allows_auto_merge: true,
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: true,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  const { view, retry } = await commitTerraformVersion();
+  const { get } = azureView(() => undefined);
+  const worker = terraformGithubJobs(db, tenantId, github.git, { get });
+  const opened = async (number: number) => {
+    for (
+      let run = 0;
+      run < 5 &&
+      !github.git.mergeWhenAllowed.mock.calls.some(([, pr]) => pr === number);
+      run++
+    )
+      await worker.deploy(tenantId, envId);
+    const pull = github.pulls.get(number);
+    expect(pull?.state).toBe("open");
+    if (!pull) throw new Error("Missing step pull request");
+    return pull;
+  };
+
+  const first = await opened(1);
+  first.headSha = "pushed-by-someone";
+  await worker.deploy(tenantId, envId);
+  expect(github.git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.objectContaining({ owner: "test" }),
+    1,
+  );
+  expect(github.git.close).toHaveBeenCalledWith(
+    expect.objectContaining({ owner: "test" }),
+    1,
+  );
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request branch changed after publication.",
+  });
+
+  await retry();
+  const second = await opened(2);
+  Object.assign(second, { state: "merged", headSha: "pushed-by-someone" });
+  await worker.deploy(tenantId, envId);
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged with an unexpected head.",
+    terraformPullRequests: [
+      { number: 1, status: "closed", foreignMerge: false },
+      { number: 2, status: "closed", foreignMerge: true },
+    ],
+  });
+
+  await retry();
+  const third = await opened(3);
+  third.state = "merged";
+  const published = github.revisions.get("merge-3");
+  if (!published) throw new Error("Missing merge revision");
+  github.revisions.set("merge-3", new Map([...published, ["extra.tf", "x\n"]]));
+  await worker.deploy(tenantId, envId);
+  expect(github.git.changedFiles).toHaveBeenCalledWith(
+    expect.objectContaining({ owner: "test" }),
+    "merge-3",
+  );
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged with files outside its step.",
+  });
+  expect(github.git.cancelAutoMerge).toHaveBeenCalledTimes(1);
 }, 60000);

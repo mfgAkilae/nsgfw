@@ -36,6 +36,7 @@ class FormError extends Error {
       | "terraformRepositoryInUse"
       | "gitRepositoryAccess"
       | "gitUnavailable"
+      | "azureDevOpsDisabled"
       | "failure",
     readonly check?: PermissionCheck,
     readonly fields: string[] = [],
@@ -174,7 +175,8 @@ export function Environments({
             data.code === "terraformPathPattern" ||
             data.code === "terraformRepositoryInUse" ||
             data.code === "gitRepositoryAccess" ||
-            data.code === "gitUnavailable"
+            data.code === "gitUnavailable" ||
+            data.code === "azureDevOpsDisabled"
           )
             throw new FormError(data.code);
         }

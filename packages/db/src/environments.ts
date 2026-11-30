@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Generated, type Kysely, type JSONColumnType } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
-import type {
-  Environment,
-  EnvironmentScope,
-  PermissionCheck,
-  RoleCheck,
-  TerraformSettings,
+import {
+  storedTerraformSettings,
+  type Environment,
+  type EnvironmentScope,
+  type PermissionCheck,
+  type RoleCheck,
+  type TerraformSettings,
 } from "@nsgfw/model/environments";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
@@ -158,6 +159,16 @@ export async function environmentCatalog(
     return { environment, members, revision: row.revision };
   });
 }
+/** Migration 045 leaves Azure DevOps onboarding to the migration owner. */
+export async function azureDevOpsEnabled(db: Kysely<Database>) {
+  const {
+    rows: [row],
+  } = await sql<{
+    enabled: boolean;
+  }>`select azure_devops_enabled() as enabled`.execute(db);
+  return row?.enabled === true;
+}
+
 export function duePermissionTenants(db: Kysely<Database>) {
   return db
     .selectFrom("environment")
@@ -274,7 +285,7 @@ export async function saveObservations(
           deployment_mode: env.deploymentMode,
           asg_pattern: env.asgPattern,
           terraform_settings: env.terraform
-            ? JSON.stringify(env.terraform)
+            ? JSON.stringify(storedTerraformSettings(env.terraform))
             : null,
           repository_allows_auto_merge: env.repositoryAllowsAutoMerge ?? null,
           nsg_pattern: env.nsgPattern,

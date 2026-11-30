@@ -335,18 +335,22 @@ function Detail({
               <p>
                 {t(
                   pull.status === "open"
-                    ? pull.autoMerge
-                      ? pull.provider === "AzureDevOps"
-                        ? "depPullAutoComplete"
-                        : "depPullAutoMerge"
-                      : "depPullManualMerge"
+                    ? pull.rejectedByPolicy
+                      ? "depPullRejectedByPolicy"
+                      : pull.autoMerge
+                        ? pull.provider === "AzureDevOps"
+                          ? "depPullAutoComplete"
+                          : "depPullAutoMerge"
+                        : "depPullManualMerge"
                     : pull.status === "merged"
                       ? "depPullAwaitAzure"
                       : pull.status === "observed"
                         ? "depPullObserved"
                         : pull.status === "applyTimeout"
                           ? "depPullApplyTimeout"
-                          : "depPullClosed",
+                          : pull.foreignMerge
+                            ? "depPullForeignMerge"
+                            : "depPullClosed",
                 )}
               </p>
             </section>

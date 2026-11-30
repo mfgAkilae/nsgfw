@@ -6,7 +6,11 @@ import { armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
-import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
+import {
+  UnverifiableRevision,
+  type PullRequest,
+  type RepositoryWriter,
+} from "@nsgfw/git";
 import {
   armWriteWaits,
   deployedBaseline,
@@ -423,6 +427,31 @@ async function precheck(
   }
 }
 
+async function foreignMerge(
+  settings: TerraformSettings,
+  git: Pick<RepositoryWriter, "changedFiles">,
+  stage: Pick<Stage, "files">,
+  observed: PullRequest,
+  expectedHead: string,
+) {
+  if (observed.state !== "merged") return;
+  if (observed.headSha !== expectedHead)
+    return "Terraform pull request merged with an unexpected head.";
+  // A merge that cannot be verified fails the step instead of polling
+  // forever; transient provider errors still propagate and retry.
+  if (!observed.mergeSha)
+    return "Terraform pull request merged without a merge commit.";
+  let changed: string[];
+  try {
+    changed = await git.changedFiles(settings, observed.mergeSha);
+  } catch (error) {
+    if (!(error instanceof UnverifiableRevision)) throw error;
+    return "Terraform merge could not be verified: " + error.message;
+  }
+  if (changed.some((path) => !Object.hasOwn(stage.files, path)))
+    return "Terraform pull request merged with files outside its step.";
+}
+
 export async function terraformStep(
   trx: Db,
   tenant: string,
@@ -638,14 +667,14 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    // Azure DevOps auto-complete has no head guard and survives a push.
+    const moved = observed.headSha !== expectedHead;
+    if (moved)
+      rejection = "Terraform pull request branch changed after publication.";
     try {
-      if (!superseded) {
+      if (!superseded && !moved) {
         await stageBaselines(trx, tenant, env, settings, stage);
-        if (
-          active.pull &&
-          settings.autoMerge &&
-          observed.headSha === expectedHead
-        )
+        if (active.pull && settings.autoMerge)
           await git.mergeWhenAllowed(
             settings,
             observed.number,
@@ -662,20 +691,30 @@ export async function terraformStep(
       rejection = error.message;
     }
     if (superseded || rejection) {
+      if (moved) await git.cancelAutoMerge?.(settings, observed.number);
       await git.close(settings, observed.number);
       observed = await git.pullRequest(settings, observed.number);
     }
   }
+  const foreign = await foreignMerge(
+    settings,
+    git,
+    active,
+    observed,
+    expectedHead,
+  );
+  rejection = foreign ?? rejection;
+  const status = foreign ? "closed" : observed.state;
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =
     !active.pull && !(active.version === job.version && batchExempt);
-  await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
+  await sql`update terraform_stage set pull=${JSON.stringify(foreign ? observed : { ...observed, headSha: expectedHead })}::jsonb,
+    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );
-  if (observed.state !== "closed") return;
+  if (status !== "closed") return;
   const obsolete = active.version < job.version;
   const failure = rejection ?? "Terraform pull request was closed.";
   await sql`update arm_resource_write set status=${obsolete ? "superseded" : "failed"}, error=${obsolete ? null : failure}

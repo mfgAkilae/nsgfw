@@ -79,6 +79,10 @@ export function azureDevOpsFake(
     policiesSatisfied: true,
     mergeStatus: "succeeded",
     fail: (() => undefined) as (request: FakeRequest) => number | undefined,
+    /** Sent with an injected 429. */
+    retryAfter: undefined as string | undefined,
+    /** Azure DevOps may return fewer refs than $top asks for. */
+    refsPage: Infinity,
   };
   let sequence = 0;
 
@@ -113,13 +117,28 @@ export function azureDevOpsFake(
     ),
   );
 
-  function changedFiles(id: string) {
-    const head = commits.get(id);
-    const parent = head?.parents[0] ? commits.get(head.parents[0]) : undefined;
-    if (!head || !parent) throw new Error("Fake merge needs a single parent");
-    return [...head.files].filter(
-      ([path, entry]) => parent.files.get(path)?.objectId !== entry.objectId,
-    );
+  /** Every commit of a source branch since it left the target, squashed. */
+  function changedFiles(source: string, target: string) {
+    const reachable = new Set<string>();
+    for (let id: string | undefined = target; id;) {
+      reachable.add(id);
+      id = commits.get(id)?.parents[0];
+    }
+    let base = source;
+    while (!reachable.has(base)) {
+      const parent = commits.get(base)?.parents[0];
+      if (!parent) throw new Error("Fake source branch has no merge base");
+      base = parent;
+    }
+    const head = commits.get(source);
+    const before = commits.get(base);
+    if (!head || !before) throw new Error("Missing fake commit");
+    return [...new Set([...before.files.keys(), ...head.files.keys()])]
+      .filter(
+        (path) =>
+          before.files.get(path)?.objectId !== head.files.get(path)?.objectId,
+      )
+      .map((path) => [path, head.files.get(path)] as const);
   }
 
   /** Complete a pull request as Azure DevOps does once nothing blocks it. */
@@ -130,11 +149,14 @@ export function azureDevOpsFake(
       throw new Error("Fake pull request cannot complete");
     const targetCommit = commits.get(target);
     if (!targetCommit) throw new Error("Missing fake target commit");
+    // Azure DevOps completes with the source branch, not the last seen head.
+    const source = refs.get(pull.sourceRefName);
+    if (!source) throw new Error("Missing fake source branch");
+    pull.lastMergeSourceCommit = { commitId: source };
     const files = new Map(targetCommit.files);
-    for (const [path, entry] of changedFiles(
-      pull.lastMergeSourceCommit.commitId,
-    ))
-      files.set(path, entry);
+    for (const [path, entry] of changedFiles(source, target))
+      if (entry) files.set(path, entry);
+      else files.delete(path);
     const merged = commit(files, [target], "Merged PR " + String(number));
     refs.set(pull.targetRefName, merged);
     pull.status = "completed";
@@ -355,11 +377,21 @@ export function azureDevOpsFake(
       return json({ id: repositoryId, name: repository, isDisabled: false });
     if (resource === "refs" && method === "GET") {
       const filter = "refs/" + (url.searchParams.get("filter") ?? "");
-      return json({
-        value: [...refs]
-          .filter(([ref]) => ref.startsWith(filter))
-          .map(([ref, objectId]) => ({ name: ref, objectId })),
-      });
+      const matches = [...refs]
+        .filter(([ref]) => ref.startsWith(filter))
+        .map(([ref, objectId]) => ({ name: ref, objectId }));
+      const top = Math.min(
+        Number(url.searchParams.get("$top") ?? Infinity),
+        control.refsPage,
+      );
+      const start = Number(url.searchParams.get("continuationToken") ?? 0);
+      const end = start + top;
+      return Response.json(
+        { value: matches.slice(start, end) },
+        end < matches.length
+          ? { headers: { "x-ms-continuationtoken": String(end) } }
+          : {},
+      );
     }
     if (resource === "commits" && id && method === "GET") {
       const found = commits.get(id);
@@ -461,6 +493,11 @@ export function azureDevOpsFake(
     await Promise.resolve();
     if (headers.get("authorization") !== "Bearer " + token) return status(401);
     const injected = control.fail(request);
+    if (injected === 429 && control.retryAfter !== undefined)
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": control.retryAfter },
+      });
     if (injected !== undefined) return status(injected);
     return route(request);
   };
@@ -507,14 +544,18 @@ export function azureDevOpsFake(
       const sha = refs.get("refs/heads/" + branchOrCommit) ?? branchOrCommit;
       return [...(commits.get(sha)?.files.keys() ?? [])].sort();
     },
-    /** Give an existing branch one more commit, as a person pushing would. */
-    pushAs(branch: string, path: string, content: string) {
+    /**
+     * Give an existing branch one more commit, as a person pushing would.
+     * Azure DevOps updates lastMergeSourceCommit only after a delay.
+     */
+    pushAs(branch: string, path: string, content: string, lagging = false) {
       const sha = refs.get("refs/heads/" + branch);
       const parent = sha && commits.get(sha);
       if (!sha || !parent) throw new Error("Missing fake branch");
       const files = new Map(parent.files);
       files.set(path, { mode: "100644", objectId: blob(content) });
       refs.set("refs/heads/" + branch, commit(files, [sha], "Manual change"));
+      if (lagging) return;
       for (const pull of pulls.values())
         if (
           pull.status === "active" &&

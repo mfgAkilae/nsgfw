@@ -272,6 +272,7 @@ it("completes a pull request at once, or requests auto-complete under blocking p
     "GET pullrequests/1",
     "GET ",
     "GET configurations",
+    "GET refs",
     "PATCH pullrequests/1",
   ]);
   expect(
@@ -279,6 +280,9 @@ it("completes a pull request at once, or requests auto-complete under blocking p
       .find((request) => request.path.at(-1) === "configurations")
       ?.url.searchParams.get("refName"),
   ).toBe("refs/heads/main");
+  expect(fake.requests.at(-2)?.url.searchParams.get("filter")).toBe(
+    "heads/" + change.branch,
+  );
   expect(fake.requests.at(-1)?.body).toEqual({
     status: "completed",
     lastMergeSourceCommit: { commitId: first.headSha },
@@ -484,4 +488,145 @@ it("routes each repository to its provider and refuses an unconfigured one", asy
     "x",
     undefined,
   );
+});
+
+it("lists every file a merge changed against its first parent, across all commits of the pull request", async () => {
+  const { fake, git, repo } = setup();
+  const pull = await git.publish(repo, change);
+  if (!pull) throw new Error("Missing pull request");
+  fake.pushAs(change.branch, "extra.tf", "resource {}\n");
+  const merge = fake.complete(pull.number);
+  expect(await git.pullRequest(repo, pull.number)).toMatchObject({
+    state: "merged",
+    headSha: fake.head(change.branch),
+    mergeSha: merge,
+  });
+  expect(await git.changedFiles(repo, merge)).toEqual([
+    "extra.tf",
+    "roots/a/nsgfw.contract.json",
+  ]);
+  const base = fake.commit(new Map(), [], "Root");
+  await expect(git.changedFiles(repo, base)).rejects.toThrow("no parent");
+  await expect(git.changedFiles(repo, "main")).rejects.toThrow(
+    "Invalid repository revision",
+  );
+});
+
+it("reads the source branch before it completes and leaves a pull request alone whose head Azure DevOps has not caught up with", async () => {
+  const { fake, git, repo } = setup();
+  const pull = await git.publish(repo, change);
+  if (!pull) throw new Error("Missing pull request");
+  fake.pushAs(change.branch, "extra.tf", "resource {}\n", true);
+  expect(await git.pullRequest(repo, pull.number)).toMatchObject({
+    state: "open",
+    headSha: pull.headSha,
+  });
+  const beforeSend = vi.fn(() => Promise.resolve());
+  await git.mergeWhenAllowed(repo, pull.number, pull.headSha, beforeSend);
+  expect(fake.pulls.get(1)).toMatchObject({ status: "active" });
+  expect(fake.pulls.get(1)?.autoCompleteSetBy).toBeUndefined();
+
+  fake.policies.push(policy(reviewerPolicy, { minimumApproverCount: 1 }));
+  fake.control.policiesSatisfied = false;
+  const count = fake.requests.length;
+  await git.mergeWhenAllowed(repo, pull.number, pull.headSha, beforeSend);
+  expect(calls(fake, count).some((call) => call.startsWith("PATCH"))).toBe(
+    false,
+  );
+  expect(fake.pulls.get(1)?.autoCompleteSetBy).toBeUndefined();
+  expect(beforeSend).toHaveBeenCalledTimes(2);
+  expect(fake.files("main")).not.toContain("extra.tf");
+});
+
+it("falls back to auto-complete after any other refusal, reports a policy rejection and keeps throttling retryable", async () => {
+  const { fake, git, repo } = setup();
+  const pull = await git.publish(repo, change);
+  if (!pull) throw new Error("Missing pull request");
+  fake.control.fail = (request) =>
+    request.method === "PATCH" &&
+    (request.body as { status?: string }).status === "completed"
+      ? 400
+      : undefined;
+  await git.mergeWhenAllowed(repo, pull.number, pull.headSha);
+  expect(fake.pulls.get(1)).toMatchObject({
+    status: "completed",
+    autoCompleteSetBy: { id: fake.identity },
+  });
+
+  const throttled = await git.publish(repo, step(2));
+  if (!throttled) throw new Error("Missing second pull request");
+  fake.control.fail = (request) =>
+    request.method === "PATCH" &&
+    (request.body as { status?: string }).status === "completed"
+      ? 429
+      : undefined;
+  await expect(
+    git.mergeWhenAllowed(repo, throttled.number, throttled.headSha),
+  ).rejects.toEqual(new AzureDevOpsError(429));
+  expect(fake.pulls.get(2)?.autoCompleteSetBy).toBeUndefined();
+
+  fake.control.fail = () => undefined;
+  fake.control.mergeStatus = "rejectedByPolicy";
+  const rejected = await git.publish(repo, step(3));
+  if (!rejected) throw new Error("Missing third pull request");
+  expect(rejected.rejectedByPolicy).toBe(true);
+  const count = fake.requests.length;
+  await git.mergeWhenAllowed(repo, rejected.number, rejected.headSha);
+  expect(calls(fake, count)).toEqual(["GET pullrequests/3"]);
+  const accepted = fake.pulls.get(3);
+  if (!accepted) throw new Error("Missing fake pull request");
+  accepted.mergeStatus = "succeeded";
+  expect(
+    (await git.pullRequest(repo, rejected.number)).rejectedByPolicy,
+  ).toBeUndefined();
+});
+
+it("pages branch refs to the exact name and waits once for a short Retry-After", async () => {
+  const fake = azureDevOpsFake();
+  const sleep = vi.fn(() => Promise.resolve());
+  const git = azureDevOps({
+    credential: fake.credential,
+    fetch: fake.fetch,
+    sleep,
+  });
+  const repo = fake.settings;
+  const base = fake.head("main");
+  if (!base) throw new Error("Missing base");
+  fake.refs.delete("refs/heads/main");
+  for (const suffix of ["-a", "-b", "-c"])
+    fake.refs.set("refs/heads/main" + suffix, base);
+  fake.refs.set("refs/heads/main", base);
+  fake.control.refsPage = 2;
+  expect(await git.baseRevision?.(repo)).toBe(base);
+  const pages = fake.requests.filter(
+    (request) => request.path.at(-1) === "refs",
+  );
+  expect(pages.map((request) => request.url.searchParams.get("$top"))).toEqual([
+    "1000",
+    "1000",
+  ]);
+  expect(pages[1]?.url.searchParams.get("continuationToken")).toBe("2");
+  fake.refs.delete("refs/heads/main");
+  await expect(git.baseRevision?.(repo)).rejects.toThrow(
+    "Invalid base branch revision",
+  );
+  fake.refs.set("refs/heads/main", base);
+
+  let throttled = 0;
+  fake.control.fail = () => (throttled++ === 0 ? 429 : undefined);
+  fake.control.retryAfter = "2";
+  expect(await git.allowsAutoMerge(repo)).toBe(true);
+  expect(sleep).toHaveBeenCalledExactlyOnceWith(2000);
+
+  throttled = 0;
+  fake.control.retryAfter = "120";
+  await expect(git.allowsAutoMerge(repo)).rejects.toEqual(
+    new AzureDevOpsError(429),
+  );
+  throttled = 0;
+  fake.control.retryAfter = undefined;
+  await expect(git.allowsAutoMerge(repo)).rejects.toEqual(
+    new AzureDevOpsError(429),
+  );
+  expect(sleep).toHaveBeenCalledTimes(1);
 });

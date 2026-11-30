@@ -8,6 +8,7 @@ import {
   type ServiceTagAccess,
 } from "@nsgfw/azure";
 import {
+  azureDevOpsEnabled,
   environmentCatalog,
   refreshServiceTagCatalog,
   duePermissionTenants,
@@ -170,6 +171,11 @@ export async function onboard(
       (input.scope.kind === "managementGroup" || roots.length > 1)
     )
       return { status: 422, body: { code: "terraformPathPattern" } };
+    if (
+      settings.provider === "AzureDevOps" &&
+      !(await azureDevOpsEnabled(ctx.db))
+    )
+      return { status: 409, body: { code: "azureDevOpsDisabled" } };
     if (!ctx.git) return { status: 503, body: { code: "gitUnavailable" } };
     if (
       before.some(

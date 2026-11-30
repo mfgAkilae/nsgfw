@@ -32,6 +32,8 @@ export const environmentMessages = {
       "The Tool identity could not access the Azure DevOps repository or base branch.",
     azureDevOpsUnavailable:
       "Azure DevOps access through the Tool identity is unavailable.",
+    azureDevOpsDisabled:
+      "Azure DevOps Environments are not enabled yet. The migration owner enables them once every replica runs this version.",
     githubAutoMerge: "Merge pull requests automatically",
     githubAutoMergeUnavailable:
       "Repository auto-merge is disabled. Pull requests with pending checks or reviews require a manual merge.",
@@ -102,6 +104,8 @@ export const environmentMessages = {
       "Die Tool Identity konnte nicht auf Azure DevOps Repository oder Base Branch zugreifen.",
     azureDevOpsUnavailable:
       "Der Azure DevOps Access über die Tool Identity ist nicht verfügbar.",
+    azureDevOpsDisabled:
+      "Azure DevOps Environments sind noch nicht freigeschaltet. Der Migration Owner schaltet sie frei, sobald jede Replica diese Version ausführt.",
     githubAutoMerge: "Pull Requests automatisch mergen",
     githubAutoMergeUnavailable:
       "Repository Auto-Merge ist deaktiviert. Offene Checks oder Reviews erfordern einen manuellen Merge.",

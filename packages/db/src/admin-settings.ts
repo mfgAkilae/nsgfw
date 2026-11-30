@@ -5,6 +5,7 @@ import { instanceSettingsInput, type InstanceSettings } from "@nsgfw/model";
 import { hasRole, scopePath, type AccessGrant } from "@nsgfw/model/access";
 import {
   sameTerraformRepository,
+  storedTerraformSettings,
   terraformSettings,
   type EnvironmentSettings,
   type TerraformSettings,
@@ -16,6 +17,7 @@ import {
   type AccessActor,
 } from "./access.js";
 import { auditTransaction } from "./audit-log.js";
+import { azureDevOpsEnabled } from "./environments.js";
 import type { Database } from "./index.js";
 type Db = Kysely<Database>;
 type Patch<T> = { [K in keyof T]?: T[K] | undefined };
@@ -142,7 +144,13 @@ export function updateEnvironmentSettings(
         delete merged.project;
       const parsed = terraformSettings.safeParse(merged);
       if (!parsed.success) return 400;
-      const next = parsed.data;
+      const next = storedTerraformSettings(parsed.data);
+      if (
+        next.provider === "AzureDevOps" &&
+        terraform.provider !== "AzureDevOps" &&
+        !(await azureDevOpsEnabled(trx))
+      )
+        return 409;
       if (
         !next.pathPattern.includes("{subscriptionId}") &&
         (env.scope.kind === "managementGroup" ||

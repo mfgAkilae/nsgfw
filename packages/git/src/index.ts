@@ -38,6 +38,8 @@ export interface PullRequest {
   mergeSha?: string;
   mergedAt?: string;
   state: "open" | "closed" | "merged";
+  /** A branch policy rejected the merge of this open pull request. */
+  rejectedByPolicy?: true;
 }
 
 export interface RepositoryWriter extends RepositoryReader {
@@ -56,6 +58,8 @@ export interface RepositoryWriter extends RepositoryReader {
     },
   ): Promise<PullRequest | null>;
   pullRequest(repository: Repository, number: number): Promise<PullRequest>;
+  /** Paths a commit adds, changes or removes against its first parent. */
+  changedFiles(repository: Repository, revision: string): Promise<string[]>;
   cancelAutoMerge?(repository: Repository, number: number): Promise<void>;
   close(repository: Repository, number: number): Promise<void>;
   mergeWhenAllowed(
@@ -65,6 +69,10 @@ export interface RepositoryWriter extends RepositoryReader {
     beforeSend?: () => Promise<void>,
   ): Promise<void>;
 }
+
+/** A merge commit whose changed files cannot be determined. Retrying does
+ * not help, so the caller fails the step instead of polling forever. */
+export class UnverifiableRevision extends Error {}
 
 export class GitProviderUnavailable extends Error {
   constructor(readonly provider: RepositoryProvider) {
@@ -106,6 +114,9 @@ export function gitProviders(
     },
     async pullRequest(repository, number) {
       return writer(repository).pullRequest(repository, number);
+    },
+    async changedFiles(repository, revision) {
+      return writer(repository).changedFiles(repository, revision);
     },
     async cancelAutoMerge(repository, number) {
       await writer(repository).cancelAutoMerge?.(repository, number);
@@ -510,6 +521,39 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
     },
     async pullRequest(repository, number) {
       return view(await pull(repository, number));
+    },
+    async changedFiles(repository, revision) {
+      if (!/^[a-f0-9]{40}$/.test(revision))
+        throw new UnverifiableRevision("Invalid repository revision");
+      const entries = async (sha: string) => {
+        const commit = await call<{
+          tree: { sha: string };
+          parents: { sha: string }[];
+        }>(repository, "git/commits/" + sha);
+        const listing = await call<{
+          truncated: unknown;
+          tree: { type: string; path: string; mode: string; sha: string }[];
+        }>(repository, "git/trees/" + commit.tree.sha + "?recursive=1");
+        if (listing.truncated !== false)
+          throw new UnverifiableRevision(
+            "Repository file listing is incomplete",
+          );
+        return {
+          parent: commit.parents[0]?.sha,
+          files: new Map(
+            listing.tree
+              .filter((entry) => entry.type !== "tree")
+              .map((entry) => [entry.path, entry.mode + " " + entry.sha]),
+          ),
+        };
+      };
+      const after = await entries(revision);
+      if (!after.parent || !/^[a-f0-9]{40}$/.test(after.parent))
+        throw new UnverifiableRevision("Repository revision has no parent");
+      const before = (await entries(after.parent)).files;
+      return [...new Set([...before.keys(), ...after.files.keys()])]
+        .filter((path) => before.get(path) !== after.files.get(path))
+        .sort();
     },
     async close(repository, number) {
       if ((await pull(repository, number)).state === "open")

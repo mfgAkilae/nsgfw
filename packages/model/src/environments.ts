@@ -169,6 +169,14 @@ type RepositoryIdentity = Pick<
   "provider" | "owner" | "project" | "name" | "baseBranch"
 >;
 
+/** Stored settings. A previous replica parses only the 040 shape of GitHub. */
+export function storedTerraformSettings(settings: TerraformSettings) {
+  if (settings.provider !== "GitHub") return settings;
+  const stored = { ...settings };
+  delete stored.provider;
+  return stored;
+}
+
 /** The repository a pull request goes to. A GitHub repository keeps its 040 shape. */
 export function terraformRepository(settings: RepositoryIdentity) {
   return {

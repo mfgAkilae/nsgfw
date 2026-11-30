@@ -9,11 +9,15 @@ export const deploymentMessages = {
     depPullRequest: "Pull request #{number}",
     depPullAutoMerge: "Waiting for GitHub branch protection",
     depPullAutoComplete: "Waiting for Azure DevOps branch policies",
+    depPullRejectedByPolicy:
+      "An Azure DevOps branch policy rejected the merge. Fix the policy or abandon the pull request.",
     depPullManualMerge: "Waiting for a manual merge",
     depPullAwaitAzure: "Merged. Waiting for Azure observation.",
     depPullObserved: "Applied and observed in Azure",
     depPullApplyTimeout: "Merged. Apply timeout expired.",
     depPullClosed: "Closed",
+    depPullForeignMerge:
+      "Merged with changes this step did not publish. Review the repository.",
     deployments: "Deployments",
     depHistory: "Deployment history",
     driftTab: "Drift",
@@ -100,11 +104,15 @@ export const deploymentMessages = {
     depPullRequest: "Pull Request #{number}",
     depPullAutoMerge: "Wartet auf GitHub Branch Protection",
     depPullAutoComplete: "Wartet auf Azure DevOps Branch Policies",
+    depPullRejectedByPolicy:
+      "Eine Azure DevOps Branch Policy hat den Merge abgelehnt. Passe die Policy an oder verwirf den Pull Request.",
     depPullManualMerge: "Wartet auf einen manuellen Merge",
     depPullAwaitAzure: "Gemergt. Wartet auf die Azure-Beobachtung.",
     depPullObserved: "In Azure angewendet und beobachtet",
     depPullApplyTimeout: "Gemergt. Apply Timeout abgelaufen.",
     depPullClosed: "Geschlossen",
+    depPullForeignMerge:
+      "Mit Änderungen gemergt, die dieser Step nicht veröffentlicht hat. Prüfe das Repository.",
     deployments: "Deployments",
     depHistory: "Deployment-Verlauf",
     driftTab: "Drift",

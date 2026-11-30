@@ -1,17 +1,22 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PullRequest, Repository, RepositoryWriter } from "./index.js";
+import { UnverifiableRevision } from "./index.js";
 
 /** Azure DevOps Services REST API 7.1, authenticated as the Tool identity. */
 const apiVersion = "7.1";
 const scope = "499b84ac-1321-427f-aa17-267ca6975798/.default";
 const mergeTypePolicy = "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab";
 const noIdentity = "00000000-0000-0000-0000-000000000000";
+// A longer throttle holds the caller's transaction too long. Its next cycle retries.
+const throttleWaitMs = 5_000;
 
 interface AzureDevOpsOptions {
   credential: {
     getToken(scope: string): Promise<{ token: string } | null>;
   };
   fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<unknown>;
 }
 
 export class AzureDevOpsError extends Error {
@@ -26,6 +31,7 @@ interface AzureDevOpsPull {
   mergeStatus?: string;
   isDraft?: boolean;
   closedDate?: string;
+  sourceRefName?: string;
   lastMergeSourceCommit?: { commitId?: string };
   lastMergeCommit?: { commitId?: string };
   autoCompleteSetBy?: { id?: string } | null;
@@ -102,6 +108,14 @@ function head(pull: AzureDevOpsPull) {
   return isSha(sha) ? sha : undefined;
 }
 
+function retryDelay(value: string | null) {
+  if (value === null) return undefined;
+  const ms = /^\d+$/.test(value.trim())
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : undefined;
+}
+
 function autoCompleting(pull: AzureDevOpsPull) {
   const id = pull.autoCompleteSetBy?.id;
   return Boolean(id && id !== noIdentity);
@@ -132,11 +146,16 @@ function view(repository: Repository, pull: AzureDevOpsPull): PullRequest {
     ...(state === "merged" && isSha(mergeSha) && { mergeSha }),
     ...(state === "merged" && pull.closedDate && { mergedAt: pull.closedDate }),
     state,
+    ...(state === "open" &&
+      pull.mergeStatus === "rejectedByPolicy" && {
+        rejectedByPolicy: true as const,
+      }),
   };
 }
 
 export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
   const http = options.fetch ?? fetch;
+  const sleep = options.sleep ?? delay;
   const identities = new Map<string, Promise<string>>();
 
   async function send(
@@ -147,17 +166,27 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
   ) {
     const access = await options.credential.getToken(scope);
     if (!access) throw new Error("Azure DevOps credential unavailable");
-    const response = await http(target, {
-      method,
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        authorization: "Bearer " + access.token,
-        accept,
-        "content-type": "application/json",
-      },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
-    });
+    const request = () =>
+      http(target, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          authorization: "Bearer " + access.token,
+          accept,
+          "content-type": "application/json",
+        },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+      });
+    let response = await request();
+    if (response.status === 429) {
+      const wait = retryDelay(response.headers.get("retry-after"));
+      if (wait !== undefined && wait <= throttleWaitMs) {
+        await response.body?.cancel();
+        await sleep(wait);
+        response = await request();
+      }
+    }
     // Azure DevOps answers an unauthenticated request with 203 and a sign-in page.
     if (!response.ok || response.status === 203)
       throw new AzureDevOpsError(response.status);
@@ -186,16 +215,29 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
   }
 
   async function branchHead(repository: Repository, branch: string) {
-    const refs = await json<{ value: { name: string; objectId: string }[] }>(
-      api(repository, "refs", { filter: "heads/" + branch }),
-    );
-    // The filter matches by prefix.
-    const ref = refs.value.find(
-      (entry) => entry.name === "refs/heads/" + branch,
-    );
-    if (ref && !isSha(ref.objectId))
-      throw new Error("Invalid Azure DevOps branch revision");
-    return ref?.objectId;
+    const target = api(repository, "refs", {
+      filter: "heads/" + branch,
+      $top: "1000",
+    });
+    for (let page = 0; page < 20; page++) {
+      const response = await send(target);
+      const refs = (await response.json()) as {
+        value?: { name: string; objectId: string }[];
+      };
+      // The filter matches by prefix.
+      const ref = refs.value?.find(
+        (entry) => entry.name === "refs/heads/" + branch,
+      );
+      if (ref) {
+        if (!isSha(ref.objectId))
+          throw new Error("Invalid Azure DevOps branch revision");
+        return ref.objectId;
+      }
+      const next = response.headers.get("x-ms-continuationtoken");
+      if (!next) return undefined;
+      target.searchParams.set("continuationToken", next);
+    }
+    throw new Error("Too many Azure DevOps branches");
   }
 
   async function baseSha(repository: Repository) {
@@ -325,7 +367,13 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
     return pending;
   }
 
-  async function update(repository: Repository, number: number, body: object) {
+  async function update(
+    repository: Repository,
+    number: number,
+    body: object,
+    refused: (status: number) => boolean = (status) =>
+      status === 409 || status === 412,
+  ) {
     try {
       await json(
         api(repository, "pullrequests/" + String(number)),
@@ -334,13 +382,24 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
       );
       return true;
     } catch (error) {
-      if (
-        error instanceof AzureDevOpsError &&
-        (error.status === 409 || error.status === 412)
-      )
+      if (error instanceof AzureDevOpsError && refused(error.status))
         return false;
       throw error;
     }
+  }
+
+  // lastMergeSourceCommit trails a push to the source branch.
+  async function sourceMoved(
+    repository: Repository,
+    pull: AzureDevOpsPull,
+    expectedHead: string,
+  ) {
+    const source = pull.sourceRefName;
+    return (
+      !source?.startsWith("refs/heads/") ||
+      (await branchHead(repository, source.slice("refs/heads/".length))) !==
+        expectedHead
+    );
   }
 
   function waiting(pull: AzureDevOpsPull, expectedHead: string) {
@@ -530,6 +589,26 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
     async pullRequest(repository, number) {
       return view(repository, await pull(repository, number));
     },
+    async changedFiles(repository, revision) {
+      if (!isSha(revision))
+        throw new UnverifiableRevision("Invalid repository revision");
+      const parent = (await commit(repository, revision)).parents[0];
+      if (!isSha(parent))
+        throw new UnverifiableRevision("Repository revision has no parent");
+      const before = files(await tree(repository, parent, false));
+      const after = files(await tree(repository, revision, false));
+      return [...new Set([...before.keys(), ...after.keys()])]
+        .filter((path) => {
+          const old = before.get(path);
+          const found = after.get(path);
+          return (
+            old?.objectId !== found?.objectId ||
+            old?.mode !== found?.mode ||
+            old?.type !== found?.type
+          );
+        })
+        .sort();
+    },
     async close(repository, number) {
       if ((await pull(repository, number)).status === "active")
         await json(api(repository, "pullrequests/" + String(number)), "PATCH", {
@@ -569,18 +648,25 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
       ) {
         // Azure DevOps enforces branch policies and rejects a changed head.
         await beforeSend?.();
+        if (await sourceMoved(repository, current, expectedHead)) return;
         if (
-          (await update(repository, number, {
-            status: "completed",
-            lastMergeSourceCommit: { commitId: expectedHead },
-            completionOptions,
-          })) ||
+          (await update(
+            repository,
+            number,
+            {
+              status: "completed",
+              lastMergeSourceCommit: { commitId: expectedHead },
+              completionOptions,
+            },
+            (status) => status >= 400 && status < 500 && status !== 429,
+          )) ||
           !waiting(await pull(repository, number), expectedHead)
         )
           return;
       }
       const self = await identity(repository);
       await beforeSend?.();
+      if (await sourceMoved(repository, current, expectedHead)) return;
       await update(repository, number, {
         autoCompleteSetBy: { id: self },
         completionOptions,

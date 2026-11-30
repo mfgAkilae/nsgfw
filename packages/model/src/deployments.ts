@@ -107,6 +107,9 @@ export const deploymentDetailSchema = summary.extend({
         autoMerge: z.boolean(),
         // API replicas before migration 045 omit the provider: GitHub.
         provider: z.enum(["GitHub", "AzureDevOps"]).optional(),
+        rejectedByPolicy: z.boolean().optional(),
+        // Merged with a head or files the step did not publish.
+        foreignMerge: z.boolean().optional(),
       }),
     )
     .optional(),

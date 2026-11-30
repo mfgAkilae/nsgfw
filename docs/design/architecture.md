@@ -278,7 +278,7 @@ E-mail goes through SMTP, or through Graph `Mail.Send` scoped to one mailbox wit
 ### Git providers
 
 - GitHub.com and GitHub Enterprise Server through a GitHub App with short-lived installation tokens.
-- Azure DevOps Services through the Tool identity as a user with Contribute and Contribute to pull requests on the Environment's repository, plus "View builds" on its pipeline to show a policy deny in the apply ([Grilling: Policy and security-layer visibility][t21], point 10).
+- Azure DevOps Services through the Tool identity as a user with Contribute and Contribute to pull requests on the Environment's repository, plus "View builds" on its pipeline to show a policy deny in the apply ([Grilling: Policy and security-layer visibility][t21], point 10). Outside the project's Contributors group it also needs Read and Create branch. The organization must be connected to the Microsoft Entra tenant of the Tool identity.
 
 The tool polls the providers. It needs no inbound webhook, so it also works on-premises.
 

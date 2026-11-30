@@ -1348,6 +1348,17 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
     },
   ])
     expect((await check(invalid)).statusCode).toBe(400);
+  const sent = devops.requests.length;
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  const disabled = await check(settings);
+  expect(disabled.statusCode).toBe(409);
+  expect(disabled.json()).toMatchObject({ code: "azureDevOpsDisabled" });
+  expect(devops.requests).toHaveLength(sent);
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
   const checks = git.allowsAutoMerge.mock.calls.length;
   const preview = await check(settings);
   expect(preview.statusCode, preview.body).toBe(200);
@@ -1518,4 +1529,94 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
   });
   expect(moved?.terraform?.project).toBeUndefined();
   expect(moved?.terraformBootstrap).toBeUndefined();
+  // A previous replica parses GitHub settings without a provider.
+  const stored = await db
+    .selectFrom("environment")
+    .select(sql<boolean>`terraform_settings ? 'provider'`.as("provider"))
+    .where("id", "=", env.id)
+    .executeTakeFirstOrThrow();
+  expect(stored.provider).toBe(false);
+  await sql`delete from arm_environment_lease where environment_id=${env.id}`.execute(
+    db,
+  );
+  expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(1);
+});
+
+it("keeps Azure DevOps onboarding off until the migration owner enables it and leaves existing Azure DevOps Environments editable", async () => {
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  const terraform = {
+    pathPattern: ".",
+    autoMerge: false,
+    contractVersion: 1,
+    applyTimeoutMinutes: 120,
+  };
+  const row = (settings: object) => ({
+    id: randomUUID(),
+    tenant_id: tenantId,
+    name: "Rollout",
+    scope: JSON.stringify({ kind: "subscriptions", subscriptionIds: [] }),
+    deployment_mode: "Terraform" as const,
+    terraform_settings: JSON.stringify({ ...terraform, ...settings }),
+    nsg_pattern: "nsg",
+    resource_group_pattern: "rg",
+    inventory: "unreadable" as const,
+    checked_at: new Date(),
+    next_check_at: new Date(),
+  });
+  await expect(
+    db.insertInto("environment").values(row(devops.settings)).execute(),
+  ).rejects.toThrow("Azure DevOps Environments are not enabled");
+  const github = row({ owner: "test", name: "rollout", baseBranch: "main" });
+  await db.insertInto("environment").values(github).execute();
+  await expect(
+    db
+      .updateTable("environment")
+      .set({
+        terraform_settings: JSON.stringify({
+          ...terraform,
+          ...devops.settings,
+        }),
+      })
+      .where("id", "=", github.id)
+      .execute(),
+  ).rejects.toThrow("Azure DevOps Environments are not enabled");
+  const settings = (patch: object) =>
+    app.inject({
+      url: "/api/environments/" + github.id + "/settings",
+      method: "PATCH",
+      headers: { origin },
+      cookies: admin,
+      payload: { terraform: patch },
+    });
+  expect((await settings(devops.settings)).statusCode).toBe(409);
+
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
+  expect((await settings(devops.settings)).statusCode).toBe(204);
+  // Rolling back the switch must not lock the Environment or its daily check.
+  await sql`update instance_commit_policy set azure_devops_enabled=false`.execute(
+    db,
+  );
+  expect((await settings({ autoMerge: true })).statusCode).toBe(204);
+  await db
+    .insertInto("environment")
+    .values({ ...row(devops.settings), id: github.id })
+    .onConflict((conflict) =>
+      conflict.column("id").doUpdateSet({
+        revision: sql<number>`environment.revision + 1`,
+      }),
+    )
+    .execute();
+  expect(
+    (
+      await db
+        .selectFrom("environment")
+        .select("terraform_settings")
+        .where("id", "=", github.id)
+        .executeTakeFirstOrThrow()
+    ).terraform_settings,
+  ).toMatchObject({ provider: "AzureDevOps", autoMerge: true });
 });

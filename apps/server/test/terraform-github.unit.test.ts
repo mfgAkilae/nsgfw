@@ -233,3 +233,86 @@ it("checks Drift after Git object preparation and again before PR creation on br
   await expect(attempt()).resolves.toMatchObject({ number: 1 });
   expect({ refs, pulls }).toEqual({ refs: 1, pulls: 1 });
 });
+
+it("lists the files a merge commit changed against its first parent from complete trees", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "main" };
+  const origin = "/repos/test/terraform/";
+  const merge = "a".repeat(40);
+  const parent = "b".repeat(40);
+  let truncated = false;
+  const trees: Record<string, object[]> = {
+    after: [
+      { path: "roots", type: "tree", mode: "040000", sha: "t1" },
+      {
+        path: "roots/nsgfw.contract.json",
+        type: "blob",
+        mode: "100644",
+        sha: "c2",
+      },
+      { path: "roots/main.tf", type: "blob", mode: "100755", sha: "m1" },
+      { path: "extra.tf", type: "blob", mode: "100644", sha: "e1" },
+    ],
+    before: [
+      { path: "roots", type: "tree", mode: "040000", sha: "t0" },
+      {
+        path: "roots/nsgfw.contract.json",
+        type: "blob",
+        mode: "100644",
+        sha: "c1",
+      },
+      { path: "roots/main.tf", type: "blob", mode: "100644", sha: "m1" },
+      { path: "old.tf", type: "blob", mode: "100644", sha: "o1" },
+      { path: "README.md", type: "blob", mode: "100644", sha: "r1" },
+    ],
+  };
+  const provider = vi.fn<typeof fetch>((input) => {
+    const path = new URL(href(input)).pathname;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "git/commits/" + merge)
+      return json({ tree: { sha: "after" }, parents: [{ sha: parent }] });
+    if (path === origin + "git/commits/" + parent)
+      return json({ tree: { sha: "before" }, parents: [] });
+    const tree = /\/git\/trees\/(\w+)$/.exec(path)?.[1];
+    if (tree && trees[tree])
+      return json({
+        truncated: tree === "after" && truncated,
+        tree: trees[tree],
+      });
+    throw new Error("Unexpected GitHub request " + path);
+  });
+  const git = githubApp({
+    appId: "613",
+    privateKeySecret: "fake",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    fetch: provider,
+    now: () => Date.parse("2030-01-01"),
+  });
+  expect(await git.changedFiles(repo, merge)).toEqual([
+    "README.md",
+    "extra.tf",
+    "old.tf",
+    "roots/main.tf",
+    "roots/nsgfw.contract.json",
+  ]);
+  expect(
+    provider.mock.calls
+      .map(([url]) => new URL(href(url)))
+      .filter((url) => url.pathname.includes("/git/trees/"))
+      .map((url) => url.searchParams.get("recursive")),
+  ).toEqual(["1", "1"]);
+  truncated = true;
+  await expect(git.changedFiles(repo, merge)).rejects.toThrow("incomplete");
+  await expect(git.changedFiles(repo, parent)).rejects.toThrow("no parent");
+  await expect(git.changedFiles(repo, "main")).rejects.toThrow(
+    "Invalid repository revision",
+  );
+});
