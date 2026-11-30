@@ -11,6 +11,7 @@ import {
   WriteOrderError,
   versionWriteState,
   type WriteState,
+  type WriteFacts,
   type TranslationSnapshot,
   MemberStepError,
   memberStepFailure,
@@ -29,6 +30,7 @@ import {
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
+import { recordDeletedMembers } from "./member-adopt.js";
 import {
   managedAsgWriteDependencies,
   memberStepsRequired,
@@ -38,6 +40,7 @@ import {
   deployedMembership,
   memberWrite,
   memberWriteKinds,
+  seedAdoptedAsgs,
 } from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
@@ -124,14 +127,27 @@ async function deploymentInputs(
       .execute()
   ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
   const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
-  const { deployed: confirmedMembers, target: desiredMembers } =
-    memberStepStates(
-      await deployedMembership(trx, tenant),
-      addresses,
-      stored.inventory,
-      arm,
-      asgMembers,
-    );
+  const membership = await deployedMembership(trx, tenant);
+  const adopted = new Map(
+    membership.adopted.map((a) => [a.value.id.toLowerCase(), a.baseline]),
+  );
+  const { deployed: confirmed, target: desiredMembers } = memberStepStates(
+    membership,
+    addresses,
+    stored.inventory,
+    arm,
+    asgMembers,
+  );
+  // An adopted ASG the Version still uses gets its marker through a write
+  // against the adopted state. Otherwise it is deleted like any other.
+  const targeted = new Set(desiredMembers.asgs.map((a) => a.id.toLowerCase()));
+  const confirmedMembers = {
+    ...confirmed,
+    asgs: confirmed.asgs.filter(
+      (a) =>
+        !adopted.has(a.id.toLowerCase()) || !targeted.has(a.id.toLowerCase()),
+    ),
+  };
   // Only membership that member steps cannot write still holds writes.
   const stepped = new Set(
     [...confirmedMembers.asgs, ...desiredMembers.asgs].map((a) =>
@@ -177,9 +193,21 @@ async function deploymentInputs(
     deployed,
     confirmedMembers,
     desiredMembers,
+    adopted,
     members,
     facts,
   };
+}
+
+/** The Deployed state and planning facts of a Version, for a membership
+ * Overwrite that plans member steps from Azure back to the Deployed state. */
+export async function deployedPlanInputs(
+  trx: Kysely<Database>,
+  tenant: string,
+  planVersion: number,
+): Promise<{ deployed: WriteState; facts: WriteFacts }> {
+  const { deployed, facts } = await deploymentInputs(trx, tenant, planVersion);
+  return { deployed, facts };
 }
 
 // Called under the publication lock. An open older Terraform PR may still be
@@ -453,6 +481,8 @@ export async function prepareDeployment(
     }
     const version = job.version;
     const planVersion = job.latest;
+    await recordDeletedMembers(trx, env, planVersion);
+    await seedAdoptedAsgs(trx, tenant, planVersion);
     const {
       stored,
       nsgs,
@@ -464,6 +494,7 @@ export async function prepareDeployment(
       deployed,
       confirmedMembers,
       desiredMembers,
+      adopted,
       members: heldMembers,
       facts,
     } = await deploymentInputs(trx, tenant, planVersion);
@@ -636,7 +667,15 @@ export async function prepareDeployment(
         .filter((w) => memberWriteKinds.includes(w.kind))
         .map((w) => [
           w.id,
-          memberWrite(w, instance.id, version, deployedNics, desiredNics),
+          memberWrite(
+            w,
+            instance.id,
+            version,
+            deployedNics,
+            desiredNics,
+            [...confirmedMembers.asgs, ...desiredMembers.asgs],
+            adopted,
+          ),
         ]),
     );
     for (const { before, after, wait, crossings } of plan.edges) {

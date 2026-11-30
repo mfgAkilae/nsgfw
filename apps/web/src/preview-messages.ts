@@ -32,6 +32,8 @@ export const previewMessages = {
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
     previewCounts:
       "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# write step} other {# write steps}}",
+    previewPlanCounts:
+      "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# write step} other {# write steps}} · {writes, plural, one {# write} other {# writes}}",
     previewWrites: "Planned writes",
     createNsg: "Create NSG",
     updateNsg: "Update NSG",
@@ -98,6 +100,8 @@ export const previewMessages = {
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",
     previewCounts:
       "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# Write-Step} other {# Write-Steps}}",
+    previewPlanCounts:
+      "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# Write-Step} other {# Write-Steps}} · {writes, plural, one {# Write} other {# Writes}}",
     previewWrites: "Geplante Writes",
     createNsg: "NSG anlegen",
     updateNsg: "NSG ändern",

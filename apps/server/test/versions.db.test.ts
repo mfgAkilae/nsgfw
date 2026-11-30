@@ -8893,9 +8893,11 @@ it("checks every pinned resource and regional usage through loopback before publ
       detail: "Drift: " + south.subnet,
     });
     expect(blocked.status).toBe(409);
-    const [first, retry] = reads;
+    // The pre-check reads run in parallel; the first request is throttled and
+    // its retry follows the other reads after Retry-After.
+    const [first] = reads;
+    const retry = reads.slice(1).find((read) => read.id === first?.id);
     if (!first || !retry) throw new Error("Missing throttled read or retry.");
-    expect(first.id).toBe(retry.id);
     expect(retry.time - first.time).toBeGreaterThanOrEqual(990);
     expect(new Set(reads.map((r) => r.id))).toEqual(
       new Set([

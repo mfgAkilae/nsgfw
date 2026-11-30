@@ -27,8 +27,21 @@ export function retryDelay(header: string | undefined, attempt: number) {
 }
 
 export class AzureReadError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    /** The ARM error code from the response body. */
+    readonly code?: string,
+  ) {
     super("Azure read failed.");
+  }
+}
+
+function armErrorCode(body: string | null | undefined) {
+  try {
+    const code = record(record(JSON.parse(body ?? "")).error).code;
+    return typeof code === "string" ? code : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -87,7 +100,11 @@ export function azureRead(
         throw new Error("Incomplete tenant subscription scope.");
       if (result.response.status === 200 && result.response.bodyAsText)
         return record(JSON.parse(result.response.bodyAsText));
-      if (!result.retry) throw new AzureReadError(result.response.status);
+      if (!result.retry)
+        throw new AzureReadError(
+          result.response.status,
+          armErrorCode(result.response.bodyAsText),
+        );
       if (attempt >= 2 || result.delay > 15000)
         throw new AzureReadDeferred("Azure read failed.", result.delay);
       await sleep(result.delay);

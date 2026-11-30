@@ -1,6 +1,7 @@
 import { createHttpHeaders, type HttpClient } from "@azure/core-rest-pipeline";
 import { expect, it, vi } from "vitest";
 import {
+  armDifferences,
   armMatches,
   armWritePayload,
   deploymentArm,
@@ -174,6 +175,75 @@ it.each(["networkSecurityGroups", "applicationSecurityGroups"])(
   },
 );
 
+it("reports a Managed ASG on an IPv6 IP configuration as Drift and takes only that ASG off again", () => {
+  const group = (name: string) =>
+    "/subscriptions/00221100-0000-4000-8000-00000000f001/resourcegroups/review/providers/microsoft.network/applicationsecuritygroups/" +
+    name;
+  const v4 = {
+    name: "primary",
+    properties: {
+      privateIPAddress: "10.1.1.4",
+      privateIPAddressVersion: "IPv4",
+      applicationSecurityGroups: [{ id: group("batch") }],
+    },
+  };
+  const live = {
+    id: "/subscriptions/00221100-0000-4000-8000-00000000f001/resourceGroups/review/providers/Microsoft.Network/networkInterfaces/vm-web1",
+    location: "westeurope",
+    properties: {
+      ipConfigurations: [
+        v4,
+        {
+          name: "v6",
+          properties: {
+            privateIPAddress: "2001:db8::4",
+            privateIPAddressVersion: "IPv6",
+            applicationSecurityGroups: [
+              { id: group("external") },
+              { id: group("admins") },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const deployed = {
+    kind: "nic" as const,
+    asgs: [group("batch")],
+    managed: [group("admins"), group("batch")],
+  };
+  expect(armDifferences(live, deployed)).toEqual([
+    {
+      field: "ipv6ApplicationSecurityGroups/" + group("admins"),
+      deployed: "false",
+      azure: "true",
+    },
+  ]);
+  expect(armMatches(live, deployed)).toBe(false);
+  // The Overwrite expects the ASG on IPv6 and writes the Deployed state.
+  expect(armMatches(live, { ...deployed, ipv6: [group("admins")] })).toBe(true);
+  const payload = armWritePayload(live, deployed) as {
+    properties: { ipConfigurations: unknown[] };
+  };
+  expect(payload.properties.ipConfigurations).toEqual([
+    { ...v4, properties: { ...v4.properties } },
+    {
+      name: "v6",
+      properties: {
+        privateIPAddress: "2001:db8::4",
+        privateIPAddressVersion: "IPv6",
+        applicationSecurityGroups: [{ id: group("external") }],
+      },
+    },
+  ]);
+  expect(
+    armMatches(
+      { ...live, properties: { ...live.properties, ...payload.properties } },
+      deployed,
+    ),
+  ).toBe(true);
+});
+
 it("writes Managed ASG membership on the IPv4 IP configurations only and sends IPv6 back unchanged", () => {
   const nic =
     "/subscriptions/00221100-0000-4000-8000-00000000f001/resourceGroups/review/providers/Microsoft.Network/networkInterfaces/vm-web1";
@@ -185,7 +255,7 @@ it("writes Managed ASG membership on the IPv4 IP configurations only and sends I
     properties: {
       privateIPAddress: "2001:db8::4",
       privateIPAddressVersion: "IPv6",
-      applicationSecurityGroups: [{ id: group("admins") }],
+      applicationSecurityGroups: [{ id: group("external") }],
     },
   };
   const live = {
@@ -267,4 +337,31 @@ it("writes Managed ASG membership on the IPv4 IP configurations only and sends I
     tags: { "nsgfw-managed-by": "instance" },
     properties: {},
   });
+});
+
+it("expects an ASG adopted in place untagged when its baseline holds a null marker", () => {
+  const asg = (tags: Record<string, string>) => ({
+    id: "/subscriptions/00221100-0000-4000-8000-00000000f001/resourceGroups/review/providers/Microsoft.Network/applicationSecurityGroups/legacy",
+    location: "eastus",
+    tags,
+    properties: { provisioningState: "Succeeded" },
+  });
+  const baseline = {
+    kind: "asg" as const,
+    location: "eastus",
+    tags: { "nsgfw-managed-by": null },
+  };
+  expect(armMatches(asg({ team: "legacy" }), baseline)).toBe(true);
+  expect(
+    armMatches(
+      asg({ team: "legacy", "nsgfw-managed-by": "another-instance" }),
+      baseline,
+    ),
+  ).toBe(false);
+  expect(
+    armMatches(asg({ "nsgfw-managed-by": "instance" }), {
+      ...baseline,
+      tags: { "nsgfw-managed-by": "instance" },
+    }),
+  ).toBe(true);
 });

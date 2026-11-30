@@ -75,6 +75,7 @@ export {
   MemberStepError,
   type ManagedAsgState,
   type MemberAtom,
+  type MemberFlowChange,
   type MemberStepFlow,
   type MemberStepPlan,
   type MemberStepWrite,

@@ -199,6 +199,9 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "043-precheck-waivers",
         "044-terraform-drift",
         "045-terraform-azure-devops",
+        "046-asg-auto-adopt",
+        "047-asg-membership-drift",
+        "048-preview-member-writes",
         "049-terraform-drift-console",
       ]);
       expect(await receipts()).toEqual(receipt);

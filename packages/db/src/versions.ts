@@ -36,6 +36,7 @@ import {
 } from "./inventory-flags.js";
 import { neutralSnapshot } from "./inventory-adopt.js";
 import { inventoryActor } from "./inventory-delta.js";
+import { automaticAdoptEnvironments } from "./member-adopt.js";
 import {
   importedBaseline,
   deployedBaseline,
@@ -70,11 +71,13 @@ import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
+  targetMembership,
   versionWriteState,
   type DraftPreview,
   type Flow,
   type TranslationSnapshot,
 } from "@nsgfw/engine";
+import { memberPrecheckWrites } from "./deployment-members.js";
 import {
   currentPreview,
   loadPreview,
@@ -523,7 +526,7 @@ export async function publishVersion(
     ];
   }
   await sql`select set_config('nsgfw.managed_asg_publication',${request.setId},true),set_config('nsgfw.external_asg_publication',${request.setId},true),
-    set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
+    set_config('nsgfw.inventory_publication',${request.setId},true),set_config('nsgfw.asg_auto_adopt_publication',${request.setId},true)`.execute(
     trx,
   );
   const publication = await scopeTranslationPublication(
@@ -706,7 +709,8 @@ export async function publishApprovedExpiries(
   }>`select s.id,s.revision,s.base_version as base,s.description,s.owner_id as owner, (${preparedRevert}) as revert,(${preparedRetranslation}) as retranslation
     from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
     where s.tenant_id=${settings.tenantId} and (s.owner_id=${expiryPublisher.id} or (${preparedRevert}) or (${preparedRetranslation}) or (s.owner_id=${inventoryActor} and s.inventory_adopt is not null)) and not s.discarded
-    and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
+    and (s.inventory_adopt @> '{"closesOnly": true}'::jsonb or s.inventory_adopt @> '{"automatic": true}'::jsonb
+      or exists(select from change_set_approval a where a.set_id=s.id and a.invalidated_at is null))
     and not exists(select from version_commit v where v.set_id=s.id) order by s.id`.execute(
     db,
   );
@@ -964,7 +968,12 @@ async function publishReviewedVersion(
     !!source.adopt &&
     reviewedDraft.edits.every((e) => e.kind === "inventory");
   const reviewedAuto =
-    qualifiesForAutomaticAdopt && closingAdoptEnvironments(reviewedOrdinary);
+    qualifiesForAutomaticAdopt &&
+    automaticAdoptEnvironments(
+      source.adopt,
+      reviewedDraft.candidate,
+      reviewedOrdinary,
+    );
   if (
     reviewedAuto &&
     !(await validInventoryProposal(db, tenantId, request.setId))
@@ -1112,10 +1121,20 @@ async function publishReviewedVersion(
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
     const held = (reviewedHeld = await heldWrites(db));
+    const members = memberPrecheckWrites(
+      reviewed.plan.writes,
+      instance.id,
+      plannedVersion,
+      reviewedDraft.memberSteps?.deployed.members ?? [],
+      targetMembership(snapshot.base.addresses, snapshot.inventory).members,
+    );
     const adopted = await terraformDriftAdoptions(db, request.setId);
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
+        const member = members.get(w.id);
+        if (member)
+          return { resourceId: w.resourceId, kind: w.kind, ...member };
         const id = w.resourceId.toLowerCase(),
           zone = zones.get(id),
           prior = previous.get(id);
@@ -1323,7 +1342,7 @@ async function publishReviewedVersion(
     const automaticAdoptEnvironmentIds =
       qualifiesForAutomaticAdopt &&
       draft.edits.every((e) => e.kind === "inventory") &&
-      closingAdoptEnvironments(ordinary);
+      automaticAdoptEnvironments(source.adopt, draft.candidate, ordinary);
     if (!isDeepStrictEqual(automaticAdoptEnvironmentIds, reviewedAuto))
       return { status: 409, body: { reason: "inventoryChanged" } } as const;
     const translated = automaticAdoptEnvironmentIds
