@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { policyPrecheck } from "../src/policy-precheck.js";
+import { findingKey } from "@nsgfw/db";
+import { policyGate, policyPrecheck } from "../src/policy-precheck.js";
 
 it("collects every planned write even after a Deny, and attributes an indexed NSG rule", async () => {
   const group =
@@ -82,4 +83,47 @@ it("rejects a missing PUT target before contacting ARM", async () => {
     check([{ kind: "updateNsg", resourceId: "nsg", target: null }]),
   ).rejects.toThrow("planned target");
   expect(read).not.toHaveBeenCalled();
+});
+
+it("matches the waivers at stage 1 even without a deny finding and asks for them only when a deployment is blocked", async () => {
+  const deny = {
+    resourceId: "/subscriptions/a/resourceGroups/b/nsg",
+    assignmentId: "/providers/Microsoft.Authorization/policyAssignments/a",
+    displayName: "Guardrail",
+    effect: "Deny",
+    reason: "Denied",
+    ruleName: null,
+  };
+  const audit = { ...deny, effect: "Audit" };
+  let findings = [audit];
+  const waivers = vi.fn(() => Promise.resolve(new Set([findingKey(deny)])));
+  const gate = policyGate(
+    () =>
+      Promise.resolve({
+        blocked: findings.some((f) => f.effect === "Deny"),
+        findings,
+      }),
+    waivers,
+  );
+  const commit = {
+    stage: "commit" as const,
+    setId: "set",
+    revision: 2,
+    baseVersion: 1,
+    waivers: [],
+  };
+  const deployment = {
+    stage: "deployment" as const,
+    version: 2,
+    environmentId: "env",
+  };
+  expect(await gate([], commit)).toBe(null);
+  expect(waivers).toHaveBeenLastCalledWith(commit, [audit]);
+  expect(await gate([], deployment)).toBe(null);
+  expect(waivers).toHaveBeenCalledOnce();
+  findings = [deny];
+  expect(await gate([], deployment)).toBe(null);
+  expect(waivers).toHaveBeenLastCalledWith(deployment, [deny]);
+  findings = [deny, { ...deny, reason: "Changed" }];
+  expect(await gate([], commit)).toBe("Azure Policy denies a planned write.");
 });
