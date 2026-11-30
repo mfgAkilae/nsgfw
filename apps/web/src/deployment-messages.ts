@@ -53,6 +53,8 @@ export const deploymentMessages = {
       "Azure may apply the leave of a Managed ASG from an IPv6 IP configuration late.",
     driftNicDeleted:
       "The network interface is deleted in Azure. The newest Version still holds it in an ASG object; the adoption of member changes removes it there.",
+    driftAsgHandover:
+      "Someone else marked this ASG before nsgfw marked it after the adoption in place. An Overwrite would remove that marker, so only a Handover takes the ASG over.",
     driftAdoptFailure:
       "Could not prepare this change. Check the current Drift, your open Change set and the Rule placement.",
     driftEmpty: "No confirmed Drift in this view.",
@@ -202,6 +204,8 @@ export const deploymentMessages = {
       "Azure wendet das Entfernen einer Managed ASG aus einer IPv6 IP Configuration womöglich verzögert an.",
     driftNicDeleted:
       "Das Network Interface ist in Azure gelöscht. Die neueste Version hält es noch in einem ASG-Objekt; das Adopt der Member-Änderungen entfernt es dort.",
+    driftAsgHandover:
+      "Jemand anderes hat diese ASG markiert, bevor nsgfw sie nach dem Adopt in place markiert hat. Ein Overwrite würde diesen Marker entfernen; nur ein Handover übernimmt die ASG.",
     driftAdoptFailure:
       "Change set konnte nicht vorbereitet werden. Prüfe den aktuellen Drift, dein offenes Change set und das Rule Placement.",
     driftEmpty: "Kein bestätigter Drift in dieser Ansicht.",
