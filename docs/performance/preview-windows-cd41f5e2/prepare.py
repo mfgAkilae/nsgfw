@@ -4,7 +4,9 @@ import subprocess
 
 parser = argparse.ArgumentParser(description="Prepare the bounded Windows Full Estate Preview benchmark")
 parser.add_argument("destination", type=Path)
-parser.add_argument("--two-replicas", action="store_true")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--two-replicas", action="store_true")
+mode.add_argument("--warm-only", action="store_true")
 args = parser.parse_args()
 dest = args.destination
 dest.mkdir()
@@ -47,6 +49,22 @@ runner = replace_once(runner, '        record(role, "logs"', '''        if role 
         record(role, "logs"''')
 runner = replace_once(runner, '"preview.mjs", 5400', '"preview.mjs", 1200')
 runner = replace_once(runner, '    start("api",', '    if os.environ.get("BENCH_WARM_PROBE") == "1":\n        if job("probe", "2", "4g", "warm-follow-up.mjs", 60):\n            raise RuntimeError("Snapshot warm follow-up did not pass")\n    start("api",')
+if args.warm_only:
+    runner = replace_once(
+        runner,
+        '    if os.environ.get("BENCH_WARM_PROBE") == "1":',
+        '    if full:',
+    )
+    runner = replace_once(
+        runner,
+        '            raise RuntimeError("Snapshot warm follow-up did not pass")',
+        '            raise RuntimeError("Snapshot warm follow-up did not pass")\n        sys.exit(0)',
+    )
+    runner = replace_once(
+        runner,
+        'assert profile in ("pilot", "full")',
+        'assert profile == "full"',
+    )
 (bench / "warm-follow-up.mjs").write_bytes(Path(__file__).with_name("warm-follow-up.mjs").read_bytes())
 (dest / "run.py").write_text(runner, encoding="utf-8")
 

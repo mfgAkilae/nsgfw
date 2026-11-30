@@ -66,3 +66,18 @@ All 60 artifacts passed, with zero HTTP errors or timeouts. All 20 Editors at 20
 The candidate API cgroup peak was **1,990.80 MiB**, with Node max RSS of **1,985.63 MiB**, 100.654 CPU seconds and 354 of 721 periods throttled (36.360 throttled seconds). PostgreSQL peaked at 781.18 MiB and used 175.816 CPU seconds, including migration, Seed and the probe. It throttled in 214 of 1,708 periods (53.635 s). Both cgroups still had 2 vCPU / 4 GiB caps, zero swap, zero memory-cap hits and zero OOM events or kills. All three runs' Docker containers and networks were removed.
 
 The measured 2 vCPU / 4 GiB API cap had memory headroom for these workloads. The remaining latency at 1 and 200 NSGs rules out claiming the Preview SLO under any tested topology. The candidate reduced repeated transfer and observed edit-to-ready p95. Its suite remained bounded at 60 samples and the final 300-sample acceptance run was deferred. The separate Deployment Worker sizing is covered by its own run.
+
+## Correctness follow-up
+
+The measurements above describe the historical candidate at `c015a1e`. The follow-up guards Preview reuse against active row-level security (RLS) on either resolved relation. It first locks the relations using the ordinary projection with zero rows, then checks active RLS for the current Role. With RLS active, it reads the ordinary projection without attempting a tuple signature. The cache key also carries the locked projection's relation OIDs, attribute numbers and parser-resolved type OIDs. This preserves fresh reads across replacements that leave both heap storage and tuple identities intact.
+
+The PostgreSQL regression establishes a repeatable-read snapshot before committing policy or column DDL in a second connection. It checks both relations' AccessShare locks, statement-dependent RLS visibility for a non-owner, unchanged tuple identities after a rolled-back and then committed constant-default JSONB replacement, and a binary-compatible text-to-varchar change on the same heap. It verifies ordinary equality and a normal hit once the projection or policy is stable.
+
+The retention estimate charges every own JSON object property name at two units per UTF-16 code unit, even if the same name appears in many objects. Array elements retain their per-value charge. A local fixture count gives 125,145,044 units for the 40,000 rows before the tuple key. The per-worker bound is 128 MiB of estimated units. The separate published Rule Base remains at 64 MiB, with 31,182,246 units for the fixture's Rule Base.
+
+The probe-only path keeps the existing caps and fixture and exits after the cold read and warm follow-up. It starts no API container or Editor wave.
+
+```powershell
+python docs/performance/preview-windows-cd41f5e2/prepare.py E:/preview-correctness --warm-only
+python E:/preview-correctness/run.py full sha256:<verified-image-id>
+```

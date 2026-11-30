@@ -157,6 +157,54 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
     const granted = await restricted();
     expect(granted.resources).toEqual(fallback.resources);
     expect((await restricted()).resources).toBe(granted.resources);
+    for (const name of ["deployed_state", "environment"]) {
+      const table = sql.table(name);
+      await run.execute(async (trx) => {
+        await sql`set local role ${role}`.execute(trx);
+        // Establish the MVCC snapshot before policy DDL and before either
+        // target relation has been locked by the reader.
+        await sql`select pg_current_snapshot()`.execute(trx);
+        await db.transaction().execute(async (ddl) => {
+          await sql`alter table ${table} enable row level security`.execute(
+            ddl,
+          );
+          await sql`create policy expiry on ${table} for select to ${role}
+            using (statement_timestamp() < current_setting('test.preview_expiry')::timestamptz)`.execute(
+            ddl,
+          );
+        });
+        await sql`select set_config('test.preview_expiry','infinity',true)`.execute(
+          trx,
+        );
+        const visible = await observedPreviewState(trx, "two", reader);
+        expect(visible).toEqual(await observedPreviewState(trx, "two"));
+        expect(visible.resources).toHaveLength(3);
+        expect(Object.isFrozen(visible.resources)).toBe(false);
+        const locks = await sql<{
+          relation: string;
+        }>`select relation::regclass::text as relation
+          from pg_catalog.pg_locks
+          where pid=pg_backend_pid() and granted and mode='AccessShareLock'
+            and relation in ('deployed_state'::regclass,'environment'::regclass)
+          order by 1`.execute(trx);
+        expect(locks.rows).toEqual([
+          { relation: "deployed_state" },
+          { relation: "environment" },
+        ]);
+        await sql`select set_config('test.preview_expiry','-infinity',true)`.execute(
+          trx,
+        );
+        const hidden = await observedPreviewState(trx, "two", reader);
+        expect(hidden).toEqual(await observedPreviewState(trx, "two"));
+        expect(hidden.resources).toHaveLength(0);
+        expect(Object.isFrozen(hidden.resources)).toBe(false);
+      });
+      await sql`drop policy expiry on ${table}`.execute(db);
+      await sql`alter table ${table} disable row level security`.execute(db);
+      const restored = await restricted();
+      expect(restored).toEqual(granted);
+      expect((await restricted()).resources).toBe(restored.resources);
+    }
     await sql`revoke select (value),select on deployed_state from ${role}`.execute(
       db,
     );
@@ -167,6 +215,54 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
       expect(uncached).toEqual(rewritten);
       expect(Object.isFrozen(uncached.resources)).toBe(false);
     });
+
+    const beforeDdl = await sameSnapshot("two");
+    const beforeDdlTuple = await tuple();
+    const replaceValue = async (trx: typeof db) => {
+      await sql`alter table deployed_state drop column value`.execute(trx);
+      await sql`alter table deployed_state add column value jsonb not null
+        default '{"replacement":true}'::jsonb`.execute(trx);
+    };
+
+    const rollback = new Error("rollback projected column replacement");
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await replaceValue(trx);
+        expect(
+          (await observedPreviewState(trx, "two")).resources[0]?.value,
+        ).toEqual({ replacement: true });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    expect((await sameSnapshot("two")).resources).toBe(beforeDdl.resources);
+
+    await run.execute(async (trx) => {
+      await sql`select pg_current_snapshot()`.execute(trx);
+      await db.transaction().execute(replaceValue);
+      const fresh = await observedPreviewState(trx, "two", reader);
+      expect(fresh).toEqual(await observedPreviewState(trx, "two"));
+      expect(fresh.resources).not.toBe(beforeDdl.resources);
+      expect(fresh.resources[0]?.value).toEqual({ replacement: true });
+    });
+    expect((await tuple()).rows).toEqual(beforeDdlTuple.rows);
+    const afterDdl = await sameSnapshot("two");
+    expect((await sameSnapshot("two")).resources).toBe(afterDdl.resources);
+
+    // The projection type is part of the key even when PostgreSQL can use
+    // the same heap for a binary-compatible column type change.
+    const file = () =>
+      sql<{ file_id: string }>`select
+      pg_relation_filenode('deployed_state')::text as file_id`.execute(db);
+    const beforeType = await file();
+    await sql`alter table deployed_state alter column resource_id type varchar`.execute(
+      db,
+    );
+    expect((await file()).rows).toEqual(beforeType.rows);
+    expect((await tuple()).rows).toEqual(beforeDdlTuple.rows);
+    const changedType = await sameSnapshot("two");
+    expect(changedType.resources).toEqual(afterDdl.resources);
+    expect(changedType.resources).not.toBe(afterDdl.resources);
+    expect((await sameSnapshot("two")).resources).toBe(changedType.resources);
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

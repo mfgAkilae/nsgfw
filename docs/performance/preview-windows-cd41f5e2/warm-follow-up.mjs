@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { openDatabase } from "@nsgfw/db";
 import { observedPreviewState } from "../node_modules/@nsgfw/db/dist/draft-previews.js";
 import { previewDeployedResourcesReader } from "../node_modules/@nsgfw/db/dist/preview-deployed-state.js";
+import { withinJsonBudget } from "../node_modules/@nsgfw/db/dist/retained-json.js";
 import { tenantId } from "./estate.mjs";
 import { statementTimes } from "./statements.mjs";
 
@@ -33,9 +34,12 @@ try {
   const coldStats = await statementTimes(db);
   const warm = await load();
   const warmStats = await statementTimes(db);
+  const budget = { remaining: Number.MAX_SAFE_INTEGER };
+  assert(withinJsonBudget(cold.resources, budget));
   const result = {
     phase: "snapshot warm follow-up",
     resources: cold.resources.length,
+    retainedRowUnits: Number.MAX_SAFE_INTEGER - budget.remaining,
     sameRetainedResources: cold.resources === warm.resources,
     coldFullReads: calls(initial, coldStats, fullRead),
     warmFullReads: calls(coldStats, warmStats, fullRead),
