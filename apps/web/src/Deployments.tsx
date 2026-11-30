@@ -542,7 +542,11 @@ export function Deployments({
               String(
                 drift.data.resources.filter(
                   (r) => !filter || filter === r.environmentId,
-                ).length,
+                ).length +
+                  (drift.data.terraform ?? []).filter(
+                    (r) =>
+                      r.handEdit && (!filter || filter === r.environmentId),
+                  ).length,
               ) +
               ")"}
         </a>

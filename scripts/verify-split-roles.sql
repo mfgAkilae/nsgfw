@@ -1,6 +1,10 @@
 do $$ begin
   if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
     or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
+    or has_table_privilege('nsgfw_api','terraform_contract_file','INSERT,UPDATE,DELETE')
+    or has_table_privilege('nsgfw_api','terraform_contract_check','INSERT,UPDATE,DELETE')
+    or has_any_column_privilege('nsgfw_api','terraform_overwrite','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','terraform_overwrite','consumed','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')

@@ -105,6 +105,7 @@ export function terraformGithubJobs(
           or (
             exists(select from terraform_stage s where s.environment_id=environment.id and s.status in ('publishing','open','merged'))
             or exists(select from arm_deployment_retry r where r.environment_id=environment.id)
+            or exists(select from terraform_overwrite o where o.environment_id=environment.id and not o.consumed)
             or exists(select from arm_deployment d where d.environment_id=environment.id and d.status in ('queued','running','waiting')
               and not exists(select from arm_deployment next where next.environment_id=d.environment_id and next.version>d.version))
           )

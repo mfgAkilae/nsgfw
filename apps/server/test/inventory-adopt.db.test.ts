@@ -985,6 +985,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
+        "044-terraform-drift",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

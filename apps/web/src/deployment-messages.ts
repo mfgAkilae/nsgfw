@@ -45,6 +45,40 @@ export const deploymentMessages = {
     driftReconcile: "Full reconcile",
     driftField: "Field",
     driftDeployed: "Deployed state",
+    driftContractTitle: "Data contract files",
+    driftContractWritten: "nsgfw wrote revision {revision} · {time}",
+    driftContractObserved: "Last seen in Azure {time}",
+    driftContractChecked: "Base branch checked {time}",
+    driftContractUnavailable:
+      "The repository could not be read completely. Findings may be out of date.",
+    driftContractResources: "Drift in this root module",
+    driftHandEdit: "Hand edit in commit {commit} by {author}, {time}",
+    driftHandEditMissing:
+      "The Data contract file is missing on the base branch.",
+    driftHandEditUnknown: "Hand edit found. Its commit is unknown.",
+    driftTerraformOverwrite: "Overwrite through a pull request",
+    driftTerraformRoot: "Overwrite the root module {path}",
+    driftTerraformDialogTitle: "Overwrite {path}",
+    driftTerraformDialogBody:
+      "nsgfw opens one pull request that writes the Deployed state of this root module with a new revision value.",
+    driftTerraformDialogRestores:
+      "The pull request restores the hand-edited Data contract file.",
+    driftTerraformDialogList:
+      "The apply reverts every Drift in this root module:",
+    driftTerraformZones: "Affected Zones: {zones}",
+    driftTerraformDialogRules:
+      "It needs no Approval. It needs the editor Role in every affected Zone and goes into the audit log.",
+    driftTerraformConfirm: "Open pull request",
+    driftOverwriteQueued: "Overwrite queued",
+    driftOverwritePublishing: "Pull request is being prepared",
+    driftOverwriteOpen: "Pull request #{number} is open",
+    driftOverwriteMerged: "Pull request #{number} merged. Waiting for Azure.",
+    driftOverwriteObserved:
+      "Pull request #{number} applied and observed in Azure",
+    driftOverwriteApplyTimeout:
+      "Pull request #{number} merged. Apply timeout expired.",
+    driftOverwriteClosed: "Pull request closed",
+    driftOverwriteFailed: "Overwrite not opened",
     depEnvironments: "Status by Environment",
     depAll: "All Environments",
     depNoJob: "No Deployment",
@@ -135,6 +169,39 @@ export const deploymentMessages = {
     driftReconcile: "Vollständiger Abgleich",
     driftField: "Feld",
     driftDeployed: "Ausgerollter Zustand",
+    driftContractTitle: "Datenvertrag-Dateien",
+    driftContractWritten: "nsgfw schrieb Revision {revision} · {time}",
+    driftContractObserved: "Zuletzt in Azure gesehen {time}",
+    driftContractChecked: "Base Branch geprüft {time}",
+    driftContractUnavailable:
+      "Das Repository konnte nicht vollständig gelesen werden. Befunde können veraltet sein.",
+    driftContractResources: "Drift in diesem Root-Modul",
+    driftHandEdit: "Handänderung in Commit {commit} von {author}, {time}",
+    driftHandEditMissing: "Die Datenvertrag-Datei fehlt im Base Branch.",
+    driftHandEditUnknown: "Handänderung gefunden. Ihr Commit ist unbekannt.",
+    driftTerraformOverwrite: "Overwrite per Pull Request",
+    driftTerraformRoot: "Root-Modul {path} überschreiben",
+    driftTerraformDialogTitle: "Overwrite {path}",
+    driftTerraformDialogBody:
+      "nsgfw öffnet einen Pull Request, der den Deployed State dieses Root-Moduls mit einem neuen Revision-Wert schreibt.",
+    driftTerraformDialogRestores:
+      "Der Pull Request stellt die von Hand geänderte Datenvertrag-Datei wieder her.",
+    driftTerraformDialogList:
+      "Der Apply setzt jeden Drift in diesem Root-Modul zurück:",
+    driftTerraformZones: "Betroffene Zonen: {zones}",
+    driftTerraformDialogRules:
+      "Keine Freigabe nötig. Erforderlich ist die Editor-Role in jeder betroffenen Zone; der Overwrite kommt ins Audit-Log.",
+    driftTerraformConfirm: "Pull Request öffnen",
+    driftOverwriteQueued: "Overwrite in der Queue",
+    driftOverwritePublishing: "Pull Request wird vorbereitet",
+    driftOverwriteOpen: "Pull Request #{number} ist offen",
+    driftOverwriteMerged: "Pull Request #{number} gemergt. Wartet auf Azure.",
+    driftOverwriteObserved:
+      "Pull Request #{number} angewendet und in Azure beobachtet",
+    driftOverwriteApplyTimeout:
+      "Pull Request #{number} gemergt. Apply Timeout abgelaufen.",
+    driftOverwriteClosed: "Pull Request geschlossen",
+    driftOverwriteFailed: "Overwrite nicht geöffnet",
     depEnvironments: "Status pro Environment",
     depAll: "Alle Environments",
     depNoJob: "Kein Deployment",

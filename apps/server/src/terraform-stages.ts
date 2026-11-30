@@ -2,6 +2,7 @@ import {
   TerraformMembershipChanged,
   terraformMembership,
 } from "./terraform-membership.js";
+import { terraformOverwriteStep } from "./terraform-overwrite.js";
 import { armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
@@ -20,7 +21,7 @@ import {
   type TerraformSettings,
 } from "@nsgfw/model/environments";
 
-type ArmReader = Pick<ReturnType<typeof deploymentArm>, "get">;
+export type ArmReader = Pick<ReturnType<typeof deploymentArm>, "get">;
 type Db = ReturnType<typeof openDatabase>;
 type Value = WriteState["nsgs"][number] | WriteState["subnets"][number];
 interface PlannedWrite {
@@ -38,7 +39,7 @@ interface PlannedWrite {
   ready: boolean;
   kind?: string;
 }
-interface Stage {
+export interface Stage {
   version: number;
   position: number;
   write_ids: string[];
@@ -48,13 +49,14 @@ interface Stage {
   status: "publishing" | "open" | "merged";
 }
 
-async function stageFiles(
+export async function stageFiles(
   db: Db,
   env: string,
   settings: TerraformSettings,
   stage: Pick<Stage, "version" | "position">,
-  writes: PlannedWrite[],
+  writes: Pick<PlannedWrite, "resource_id" | "target" | "engine_value">[],
   contractEngineVersion = engineVersion,
+  extraRoots: readonly string[] = [],
 ) {
   const instance = await db
     .selectFrom("nsgfw_instance")
@@ -88,14 +90,15 @@ async function stageFiles(
     asgMemberships: [];
   };
   const roots = new Map<string, Root>();
-  const touched = new Set(
-    writes.map((write) =>
+  const touched = new Set([
+    ...extraRoots,
+    ...writes.map((write) =>
       terraformRoot(
         settings.pathPattern,
         write.resource_id.split("/")[2]?.toLowerCase() ?? "",
       ),
     ),
-  );
+  ]);
   for (const root of touched)
     roots.set(root, {
       root,
@@ -333,12 +336,12 @@ async function observeStage(
 
 class TerraformDrift extends Error {}
 
-async function stageBaselines(
+export async function stageBaselines(
   db: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
-  stage: Stage,
+  stage: Pick<Stage, "version" | "files" | "write_ids" | "pull">,
 ) {
   const touched = new Set(
     Object.keys(stage.files).map((path) =>
@@ -461,6 +464,18 @@ export async function terraformStep(
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
   ).rows[0];
+  const overwrite = await terraformOverwriteStep(
+    trx,
+    tenant,
+    env,
+    settings,
+    git,
+    armReader,
+    job,
+    active,
+    deadlineOnly,
+  );
+  if (overwrite !== null) return overwrite;
   if (active?.status === "merged") {
     if (deadlineOnly && !active.expired) return;
     await observeStage(

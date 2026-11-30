@@ -1,10 +1,11 @@
-import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
+import type { FileCommit, PullRequest, RepositoryWriter } from "@nsgfw/git";
 import { vi } from "vitest";
 
 export function terraformGitFixture() {
   const pulls = new Map<number, PullRequest>();
   const revisions = new Map<string, ReadonlyMap<string, string>>();
   const branches = new Map<string, number>();
+  const commits = new Map<string, FileCommit>();
   const git = {
     allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
     readFile: vi.fn<RepositoryWriter["readFile"]>((repo, path, revision) =>
@@ -13,6 +14,9 @@ export function terraformGitFixture() {
       ),
     ),
     listFiles: vi.fn(() => Promise.resolve([])),
+    lastCommit: vi.fn<NonNullable<RepositoryWriter["lastCommit"]>>(
+      (_repo, path) => Promise.resolve(commits.get(path) ?? null),
+    ),
     publish: vi.fn<RepositoryWriter["publish"]>(async (_repo, change) => {
       const existing = branches.get(change.branch);
       const prior = existing && pulls.get(existing);
@@ -48,5 +52,5 @@ export function terraformGitFixture() {
         beforeSend?.() ?? Promise.resolve(),
     ), // Branch protection is pending.
   } satisfies RepositoryWriter;
-  return { git, pulls, revisions };
+  return { git, pulls, revisions, commits };
 }

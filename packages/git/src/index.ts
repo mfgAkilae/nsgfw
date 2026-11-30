@@ -16,6 +16,18 @@ export interface RepositoryReader {
     path: string,
     revision?: string,
   ): Promise<string | null>;
+  /** The newest commit at or before the revision that changed the file. */
+  lastCommit?(
+    repository: Repository,
+    path: string,
+    revision?: string,
+  ): Promise<FileCommit | null>;
+}
+
+export interface FileCommit {
+  sha: string;
+  author: string | null;
+  committedAt: string | null;
 }
 
 export interface PullRequest {
@@ -297,6 +309,34 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         if (error instanceof GitHubError && error.status === 404) return null;
         throw error;
       }
+    },
+    async lastCommit(repository, path, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const query = new URLSearchParams({
+        path,
+        sha: revision ?? repository.baseBranch,
+        per_page: "1",
+      });
+      const [commit] = await call<
+        {
+          sha: string;
+          author?: { login?: string } | null;
+          commit: {
+            author?: { name?: string; date?: string } | null;
+            committer?: { date?: string } | null;
+          };
+        }[]
+      >(repository, "commits?" + query.toString());
+      if (!commit) return null;
+      if (!/^[a-f0-9]{40}$/.test(commit.sha))
+        throw new Error("Invalid repository commit");
+      return {
+        sha: commit.sha,
+        author: commit.author?.login ?? commit.commit.author?.name ?? null,
+        committedAt:
+          commit.commit.committer?.date ?? commit.commit.author?.date ?? null,
+      };
     },
     async allowsAutoMerge(repository) {
       const info = await call<{ allow_auto_merge?: boolean }>(repository, "");

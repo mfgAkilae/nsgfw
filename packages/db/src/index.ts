@@ -76,6 +76,7 @@ import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstra
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
+import * as terraformDrift from "./migrations/044-terraform-drift.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
@@ -241,6 +242,7 @@ const migrations = {
   "040b-terraform-settings": terraformSettingsUpgrade,
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,
   "040d-terraform-publication-grants": terraformPublicationGrants,
+  "044-terraform-drift": terraformDrift,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -319,6 +321,7 @@ export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";
+export * from "./terraform-drift.js";
 export {
   findingKey,
   blockingEffect,

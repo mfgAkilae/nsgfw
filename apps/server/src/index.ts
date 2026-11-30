@@ -264,6 +264,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
               read,
               arm,
               ownSubnets,
+              git,
             ),
             scheduledCommits: async () => {
               const objectId = await toolWriterObjectId(db);

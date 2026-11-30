@@ -154,6 +154,56 @@ export const driftReportSchema = z.object({
       differences: z.array(driftDifference),
     }),
   ),
+  // Terraform root modules: Drift is resolved through the repository.
+  terraform: z
+    .array(
+      z.object({
+        environmentId: z.string(),
+        environmentName: z.string(),
+        root: z.string(),
+        path: z.string(),
+        revision: z.string().nullable(),
+        writtenAt: z.string().nullable(),
+        observedAt: z.string().nullable(),
+        checkedAt: z.string().nullable(),
+        unavailable: z.boolean(),
+        handEdit: z
+          .object({
+            commit: z.string().nullable(),
+            author: z.string().nullable(),
+            committedAt: z.string().nullable(),
+            detectedAt: z.string(),
+            missing: z.boolean(),
+            resources: z.array(z.string()),
+          })
+          .nullable(),
+        resources: z.array(z.string()),
+        zones: z.array(z.string()),
+        canOverwrite: z.boolean(),
+        reviewed: z.string(),
+        overwrite: z
+          .object({
+            status: z.enum([
+              "queued",
+              "publishing",
+              "open",
+              "merged",
+              "observed",
+              "applyTimeout",
+              "closed",
+              "failed",
+            ]),
+            requestedAt: z.string(),
+            actor: z.string(),
+            number: z.int().nullable(),
+            url: z.string().nullable(),
+            error: z.string().nullable(),
+          })
+          .nullable(),
+      }),
+    )
+    .optional(),
 });
 export type DriftDifference = z.infer<typeof driftDifference>;
 export type DriftReport = z.infer<typeof driftReportSchema>;
+export type TerraformDriftRoot = NonNullable<DriftReport["terraform"]>[number];
