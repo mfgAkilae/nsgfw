@@ -227,6 +227,24 @@ it("keeps readers of the compatibility view working under their original grants"
     expect(direct).toStrictEqual(expected);
     expect(await read(trx, "tenant", 1)).toBe(direct);
     await sql`reset role`.execute(trx);
+    await sql`alter table version_fact enable row level security`.execute(trx);
+    await sql`create policy readable on version_fact for select using (true)`.execute(
+      trx,
+    );
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const withPolicy = await read(trx, "tenant", 1);
+    expect(withPolicy).toStrictEqual(await pinnedTranslation(trx, 1));
+    expect(withPolicy).not.toBe(direct);
+    expect(await read(trx, "tenant", 1)).not.toBe(withPolicy);
+    await sql`reset role`.execute(trx);
+    await sql`drop policy readable on version_fact`.execute(trx);
+    await sql`alter table version_fact disable row level security`.execute(trx);
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const afterPolicy = await read(trx, "tenant", 1);
+    expect(afterPolicy).toStrictEqual(expected);
+    expect(afterPolicy).not.toBe(direct);
+    expect(await read(trx, "tenant", 1)).toBe(afterPolicy);
+    await sql`reset role`.execute(trx);
     await sql`revoke select on version_fact from ${sql.id(role)}`.execute(trx);
     await sql`set local role ${sql.id(role)}`.execute(trx);
     const afterRevoke = await read(trx, "tenant", 1);
@@ -340,7 +358,13 @@ it("reloads after the fact table is physically replaced", async () => {
   const read = previewTranslationReader();
   const fresh = () => db.transaction().execute((trx) => read(trx, "tenant", 1));
   const before = await fresh();
-  expect(await fresh()).toBe(before);
+  await db.transaction().execute(async (trx) => {
+    expect(await read(trx, "tenant", 1)).toBe(before);
+    const locks = await sql`select 1 from pg_catalog.pg_locks
+      where pid=pg_backend_pid() and relation='version_fact'::regclass
+        and mode='AccessShareLock' and granted`.execute(trx);
+    expect(locks.rows).toHaveLength(1);
+  });
   // A restored table can have the same commit IDs and a new storage identity.
   await sql`vacuum full version_fact`.execute(db);
   const after = await fresh();
