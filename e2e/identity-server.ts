@@ -1227,7 +1227,6 @@ if (inboxProposals) {
 
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });
-process.send?.(schema);
 
 async function stop() {
   provider.close();
@@ -1246,11 +1245,20 @@ async function stop() {
     await isolated.destroy();
   }
 }
-process.once("SIGINT", () => void stop());
-process.once("SIGTERM", () => void stop());
-process.once("message", (message: unknown) => {
-  if (message === "stop")
-    void stop().finally(() => {
-      process.disconnect();
-    });
+let shutdown: Promise<void> | undefined;
+function requestStop() {
+  shutdown ??= stop().finally(() => {
+    if (process.connected) process.disconnect();
+  });
+  return shutdown;
+}
+process.on("SIGINT", () => void requestStop());
+process.on("SIGTERM", () => void requestStop());
+process.once("disconnect", () => void requestStop());
+process.on("message", (message: unknown) => {
+  if (message === "stop") void requestStop();
 });
+if (process.send) {
+  if (process.connected) process.send(schema);
+  else void requestStop();
+}
