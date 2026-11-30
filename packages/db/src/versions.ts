@@ -575,7 +575,8 @@ export async function lockPublicationAuthors(
       union all select o.author_tenant,o.author_id from drafts s join internal_space_operation o on o.set_id=s.id
       union all select o.author_tenant,o.author_id from drafts s join rule_operation o on o.set_id=s.id
       union all select o.author_tenant,o.author_id from drafts s join object_operation o on o.set_id=s.id
-      union all select o.author_tenant,o.author_id from drafts s join zone_operation o on o.set_id=s.id)
+      union all select o.author_tenant,o.author_id from drafts s join zone_operation o on o.set_id=s.id
+      union all select s.tenant_id,o.author_id from drafts s join folder_operation o on o.set_id=s.id)
     select p.object_id from user_preferences p
       where (p.tenant_id,p.object_id)=(${tenantId},${authorId}) or
         (p.tenant_id,p.object_id) in (select tenant_id,owner_id from authors)

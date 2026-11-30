@@ -45,10 +45,14 @@ export function folderOperations(
   db: Kysely<Database>,
   setId?: string,
   revision?: number,
+  { everyLayout = false } = {},
 ) {
+  const layout = everyLayout
+    ? sql`layout`
+    : sql`case when revision=max(revision) over () then layout end`;
   return setId
     ? sql<FolderOperation>`select revision,folder_id,name,verb,members,author_id,
-        case when revision=max(revision) over () then layout end as layout
+        ${layout} as layout
         from (
           select * from folder_operation where set_id=${setId}
           ${
