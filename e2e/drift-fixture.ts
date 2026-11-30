@@ -1,3 +1,4 @@
+import { withFixturePublicationLock } from "./fixture-publication.ts";
 import {
   ruleBaseSchema,
   anyAddress,
@@ -55,16 +56,18 @@ export async function observeBrowserDrift(
       resource: "/subscriptions/" + subscription,
     })
     .execute();
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      kind: "zone",
-      id: zone.id,
-      first_version: 0,
-      end_version: null,
-      value: JSON.stringify(zone),
-    })
-    .execute();
+  await withFixturePublicationLock(db, (transaction) =>
+    transaction
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: zone.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(zone),
+      })
+      .execute(),
+  );
   const id = zone.managedNsgId;
   const subnet = zone.subnetId;
   const fake = driftFixture(subnet);
@@ -99,16 +102,18 @@ export async function observeBrowserDrift(
       subnetId: subnet + "-" + detail,
       managedNsgId: id + "-" + detail,
     };
-    await db
-      .insertInto("rule_base_value")
-      .values({
-        kind: "zone",
-        id: detail,
-        first_version: 0,
-        end_version: null,
-        value: JSON.stringify(alternate),
-      })
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values({
+          kind: "zone",
+          id: detail,
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify(alternate),
+        })
+        .execute(),
+    );
     fake.resources.set(alternate.subnetId, {
       id: alternate.subnetId,
       properties: {
@@ -145,16 +150,18 @@ export async function observeBrowserDrift(
   const policy = snapshot.nsgs[0];
   const name = policy?.inbound.find((r) => r.origin.kind === "rule")?.name;
   if (!policy || !name) throw Error("Missing application rule placement");
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      kind: "rule",
-      id: "app-allow",
-      value: JSON.stringify(base.rules[0]),
-      first_version: 1,
-      end_version: null,
-    })
-    .execute();
+  await withFixturePublicationLock(db, (transaction) =>
+    transaction
+      .insertInto("rule_base_value")
+      .values({
+        kind: "rule",
+        id: "app-allow",
+        value: JSON.stringify(base.rules[0]),
+        first_version: 1,
+        end_version: null,
+      })
+      .execute(),
+  );
   await db
     .insertInto("version_fact")
     .values(
