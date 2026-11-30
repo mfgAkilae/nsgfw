@@ -7,12 +7,15 @@ import {
 } from "@nsgfw/model";
 import { prefixList, rangeReader, zoneRangeIndex } from "./prefixes.js";
 import { outsidePrefixes, zoneSpace } from "./egress.js";
+import { targetInventory } from "./translation-result.js";
 import type { PlacementInventory } from "./types.js";
 
 export interface AddressSide {
   prefixes: string[];
   serviceTags: string[];
   any: boolean;
+  asgIds?: string[];
+  fallbacks?: { objectId: string; prefixes: string[] }[];
 }
 
 export interface PlacementCandidate {
@@ -29,13 +32,35 @@ export interface Member {
   tag?: string;
   any?: boolean;
   unknownPrefixes?: boolean;
+  externalAsg?: { objectId: string; id: string; vnetId?: string };
 }
 
-function addressSide(members: Member[]): AddressSide {
+function addressSide(members: Member[], referenceVnet?: string): AddressSide {
   const any = members.some((member) => member.any);
   return {
     any,
-    prefixes: any ? [] : prefixList(members.flatMap((m) => m.prefixes ?? [])),
+    prefixes: any
+      ? []
+      : prefixList(
+          members.flatMap((m) => (m.externalAsg ? [] : (m.prefixes ?? []))),
+        ),
+    ...(!any && {
+      asgIds: members.flatMap((m) =>
+        referenceVnet && m.externalAsg?.vnetId === referenceVnet
+          ? [m.externalAsg.id]
+          : [],
+      ),
+      fallbacks: members.flatMap((m) => {
+        if (!m.externalAsg) return [];
+        const prefixes = (m.prefixes ?? []).filter(
+          (address) =>
+            !referenceVnet ||
+            m.externalAsg?.vnetId !== referenceVnet ||
+            address.includes(":"),
+        );
+        return [{ objectId: m.externalAsg.objectId, prefixes }];
+      }),
+    }),
     serviceTags: any
       ? []
       : [...new Set(members.flatMap((m) => (m.tag ? [m.tag] : [])))].sort(),
@@ -71,6 +96,8 @@ export function resolveCoverage(
 ) {
   const vnets = resources(inventory.vnets ?? []);
   const subnets = resources(inventory.subnets ?? []);
+  const externalAsgs = resources(inventory.externalAsgs ?? []);
+  const localFacts = targetInventory(inventory);
   const zoneSubnets = new Set(base.zones.map((z) => z.subnetId.toLowerCase()));
   const zonePrefixes = new Map<string, string[]>();
   const leaves = new Map<string, Member>();
@@ -97,6 +124,9 @@ export function resolveCoverage(
       .filter((s) => !zoneSubnets.has(s.id.toLowerCase()))
       .flatMap((s) => s.prefixes),
   ]);
+  const zonesBySubnet = new Map(
+    zones.map((z) => [z.subnetId.toLowerCase(), z.id]),
+  );
   const addresses = new Map(base.addresses.map((a) => [a.id, a]));
   const services = new Map<string, ServiceObject>(
     base.services.map((s) => [s.id, s]),
@@ -140,6 +170,32 @@ export function resolveCoverage(
           "inventory subnet",
         );
         return { prefixes: subnet.prefixes, zones: new Set() };
+      }
+      case "externalAsg": {
+        const asg = externalAsgs.get(object.asgId.toLowerCase());
+        const members = asg && "members" in asg ? asg.members : [];
+        const configurations = members.flatMap((member) => member.addresses);
+        const covered = new Set<string>();
+        const memberVnets = new Set<string | undefined>();
+        for (const { subnetId } of configurations) {
+          const id = subnetId.toLowerCase();
+          const zone = zonesBySubnet.get(id);
+          if (zone) covered.add(zone);
+          memberVnets.add(subnets.get(id)?.vnetId.toLowerCase());
+        }
+        const vnetId = memberVnets.size === 1 ? [...memberVnets][0] : undefined;
+        return {
+          zones: covered,
+          prefixes: prefixList(
+            configurations.map((c) => c.address),
+            read,
+          ),
+          externalAsg: {
+            objectId: object.id,
+            id: object.asgId.toLowerCase(),
+            ...(vnetId && { vnetId }),
+          },
+        };
       }
       case "serviceTag":
         return { tag: object.tag, zones: new Set() };
@@ -230,8 +286,22 @@ export function resolveCoverage(
     const destination = flatten(rule.destination);
     const selected = selectedServices(rule.service);
     if (!source.length || !destination.length || !selected.length) return;
-    let farSource: AddressSide | undefined;
-    let farDestination: AddressSide | undefined;
+
+    const farSources = new Map<string | undefined, AddressSide>();
+    const farDestinations = new Map<string | undefined, AddressSide>();
+    function farSide(
+      cache: Map<string | undefined, AddressSide>,
+      members: Member[],
+      vnet?: string,
+    ) {
+      const key = members.some((m) => m.externalAsg) ? vnet : undefined;
+      let side = cache.get(key);
+      if (!side) {
+        side = addressSide(members, key);
+        cache.set(key, side);
+      }
+      return side;
+    }
     let targets = targetZoneIds;
     const members = [...source, ...destination];
     if (
@@ -246,13 +316,19 @@ export function resolveCoverage(
         );
     }
     for (const zoneId of targets) {
+      const zone = required(byId, zoneId, "Zone");
+      const facts = localFacts(zone);
+      const referenceVnet =
+        facts.hasPrivateEndpoint === false && !facts.asgUnsupported
+          ? zone.vnetId.toLowerCase()
+          : undefined;
       const ownSource = source.filter((m) => m.zones.has(zoneId));
       if (ownSource.length)
         yield {
           zoneId,
           direction: "outbound",
-          source: addressSide(ownSource),
-          destination: (farDestination ??= addressSide(destination)),
+          source: addressSide(ownSource, referenceVnet),
+          destination: farSide(farDestinations, destination, referenceVnet),
           services: selected,
         };
       const ownDestination = destination.filter((m) => m.zones.has(zoneId));
@@ -260,8 +336,8 @@ export function resolveCoverage(
         yield {
           zoneId,
           direction: "inbound",
-          source: (farSource ??= addressSide(source)),
-          destination: addressSide(ownDestination),
+          source: farSide(farSources, source, referenceVnet),
+          destination: addressSide(ownDestination, referenceVnet),
           services: selected,
         };
     }
@@ -286,6 +362,7 @@ export function resolveCoverage(
       ));
     },
     vnets,
+    externalAsgs,
     subnets,
     zones,
     zonePrefixes,

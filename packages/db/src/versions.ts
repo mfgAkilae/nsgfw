@@ -484,7 +484,8 @@ export async function publishVersion(
       ...translationValues(snapshot),
     ];
   }
-  await sql`select set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
+  await sql`select set_config('nsgfw.external_asg_publication',${request.setId},true),
+    set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
     trx,
   );
   const publication = await scopeTranslationPublication(

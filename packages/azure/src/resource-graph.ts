@@ -9,6 +9,7 @@ import {
 import { arm, record, type AzureRead } from "./read.js";
 
 const networks = "microsoft.network/virtualnetworks";
+const asgs = "microsoft.network/applicationsecuritygroups";
 const nsgs = "microsoft.network/networksecuritygroups";
 const gateways = "microsoft.network/applicationgateways";
 const interfaces = "microsoft.network/networkinterfaces";
@@ -18,7 +19,7 @@ const endpoints = "microsoft.network/privateendpoints";
 const subscriptions = "microsoft.resources/subscriptions";
 const resourceGroups = subscriptions + "/resourcegroups";
 // Include subscription witnesses: an inaccessible subscription can disappear from ARG without an error.
-const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}')
+const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}', '${asgs}')
 | union (ComputeResources | where type =~ '${scaleSetInterfaces}')
 | union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
 | project id, name, type, location, properties, managedBy, tags
@@ -189,6 +190,7 @@ export async function readNetworkInventory(
   };
   const result: NetworkObservation = {
     naming,
+    externalAsgs: [],
     nsgs: [],
     vnets: [],
     subnets: [],
@@ -198,6 +200,8 @@ export async function readNetworkInventory(
   };
   const own = new Set(toolSubnetIds.map(id));
   const subnets = new Map<string, ObservedSubnet>();
+  const ipv4Membership = new Map<string, Set<string>>();
+  const ipv6Membership = new Map<string, Set<string>>();
   const asgMembers = new Map<string, Set<string>>();
   const nicAssociations = new Map<string, string>();
   const subnetAssociations = new Map<string, string>();
@@ -211,6 +215,24 @@ export async function readNetworkInventory(
     }
     if (type === subscriptions) {
       if (typeof row.name === "string") naming.subscriptions[key] = row.name;
+      continue;
+    }
+    if (type === asgs) {
+      if (
+        !/^\/subscriptions\/[0-9a-f-]{36}\/resourcegroups\/[^/]+\/providers\/microsoft\.network\/applicationsecuritygroups\/[^/]+$/.test(
+          key,
+        )
+      )
+        incomplete();
+      const owner = Object.entries(record(row.tags ?? {})).find(
+        ([tag]) => tag.toLowerCase() === "nsgfw-managed-by",
+      )?.[1];
+      result.externalAsgs?.push({
+        id: key,
+        ...(owner !== undefined && { owner: str(owner) }),
+        members: [],
+        ipv6OnlyMemberIds: [],
+      });
       continue;
     }
     if (type === nsgs) {
@@ -347,6 +369,11 @@ export async function readNetworkInventory(
             const service = str(
               record(record(delegation).properties).serviceName,
             );
+            if (
+              service.toLowerCase() ===
+              "microsoft.dbforpostgresql/flexibleservers"
+            )
+              subnet.asgUnsupported = true;
             if (excludesZoneDelegation(service))
               subnet.reasons.push({
                 code: "serviceDelegation",
@@ -388,6 +415,11 @@ export async function readNetworkInventory(
               members = asgMembers.get(asgId) ?? new Set<string>();
             members.add(address);
             asgMembers.set(asgId, members);
+            const membership =
+              isIP(address) === 4 ? ipv4Membership : ipv6Membership;
+            const nicIds = membership.get(asgId) ?? new Set<string>();
+            nicIds.add(key);
+            membership.set(asgId, nicIds);
           }
           return { subnetId: ref(config.subnet), address };
         });
@@ -491,5 +523,15 @@ export async function readNetworkInventory(
     }
   }
   result.privateEndpointSubnetIds = [...endpointSubnets].sort();
+  for (const asg of result.externalAsgs ?? []) {
+    const included = ipv4Membership.get(asg.id) ?? new Set<string>();
+    asg.members = [...included].sort().map((id) => ({
+      id,
+      addresses: (nics.get(id) ?? incomplete()).ipConfigurations,
+    }));
+    asg.ipv6OnlyMemberIds = [...(ipv6Membership.get(asg.id) ?? [])]
+      .filter((id) => !included.has(id))
+      .sort();
+  }
   return result;
 }

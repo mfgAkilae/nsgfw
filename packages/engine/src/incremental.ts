@@ -7,7 +7,7 @@ import { rangeReader } from "./prefixes.js";
 import type { ManagedNsg, PlacementInventory, PreviousNsg } from "./types.js";
 
 /** Persist this identifier with the generated Rules. Change it when translation semantics change. */
-export const engineVersion = "1.2.1";
+export const engineVersion = "1.3.0";
 
 export interface TranslationSnapshot {
   /** Absent on legacy snapshots whose generating engine is unknown. */

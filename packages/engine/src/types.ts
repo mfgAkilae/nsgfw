@@ -18,6 +18,7 @@ export interface InventorySubnet {
   readonly vnetId: string;
   readonly prefixes: readonly string[];
   readonly region?: string;
+  readonly asgUnsupported?: true;
   readonly privateEndpointIps?: readonly string[];
   readonly privateEndpointNetworkPolicies?:
     | "Enabled"
@@ -26,15 +27,17 @@ export interface InventorySubnet {
     | "RouteTableEnabled";
 }
 
+/** Older Versions stored only legacy Import prefix evidence for an ASG. */
+export type InventoryExternalAsg =
+  | import("@nsgfw/model/inventory").ObservedExternalAsg
+  | { id: string; addresses: readonly string[] };
+
 /** Supplied collections represent a complete inventory snapshot. */
 export interface PlacementInventory {
   readonly networkInterfaces?: readonly import("@nsgfw/model/inventory").NetworkObservation["networkInterfaces"][number][];
   readonly privateEndpoints?: readonly import("@nsgfw/model/inventory").NetworkObservation["privateEndpoints"][number][];
   readonly subscriptions?: readonly { id: string; environmentId: string }[];
-  readonly externalAsgs?: readonly {
-    id: string;
-    addresses: readonly string[];
-  }[];
+  readonly externalAsgs?: readonly InventoryExternalAsg[];
   readonly vnets?: readonly InventoryVnet[];
   readonly applicationGatewayV2SubnetIds: readonly string[];
   /** Prefixes of unmanaged subnets and host addresses of private endpoints without NSG filtering. */

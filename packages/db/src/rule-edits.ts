@@ -33,6 +33,7 @@ import {
   archiveOperations,
 } from "./effective-operations.js";
 
+import { externalAsgPins, observedExternalAsg } from "./external-asg.js";
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type {
   ZoneOnboardingInput,
@@ -425,7 +426,6 @@ export async function ruleWorkspace(
         if (!rule || !(await visibility()).visible.has(rule.id))
           return { status: 404 } as const;
         const stored = await storedFacts();
-        const onboarded = zoneOps.filter((op) => op.verb === "onboard");
         return readEditorWarningInputs(
           trx,
           author.tenant,
@@ -440,16 +440,7 @@ export async function ruleWorkspace(
               stored?.internal_address_space ||
               undefined,
           },
-          onboarded.length
-            ? pinnedInventory(
-                stored?.inventory,
-                committedZones,
-                onboarded.map((op) => op.pins),
-              )
-            : (stored?.inventory ?? {
-                applicationGatewayV2SubnetIds: [],
-                outsideZonePrefixes: [],
-              }),
+          await draftInventory(),
         );
       }
       const catalog = await trx
@@ -557,10 +548,14 @@ export async function ruleWorkspace(
       }
       async function draftInventory() {
         const stored = await storedFacts();
-        return pinnedInventory(
-          stored?.inventory,
-          committedZones,
-          zoneOps.map((o) => o.pins),
+        return externalAsgPins(
+          pinnedInventory(
+            stored?.inventory,
+            committedZones,
+            zoneOps.map((o) => o.pins),
+          ),
+          base.addresses,
+          objectOps,
         );
       }
       if (edit.verb === "folderView") {
@@ -1310,6 +1305,41 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         }
         if (result.status !== 200) return result;
         if (result.unchanged) return workspace();
+        const previous = base[ruleEdit.collection].find(
+          (o) => o.id === ruleEdit.id,
+        );
+        let asgPin;
+        if (
+          result.value?.kind === "externalAsg" &&
+          (previous?.kind !== "externalAsg" ||
+            previous.asgId.toLowerCase() !== result.value.asgId.toLowerCase())
+        ) {
+          const observed = await observedExternalAsg(
+            trx,
+            author.tenant,
+            result.value.asgId,
+          );
+          if (
+            !observed ||
+            (!access.instance &&
+              !hasRole(access.grants, "editor", [
+                "environment:" + observed.environment,
+              ]))
+          ) {
+            return {
+              status: 422,
+              body: {
+                errors: [
+                  {
+                    code: "unknownReference",
+                    params: { path: ["asgId"], value: result.value.asgId },
+                  },
+                ],
+              },
+            } as const;
+          }
+          asgPin = observed.asg;
+        }
         const active = await ensureChangeSet();
         await trx
           .insertInto("object_operation")
@@ -1322,15 +1352,20 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             kind: ruleEdit.collection,
             verb: ruleEdit.action,
             value: result.value === null ? null : JSON.stringify(result.value),
+            ...(asgPin && { asg_pin: JSON.stringify(asgPin) }),
           })
           .execute();
         const usedBy = usersOfObjects(base, rules, [ruleEdit.id]);
-        const previous = base[ruleEdit.collection].find(
-          (o) => o.id === ruleEdit.id,
-        );
         const inventory = usedBy.length ? await draftInventory() : undefined;
         const scopes = editScopes(base, usedBy, inventory);
         applyObject(base, ruleEdit.collection, ruleEdit.id, result.value);
+        const updatedInventory =
+          inventory &&
+          externalAsgPins(inventory, base.addresses, [
+            ...(asgPin && result.value
+              ? [{ value: result.value, asg_pin: asgPin }]
+              : []),
+          ]);
         record({
           ...identity,
           action: ruleEdit.action + "Object",
@@ -1342,7 +1377,7 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             "]",
           reason:
             "Changed " + ruleEdit.collection + " in the current Change set",
-          scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+          scopes: [...scopes, ...editScopes(base, usedBy, updatedInventory)],
         });
         changedObjects.add(ruleEdit.id);
         await updatePointer(active);

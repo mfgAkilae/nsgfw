@@ -38,6 +38,11 @@ export function targetInventory(inventory: PlacementInventory) {
   }
   for (const id of inventory.privateEndpointSubnetIds ?? [])
     pePresence.set(id.toLowerCase(), true);
+  const unsupported = new Set(
+    inventory.subnets
+      ?.filter((s) => s.asgUnsupported)
+      .map((s) => s.id.toLowerCase()),
+  );
   const projected = new Map<string, ProjectedUsage[]>();
   for (const usage of inventory.projectedUsage ?? []) {
     const id = usage.managedNsgId.toLowerCase();
@@ -49,6 +54,7 @@ export function targetInventory(inventory: PlacementInventory) {
     const subnet = zone.subnetId.toLowerCase();
     return {
       gateway: gateways.has(subnet),
+      asgUnsupported: unsupported.has(subnet),
       hasPrivateEndpoint:
         pePresence.get(subnet) ??
         (inventory.privateEndpointSubnetIds === undefined ? undefined : false),
