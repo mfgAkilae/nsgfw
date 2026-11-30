@@ -240,6 +240,7 @@ export function Drift({
               <p role="status">{t("driftQueued")}</p>
             )}
             {active.deleted && <p role="status">{t("driftNicDeleted")}</p>}
+            {active.handover && <p role="status">{t("driftAsgHandover")}</p>}
             {error && <p role="alert">{t(error)}</p>}
             <div className="version-table">
               <table>
