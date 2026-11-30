@@ -710,6 +710,7 @@ it("downloads stable historical policy and only the recorded public settings thr
         scope: { kind: "subscriptions", subscriptionIds: [] },
         deploymentMode: "ARM",
         nsgPattern: "safe",
+        asgPattern: "asg-{object}-{vnet}",
         resourceGroupPattern: "test",
         driftPollMinutes: 5,
         hitsWindowDays: 30,
