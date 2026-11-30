@@ -114,6 +114,14 @@ services:
 
   worker:
     <<: *serving
+    environment:
+      <<: *identity
+      NSGFW_KEY_VAULT_NAME: ${NSGFW_KEY_VAULT_NAME:-}
+      NSGFW_MAIL_SENDER: ${NSGFW_MAIL_SENDER:-}
+      NSGFW_SMTP_HOST: ${NSGFW_SMTP_HOST:-}
+      NSGFW_SMTP_PORT: ${NSGFW_SMTP_PORT:-587}
+      NSGFW_SMTP_USER: ${NSGFW_SMTP_USER:-}
+      NSGFW_SMTP_PASSWORD_SECRET: ${NSGFW_SMTP_PASSWORD_SECRET:-}
     command: ["--role", "worker"]
     cpus: 2
     mem_limit: 4g

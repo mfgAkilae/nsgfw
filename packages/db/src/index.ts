@@ -77,6 +77,7 @@ import * as terraformPublicationGrants from "./migrations/040d-terraform-publica
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
+import * as alerts from "./migrations/041-alert-notifications.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
@@ -112,6 +113,14 @@ export {
   type ScheduleTime,
 } from "./commit-schedules.js";
 export { personalInbox } from "./inbox.js";
+export {
+  deliverDueAlerts,
+  recentAlerts,
+  queueTestAlert,
+  type AlertChannel,
+  type DeliverAlert,
+  type AlertMessage,
+} from "./alert-delivery.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
@@ -241,6 +250,7 @@ const migrations = {
   "040b-terraform-settings": terraformSettingsUpgrade,
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,
   "040d-terraform-publication-grants": terraformPublicationGrants,
+  "041-alert-notifications": alerts,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

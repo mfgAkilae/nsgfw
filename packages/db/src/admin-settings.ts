@@ -14,6 +14,7 @@ import {
   sessionGrants,
   type AccessActor,
 } from "./access.js";
+import { AlertChannelBusy, lockAlertChannel } from "./alert-delivery.js";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
 type Db = Kysely<Database>;
@@ -45,7 +46,22 @@ export async function instanceSettings<T extends string | undefined>(
   };
 }
 
-export function updateInstanceSettings(
+export async function updateInstanceSettings(
+  db: Db,
+  tenant: string,
+  actor: Actor,
+  contact: string,
+  patch: Patch<InstanceSettings>,
+) {
+  try {
+    return await writeInstanceSettings(db, tenant, actor, contact, patch);
+  } catch (error) {
+    if (error instanceof AlertChannelBusy) return 409;
+    throw error;
+  }
+}
+
+function writeInstanceSettings(
   db: Db,
   tenant: string,
   actor: Actor,
@@ -53,9 +69,15 @@ export function updateInstanceSettings(
   patch: Patch<InstanceSettings>,
 ) {
   return auditTransaction(db, async (trx, record) => {
+    // Wait before the exclusive access lock, which sign-ins and reads share.
+    if ("alertChannel" in patch) await lockAlertChannel(trx);
     await lockAccess(trx, true);
     if (
-      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
+      !hasRole(
+        await sessionGrants(trx, tenant, actor, "alertChannel" in patch),
+        "admin",
+        ["instance"],
+      )
     )
       return 403;
     const current = await instanceSettings(trx, tenant, contact);

@@ -190,6 +190,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
+        "041-alert-notifications",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);
