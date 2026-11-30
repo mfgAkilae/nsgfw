@@ -69,13 +69,20 @@ it("keeps a sibling fixture schema visible throughout migration introspection", 
   }
 });
 
-function startSettingsFixture(schema: string, probe: string) {
+function startSettingsFixture(
+  schema: string,
+  probe: string,
+  inherited = process.env,
+) {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...Object.fromEntries(
+      Object.entries(inherited).filter(
+        ([key]) => key.toUpperCase() !== "NSGFW_FIXTURE_API_URL",
+      ),
+    ),
     SETTINGS_PORT: process.env.SHUTDOWN_FIXTURE_PORT ?? "18146",
     NSGFW_FIXTURE_SCHEMA: schema,
   };
-  delete env.NSGFW_FIXTURE_API_URL;
   const child = fork("e2e/identity-server.ts", ["--settings"], {
     execArgv: ["--import", "data:text/javascript," + encodeURIComponent(probe)],
     env,
@@ -158,12 +165,25 @@ it("drops its schema and exits normally when the parent disconnects at readiness
     process.send = (message, ...args) => {
       if (message === process.env.NSGFW_FIXTURE_SCHEMA) {
         send("sending readiness");
-        if (readSync(0, Buffer.alloc(1), 0, 1, null) !== 1)
-          throw new Error("Missing readiness release");
+        const byte = Buffer.alloc(1);
+        const sleeper = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + ${String(fixtureStartupMs)};
+        for (;;) {
+          try {
+            if (readSync(0, byte, 0, 1, null) !== 1)
+              throw new Error("Missing readiness release");
+            break;
+          } catch (error) {
+            if (error.code !== "EAGAIN" || Date.now() >= deadline) throw error;
+            // Darwin pipes can be nonblocking. Keep IPC callbacks paused until release.
+            Atomics.wait(sleeper, 0, 0, 10);
+          }
+        }
       }
       return send(message, ...args);
     };
   `,
+    { ...process.env, nsgfw_fixture_api_url: "http://127.0.0.1:1" },
   );
   try {
     expect((await nextMessage())[0]).toBe("sending readiness");
