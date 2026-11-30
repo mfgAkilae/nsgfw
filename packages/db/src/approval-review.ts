@@ -724,6 +724,16 @@ export async function submittedReviews(
   actor: AccessActor,
   access: CoverageAccess,
 ) {
+  return (await submittedReviewReport(trx, tenant, actor, access)).reviews;
+}
+
+export async function submittedReviewReport(
+  trx: Db,
+  tenant: string,
+  actor: AccessActor,
+  access: CoverageAccess,
+  includeAllStates = false,
+) {
   const { rows } = await sql<{
     id: string;
     revision: number;
@@ -758,6 +768,7 @@ export async function submittedReviews(
     trx,
   );
   const result = [];
+  const states = new Map<string, "submitted" | "approved">();
   for (const row of rows) {
     const source = await loadPreviewSource(trx, {
       set_id: row.id,
@@ -804,15 +815,14 @@ export async function submittedReviews(
     const admin =
       retranslation &&
       requirements.some((r) => hasRole(access.grants, "admin", r.path));
-    if (
-      !row.participant &&
-      !reviewValidation &&
-      !eligible.length &&
-      !canClaim &&
-      !manualCommit &&
-      !admin
-    )
-      continue;
+    const visibleReview =
+      row.participant ||
+      reviewValidation ||
+      eligible.length > 0 ||
+      canClaim ||
+      manualCommit ||
+      admin;
+    if (!visibleReview && !includeAllStates) continue;
     const valid = await validApprovals(
       trx,
       tenant,
@@ -824,6 +834,10 @@ export async function submittedReviews(
     const missing = requirements
       .filter((r) => r.level !== "none" && !approved.has(r.scope))
       .map((r) => r.scope);
+    const state =
+      blocked || row.policyPending || missing.length ? "submitted" : "approved";
+    if (includeAllStates) states.set(row.id, state);
+    if (!visibleReview) continue;
     const author = await isChangeSetAuthor(trx, row.id, actor.id);
     const visibleResources = new Set(
       (compiled
@@ -892,10 +906,7 @@ export async function submittedReviews(
           manualCommit ||
           admin ||
           reviewValidation),
-      state:
-        blocked || row.policyPending || missing.length
-          ? "submitted"
-          : "approved",
+      state,
       canApprove:
         "sessionHash" in actor &&
         row.hasPreview &&
@@ -933,7 +944,7 @@ export async function submittedReviews(
         })),
     });
   }
-  return result;
+  return { reviews: result, states };
 }
 
 /** The caller holds the Change set lock and has not advanced the revision. */
@@ -1069,9 +1080,12 @@ export async function reviewFolderEdit(
 
 // Match the Preview worker's invalidInputs boundary around pure replay and
 // translation. Database errors still abort the surrounding publication.
-function compileReview(
+export function compileReview(
   source: NonNullable<Awaited<ReturnType<typeof loadPreviewSource>>>,
-) {
+): {
+  draft: DraftInput;
+  translation: ReturnType<typeof translateDraft>;
+} | null {
   try {
     const draft = materializePreview(source);
     return { draft, translation: translateDraft(draft) };

@@ -284,9 +284,21 @@ it("rechecks a scoped committer during Stage 1 and fences a moved or cancelled j
   expect(await notices(co)).toHaveLength(1);
 }, 30000);
 
-it("preserves schedules for reviewed Folder layout and clears them on an ordinary edit", async () => {
+it("preserves schedules and Approvals for metadata and Folder layout until an ordinary edit", async () => {
   const owner = await session(randomUUID()),
     reviewer = await session(randomUUID());
+  const observerId = randomUUID();
+  const observer = await session(observerId, false);
+  expect(
+    (
+      await call(owner, "PUT", "/api/access/assignments", {
+        scope: "instance",
+        kind: "user",
+        principalId: observerId,
+        role: "editor",
+      })
+    ).statusCode,
+  ).toBe(204);
   const draft = await edit(owner, "edit-lifecycle", "Lifecycle", "create");
   await manage(owner, "PUT", "/" + draft.setId + "/details", {
     description: "Reviewed",
@@ -295,7 +307,7 @@ it("preserves schedules for reviewed Folder layout and clears them on an ordinar
   for (const [cookies, decision] of [
     [owner, "submit"],
     [reviewer, "approve"],
-  ] as const)
+  ] as const) {
     expect(
       (
         await call(
@@ -316,6 +328,20 @@ it("preserves schedules for reviewed Folder layout and clears them on an ordinar
         )
       ).statusCode,
     ).toBe(204);
+    const listing = await call(observer, "GET", "/api/change-sets?all=true");
+    expect(listing.statusCode).toBe(200);
+    expect(listing.json<{ all: unknown[] }>().all).toContainEqual(
+      expect.objectContaining({
+        id: draft.setId,
+        state: decision === "submit" ? "submitted" : "approved",
+        yours: false,
+        selectable: false,
+      }),
+    );
+    expect(
+      (await call(observer, "GET", "/api/change-sets/reviews")).json(),
+    ).toEqual([]);
+  }
   const r = await call(owner, "POST", "/api/versions/schedule", {
     ...draft,
     token: (await current(owner)).token,
@@ -323,6 +349,29 @@ it("preserves schedules for reviewed Folder layout and clears them on an ordinar
   });
   expect(r.statusCode, r.body).toBe(202);
   const first = (await current(owner)).schedule;
+  await manage(owner, "PUT", "/" + draft.setId + "/details", {
+    description: "Renamed after Approval",
+    ticket: "OPS-129",
+  });
+  const updated = (await current(owner)).schedule;
+  expect(updated?.at).toBe(first?.at);
+  expect(updated?.id).not.toBe(first?.id);
+  const comparison = await call(
+    owner,
+    "GET",
+    "/api/change-sets/" + draft.setId + "/previews/" + String(draft.revision),
+  );
+  expect(comparison.statusCode, comparison.body).toBe(200);
+  expect(
+    comparison.json<{ approvalChanges: unknown[] }>().approvalChanges,
+  ).toContainEqual(
+    expect.objectContaining({
+      description: "Reviewed",
+      ticket: "OPS",
+      currentDescription: "Renamed after Approval",
+      currentTicket: "OPS-129",
+    }),
+  );
   const folder = await call(owner, "POST", "/api/folders/actions", {
     token: (await current(owner)).token,
     action: "create",
@@ -330,7 +379,7 @@ it("preserves schedules for reviewed Folder layout and clears them on an ordinar
   });
   expect(folder.statusCode, folder.body).toBe(200);
   await readyPreview(owner);
-  expect((await current(owner)).schedule).toEqual(first);
+  expect((await current(owner)).schedule).toEqual(updated);
   await edit(owner, "edit-lifecycle", "Changed", "edit");
   expect((await current(owner)).schedule).toBeUndefined();
   expect((await call(owner, "GET", "/api/change-sets/reviews")).json()).toEqual(

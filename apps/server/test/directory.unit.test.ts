@@ -79,6 +79,55 @@ it("searches users and groups by a quoted display-name prefix with object ID fal
   );
 });
 
+it("verifies the exact Entra user for a hand-over and distinguishes missing users from directory errors", async () => {
+  const id = randomUUID();
+  const transport = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ value: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ value: [null] }))
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: "Directory_ResultSizeLimitExceeded" } },
+        { status: 400 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: "Request_BadRequest" } }, { status: 400 }),
+    )
+    .mockResolvedValueOnce(Response.json({ value: [randomUUID()] }));
+  const directory = graphDirectory(() => Promise.resolve("test"), transport);
+  expect(await directory.userExists?.(id)).toBe(true);
+  const call = transport.mock.calls.at(0);
+  if (!call) throw new Error("Expected a directory request");
+  const [input, init] = call;
+  const url = new URL(input instanceof Request ? input.url : input);
+  expect(url.href).toBe(
+    "https://graph.microsoft.com/v1.0/users/" + id + "/getMemberGroups",
+  );
+  expect(init?.method).toBe("POST");
+  expect(init?.body).toBe(JSON.stringify({ securityEnabledOnly: true }));
+  expect(init?.redirect).toBe("error");
+  expect(await directory.userExists?.(id)).toBe(false);
+  await expect(directory.userExists?.(id)).rejects.toThrow("unavailable");
+  await expect(directory.userExists?.(id)).rejects.toThrow(
+    "Invalid directory membership response",
+  );
+  expect(await directory.userExists?.(id)).toBe(true);
+  await expect(directory.userExists?.(id)).rejects.toThrow("unavailable");
+  expect(await directory.search("user", id)).toEqual([
+    { id, name: id, kind: "user" },
+  ]);
+  expect(
+    transport.mock.calls.every(
+      ([input]) =>
+        new URL(input instanceof Request ? input.url : input).pathname ===
+        url.pathname,
+    ),
+  ).toBe(true);
+});
+
 it("fails the entire lookup after a partial reply, malformed group, loop or foreign continuation", async () => {
   const user = randomUUID(),
     group = randomUUID();

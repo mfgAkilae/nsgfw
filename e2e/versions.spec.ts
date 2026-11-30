@@ -626,11 +626,20 @@ for (const language of ["en", "de"] as const) {
           .click();
         await expect(editor).toHaveURL(/#\/versions$/);
         await page.reload();
-        await expect(page.locator("article")).toHaveCount(1);
         await expect(switcher).toHaveValue(second);
-        await expect(page.locator("article").getByRole("heading")).toHaveText(
-          second.slice(0, 8),
+        await expect(
+          switcher.getByRole("option", { name: new RegExp(name) }),
+        ).toHaveCount(0);
+        const parked = page.getByRole("article").filter({
+          has: page.getByRole("heading", {
+            name: second.slice(0, 8),
+            exact: true,
+          }),
+        });
+        await expect(parked).toContainText(
+          de ? "Aktuelles Change set" : "Current Change set",
         );
+        await expect(shared).toContainText("Committed");
       } finally {
         await other.close();
       }

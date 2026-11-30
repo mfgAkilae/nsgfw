@@ -354,6 +354,49 @@ async function rejectEmergency(
         await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
       ).json(),
     ).toEqual([]);
+    const personalInbox = async () => {
+      const response = await app.inject({
+        url: "/api/me/inbox",
+        cookies: reviewer,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ id: string }[]>();
+    };
+    expect((await personalInbox()).filter((row) => row.id === id)).toEqual([
+      { id, kind: "toolEscalated", producer: "emergencyRevert" },
+    ]);
+    const landscape = await app.inject({
+      url: "/api/change-sets?all=true",
+      cookies: reviewer,
+    });
+    expect(landscape.statusCode, landscape.body).toBe(200);
+    const { token, all } = landscape.json<{ token: string; all: unknown[] }>();
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        id,
+        state: "conflict",
+        canDismiss: true,
+        takeOver: "managed",
+      }),
+    );
+    const dismissed = await app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + id + "/dismiss",
+      cookies: reviewer,
+      headers: { origin },
+      payload: { token, reason: "Reviewed Revert conflict" },
+    });
+    expect(dismissed.statusCode, dismissed.body).toBe(204);
+    expect((await personalInbox()).filter((row) => row.id === id)).toEqual([]);
+    expect(
+      (
+        await db
+          .selectFrom("change_set")
+          .select("discarded")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).discarded,
+    ).toBe(true);
     return;
   }
   expect(conflicts).toEqual([]);

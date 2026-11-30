@@ -1,0 +1,114 @@
+{
+  "source": "3d360a0def00ee4942071de3205d5db790a45c4b",
+  "candidate": "9c3105c7fe942989e618d70554bc0ee2b2b15735",
+  "image": "sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1",
+  "logSha256": "8ec7a2cad07e0a1173334af527068b167b40ee64a23b90a51272b8d9d61a1fe2",
+  "result": {
+    "settings": {
+      "work_mem": "4MB",
+      "server": "PostgreSQL 17.10 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit"
+    },
+    "digests": {
+      "materialized": "f4e01555fed9cef52474b9d83591c486fb05fed06e004ef64d775a06c3a60ad0",
+      "not materialized": "f4e01555fed9cef52474b9d83591c486fb05fed06e004ef64d775a06c3a60ad0"
+    },
+    "plans": [
+      {
+        "form": "materialized",
+        "ms": 148.537,
+        "rows": 40000,
+        "tempRead": 16267,
+        "tempWritten": 16286,
+        "sharedHits": 3,
+        "sharedReads": 12057,
+        "nodes": [
+          ["Sort", "external merge", "Disk", 43440],
+          ["CTE Scan", "observed", null, null],
+          ["CTE Scan", "observed", null, null]
+        ]
+      },
+      {
+        "form": "not materialized",
+        "ms": 122.395,
+        "rows": 40000,
+        "tempRead": 10854,
+        "tempWritten": 10873,
+        "sharedHits": 5,
+        "sharedReads": 18085,
+        "nodes": [["Sort", "external merge", "Disk", 43440]]
+      },
+      {
+        "form": "not materialized",
+        "ms": 115.284,
+        "rows": 40000,
+        "tempRead": 10854,
+        "tempWritten": 10873,
+        "sharedHits": 5,
+        "sharedReads": 18085,
+        "nodes": [["Sort", "external merge", "Disk", 43440]]
+      },
+      {
+        "form": "materialized",
+        "ms": 123.767,
+        "rows": 40000,
+        "tempRead": 16267,
+        "tempWritten": 16286,
+        "sharedHits": 3,
+        "sharedReads": 12057,
+        "nodes": [
+          ["Sort", "external merge", "Disk", 43440],
+          ["CTE Scan", "observed", null, null],
+          ["CTE Scan", "observed", null, null]
+        ]
+      },
+      {
+        "form": "materialized",
+        "ms": 127.936,
+        "rows": 40000,
+        "tempRead": 16267,
+        "tempWritten": 16286,
+        "sharedHits": 3,
+        "sharedReads": 12057,
+        "nodes": [
+          ["Sort", "external merge", "Disk", 43440],
+          ["CTE Scan", "observed", null, null],
+          ["CTE Scan", "observed", null, null]
+        ]
+      },
+      {
+        "form": "not materialized",
+        "ms": 110.991,
+        "rows": 40000,
+        "tempRead": 10854,
+        "tempWritten": 10873,
+        "sharedHits": 5,
+        "sharedReads": 18085,
+        "nodes": [["Sort", "external merge", "Disk", 43440]]
+      },
+      {
+        "form": "not materialized",
+        "ms": 108.918,
+        "rows": 40000,
+        "tempRead": 10854,
+        "tempWritten": 10873,
+        "sharedHits": 5,
+        "sharedReads": 18085,
+        "nodes": [["Sort", "external merge", "Disk", 43440]]
+      },
+      {
+        "form": "materialized",
+        "ms": 130.415,
+        "rows": 40000,
+        "tempRead": 16267,
+        "tempWritten": 16286,
+        "sharedHits": 3,
+        "sharedReads": 12057,
+        "nodes": [
+          ["Sort", "external merge", "Disk", 43440],
+          ["CTE Scan", "observed", null, null],
+          ["CTE Scan", "observed", null, null]
+        ]
+      }
+    ]
+  }
+}

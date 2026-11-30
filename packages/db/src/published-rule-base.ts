@@ -1,5 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
+import { freezeJson, withinJsonBudget } from "./retained-json.js";
 import { baseline, canReadManagedPins } from "./version-values.js";
 
 type Db = Kysely<Database>;
@@ -53,20 +54,7 @@ async function identity(db: Db, tenant: string, version: number) {
   if (rows[0]) return JSON.stringify([tenant, version, rows[0].key]);
 }
 
-function withinBudget(value: unknown, budget: { remaining: number }): boolean {
-  budget.remaining -= 32 + (typeof value === "string" ? value.length * 2 : 0);
-  if (budget.remaining < 0) return false;
-  if (value === null || typeof value !== "object") return true;
-  for (const child of Object.values(value))
-    if (!withinBudget(child, budget)) return false;
-  return true;
-}
-
-export function freezeRuleBaseValue(value: unknown): void {
-  if (value === null || typeof value !== "object") return;
-  for (const child of Object.values(value)) freezeRuleBaseValue(child);
-  Object.freeze(value);
-}
+export { freezeJson as freezeRuleBaseValue } from "./retained-json.js";
 
 const retainedBases = new WeakSet<PublishedRuleBase>();
 
@@ -97,8 +85,8 @@ export function publishedRuleBaseReader() {
       if (retained?.key === key) return retained.base;
       // Canonical values are JSON. The bound includes their strings and entries.
       // A value exceeding the limit is returned unmodified and never retained.
-      if (withinBudget(base, { remaining: 64 * 1024 * 1024 })) {
-        freezeRuleBaseValue(base);
+      if (withinJsonBudget(base, { remaining: 64 * 1024 * 1024 })) {
+        freezeJson(base);
         retainedBases.add(base);
         clear();
         retained = { key, base };
