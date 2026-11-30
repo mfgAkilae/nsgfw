@@ -1,4 +1,5 @@
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
+import { withFixtureSchemaLock } from "./fixture-schema.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import {
@@ -196,7 +197,8 @@ if (isolated) {
   fixtureUrl.searchParams.set("options", "-c search_path=" + schema);
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
-await migrate(db);
+// The migrator opens its own transaction on the scoped connection pool.
+await withFixtureSchemaLock(db, "migrate", () => migrate(db));
 if (versionFixture || policyFixture)
   await db
     .updateTable("instance_commit_policy")
@@ -1237,7 +1239,9 @@ async function stop() {
   await db.destroy();
   if (certificateDir) await rm(certificateDir, { recursive: true });
   if (isolated) {
-    await isolated.schema.dropSchema(schema).cascade().execute();
+    await withFixtureSchemaLock(isolated, "drop", (transaction) =>
+      transaction.schema.dropSchema(schema).cascade().execute(),
+    );
     await restricted?.dropRoles(isolated);
     await isolated.destroy();
   }

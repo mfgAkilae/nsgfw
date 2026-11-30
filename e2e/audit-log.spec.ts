@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { withFixtureSchemaLock } from "./fixture-schema.ts";
 import {
   migrateJobQueue,
   openDatabase,
@@ -16,7 +17,7 @@ test.beforeAll(async () => {
   const url = process.env.DATABASE_URL;
   if (!url)
     throw new Error("DATABASE_URL is required for the audit browser test.");
-  db = openDatabase(url);
+  db = openDatabase(url, "migrate");
   await migrateJobQueue(url, jobs);
   stop = await startInstanceWorker(
     url,
@@ -29,7 +30,9 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => {
   await stop?.();
-  await db.schema.dropSchema(jobs).ifExists().cascade().execute();
+  await withFixtureSchemaLock(db, "drop", (transaction) =>
+    transaction.schema.dropSchema(jobs).ifExists().cascade().execute(),
+  );
   await db.destroy();
 });
 test("opens the signed-in administrator's Audit log, verifies the chain and inspects an edit", async ({
