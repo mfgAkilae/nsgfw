@@ -1,7 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 test.use({ baseURL: "http://127.0.0.1:18082" });
+
+async function openEnvironmentsInEnglish(page: Page) {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Environment administrator" }).click();
+  await page.getByRole("link", { name: "Admin", exact: true }).click();
+  await page.getByRole("link", { name: "Environments", exact: true }).click();
+  await expect(page).toHaveURL(/#\/admin\/environments$/);
+  const english = page.getByRole("button", { name: "English", exact: true });
+  if (await english.isVisible()) await english.click();
+}
+
 test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an overlapping subscription refused", async ({
   page,
   context,
@@ -16,12 +28,7 @@ test("an InstanceAdmin checks, saves and reopens an ARM Environment and sees an 
   );
   const id = randomUUID(),
     name = "Private networks " + id.slice(0, 8);
-  await page.goto("/");
-  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
-  await page.getByRole("link", { name: "Environment administrator" }).click();
-  await page.getByRole("link", { name: "Admin", exact: true }).click();
-  await page.getByRole("link", { name: "Environments", exact: true }).click();
-  await expect(page).toHaveURL(/#\/admin\/environments$/);
+  await openEnvironmentsInEnglish(page);
   await page.getByRole("button", { name: "Add Environment" }).click();
   await page.getByLabel("Environment name").fill(name);
   await page.getByLabel("Subscription IDs").fill(id);
@@ -78,11 +85,7 @@ test("an operator saves and edits a Terraform Environment without repository aut
   page,
 }) => {
   const name = "Terraform " + randomUUID().slice(0, 8);
-  await page.goto("/");
-  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
-  await page.getByRole("link", { name: "Environment administrator" }).click();
-  await page.getByRole("link", { name: "Admin", exact: true }).click();
-  await page.getByRole("link", { name: "Environments", exact: true }).click();
+  await openEnvironmentsInEnglish(page);
   await page.getByRole("button", { name: "Add Environment" }).click();
   await page.getByLabel("Environment name").fill(name);
   await page.getByLabel("Subscription IDs").fill(randomUUID());
