@@ -256,6 +256,12 @@ it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rul
         members: [
           ...asg.members,
           {
+            id:
+              resource.replace("microsoft.network/", "microsoft.compute/") +
+              "virtualmachinescalesets/workers/virtualmachines/0/networkinterfaces/node",
+            addresses: [{ subnetId: memberZone.subnetId, address: "10.1.1.6" }],
+          },
+          {
             id: resource + "privateendpoints/mixed",
             privateEndpoint: true as const,
             addresses: [{ subnetId: endpoint.subnetId, address: "10.1.4.8" }],
@@ -267,6 +273,10 @@ it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rul
   const result = createTranslationSnapshot(
     {
       ...base,
+      zones: zones.map((z) => ({
+        ...z,
+        settings: { ...z.settings, egressPosture: "strict" as const },
+      })),
       rules: [rule("out", "aks", local.id), rule("in", local.id, "aks")],
     },
     mixed,
@@ -276,7 +286,7 @@ it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rul
       .filter(
         (r) =>
           r.name.startsWith("nsgfw-r") &&
-          String(r.properties.direction).toLowerCase() === direction,
+          r.properties.direction.toLowerCase() === direction,
       )
       .map((r) => r.properties);
   for (const [direction, side] of [
@@ -288,9 +298,10 @@ it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rul
     expect(far).toContainEqual(
       expect.objectContaining({ [refs]: [{ id: asgId }] }),
     );
-    const fallback = present(
-      far.find((row) => JSON.stringify(row).includes("10.1.4.8")),
+    const fallback = far.find((row) =>
+      JSON.stringify(row).includes("10.1.4.8"),
     );
+    expect(fallback, JSON.stringify({ direction, far })).toBeDefined();
     expect(fallback).not.toHaveProperty(refs);
     expect(
       far
@@ -302,6 +313,7 @@ it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rul
         ),
     ).toBe(true);
     expect(JSON.stringify(far)).not.toContain("10.1.1.5");
+    expect(JSON.stringify(far)).not.toContain("10.1.1.6");
   }
   for (const [direction, side] of [
     ["outbound", "source"],

@@ -434,7 +434,11 @@ it("rejects an omitted in-scope ASG referenced only by an NSG rule", async () =>
   const sub = randomUUID();
   const sample = estate(sub);
   const nsg = sample.rows.find((row) => row.name === "occupied");
-  if (!nsg?.properties || typeof nsg.properties !== "object")
+  if (
+    typeof nsg?.id !== "string" ||
+    !nsg.properties ||
+    typeof nsg.properties !== "object"
+  )
     throw new Error("Missing NSG fixture");
   const asgId = sample.vnet.replace(
     /virtualnetworks\/[^/]+$/i,

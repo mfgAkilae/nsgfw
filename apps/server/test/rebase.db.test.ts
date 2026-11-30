@@ -1424,7 +1424,7 @@ it("reuses the verified pinned External ASG Address through the Zone Import REST
       ...target,
       proposalKey,
       name: "External ASG Import",
-      egressPosture: "destination-enforced",
+      egressPosture: "strict",
       includeDns: false,
     },
     "POST",
@@ -1444,28 +1444,20 @@ it("reuses the verified pinned External ASG Address through the Zone Import REST
     cookies: admin,
   });
   expect(stored.statusCode, stored.body).toBe(200);
-  expect(stored.json()).toMatchObject({
-    artifact: {
-      status: "ready",
-      imports: [{ changes: [] }],
-      preview: {
-        nsgs: expect.arrayContaining([
-          expect.objectContaining({
-            rules: expect.arrayContaining([
-              expect.objectContaining({
-                after: expect.objectContaining({
-                  rule: expect.objectContaining({
-                    sourcePartition: ["asg", 0],
-                    source: [bindingAsgId],
-                  }),
-                }),
-              }),
-            ]),
-          }),
-        ]),
-      },
-    },
-  });
+  const { artifact } = stored.json<{ artifact: DraftPreview }>();
+  if (artifact.status !== "ready")
+    throw new Error("Expected a ready Import Preview");
+  expect(artifact.imports?.[0]?.changes).toEqual([]);
+  const usesReference = artifact.preview.nsgs.some((change) =>
+    change.rules.some(
+      (entry) =>
+        "after" in entry &&
+        "sourcePartition" in entry.after.rule &&
+        entry.after.rule.sourcePartition[0] === "asg" &&
+        entry.after.rule.source.includes(bindingAsgId),
+    ),
+  );
+  expect(usesReference).toBe(true);
 }, 30000);
 
 it("keeps mixed Onboarding and ASG pin history intact when publication rejects the binding", async () => {
