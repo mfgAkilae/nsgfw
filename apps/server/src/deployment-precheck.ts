@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { armDifferences } from "@nsgfw/azure";
 import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import type { DriftDifference } from "@nsgfw/model/deployments";
 import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
 import {
   verifiedPrecheckScopes,
@@ -9,6 +10,19 @@ import {
 } from "@nsgfw/db";
 
 type Reader = Pick<ReturnType<typeof deploymentArm>, "get" | "nsgUsage">;
+
+/** Azure differs from the Deployed state only by differences an Adopt takes. */
+export function adoptedOnly(
+  differences: readonly DriftDifference[],
+  adopted: readonly DriftDifference[],
+) {
+  return (
+    differences.length > 0 &&
+    differences.every((difference) =>
+      adopted.some((a) => isDeepStrictEqual(a, difference)),
+    )
+  );
+}
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
 // these writes. Drift and quota checks share the same pinned resource list.
@@ -47,6 +61,12 @@ export function deploymentPrecheck(
               isDeepStrictEqual(
                 armDifferences(live, item.target),
                 item.reviewedDrift,
+              )) ||
+            (item.adoptedDrift &&
+              item.previous &&
+              adoptedOnly(
+                armDifferences(live, item.previous),
+                item.adoptedDrift,
               ))
           ) ||
           (item.region &&

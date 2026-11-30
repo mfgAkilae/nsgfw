@@ -90,6 +90,13 @@ import {
 } from "./version-values.js";
 import type { Database } from "./index.js";
 import { readManagedAsgWriterScopes } from "./managed-asg.js";
+import {
+  confirmedTerraformRoots,
+  saveTerraformCommitConfirmations,
+  terraformContractPath,
+  terraformDriftAdoptions,
+  type TerraformCommitConfirmation,
+} from "./terraform-drift.js";
 import { refreshExternalAsgPins } from "./external-asg.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
@@ -166,6 +173,8 @@ export interface CommitRequest {
   ticket?: string;
   handoverConfirmationId?: string;
   toolPathConfirmation?: { reviewKey: string; reason: string };
+  /** The touched Terraform root modules whose findings the committer confirmed. */
+  terraformConfirmations?: TerraformCommitConfirmation[];
 }
 interface PublicationSettings {
   tenantId: string;
@@ -1103,6 +1112,7 @@ async function publishReviewedVersion(
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
     const held = (reviewedHeld = await heldWrites(db));
+    const adopted = await terraformDriftAdoptions(db, request.setId);
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
@@ -1120,6 +1130,7 @@ async function publishReviewedVersion(
           : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
         const environmentId =
           zone?.environmentId ?? prior?.environment_id ?? "";
+        const adoptedDrift = adopted.get(id);
         const region =
           pins.get(zone?.subnetId.toLowerCase() ?? id) ??
           (baseline?.kind === "nsg" ? baseline.location : null);
@@ -1159,6 +1170,7 @@ async function publishReviewedVersion(
             (w.kind === "associateSubnet"
               ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
               : null),
+          ...(adoptedDrift && { adoptedDrift }),
         };
       });
     if (request.emergency) {
@@ -1705,6 +1717,23 @@ async function publishReviewedVersion(
         });
       return { status: 202, body: { reason: "scheduled" } } as const;
     }
+    // The Commit dialog asks to confirm what the next pull request and its
+    // apply change beyond the Change set in each touched root module.
+    const terraformRoots =
+      "automatic" in actor
+        ? []
+        : await confirmedTerraformRoots(
+            trx,
+            tenantId,
+            request.setId,
+            actual.plan.writes.map((w) => w.resourceId),
+            request.terraformConfirmations ?? [],
+          );
+    if (!terraformRoots)
+      return {
+        status: 409,
+        body: { reason: "terraformConfirmationRequired" },
+      } as const;
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
       draft.candidate.rules,
@@ -1757,6 +1786,30 @@ async function publishReviewedVersion(
         source.zones.length === 0 &&
         Boolean(closingAdoptEnvironments(ordinary)),
     );
+    await saveTerraformCommitConfirmations(trx, number, terraformRoots);
+    for (const root of terraformRoots)
+      record({
+        tenantId,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "commits",
+        action: "confirmTerraformRoot",
+        setId: request.setId,
+        subject:
+          "V" + String(number) + " · " + terraformContractPath(root.root),
+        reason: [
+          ...(root.handEdit
+            ? [
+                "The next pull request restores the hand-edited Data contract file.",
+              ]
+            : []),
+          ...(Object.keys(root.drift).length
+            ? ["The apply overwrites the Drift in the root module."]
+            : []),
+        ].join(" "),
+        result: root.reviewed,
+        scopes: ["environment:" + root.environmentId],
+      });
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)
         values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify([...new Map([...owedScopes(requirements, outstanding), ...carryOwed].map((r) => [r.scope, r])).values()])}::jsonb)`.execute(

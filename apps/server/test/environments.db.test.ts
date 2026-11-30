@@ -1435,7 +1435,7 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       );
       return rows.length;
     });
-  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "049"])).toBe(0);
   // Migration 044 still fences a worker without Overwrite stages.
   expect(
     await lease(
@@ -1443,9 +1443,16 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       ["nsgfw.terraform_providers", "045"],
     ),
   ).toBe(0);
+  // Migration 049 fences a worker whose pre-check fails an Adopt on its Drift.
   expect(
     await lease(
       ["nsgfw.terraform_worker", "044"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
       ["nsgfw.terraform_providers", "045"],
     ),
   ).toBe(1);
@@ -1557,7 +1564,8 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
     db,
   );
   expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(0);
-  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(1);
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "049"])).toBe(1);
 });
 
 it("keeps Azure DevOps onboarding off until the migration owner enables it and leaves existing Azure DevOps Environments editable", async () => {

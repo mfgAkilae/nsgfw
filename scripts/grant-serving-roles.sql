@@ -8,6 +8,8 @@ grant select(environment_id,version,position,pull,status) on terraform_stage to 
 grant select on terraform_contract_check, terraform_contract_file to :"worker_role", :"api_role";
 grant select, update(consumed,position,error) on terraform_overwrite to :"worker_role";
 grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor) on terraform_overwrite to :"api_role";
+grant select on drift_adoption, terraform_commit_confirmation to :"worker_role";
+grant select, insert on drift_adoption, terraform_commit_confirmation to :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";
 grant select, insert, update on environment_rule_hits to :"worker_role";
@@ -95,6 +97,7 @@ grant select on recovery_handover to :"worker_role",:"api_role";
 grant insert,update on recovery_handover to :"api_role";
 grant update(id) on nsgfw_instance to :"api_role";
 grant select,insert on recovery_difference_decision to :"api_role";
+grant update(confirmed) on recovery_difference_decision to :"api_role";
 grant select,insert,update(verified_at) on recovery_handover_resource to :"api_role";
 grant select,insert,update on recovery_difference_snapshot to :"api_role";
 grant select,insert on recovery_adopted_field to :"api_role";

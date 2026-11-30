@@ -193,6 +193,10 @@ export async function adoptDrift(
           }
       await appendRuleOperations(trx, set, { tenant, ...actor }, [operation]);
       await setCurrentRevision(trx, owner, set);
+      await sql`insert into drift_adoption(set_id,environment_id,resource_id,difference)
+        values(${set.id},${environmentId},${resourceId},${JSON.stringify(change)}::jsonb)`.execute(
+        trx,
+      );
       if (recovery.mode === "recovery")
         await sql`insert into recovery_adopted_field(recovery_since,environment_id,resource_id,difference,set_id)
         values((select since from instance_recovery),${environmentId},${resourceId},${JSON.stringify(change)}::jsonb,${set.id})`.execute(

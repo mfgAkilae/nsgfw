@@ -18,12 +18,17 @@ export interface RecoveryDifference {
     import("@nsgfw/model/deployments").DriftReport["resources"][number]["flowPreview"]
   >;
   environmentName: string;
+  deploymentMode: "ARM" | "Terraform";
   resourceId: string;
   group: "changed" | "unknown" | "missing";
   revision: string;
   database: ArmBaseline | null;
   azure: Record<string, unknown> | null;
   resolved: boolean;
+  /** Terraform: the admin confirmed that the next apply overwrites it. */
+  confirmed: boolean;
+  /** Every difference of it is in an Adopt Change set or an onboarding. */
+  adopted: boolean;
   present: boolean;
   handoverPending: boolean;
   preparedFields?: string[];
@@ -97,7 +102,8 @@ export async function recoveryDifferences(
     );
     const { rows: decisions } = await sql<{
       revision: string;
-    }>`select revision from recovery_difference_decision
+      confirmed: boolean;
+    }>`select revision,confirmed from recovery_difference_decision
       where environment_id=${e.id} and recovery_since=(select since from instance_recovery)`.execute(
       db,
     );
@@ -119,6 +125,9 @@ export async function recoveryDifferences(
       db,
     );
     const resolved = new Set(decisions.map((d) => d.revision));
+    const confirmed = new Set(
+      decisions.filter((d) => d.confirmed).map((d) => d.revision),
+    );
     for (const resourceId of new Set([...expected.keys(), ...live.keys()])) {
       const row = expected.get(resourceId);
       const database = row ? deployedBaseline(row.baseline, row.value) : null,
@@ -173,6 +182,17 @@ export async function recoveryDifferences(
             ),
           )
           .map((d) => d.field) ?? [];
+      const adopted =
+        (!!selection &&
+          preparedFields.length === selection.differences.length) ||
+        onboarding.rows.some(
+          (o) =>
+            o.resource === resourceId &&
+            ((group === "unknown" &&
+              o.verb === "onboard" &&
+              o.revision === revision) ||
+              (group === "missing" && o.verb === "remove")),
+        );
       differences.push({
         ...(selection &&
           item?.flowPreview && { flowPreview: item.flowPreview }),
@@ -185,23 +205,15 @@ export async function recoveryDifferences(
         zoneId: zones.rows.find((z) => z.resource === resourceId)?.id ?? null,
         environmentId: e.id,
         environmentName: e.name,
+        deploymentMode: e.deploymentMode,
         resourceId,
         group,
         revision,
         database,
         azure,
-        resolved:
-          resolved.has(revision) ||
-          (!!selection &&
-            preparedFields.length === selection.differences.length) ||
-          onboarding.rows.some(
-            (o) =>
-              o.resource === resourceId &&
-              ((group === "unknown" &&
-                o.verb === "onboard" &&
-                o.revision === revision) ||
-                (group === "missing" && o.verb === "remove")),
-          ),
+        resolved: resolved.has(revision) || adopted,
+        confirmed: confirmed.has(revision),
+        adopted,
       });
     }
     for (const entry of report.resources.filter(
@@ -225,6 +237,7 @@ export async function recoveryDifferences(
       differences.push({
         environmentId: e.id,
         environmentName: e.name,
+        deploymentMode: e.deploymentMode,
         resourceId,
         revision,
         group: "changed",
@@ -237,6 +250,8 @@ export async function recoveryDifferences(
         lostRules: false,
         lostRuleFields: [],
         resolved: resolved.has(revision),
+        confirmed: confirmed.has(revision),
+        adopted: false,
         selection:
           entry.canResolve &&
           !report.unavailable.some((r) => r.environmentId === e.id)

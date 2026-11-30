@@ -2,15 +2,20 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
-import { sharedReadBudget } from "@nsgfw/db";
+import { checkRecovery, sharedReadBudget } from "@nsgfw/db";
 import { armSecurityRules, createTranslationSnapshot } from "@nsgfw/engine";
 import {
   azureDevOps,
   UnverifiableRevision,
   type RepositoryWriter,
 } from "@nsgfw/git";
-import type { DriftReport } from "@nsgfw/model/deployments";
+import type {
+  DeploymentSummary,
+  DriftReport,
+  TerraformCommitRootView,
+} from "@nsgfw/model/deployments";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import { commitPrecheck } from "../src/deployment-precheck.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { azureDevOpsFake } from "./azure-devops-fake.js";
@@ -25,12 +30,16 @@ import {
   inventory,
   origin,
   post,
+  readyPreview,
+  restartServer,
   session,
   subscriptionId,
   tenantId,
+  workspace,
   zone,
   type Cookies,
 } from "./publication-fixture.js";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 
 const path = "nsgfw.contract.json";
 const nsg = zone.managedNsgId.toLowerCase();
@@ -124,6 +133,7 @@ async function terraformEnvironment(provider = "GitHub") {
   return {
     fake,
     devops,
+    arm,
     ...repository,
     terraform: terraformGithubJobs(db, tenantId, git, arm),
     drift: driftJobs(
@@ -272,6 +282,41 @@ async function editedRoot(scenario: Deployed) {
   await nextPoll();
   await scenario.drift.observe(tenantId, envId);
   return rootOf(scenario.owner);
+}
+
+function terraformRoots(
+  cookies: Cookies,
+  draft: { setId: string; revision: number },
+) {
+  return app.inject({
+    url:
+      "/api/change-sets/" +
+      draft.setId +
+      "/previews/" +
+      String(draft.revision) +
+      "/terraform",
+    cookies,
+  });
+}
+
+// What the Commit dialog confirms for each open root module it touches.
+async function confirmed<T extends { setId: string; revision: number }>(
+  cookies: Cookies,
+  draft: T,
+) {
+  const response = await terraformRoots(cookies, draft);
+  expect(response.statusCode, response.body).toBe(200);
+  return {
+    ...draft,
+    terraformConfirmations: response
+      .json<TerraformCommitRootView[]>()
+      .filter((root) => root.open)
+      .map((root) => ({
+        environmentId: root.environmentId,
+        root: root.root,
+        reviewed: root.reviewed ?? "",
+      })),
+  };
 }
 
 const automatic = (version: number) =>
@@ -491,6 +536,39 @@ it("finds a hand edit and Azure Drift in a Terraform root and restores both thro
     "detected",
     "cleared",
   ]);
+  // The worker records the outcome, and the history shows the Overwrite as its own row.
+  expect(await audit("terraformOverwrite")).toEqual([
+    { subject: path, result: "observed", actorId: "nsgfw" },
+  ]);
+  const history = (
+    await app.inject({ url: "/api/deployments", cookies: owner })
+  ).json<DeploymentSummary[]>();
+  expect(history).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ version: 1, overwriteId: null }),
+      expect.objectContaining({
+        version: 1,
+        overwriteId: expect.stringMatching(/^terraform\//) as unknown,
+        status: "deployed",
+        description: path,
+        actor: "Editor " + editor,
+        totalWrites: 1,
+        confirmedWrites: 1,
+      }),
+    ]),
+  );
+  // A Zone reader sees the row without repository metadata.
+  expect(
+    (await app.inject({ url: "/api/deployments", cookies })).json<
+      DeploymentSummary[]
+    >(),
+  ).toContainEqual(
+    expect.objectContaining({
+      overwriteId: expect.stringMatching(/^terraform\//) as unknown,
+      actor: "",
+      error: null,
+    }),
+  );
   expect(pulls.size).toBe(2);
   expect(fake.writes).toEqual([]);
 }, 60_000);
@@ -666,7 +744,9 @@ it("keeps the Overwrite pull request open while an automatic Version waits in th
   const draft = await edit(owner, "tf-batch", "Batched opening", "create", {
     action: "allow",
   });
-  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  expect(
+    (await post(app, owner, await confirmed(owner, draft))).statusCode,
+  ).toBe(201);
   await automatic(2);
   await terraform.deploy(tenantId, envId);
   await terraform.deploy(tenantId, envId);
@@ -714,7 +794,9 @@ it("names why a queued Overwrite cannot open its pull request", async () => {
   const draft = await edit(owner, "tf-newer", "Newer opening", "create", {
     action: "allow",
   });
-  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  expect(
+    (await post(app, owner, await confirmed(owner, draft))).statusCode,
+  ).toBe(201);
   await terraform.deploy(tenantId, envId);
   expect(pulls.size).toBe(1);
   expect((await rootOf(owner)).overwrite).toMatchObject({
@@ -788,6 +870,9 @@ it("rejects an Overwrite when the Azure Drift changed after the review", async (
     number: null,
     error: "Azure changed after the review: " + nsg,
   });
+  expect(await audit("terraformOverwrite")).toEqual([
+    { subject: path, result: "closed", actorId: "nsgfw" },
+  ]);
   expect(fake.writes).toEqual([]);
 }, 60_000);
 
@@ -1044,4 +1129,380 @@ it("keeps repository metadata and resources outside every Zone at the Environmen
     overwrite: { status: "open", number: 2 },
   });
   expect(full.overwrite?.actor).toMatch(/^Editor /);
+}, 60_000);
+
+it("asks the Commit to confirm a hand edit and Drift in a touched root module and lets the confirmed Drift through the stage pre-check", async () => {
+  const scenario = await deployed();
+  const { fake, git, pulls, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  // The base branch holds a hand edit, and the subnet of the root module points at another NSG.
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  live(fake, subnet).properties.networkSecurityGroup = {
+    id: nsg.replace(/[^/]+$/, "foreign-nsg"),
+  };
+  fake.changes(subnet);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect((await report(owner)).resources).toContainEqual(
+    expect.objectContaining({ resourceId: subnet, kind: "subnet" }),
+  );
+
+  const draft = await edit(owner, "tf-confirm", "Confirmed opening", "create", {
+    action: "allow",
+  });
+  const roots = await terraformRoots(owner, draft);
+  expect(roots.statusCode, roots.body).toBe(200);
+  expect(roots.json()).toEqual([
+    {
+      environmentId: envId,
+      environmentName: expect.any(String) as unknown,
+      root: ".",
+      path,
+      reviewed: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+      handEdit: true,
+      drift: 1,
+      open: true,
+    },
+  ]);
+  // Only participants of the Change set read its root modules.
+  expect(
+    (await terraformRoots(await session(randomUUID()), draft)).statusCode,
+  ).toBe(404);
+
+  // Without a confirmation, or with one of older findings, no Version is created.
+  const refused = await post(app, owner, draft);
+  expect(refused.statusCode).toBe(409);
+  expect(refused.json()).toEqual({ reason: "terraformConfirmationRequired" });
+  expect(
+    (
+      await post(app, owner, {
+        ...draft,
+        terraformConfirmations: [
+          { environmentId: envId, root: ".", reviewed: "0".repeat(64) },
+        ],
+      })
+    ).statusCode,
+  ).toBe(409);
+  const accepted = await post(app, owner, await confirmed(owner, draft));
+  expect(accepted.statusCode, accepted.body).toBe(201);
+  expect(await audit("confirmTerraformRoot")).toEqual([
+    expect.objectContaining({ subject: "V2 · " + path }),
+  ]);
+
+  // The stage pre-check accepts the confirmed subnet Drift, and the pull request restores the file.
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(pulls.get(2)?.state).toBe("open");
+  const restored = git.publish.mock.calls[1]?.[1].files.get(path);
+  if (!restored) throw new Error("Missing Version 2 Data contract");
+  expect(nsgEntry(JSON.parse(restored) as Contract).flushConnection).toBe(
+    false,
+  );
+  expect(await deployment()).not.toMatchObject({ status: "failed" });
+}, 60_000);
+
+it("fails a confirmed Deployment when Azure shows Drift beyond the confirmed findings", async () => {
+  const { fake, pulls, terraform, drift, owner } = await deployed();
+  await drift.observe(tenantId, envId);
+  const association = live(fake, subnet).properties;
+  association.networkSecurityGroup = {
+    id: nsg.replace(/[^/]+$/, "foreign-nsg"),
+  };
+  fake.changes(subnet);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-stale", "Stale opening", "create", {
+    action: "allow",
+  });
+  expect(
+    (await post(app, owner, await confirmed(owner, draft))).statusCode,
+  ).toBe(201);
+  // Azure changes again after the confirmation.
+  association.networkSecurityGroup = {
+    id: nsg.replace(/[^/]+$/, "other-nsg"),
+  };
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect(await deployment()).toMatchObject({
+    status: "failed",
+    error: expect.stringMatching(/^Drift: /) as unknown,
+  });
+}, 60_000);
+
+it("adopts Terraform Drift from Azure, never the Data contract file, and deploys it past both pre-check stages", async () => {
+  const scenario = await deployed();
+  const { fake, arm, git, pulls, revisions, terraform, drift, owner } =
+    scenario;
+  // Stage 1 of the Commit reads the same Azure fixture.
+  await restartServer("app", {
+    commitPrecheck: commitPrecheck(db, tenantId, {
+      get: (id) => arm.get(id),
+      nsgUsage: () => Promise.resolve({ currentValue: 1, limit: 5000 }),
+    }),
+  });
+  await drift.observe(tenantId, envId);
+  const rule = (name: string, priority: number, port: string) => ({
+    name,
+    properties: {
+      priority,
+      direction: "Inbound",
+      access: "Allow",
+      protocol: "Tcp",
+      sourcePortRange: "*",
+      sourceAddressPrefix: "203.0.113.0/24",
+      destinationAddressPrefix: zone.prefixes[0],
+      destinationPortRange: port,
+    },
+  });
+  const resource = live(fake, nsg);
+  const deployedRules = resource.properties.securityRules as unknown[];
+  const azure = (...extra: ReturnType<typeof rule>[]) => {
+    resource.properties.securityRules = [...extra, ...deployedRules];
+  };
+  azure(rule("portal-https", 3000, "443"));
+  // The base branch holds another rule, which Azure never shows.
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).securityRules.unshift(rule("file-only", 3001, "8443"));
+  });
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const item = (await report(owner)).resources.find(
+    (r) => r.resourceId === nsg,
+  );
+  if (!item) throw new Error("Missing Terraform Drift");
+  expect(item.differences.map((d) => d.field)).toEqual([
+    "securityRules/portal-https",
+  ]);
+  const adopt = await app.inject({
+    method: "POST",
+    url: "/api/deployments/drift/adopt",
+    headers: { origin },
+    cookies: owner,
+    payload: {
+      environmentId: envId,
+      resourceId: nsg,
+      checkedAt: item.checkedAt,
+      field: "securityRules/portal-https",
+    },
+  });
+  expect(adopt.statusCode, adopt.body).toBe(201);
+  await readyPreview(owner);
+  const ws = await workspace(owner);
+  if (!ws.changeSet) throw new Error("Missing Adopt Change set");
+  expect(JSON.stringify(ws.rules)).not.toContain("8443");
+  const draft = {
+    setId: ws.changeSet.id,
+    revision: ws.changeSet.revision,
+    token: ws.token,
+    description: "Adopt portal HTTPS",
+  };
+  // The adopted Drift needs no confirmation; the hand edit still does.
+  expect((await terraformRoots(owner, draft)).json()).toEqual([
+    expect.objectContaining({ handEdit: true, drift: 0, open: true }),
+  ]);
+
+  // Stage 1 accepts the adopted difference and nothing else on the NSG.
+  azure(rule("portal-ssh", 3002, "22"), rule("portal-https", 3000, "443"));
+  const blocked = await post(app, owner, await confirmed(owner, draft));
+  expect(blocked.statusCode).toBe(409);
+  expect(blocked.json()).toMatchObject({ reason: "precheckFailed" });
+  azure(rule("portal-https", 3000, "443"));
+  const committed = await post(app, owner, await confirmed(owner, draft));
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  // Stage 2 fails on Drift the Adopt does not take, and a Retry passes once it is gone.
+  azure(rule("portal-ssh", 3002, "22"), rule("portal-https", 3000, "443"));
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect(await deployment()).toMatchObject({
+    status: "failed",
+    error: expect.stringMatching(/^Drift: /) as unknown,
+  });
+  azure(rule("portal-https", 3000, "443"));
+  const retry = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/2/retry",
+    headers: { origin },
+    cookies: owner,
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  const bytes = git.publish.mock.calls.at(-1)?.[1].files.get(path);
+  if (!bytes) throw new Error("Missing Adopt Data contract");
+  const rules = nsgEntry(JSON.parse(bytes) as Contract).securityRules;
+  expect(rules.map((r) => r.name)).not.toContain("portal-https");
+  expect(rules.map((r) => r.name)).not.toContain("file-only");
+  expect(rules).toContainEqual(
+    expect.objectContaining({
+      properties: expect.objectContaining({
+        access: "Allow",
+        destinationPortRange: "443",
+      }) as unknown,
+    }),
+  );
+
+  // The pipeline applies the merge and Azure shows the adopted Rule.
+  const pull = pulls.get(2);
+  if (!pull) throw new Error("Missing Adopt pull request");
+  pull.state = "merged";
+  revisions.set("main", new Map([[path, bytes]]));
+  apply(fake, bytes);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(await deployment()).toMatchObject({ status: "deployed" });
+}, 120_000);
+
+it("records an Overwrite whose apply timed out and lists the Data contract files for Environment readers", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, owner } = scenario;
+  const root = await editedRoot(scenario);
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  const pull = pulls.get(2);
+  if (!pull) throw new Error("Missing Overwrite pull request");
+  pull.state = "merged";
+  await terraform.deploy(tenantId, envId);
+  await sql`update terraform_stage set merged_at=clock_timestamp()-interval '3 hours'
+    where environment_id=${envId} and version=1 and position=1`.execute(db);
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "applyTimeout",
+  });
+  expect(await audit("terraformOverwrite")).toEqual([
+    { subject: path, result: "applyTimeout", actorId: "nsgfw" },
+  ]);
+  expect(
+    (await app.inject({ url: "/api/deployments", cookies: owner })).json<
+      DeploymentSummary[]
+    >(),
+  ).toContainEqual(
+    expect.objectContaining({
+      overwriteId: expect.stringMatching(/^terraform\//) as unknown,
+      status: "failed",
+      error:
+        "Terraform pull request merged, but Azure did not show the contract before the apply timeout.",
+    }),
+  );
+
+  // Admin > Environments lists the file with its revision, last write and last observation.
+  const files = await app.inject({
+    url: "/api/environments/" + envId + "/terraform-contract",
+    cookies: owner,
+  });
+  expect(files.statusCode, files.body).toBe(200);
+  expect(files.json()).toEqual([
+    {
+      path,
+      root: ".",
+      revision: "v1-step0",
+      writtenAt: expect.any(String) as unknown,
+      observedAt: expect.any(String) as unknown,
+      checkedAt: expect.any(String) as unknown,
+      handEdit: {
+        commit: "c".repeat(40),
+        author: "j.doe",
+        committedAt: expect.any(String) as unknown,
+        detectedAt: expect.any(String) as unknown,
+        missing: false,
+      },
+    },
+  ]);
+  // A Zone reader does not read repository metadata.
+  const reader = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${reader},'viewer','test')`.execute(
+    db,
+  );
+  expect(
+    (
+      await app.inject({
+        url: "/api/environments/" + envId + "/terraform-contract",
+        cookies: await session(reader, false),
+      })
+    ).statusCode,
+  ).toBe(403);
+}, 60_000);
+
+it("confirms a Terraform difference in Recovery mode instead of a single-resource Overwrite", async () => {
+  const { fake, drift } = await deployed();
+  await drift.observe(tenantId, envId);
+  live(fake, nsg).properties.flushConnection = true;
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  // Azure carries a Version tag above the newest Version in the database.
+  await checkRecovery(db, {
+    ...recoveryProbe,
+    observe: () =>
+      Promise.resolve({
+        objectId: "00000000-0000-4000-8000-000000000002",
+        highest: 99,
+      }),
+  });
+  const admin = await session(randomUUID());
+  await restartServer("app", {
+    recoveryResources: () =>
+      Promise.resolve([structuredClone(live(fake, nsg))]),
+  });
+  const state = await app.inject({
+    url: "/api/instance/recovery",
+    cookies: admin,
+  });
+  expect(state.json()).toMatchObject({ mode: "recovery" });
+  const { since } = state.json<{ since: string }>();
+  const differences = async () => {
+    const response = await app.inject({
+      url: "/api/instance/recovery/differences",
+      cookies: admin,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<
+      {
+        resourceId: string;
+        revision: string;
+        deploymentMode: string;
+        confirmed: boolean;
+        adopted: boolean;
+        resolved: boolean;
+      }[]
+    >();
+  };
+  const difference = (await differences()).find((d) => d.resourceId === nsg);
+  if (!difference) throw new Error("Missing Recovery difference");
+  expect(difference).toMatchObject({
+    deploymentMode: "Terraform",
+    confirmed: false,
+    adopted: false,
+    resolved: false,
+  });
+  const confirm = () =>
+    app.inject({
+      method: "POST",
+      url: "/api/instance/recovery/confirm",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        environmentId: envId,
+        resourceId: nsg,
+        revision: difference.revision,
+        since,
+      },
+    });
+  expect((await confirm()).statusCode).toBe(204);
+  expect((await confirm()).statusCode).toBe(204);
+  expect((await differences()).find((d) => d.resourceId === nsg)).toMatchObject(
+    { confirmed: true, resolved: true },
+  );
+  expect(await audit("confirmTerraformDifference")).toEqual([
+    expect.objectContaining({ subject: nsg, result: difference.revision }),
+  ]);
 }, 60_000);

@@ -135,6 +135,32 @@ export const deploymentMessages = {
     depOpen: "Open Deployment",
     depStatusFailed: "A Deployment failed",
     depStatusActive: "A Deployment is in progress",
+    commitTerraformSteps:
+      "{environment}: each step of the write order is a pull request.",
+    commitTerraformRestore:
+      "The next pull request restores the hand-edited Data contract file {path}.",
+    commitTerraformOverwrite:
+      "{count, plural, one {The apply overwrites the Drift on # resource in the root module of {path}.} other {The apply overwrites the Drift on # resources in the root module of {path}.}}",
+    commitTerraformConfirm: "I confirm this for {path} in {environment}.",
+    commitTerraformUnavailable:
+      "The touched Terraform root modules could not be checked.",
+    commitTerraformChanged:
+      "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
+    envContractFile: "File",
+    envContractRevision: "Revision",
+    envContractWritten: "Last write by nsgfw",
+    envContractObserved: "Last seen in Azure",
+    envContractHandEdit: "Hand edit",
+    envContractNone: "No Data contract file compared yet.",
+    envContractLoading: "Loading Data contract files…",
+    envContractFailure: "Data contract files could not be loaded.",
+    depTerraformOverwrite: "Terraform Overwrite",
+    recoveryConfirm: "Confirm",
+    recoveryConfirmHint:
+      "Terraform has no single-resource Overwrite. A confirmed difference stays Drift, and the next apply of its root module overwrites it.",
+    recoveryConfirmed: "Confirmed",
+    recoveryTerraformOpen:
+      "{environment}: {count, plural, one {# difference is} other {# differences are}} neither adopted nor confirmed. The Environment gets pull requests again once every difference of a root module is adopted or confirmed.",
   },
   de: {
     depPreviousError: "Vorheriger Fehler",
@@ -271,5 +297,32 @@ export const deploymentMessages = {
     depOpen: "Deployment öffnen",
     depStatusFailed: "Ein Deployment ist fehlgeschlagen",
     depStatusActive: "Ein Deployment läuft",
+    commitTerraformSteps:
+      "{environment}: Jeder Schritt der Schreibreihenfolge ist ein Pull Request.",
+    commitTerraformRestore:
+      "Der nächste Pull Request stellt die von Hand geänderte Datenvertrag-Datei {path} wieder her.",
+    commitTerraformOverwrite:
+      "{count, plural, one {Das Apply überschreibt die Drift an # Ressource im Root-Modul von {path}.} other {Das Apply überschreibt die Drift an # Ressourcen im Root-Modul von {path}.}}",
+    commitTerraformConfirm: "Ich bestätige das für {path} in {environment}.",
+    commitTerraformUnavailable:
+      "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
+    commitTerraformChanged:
+      "Handänderungen oder Drift in einem berührten Terraform-Root-Modul haben sich geändert. Bitte erneut prüfen und bestätigen.",
+    envContractFile: "Datei",
+    envContractRevision: "Revision",
+    envContractWritten: "Zuletzt von nsgfw geschrieben",
+    envContractObserved: "Zuletzt in Azure gesehen",
+    envContractHandEdit: "Handänderung",
+    envContractNone: "Noch keine Datenvertrag-Datei verglichen.",
+    envContractLoading: "Datenvertrag-Dateien werden geladen…",
+    envContractFailure:
+      "Die Datenvertrag-Dateien konnten nicht geladen werden.",
+    depTerraformOverwrite: "Terraform-Überschreiben",
+    recoveryConfirm: "Bestätigen",
+    recoveryConfirmHint:
+      "Terraform kennt kein Überschreiben einzelner Ressourcen. Eine bestätigte Abweichung bleibt Drift, und das nächste Apply ihres Root-Moduls überschreibt sie.",
+    recoveryConfirmed: "Bestätigt",
+    recoveryTerraformOpen:
+      "{environment}: {count, plural, one {# Abweichung ist} other {# Abweichungen sind}} weder übernommen noch bestätigt. Die Umgebung bekommt wieder Pull Requests, sobald jede Abweichung eines Root-Moduls übernommen oder bestätigt ist.",
   },
 };

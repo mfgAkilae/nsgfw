@@ -6,6 +6,8 @@ import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 
 export interface PrecheckResource {
   reviewedDrift?: import("@nsgfw/model/deployments").DriftDifference[];
+  /** Azure differences that the Change set adopts; nothing else may differ. */
+  adoptedDrift?: import("@nsgfw/model/deployments").DriftDifference[];
   resourceId: string;
   environmentId: string;
   region: string | null;

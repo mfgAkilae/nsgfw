@@ -10,6 +10,7 @@ interface Difference {
   flowPreview?: import("@nsgfw/model/deployments").DriftReport["resources"][number]["flowPreview"];
   environmentId: string;
   environmentName: string;
+  deploymentMode?: "ARM" | "Terraform";
   resourceId: string;
   group: "changed" | "missing" | "unknown";
   revision: string;
@@ -20,6 +21,8 @@ interface Difference {
   } | null;
   present: boolean;
   resolved: boolean;
+  confirmed?: boolean;
+  adopted?: boolean;
   handoverPending: boolean;
   preparedFields?: string[];
   lostRules: boolean;
@@ -128,24 +131,28 @@ export function RecoveryDifferences({
     after = policyRows(active?.database?.rules);
   const association = active?.database?.kind === "subnet";
   const action = useMutation({
-    mutationFn: async (choice: "leave" | "overwrite" | { field: string }) => {
+    mutationFn: async (
+      choice: "leave" | "confirm" | "overwrite" | { field: string },
+    ) => {
       if (!active) throw Error("No selected resource");
       const { environmentId, resourceId, revision, selection } = active;
-      if (choice !== "leave" && !selection)
-        throw Error("Drift observation changed");
+      const decision = choice === "leave" || choice === "confirm";
+      if (!decision && !selection) throw Error("Drift observation changed");
       const path =
         choice === "leave"
           ? "/api/instance/recovery/leave"
-          : choice === "overwrite"
-            ? "/api/deployments/drift/overwrite"
-            : "/api/deployments/drift/adopt";
+          : choice === "confirm"
+            ? "/api/instance/recovery/confirm"
+            : choice === "overwrite"
+              ? "/api/deployments/drift/overwrite"
+              : "/api/deployments/drift/adopt";
       await request(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           environmentId,
           resourceId,
-          ...(choice === "leave"
+          ...(decision
             ? { revision, since }
             : {
                 checkedAt: selection?.checkedAt,
@@ -163,11 +170,36 @@ export function RecoveryDifferences({
   });
   if (result.isError) return <p role="alert">{t("failure")}</p>;
   if (!result.data) return <p role="status">{t("loading")}</p>;
+  const terraform = active?.deploymentMode === "Terraform";
+  // Pull requests of a Terraform Environment wait for these differences.
+  const terraformOpen = [
+    ...result.data.rows
+      .filter(
+        (d) =>
+          d.deploymentMode === "Terraform" &&
+          d.present &&
+          !d.confirmed &&
+          !d.adopted,
+      )
+      .reduce(
+        (counts, d) =>
+          counts.set(
+            d.environmentName,
+            (counts.get(d.environmentName) ?? 0) + 1,
+          ),
+        new Map<string, number>(),
+      ),
+  ];
   return (
     <div className="recovery-differences">
       <section>
         <h2>{t("recoveryDifferences")}</h2>
         <p>{t("recoveryScope")}</p>
+        {terraformOpen.map(([name, count]) => (
+          <p key={name} role="status">
+            {t("recoveryTerraformOpen", { environment: name, count })}
+          </p>
+        ))}
         <label>
           {t("environmentName")}{" "}
           <select
@@ -259,22 +291,24 @@ export function RecoveryDifferences({
             <legend>{t("recoveryDifferences")}</legend>
             {active.group !== "unknown" && (
               <>
-                <button
-                  disabled={
-                    active.handoverPending ||
-                    !active.selection ||
-                    queued === selectionKey
-                  }
-                  onClick={() => {
-                    setReview(selectionKey);
-                  }}
-                >
-                  {t(
-                    active.group === "missing"
-                      ? "recoveryRecreate"
-                      : "recoveryOverwrite",
-                  )}
-                </button>
+                {!terraform && (
+                  <button
+                    disabled={
+                      active.handoverPending ||
+                      !active.selection ||
+                      queued === selectionKey
+                    }
+                    onClick={() => {
+                      setReview(selectionKey);
+                    }}
+                  >
+                    {t(
+                      active.group === "missing"
+                        ? "recoveryRecreate"
+                        : "recoveryOverwrite",
+                    )}
+                  </button>
+                )}
                 {active.group === "missing" && active.zoneId && (
                   <button
                     onClick={() => {
@@ -327,6 +361,25 @@ export function RecoveryDifferences({
               {t("leaveDrift")}
             </button>
           </fieldset>
+          {terraform && active.group !== "unknown" && (
+            <p>
+              <button
+                disabled={
+                  locked ||
+                  action.isPending ||
+                  !active.present ||
+                  active.confirmed === true ||
+                  active.adopted === true
+                }
+                onClick={() => {
+                  action.mutate("confirm");
+                }}
+              >
+                {t(active.confirmed ? "recoveryConfirmed" : "recoveryConfirm")}
+              </button>{" "}
+              {t("recoveryConfirmHint")}
+            </p>
+          )}
           {queued === selectionKey && (
             <p role="status">
               {t("driftQueued")} ·{" "}

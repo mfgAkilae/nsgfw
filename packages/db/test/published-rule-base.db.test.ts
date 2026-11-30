@@ -93,6 +93,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "043-precheck-waivers",
       "044-terraform-drift",
       "045-terraform-azure-devops",
+      "049-terraform-drift-console",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {
