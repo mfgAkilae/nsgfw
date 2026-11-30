@@ -196,6 +196,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "040d-terraform-publication-grants",
         "041-alert-notifications",
         "042-asg-member-steps",
+        "047-asg-membership-drift",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);

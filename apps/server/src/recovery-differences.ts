@@ -70,7 +70,8 @@ export async function recoveryDifferences(
       resource_id: string;
       baseline: Parameters<typeof deployedBaseline>[0];
       value: Parameters<typeof deployedBaseline>[1];
-    }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'`.execute(
+    }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'
+      union all select resource_id,arm_state,null from deployed_member where environment_id=${e.id} and kind='asg'`.execute(
       db,
     );
     const {
@@ -202,6 +203,42 @@ export async function recoveryDifferences(
                 o.revision === revision) ||
                 (group === "missing" && o.verb === "remove")),
           ),
+      });
+    }
+    // Membership is a write to a network interface; Recovery shows its Drift
+    // and offers the same member-step Overwrite (ADR 0024).
+    for (const entry of report.resources.filter(
+      (r) => r.environmentId === e.id && r.kind === "nic",
+    )) {
+      const revision = createHash("sha256")
+        .update(JSON.stringify([e.id, entry.resourceId, entry.differences]))
+        .digest("hex");
+      const asgs = (side: "deployed" | "azure") =>
+        entry.differences.flatMap((d) =>
+          d.field.startsWith("applicationSecurityGroups/") &&
+          JSON.parse(d[side]) !== false
+            ? [d.field.slice("applicationSecurityGroups/".length)]
+            : [],
+        );
+      differences.push({
+        environmentId: e.id,
+        environmentName: e.name,
+        resourceId: entry.resourceId,
+        revision,
+        group: "changed",
+        database: { kind: "nic", asgs: asgs("deployed"), managed: [] },
+        azure: { applicationSecurityGroups: asgs("azure") },
+        zoneId: null,
+        present: true,
+        handoverPending: !!handover,
+        lostRules: false,
+        lostRuleFields: [],
+        resolved: resolved.has(revision),
+        selection:
+          entry.canResolve &&
+          !report.unavailable.some((r) => r.environmentId === e.id)
+            ? { checkedAt: entry.checkedAt, differences: entry.differences }
+            : null,
       });
     }
     for (const entry of report.resources.filter(

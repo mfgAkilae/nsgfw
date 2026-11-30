@@ -11,6 +11,7 @@ import {
   WriteOrderError,
   versionWriteState,
   type WriteState,
+  type WriteFacts,
   type TranslationSnapshot,
   MemberStepError,
   memberStepFailure,
@@ -180,6 +181,17 @@ async function deploymentInputs(
     members,
     facts,
   };
+}
+
+/** The Deployed state and planning facts of a Version, for a membership
+ * Overwrite that plans member steps from Azure back to the Deployed state. */
+export async function deployedPlanInputs(
+  trx: Kysely<Database>,
+  tenant: string,
+  planVersion: number,
+): Promise<{ deployed: WriteState; facts: WriteFacts }> {
+  const { deployed, facts } = await deploymentInputs(trx, tenant, planVersion);
+  return { deployed, facts };
 }
 
 // Called under the publication lock. An open older Terraform PR may still be
@@ -636,7 +648,10 @@ export async function prepareDeployment(
         .filter((w) => memberWriteKinds.includes(w.kind))
         .map((w) => [
           w.id,
-          memberWrite(w, instance.id, version, deployedNics, desiredNics),
+          memberWrite(w, instance.id, version, deployedNics, desiredNics, [
+            ...confirmedMembers.asgs,
+            ...desiredMembers.asgs,
+          ]),
         ]),
     );
     for (const { before, after, wait, crossings } of plan.edges) {

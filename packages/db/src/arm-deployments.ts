@@ -66,6 +66,10 @@ export interface ArmWrite {
   overwriteActor?: AccessActor | null;
   recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
   overwrite?: DriftDifference[] | null;
+  /** The reviewed Deployed checkpoint, and whether this write completes the
+   * Overwrite. A membership Overwrite closes before it opens (ADR 0024). */
+  overwriteBaseline?: ArmBaseline | null;
+  overwriteFinal?: boolean;
   superseded: boolean;
   expired: boolean;
   readOnlyProbe?: boolean;
@@ -314,7 +318,7 @@ async function runWrites(
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select q.differences as overwrite,q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
+  >`select q.differences as overwrite,q.baseline as "overwriteBaseline",w.id='overwrite/'||q.id as "overwriteFinal",q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
     w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
@@ -322,7 +326,7 @@ async function runWrites(
     case when w.kind in ('createAsg','deleteAsg','updateNic') then w.member_baseline
       else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
-    left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
+    left join drift_overwrite q on w.id in ('overwrite/'||q.id,'overwrite/'||q.id||'/1') and q.environment_id=w.environment_id
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
     where w.environment_id=${env} and (w.status='inflight' or not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))) and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
@@ -654,10 +658,6 @@ async function runWrites(
             : ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
           : outcome.reason;
       if (outcome.status === "confirmed") {
-        if (step.overwrite)
-          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
-            trx,
-          );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
         const member =
           step.kind === "updateNic"
@@ -665,9 +665,25 @@ async function runWrites(
             : step.kind === "createAsg" || step.kind === "deleteAsg"
               ? "asg"
               : null;
+        if (step.overwrite && !member)
+          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
+            trx,
+          );
+        // The last member step restores the reviewed Deployed membership.
+        // The Deployed row keeps its value; its confirmation starts peer Settle.
+        if (member && step.overwrite) {
+          if (step.overwriteFinal) {
+            await sql`delete from resource_drift where environment_id=${env} and kind=${member} and resource_id=${step.resource_id.toLowerCase()}
+              and baseline=${JSON.stringify(step.overwriteBaseline)}::jsonb`.execute(
+              trx,
+            );
+            await sql`update deployed_member set confirmed_at=clock_timestamp() where environment_id=${env} and kind=${member}
+              and lower(resource_id)=lower(${step.resource_id})`.execute(trx);
+          }
+        }
         // A network interface that left every Managed ASG keeps its row. A
         // wait in another Environment confirms the empty membership by it.
-        if (member && step.target)
+        else if (member && step.target)
           await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
             values(${env},${member},${step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(step.target)}::jsonb,clock_timestamp())
             on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(

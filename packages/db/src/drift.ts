@@ -27,6 +27,14 @@ import {
 } from "./deployed-arm-checkpoint.js";
 import type { Database } from "./index.js";
 import {
+  driftZones,
+  memberCheckpoint,
+  memberDriftBaseline,
+  nicCheckpoint,
+  observedMembers,
+  type MemberFacts,
+} from "./member-drift.js";
+import {
   layerTargets,
   saveSecurityLayers,
   type SecurityLayerFacts,
@@ -38,9 +46,12 @@ interface Resource {
   id: string;
   kind: ArmTarget["kind"];
   baseline: DeployedArmCheckpoint | null;
+  member?: MemberFacts | null;
   active: boolean;
   recent: boolean;
 }
+type ObservedMembers = ReturnType<typeof observedMembers>;
+const memberKind = (kind: string) => kind === "asg" || kind === "nic";
 interface Observation {
   resource: Resource;
   differences: DriftDifference[];
@@ -73,6 +84,11 @@ const baseline = sql`${managedDeployedResource} and (
   )
 )`;
 
+// Drift row d still describes the current Deployed state of its resource.
+const driftCheckpointMatches = sql`((d.kind in ('nsg','subnet') and exists(select from deployed_state s where s.environment_id=d.environment_id
+      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline}))
+    or (d.kind in ('asg','nic') and ${memberDriftBaseline}=d.baseline))`;
+
 export async function dueDriftChecks(db: Db, tenant: string) {
   return (
     await sql<{ id: string; tenant_id: string }>`
@@ -96,6 +112,7 @@ async function zones(db: Db, tenant: string, env?: string) {
   ).rows.map((row) => row.value);
 }
 
+// Kept for the NSG and subnet lookups of the flow preview.
 function resourceZones(current: Zone[]) {
   const byResource = new Map<string, Zone[]>();
   for (const zone of current)
@@ -108,7 +125,13 @@ function resourceZones(current: Zone[]) {
   return byResource;
 }
 
-async function watchList(db: Db, tenant: string, env: string, since: Date) {
+async function watchList(
+  db: Db,
+  tenant: string,
+  env: string,
+  since: Date,
+  inventory?: { members: ObservedMembers; asgs: ReadonlySet<string> },
+) {
   const confirmed = await sql<Resource>`
     with writes as (
       select lower(resource_id) as id, bool_or(status='inflight') as active,
@@ -122,8 +145,50 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
     from deployed_state s left join writes w on w.id=lower(s.resource_id)
     where s.environment_id=${env} and ${baseline}
   `.execute(db);
+  // Managed ASGs and memberships the tool confirmed, network interfaces with
+  // open membership Drift, and those the inventory shows in a Managed ASG.
+  // A pending membership Overwrite is in its member steps.
+  const members = await sql<Resource & { drifted: boolean }>`
+    with writes as (
+      select lower(resource_id) as id, bool_or(status='inflight' or (status='pending' and id like 'overwrite/%')) as active,
+        bool_or(status='uncertain' or retry_started_at>=${since} or confirmed_at>=${since}) as recent
+      from arm_resource_write where environment_id=${env}
+        and (status in ('inflight','uncertain') or (status='pending' and id like 'overwrite/%') or retry_started_at>=${since} or confirmed_at>=${since})
+      group by lower(resource_id)
+    ), rows as (
+      select lower(m.resource_id) id,m.kind,${memberCheckpoint} baseline,m.value member from deployed_member m where m.environment_id=${env}
+      union all select d.resource_id,d.kind,${nicCheckpoint(sql`d.environment_id`, sql`null::jsonb`)},d.member from resource_drift d
+        where d.environment_id=${env} and d.kind='nic' and not exists(select from deployed_member m
+          where m.environment_id=d.environment_id and m.kind='nic' and lower(m.resource_id)=d.resource_id)
+      union all select x.id,'nic',${nicCheckpoint(sql`${env}::uuid`, sql`null::jsonb`)},null from unnest(${[...(inventory?.members.keys() ?? [])]}::text[]) x(id)
+        where not exists(select from deployed_member m where m.environment_id=${env} and m.kind='nic' and lower(m.resource_id)=x.id)
+          and not exists(select from resource_drift d where d.environment_id=${env} and d.kind='nic' and d.resource_id=x.id)
+    )
+    select r.id,r.kind,r.baseline,r.member,coalesce(w.active,false) active,coalesce(w.recent,false) recent,
+      exists(select from resource_drift d where d.environment_id=${env} and d.kind=r.kind and d.resource_id=r.id) drifted
+    from rows r left join writes w on w.id=r.id order by r.id
+  `.execute(db);
   const current = await zones(db, tenant, env);
   const resources = new Map(confirmed.rows.map((r) => [r.id, r]));
+  for (const { drifted, ...row } of members.rows) {
+    if (inventory) {
+      const observed = inventory.members.get(row.id);
+      row.member ??= observed?.member ?? null;
+      // The inventory read shows a difference or may show a repair; the GET decides.
+      const deployed =
+        row.baseline?.kind === "nic"
+          ? row.baseline.asgs.map((a) => a.toLowerCase()).sort()
+          : [];
+      if (
+        drifted ||
+        (row.kind === "nic" &&
+          !isDeepStrictEqual(observed?.asgs ?? [], deployed)) ||
+        (row.kind === "asg" && !inventory.asgs.has(row.id))
+      )
+        row.recent = true;
+    }
+    resources.set(row.id, row);
+  }
   for (const zone of current)
     for (const [kind, raw] of [
       ["subnet", zone.subnetId],
@@ -209,13 +274,6 @@ async function checkEnvironment(
       time.now.getTime() - 13 * 24 * 60 * 60_000,
     ),
   );
-  const { current: watchedZones, resources } = await watchList(
-    db,
-    tenant,
-    env,
-    since,
-  );
-  const targets = layerTargets(watchedZones, subs);
   let layerFacts: SecurityLayerFacts | undefined;
   const observations: Observation[] = [];
   let membershipVerified = false;
@@ -242,6 +300,30 @@ async function checkEnvironment(
       /* Incomplete inventory cannot establish resource absence. */
     }
   }
+  const managedAsgs = new Set(
+    (
+      await sql<{
+        id: string;
+      }>`select lower(resource_id) id from deployed_member where environment_id=${env} and kind='asg'`.execute(
+        db,
+      )
+    ).rows.map((r) => r.id),
+  );
+  const memberInventory =
+    network?.externalAsgs && inventory
+      ? {
+          members: observedMembers(network, managedAsgs, env),
+          asgs: new Set(network.externalAsgs.map((a) => a.id.toLowerCase())),
+        }
+      : undefined;
+  const { current: watchedZones, resources } = await watchList(
+    db,
+    tenant,
+    env,
+    since,
+    memberInventory,
+  );
+  const targets = layerTargets(watchedZones, subs);
   if (authorized && time.poll) {
     try {
       changes = await reader.changes(subs, since, time.now);
@@ -313,7 +395,7 @@ async function checkEnvironment(
         trx,
       );
     }
-    const current = await watchList(trx, tenant, env, since);
+    const current = await watchList(trx, tenant, env, since, memberInventory);
     const latestTargets = layerTargets(current.current, subs);
     const currentVnets = new Set(latestTargets.avnm);
     const currentSubnets = new Set(latestTargets.nic);
@@ -328,7 +410,6 @@ async function checkEnvironment(
       },
       layerFacts,
     );
-    const resourceScopes = resourceZones(current.current);
     const prior = await sql<{
       resource_id: string;
       baseline: DeployedArmCheckpoint;
@@ -345,15 +426,16 @@ async function checkEnvironment(
       if (!now || now.active || !isDeepStrictEqual(now.baseline, expected))
         continue;
       const key = sql`environment_id=${env} and kind=${kind} and resource_id=${id}`;
+      const member = memberKind(kind) ? (now.member ?? null) : null;
       const previous = priorByResource.get(id);
       const changed =
         !isDeepStrictEqual(previous?.baseline, expected) ||
         !isDeepStrictEqual(previous?.differences, differences);
       if (differences.length)
-        await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
-          values(${env},${kind},${id},${JSON.stringify(expected)}::jsonb,${JSON.stringify(differences)}::jsonb,${checkedAt},${checkedAt},${source})
+        await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source,member)
+          values(${env},${kind},${id},${JSON.stringify(expected)}::jsonb,${JSON.stringify(differences)}::jsonb,${checkedAt},${checkedAt},${source},${member && JSON.stringify(member)}::jsonb)
           on conflict(environment_id,kind,resource_id) do update set
-            baseline=excluded.baseline,differences=excluded.differences,
+            baseline=excluded.baseline,differences=excluded.differences,member=excluded.member,
             detected_at=case when resource_drift.baseline=excluded.baseline then resource_drift.detected_at else excluded.detected_at end,
             checked_at=excluded.checked_at,source=excluded.source`.execute(trx);
       else if (previous) {
@@ -364,6 +446,11 @@ async function checkEnvironment(
           and ${deployedArmCheckpoint}=${JSON.stringify(expected)}::jsonb`.execute(
           trx,
         );
+        if (memberKind(kind))
+          await sql`update deployed_member m set confirmed_at=clock_timestamp() where m.environment_id=${env}
+            and m.kind=${kind} and lower(m.resource_id)=${id} and ${memberCheckpoint}=${JSON.stringify(expected)}::jsonb`.execute(
+            trx,
+          );
       }
       if (
         entry.environment.automaticOverwrite &&
@@ -393,14 +480,19 @@ async function checkEnvironment(
           result: differences.length ? "detected" : "cleared",
           scopes: [
             "environment:" + env,
-            ...zoneScopes(resourceScopes.get(id) ?? []),
+            ...zoneScopes(
+              driftZones(current.current, {
+                environmentId: env,
+                resourceId: id,
+                kind,
+                member,
+              }),
+            ),
           ],
         });
     }
     // Remove observations for confirmed removals or replaced baselines.
-    await sql`delete from resource_drift d where d.environment_id=${env}
-      and not exists (select from deployed_state s where s.environment_id=d.environment_id
-        and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})`.execute(
+    await sql`delete from resource_drift d where d.environment_id=${env} and not ${driftCheckpointMatches}`.execute(
       trx,
     );
     const stable = isDeepStrictEqual(current.resources, resources);
@@ -427,8 +519,7 @@ async function checkEnvironment(
     });
 }
 
-const activeDrift = sql`exists(select from deployed_state s where s.environment_id=d.environment_id
-      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})
+const activeDrift = sql`${driftCheckpointMatches}
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
         and lower(w.resource_id)=d.resource_id and w.status='inflight')`;
 
@@ -439,28 +530,31 @@ export async function driftAlertsFor(
 ) {
   if (!hasRole(grants, "approver")) return [];
   const rows = (
-    await sql<{ environmentId: string; resourceId: string }>`
-    select d.environment_id as "environmentId",d.resource_id as "resourceId" from resource_drift d
+    await sql<{
+      environmentId: string;
+      resourceId: string;
+      kind: string;
+      member: MemberFacts | null;
+    }>`
+    select d.environment_id as "environmentId",d.resource_id as "resourceId",d.kind,d.member from resource_drift d
     join environment e on e.id=d.environment_id where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id`.execute(db)
   ).rows;
   if (!rows.length) return [];
   const nodes = await scopeNodes(db, tenant);
-  const byResource = resourceZones(await zones(db, tenant));
-  return rows.filter(
-    (row) =>
-      hasRole(grants, "approver", [
-        "environment:" + row.environmentId,
-        "instance",
-      ]) ||
-      byResource
-        .get(row.resourceId)
-        ?.some(
-          (z) =>
-            z.environmentId === row.environmentId &&
-            hasRole(grants, "approver", committedZonePath(nodes, z)),
+  const current = await zones(db, tenant);
+  return rows
+    .filter(
+      (row) =>
+        hasRole(grants, "approver", [
+          "environment:" + row.environmentId,
+          "instance",
+        ]) ||
+        driftZones(current, row).some((z) =>
+          hasRole(grants, "approver", committedZonePath(nodes, z)),
         ),
-  );
+    )
+    .map(({ environmentId, resourceId }) => ({ environmentId, resourceId }));
 }
 
 export async function driftReport(
@@ -495,23 +589,31 @@ export async function driftReport(
       visibleEnvironments.has(e.environmentId),
   );
   const rows = (
-    await sql<Omit<DriftReport["resources"][number], "zones">>`
+    await sql<
+      Omit<DriftReport["resources"][number], "zones"> & {
+        member: MemberFacts | null;
+      }
+    >`
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
-      to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences
+      to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member
     from resource_drift d join environment e on e.id=d.environment_id
     where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id
   `.execute(db)
   ).rows;
-  const resources = rows.flatMap((row) => {
-    const scoped = (byResource.get(row.resourceId) ?? []).filter(
-      (zone) =>
-        zone.environmentId === row.environmentId && visibleZones.has(zone.id),
-    );
-    const owners = (byResource.get(row.resourceId) ?? []).filter(
-      (z) => z.environmentId === row.environmentId,
-    );
+  const resources = rows.flatMap(({ member, ...row }) => {
+    const owners = driftZones(current, { ...row, member });
+    const scoped = owners.filter((zone) => visibleZones.has(zone.id));
+    // A private endpoint member and a deleted network interface have no
+    // Overwrite (ADR 0006): the tool cannot write them.
+    const overwritable =
+      !memberKind(row.kind) ||
+      (!(member && "privateEndpoint" in member) &&
+        !row.differences.some(
+          (d) => d.field === "resource" && row.kind === "nic",
+        ));
     const canResolve =
+      overwritable &&
       owners.length > 0 &&
       owners.every((z) =>
         hasRole(grants, "editor", committedZonePath(nodes, z)),
@@ -522,6 +624,7 @@ export async function driftReport(
   });
   for (const item of resources) {
     if (
+      memberKind(item.kind) ||
       !item.canResolve ||
       !canReadEnvironment(item.environmentId) ||
       unavailable.some((e) => e.environmentId === item.environmentId)

@@ -180,7 +180,7 @@ export const driftReportSchema = z.object({
       environmentId: z.string(),
       environmentName: z.string(),
       resourceId: z.string(),
-      kind: z.enum(["nsg", "subnet"]),
+      kind: z.enum(["nsg", "subnet", "asg", "nic"]),
       canResolve: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))

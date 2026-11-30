@@ -110,24 +110,32 @@ function managedMembership(
     .filter((id) => managed.has(id))
     .sort();
 }
+/** One difference per Managed ASG, so Drift names the network interface and
+ * the ASG. "partial" marks an ASG on only some IPv4 IP configurations. */
 function memberDifferences(
   resource: Document,
   target: Extract<ArmTarget, { kind: "nic" }>,
 ) {
-  const expected = [
-    ...new Set(target.asgs.map((id) => id.toLowerCase())),
+  const expected = new Set(target.asgs.map((id) => id.toLowerCase()));
+  const configs = ipv4Configurations(record(resource.properties)).map(
+    (config) => new Set(managedMembership(config, target)),
+  );
+  if (!configs.length) return [];
+  const managed = [
+    ...new Set(
+      [...target.managed, ...target.asgs].map((id) => id.toLowerCase()),
+    ),
   ].sort();
-  return ipv4Configurations(record(resource.properties)).flatMap((config) => {
-    const actual = managedMembership(config, target);
-    return isDeepStrictEqual(actual, expected)
+  return managed.flatMap((asg) => {
+    const held = configs.filter((c) => c.has(asg)).length;
+    const actual =
+      held === configs.length ? true : held === 0 ? false : "partial";
+    return actual === expected.has(asg)
       ? []
       : [
           {
-            field:
-              "ipConfigurations/" +
-              String(key(config.name)) +
-              "/applicationSecurityGroups",
-            deployed: JSON.stringify(expected),
+            field: "applicationSecurityGroups/" + asg,
+            deployed: JSON.stringify(expected.has(asg)),
             azure: JSON.stringify(actual),
           },
         ];

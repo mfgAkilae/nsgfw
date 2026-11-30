@@ -16,7 +16,7 @@ export async function changedNetworkResources(
   const query = `resourcechanges
 | extend target = tolower(tostring(properties.targetResourceId)), changedAt = todatetime(properties.changeAttributes.timestamp)
 | where changedAt between (datetime(${since.toISOString()}) .. datetime(${until.toISOString()}))
-| where tostring(properties.targetResourceType) in~ ('microsoft.network/networksecuritygroups','microsoft.network/networksecuritygroups/securityrules')
+| where tostring(properties.targetResourceType) in~ ('microsoft.network/networksecuritygroups','microsoft.network/networksecuritygroups/securityrules','microsoft.network/applicationsecuritygroups','microsoft.network/networkinterfaces')
 | project id, target
 | order by id asc`;
   for (let i = 0; i < subscriptions.length; i += 200) {
