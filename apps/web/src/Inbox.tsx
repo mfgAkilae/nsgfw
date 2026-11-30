@@ -14,6 +14,11 @@ type InboxRow =
       revision: number;
     }
   | { id: string; kind: "handover" }
+  | {
+      id: string;
+      kind: "toolEscalated";
+      producer: "inventoryAdopt" | "emergencyRevert";
+    }
   | { id: string; kind: "postCommit"; review: PostCommitReview }
   | { id: string; kind: "rejection"; revision: number; reason: string }
   | {
@@ -24,6 +29,7 @@ type InboxRow =
 
 const labels = {
   handover: "inboxHandedOver",
+  toolEscalated: "inboxToolEscalated",
   inventoryAdopt: "claimInventoryReview",
   proposalCommit: "retranslation",
   postCommit: "approveAfterwards",
@@ -118,6 +124,59 @@ function Takeover({ row, close }: { row: ClaimRow; close: () => void }) {
   );
 }
 
+function ToolDismiss({
+  id,
+  management,
+  close,
+}: {
+  id: string;
+  management: DraftManagement;
+  close: () => void;
+}) {
+  const t = useText();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState("");
+  useEffect(() => dialog.current?.showModal(), []);
+  return (
+    <dialog ref={dialog} aria-labelledby="inbox-dismiss-title" onCancel={close}>
+      <h2 id="inbox-dismiss-title">{t("dismissToolSet")}</h2>
+      <p>{t("dismissSetDetails")}</p>
+      {management.error && <p role="alert">{t("workspaceFailure")}</p>}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void management
+            .change("/" + id + "/dismiss", "POST", { reason })
+            .then((ok) => {
+              if (ok) close();
+            });
+        }}
+      >
+        <label>
+          {t("dismissSetReason")}
+          <input
+            required
+            maxLength={2000}
+            value={reason}
+            onChange={(event) => {
+              setReason(event.target.value);
+            }}
+          />
+        </label>
+        <button type="button" className="basic-button" onClick={close}>
+          {t("closeReview")}
+        </button>
+        <button
+          className="primary-button"
+          disabled={!reason.trim() || management.busy || !management.list}
+        >
+          {t("dismissToolSet")}
+        </button>
+      </form>
+    </dialog>
+  );
+}
+
 export function Inbox({
   inbox: { rows, failed },
   management,
@@ -196,7 +255,14 @@ export function Inbox({
               .map((row) => (
                 <li key={row.kind + "/" + row.id} className="set-row">
                   <span>
-                    {t(labels[row.kind])} · {row.id.slice(0, 8)}
+                    {t(
+                      row.kind === "toolEscalated"
+                        ? row.producer === "inventoryAdopt"
+                          ? "inboxEscalatedAdopt"
+                          : "inboxEscalatedRevert"
+                        : labels[row.kind],
+                    )}{" "}
+                    · {row.id.slice(0, 8)}
                   </span>{" "}
                   <button
                     className="basic-button"
@@ -209,11 +275,13 @@ export function Inbox({
                     onClick={() => void open(row)}
                   >
                     {t(
-                      "canTakeOver" in row
-                        ? claimLabel(row)
-                        : row.kind === "handover"
-                          ? "makeCurrent"
-                          : "reviewDraft",
+                      row.kind === "toolEscalated"
+                        ? "dismissToolSet"
+                        : "canTakeOver" in row
+                          ? claimLabel(row)
+                          : row.kind === "handover"
+                            ? "makeCurrent"
+                            : "reviewDraft",
                     )}
                   </button>
                   {row.kind === "rejection" && <p>{row.reason}</p>}
@@ -227,7 +295,11 @@ export function Inbox({
           />
         </>
       )}
+      {opened?.kind === "toolEscalated" && (
+        <ToolDismiss id={opened.id} management={management} close={close} />
+      )}
       {current &&
+        current.kind !== "toolEscalated" &&
         current.kind !== "postCommit" &&
         current.kind !== "handover" &&
         ("revision" in current ? (
