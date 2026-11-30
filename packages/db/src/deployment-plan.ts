@@ -25,6 +25,11 @@ import {
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { versionEntities } from "./version-values.js";
+import {
+  managedAsgWriteDependencies,
+  memberStepsRequired,
+  pendingManagedAsgMembers,
+} from "./deployment-managed-asg.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
 
@@ -290,17 +295,19 @@ export async function prepareDeployment(
     }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
       trx,
     );
+    const addresses = (
+      await versionEntities(trx, planVersion)
+        .where("kind", "=", "address")
+        .where(sql<boolean>`value->>'kind'='managedAsg'`)
+        .execute()
+    ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+    const members = await pendingManagedAsgMembers(trx, addresses);
+    const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
+    for (const member of members)
+      if (!asgMembers.has(member.asg)) asgMembers.set(member.asg, []);
     const facts = {
       pinnedVnets: stored.inventory.vnets ?? [],
-      asgMembers: pinnedAsgMembers(
-        stored.inventory,
-        (
-          await versionEntities(trx, planVersion)
-            .where("kind", "=", "address")
-            .where(sql<boolean>`value->>'kind'='managedAsg'`)
-            .execute()
-        ).flatMap((v) => (v.kind === "address" ? [v.value] : [])),
-      ),
+      asgMembers,
       observedVnets: observed.flatMap((o) => o.vnets),
     };
     let plan: ReturnType<typeof planWrites>;
@@ -594,7 +601,25 @@ export async function prepareDeployment(
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
     const local = writes.filter((w) => w.environment_id === env);
+    // Publication can precede an Import baseline or an inflight readback.
+    // Check this actual planning baseline too, including a retained older job.
+    const held = managedAsgWriteDependencies(
+      deployed,
+      target,
+      members,
+      asgMembers,
+    );
+    const heldResources = local
+      .filter((w) => held.has(w.resource_id.toLowerCase()))
+      .map((w) => w.resource_id.toLowerCase());
+    const failHeldWrites = async () => {
+      if (heldResources.length)
+        await sql`update arm_resource_write set status='failed',error=${memberStepsRequired}
+          where environment_id=${env} and version=${version} and status='pending'
+          and lower(resource_id)=any(${heldResources}::text[])`.execute(trx);
+    };
     if (replan) {
+      await failHeldWrites();
       // The new Commit changes ordering only. Keep this Deployment's local
       // payloads, Version, retry history and original local Settle barriers.
       const updated = local.map(({ id, dependencies }) => ({
@@ -657,6 +682,7 @@ export async function prepareDeployment(
         trx,
       );
     }
+    await failHeldWrites();
     const started =
       await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
         settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,

@@ -152,7 +152,8 @@ export async function dispatchOverwrites(
         from drift_overwrite q join resource_drift d using(environment_id,resource_id) join environment e on e.id=q.environment_id
         join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=q.resource_id
         join arm_deployment j on j.environment_id=e.id and j.version=q.version
-        where q.id=${id} and d.baseline=q.baseline and d.differences=q.differences and ${deployedArmCheckpoint}=q.baseline
+        where q.id=${id} and not managed_asg_overwrite_held(q.environment_id)
+        and d.baseline=q.baseline and d.differences=q.differences and ${deployedArmCheckpoint}=q.baseline
         and j.status in ('deployed','failed','waiting') and (not q.automatic or e.automatic_overwrite) and not exists(select from arm_resource_write active where active.environment_id=e.id and lower(active.resource_id)=q.resource_id and active.status in ('pending','inflight','uncertain')) and not exists(select from arm_deployment where environment_id=e.id and version>j.version)
         returning id`.execute(trx);
       if (!result.rows.length)

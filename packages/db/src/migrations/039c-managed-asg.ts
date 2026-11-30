@@ -46,39 +46,7 @@ export async function up(db: Kysely<unknown>) {
   await sql`create trigger require_managed_asg_reader before insert on version_commit for each row execute function require_managed_asg_reader()`.execute(
     db,
   );
-  // The database gates execution for both 039b and 039c workers. The failed
-  // Deployment is visible, including for ASG-only changes with no NSG writes.
-  await sql`create function hold_managed_asg_execution() returns trigger language plpgsql security definer as $$
-    begin
-      if exists(select from version_fact f where f.kind='managedAsgHold' and f.id=new.environment_id::text
-        and f.first_version<=new.version and (f.end_version is null or f.end_version>new.version)) then
-        if tg_table_name='arm_resource_write' then raise exception 'Managed ASG member steps required'; end if;
-        if new.status <> 'superseded' then new.status:='failed'; new.error:='Managed ASG member steps required.'; end if;
-      end if;
-      return new;
-    end $$`.execute(db);
-  await sql`create trigger managed_asg_job before insert or update of status on arm_deployment for each row execute function hold_managed_asg_execution()`.execute(
-    db,
-  );
-  await sql`create trigger managed_asg_write before insert on arm_resource_write for each row execute function hold_managed_asg_execution()`.execute(
-    db,
-  );
-  await sql`create function queue_managed_asg_jobs() returns trigger language plpgsql as $$
-    begin
-      insert into arm_deployment(environment_id,version)
-        select distinct f.id::uuid,new.number from version_fact f where f.kind='managedAsgHold'
-          and (f.first_version=new.number or f.end_version=new.number or (f.end_version is null and exists(
-            select from object_operation o where o.set_id=new.set_id and o.value->>'kind'='managedAsg'
-              and o.value->'workloads' @> jsonb_build_array(jsonb_build_object('environmentId',f.id)))))
-        on conflict do nothing;
-      return null;
-    end $$`.execute(db);
-  await sql`create constraint trigger queue_managed_asg_jobs after insert on version_commit
-    deferrable initially deferred for each row execute function queue_managed_asg_jobs()`.execute(
-    db,
-  );
-  for (const fn of ["require_managed_asg_reader", "hold_managed_asg_execution"])
-    await sql`do $$ begin execute format('alter function %I() set search_path to pg_catalog, %I, pg_temp',${sql.lit(fn)},current_schema()); end $$`.execute(
-      db,
-    );
+  await (
+    await import("./managed-asg-execution-fence.js")
+  ).installManagedAsgExecutionFence(db);
 }
