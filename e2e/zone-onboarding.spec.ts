@@ -455,6 +455,7 @@ for (const [language, subnet] of [
 
 test("imports an attached NSG and confirms the translated traffic in Review", async ({
   page,
+  browser,
 }) => {
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
@@ -513,22 +514,171 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
   await expect(
     review.getByText("Azure Activity Log", { exact: false }),
   ).toBeVisible();
+  const current = (await (
+    await page.request.get("/api/change-sets/current/preview")
+  ).json()) as { setId: string; revision: number };
+  const endpoint = `/api/change-sets/${current.setId}/previews/${String(current.revision)}/handover`;
+  const setMode = async (mode: string) => {
+    const response = await page.request.post(
+      "/fixture/writer-repository/" + mode,
+    );
+    expect(response.ok()).toBe(true);
+    return (await response.json()) as { reads: number; revision: string };
+  };
+  const read = async () => {
+    const response = await page.request.get(endpoint);
+    expect(response.status()).toBe(200);
+    return (await response.json()) as HandoverReview;
+  };
+  const repository = async () =>
+    (await read()).evidence[0]?.sources.find(
+      (source) => source.source === "repository",
+    );
+  expect(await repository()).toBeUndefined();
+  const before = await setMode("terraform");
+  expect(before.reads).toBe(0);
+  await setMode("denied");
+  await review.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(
+    review.getByText("Environment repository · Unknown or incomplete"),
+  ).toBeVisible();
+  for (const mode of ["denied", "truncated", "missing", "partial", "moving"]) {
+    const head = await setMode(mode);
+    expect(await repository()).toEqual({
+      source: "repository",
+      status: "unknown",
+      ...(!["denied", "moving"].includes(mode) && {
+        repositoryRevision: head.revision,
+      }),
+      findings: [],
+    });
+  }
+  expect((await setMode("available")).reads).toBeGreaterThan(before.reads);
+  await setMode("add-dynamic");
+  expect(await repository()).toMatchObject({
+    status: "unknown",
+    findings: [{ value: "network/legacy.tf" }],
+  });
+  const staticHead = await setMode("remove-dynamic");
+  expect(await repository()).toEqual({
+    source: "repository",
+    status: "complete",
+    findings: [
+      {
+        resourceId: expect.stringMatching(
+          /networksecuritygroups\/legacy-adopt$/,
+        ),
+        operation: "Terraform azurerm_network_security_group",
+        value: "network/legacy.tf",
+        recordId: staticHead.revision,
+      },
+    ],
+  });
+  const origin = new URL(page.url()).origin;
+  const [viewerGroup] = (await (
+    await page.request.get("/api/access/principals?kind=group&q=Network")
+  ).json()) as { id: string }[];
+  if (!viewerGroup) throw new Error("Missing Viewer group");
+  const grant = {
+    scope: "zone:fixture-zone",
+    principalId: viewerGroup.id,
+    kind: "group",
+  };
+  expect(
+    (
+      await page.request.put("/api/access/assignments", {
+        headers: { origin },
+        data: { ...grant, role: "viewer" },
+      })
+    ).status(),
+  ).toBe(204);
+  const viewer = await browser.newContext({ baseURL: origin });
+  try {
+    const restricted = await viewer.newPage();
+    await restricted.goto("/auth/login");
+    await restricted.getByRole("link", { name: "Scoped viewer" }).click();
+    await expect(restricted.getByText("Viewer · Read only")).toBeVisible();
+    const result = await restricted.request.get(endpoint);
+    expect(result.status()).toBe(404);
+  } finally {
+    await viewer.close();
+    await page.request.delete("/api/access/assignments", {
+      headers: { origin },
+      data: grant,
+    });
+  }
+  const template = await setMode("template");
+  expect(await repository()).toEqual({
+    source: "repository",
+    status: "unknown",
+    repositoryRevision: template.revision,
+    findings: [],
+  });
+  const moduleHead = await setMode("add-module");
+  expect(await repository()).toMatchObject({
+    repositoryRevision: moduleHead.revision,
+  });
+  await review.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(
+    review.getByText("Environment repository · Unknown or incomplete"),
+  ).toBeVisible();
+  const submitEndpoint = `/api/change-sets/${current.setId}/decision`;
+  const submitEvidence = (handoverKey: string | undefined) =>
+    page.request.post(submitEndpoint, {
+      headers: { origin },
+      data: { decision: "submit", revision: current.revision, handoverKey },
+    });
+  const initial = await read();
+  expect((await read()).key).toBe(initial.key);
+  await review.getByLabel("Description").fill("Adopt existing NSG");
+  for (const check of await review.getByRole("checkbox").all())
+    await check.check();
+  await review.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(review).toContainText("Handover confirmed by");
+  const first = await read();
+  expect(first.confirmation?.id).toBeTruthy();
+  expect((await submitEvidence(initial.key)).status()).toBe(409);
+  expect((await read()).confirmation?.id).toBe(first.confirmation?.id);
+
+  const changed = await setMode("change-module");
+  const stale = await read();
+  expect(stale.stale).toBe(true);
+  expect(stale.key).not.toBe(initial.key);
+  expect(await repository()).toEqual({
+    source: "repository",
+    status: "unknown",
+    repositoryRevision: changed.revision,
+    findings: [],
+  });
+  const staleReplay = await submitEvidence(initial.key);
+  expect(staleReplay.status()).toBe(409);
+  expect(await staleReplay.json()).toEqual({ reason: "writerHandoverChanged" });
+  expect((await read()).confirmation?.id).toBe(first.confirmation?.id);
+  expect((await submitEvidence(stale.key)).status()).toBe(204);
+  const confirmed = await read();
+  expect(confirmed.stale).toBe(false);
+  expect(confirmed.confirmation?.id).not.toBe(first.confirmation?.id);
+  expect((await submitEvidence(stale.key)).status()).toBe(409);
+  expect((await read()).confirmation?.id).toBe(confirmed.confirmation?.id);
+
+  await setMode("restore-writer");
+  await review.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
   await expect(review).toContainText("network/legacy.tf");
   await expect(review).toContainText("Unknown or incomplete");
-  await review.getByLabel("Description").fill("Adopt existing NSG");
   const submit = review.getByRole("button", { name: "Submit", exact: true });
   const checks = review.getByRole("checkbox");
   await expect(submit).toBeDisabled();
   for (const check of await checks.all()) await check.check();
   await expect(submit).toBeEnabled();
-  expect(
-    (await page.request.post("/fixture/change-writer-evidence")).ok(),
-  ).toBe(true);
+  await setMode("move");
   await submit.click();
   await expect(review.getByRole("alert")).toContainText(
     "Writer evidence changed",
   );
-  await expect(review).toContainText("bicep-pipeline-2");
+  await expect(review).toContainText("network/current.tf");
   await expect(submit).toBeDisabled();
   for (const check of await checks.all()) await check.check();
   await submit.click();
@@ -538,13 +688,14 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
   const commit = page.getByRole("dialog");
   await expect(commit).toContainText("Handover confirmed by");
   const handover = commit.getByRole("group", { name: /^Adopt in place/ });
-  await expect(handover).toContainText("network/legacy.tf");
+  await expect(handover).toContainText("network/current.tf");
   await expect(handover.getByRole("checkbox")).toHaveCount(0);
   await expect(
     commit.getByRole("checkbox", { name: "Schedule Commit" }),
   ).not.toBeChecked();
   await commit.getByRole("button", { name: "Create Version" }).click();
   await expect(page).toHaveURL(/#\/versions$/);
+  await setMode("arm");
 });
 
 test("resolves a blocking shared-NSG Import in German Review", async ({
@@ -577,6 +728,9 @@ test("resolves a blocking shared-NSG Import in German Review", async ({
   await expect(review.locator("time")).toBeVisible();
   await expect(review).toContainText("Schreibzugriff übergeben");
   await expect(review).toContainText("Subnetzzuordnung wechseln");
+  await expect(
+    review.getByText("Repository der Umgebung", { exact: false }),
+  ).toHaveCount(0);
   await review.getByLabel("Beschreibung").fill("Legacy NSG austauschen");
   const submit = review.getByRole("button", {
     name: "Einreichen",
@@ -678,6 +832,9 @@ test("a scoped Editor reviews the Rules using a Zone and commits its retirement"
       dialog.getByRole("button", { name: "Add Zone to Change set" }),
     ).toBeVisible();
     await editor.keyboard.press("Escape");
+    expect(
+      (await page.request.post("/fixture/writer-repository/terraform")).ok(),
+    ).toBe(true);
     await editor.getByRole("button", { name: "Deutsch", exact: true }).click();
     await retired.getByRole("button", { name: "subnet-a" }).click();
     await expect(dialog).toContainText("früheren Rollenzuweisungen");
@@ -710,6 +867,13 @@ test("a scoped Editor reviews the Rules using a Zone and commits its retirement"
     ).json()) as HandoverReview;
     expect(handover.confirmation?.id).toBeTruthy();
     expect(handover.confirmation?.evidence[0]?.zoneId).not.toBe(target.zoneId);
+    expect(handover.confirmation?.evidence[0]?.sources).toContainEqual({
+      source: "repository",
+      status: "complete",
+      findings: [
+        expect.objectContaining({ resourceId: target.id.toLowerCase() }),
+      ],
+    });
     await dialog.getByRole("button").first().click();
     await editor.getByRole("button", { name: "Commit", exact: true }).click();
     await expect(dialog).toContainText("Übergabe bestätigt von");
@@ -729,6 +893,7 @@ test("a scoped Editor reviews the Rules using a Zone and commits its retirement"
     ).toBeVisible();
   } finally {
     await context.close();
+    await page.request.post("/fixture/writer-repository/arm");
     await page.request.delete("/api/access/assignments", {
       headers: { origin },
       data: {

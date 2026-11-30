@@ -19,11 +19,16 @@ import type {
   Environment,
   EnvironmentInput,
   EnvironmentScope,
+  TerraformSettings,
   PermissionCheck,
   RoleCheck,
 } from "@nsgfw/model/environments";
 
+import { terraformRoot } from "@nsgfw/model/environments";
+import type { RepositoryWriter } from "@nsgfw/git";
+
 export interface EnvironmentContext {
+  git?: RepositoryWriter;
   db: ReturnType<typeof openDatabase>;
   tenantId: string;
   azure: EnvironmentAccess;
@@ -57,6 +62,7 @@ async function inspect(
   azure: Access,
   scope: EnvironmentScope,
   previousSubscriptions: string[] = [],
+  terraform?: TerraformSettings,
 ): Promise<Inspection> {
   const roles: RoleCheck[] = [];
   const members: string[] = [];
@@ -89,11 +95,11 @@ async function inspect(
         return {
           resource,
           verified,
-          roles: await checkScope(verified ? azure : undefined, resource, [
-            "Reader",
-            "Writer",
-            "ASG Writer",
-          ]),
+          roles: await checkScope(
+            verified ? azure : undefined,
+            resource,
+            terraform ? ["Reader"] : ["Reader", "Writer", "ASG Writer"],
+          ),
         };
       }),
     );
@@ -127,7 +133,7 @@ export async function onboard(
   actor: AccessActor & { name: string },
 ) {
   const before = await environmentCatalog(ctx.db, ctx.tenantId);
-  const candidate = await inspect(ctx.azure, input.scope);
+  const candidate = await inspect(ctx.azure, input.scope, [], input.terraform);
   const { check } = candidate;
   if (
     check.inventory !== "verified" ||
@@ -150,10 +156,44 @@ export async function onboard(
   }
   if (candidate.members.some((m) => reserved.has(m)))
     return { status: 409, body: { code: "overlap" } };
-  if (preview) return { status: 200, body: check };
+  let repositoryAllowsAutoMerge: boolean | undefined;
+  if (input.terraform) {
+    const settings = input.terraform;
+    const roots = candidate.subscriptionIds.map((id) =>
+      terraformRoot(settings.pathPattern, id),
+    );
+    if (
+      !settings.pathPattern.includes("{subscriptionId}") &&
+      (input.scope.kind === "managementGroup" || roots.length > 1)
+    )
+      return { status: 422, body: { code: "terraformPathPattern" } };
+    if (!ctx.git) return { status: 503, body: { code: "gitUnavailable" } };
+    if (
+      before.some(
+        ({ environment }) =>
+          environment.terraform?.owner.toLowerCase() ===
+            settings.owner.toLowerCase() &&
+          environment.terraform.name.toLowerCase() ===
+            settings.name.toLowerCase() &&
+          environment.terraform.baseBranch === settings.baseBranch,
+      )
+    )
+      return { status: 409, body: { code: "terraformRepositoryInUse" } };
+    try {
+      repositoryAllowsAutoMerge = await ctx.git.allowsAutoMerge(settings);
+    } catch {
+      return { status: 422, body: { code: "gitRepositoryAccess" } };
+    }
+  }
+  const gitCheck =
+    repositoryAllowsAutoMerge === undefined
+      ? {}
+      : { repositoryAllowsAutoMerge };
+  if (preview) return { status: 200, body: { ...check, ...gitCheck } };
 
   const env: Environment = {
     ...input,
+    ...gitCheck,
     flushConnection: input.flushConnection ?? false,
     id: randomUUID(),
     subscriptionIds: candidate.subscriptionIds,
@@ -197,6 +237,7 @@ async function refreshTenant(
       azure,
       environment.scope,
       environment.subscriptionIds,
+      environment.terraform,
     );
     observations.push({
       environment,

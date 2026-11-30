@@ -116,7 +116,7 @@ interface OverwriteIntent {
 export async function withRecoveryWrite<T>(
   db: Db,
   intent: "automatic" | OverwriteIntent,
-  send: (resourceId?: string) => Promise<T>,
+  send: (resourceId: string | undefined, trx: Db) => Promise<T>,
   automaticEnvironment?: string,
 ) {
   return db.transaction().execute(async (trx) => {
@@ -156,7 +156,7 @@ export async function withRecoveryWrite<T>(
           "Recovery Overwrite requires InstanceAdmin and a deployed ARM resource",
         );
     }
-    return send(intent === "automatic" ? undefined : intent.resourceId);
+    return send(intent === "automatic" ? undefined : intent.resourceId, trx);
   });
 }
 export async function drainRecoveryWrites(db: Db) {
@@ -240,7 +240,7 @@ export async function applyManualRecovery(
     const h = intent.handover;
     const changed =
       await sql`update recovery_handover h set approved_actor=${admin.object_id}::uuid,approved_by=${admin.display_name}
-      from environment e,nsgfw_instance i where e.id=h.environment_id and e.tenant_id=${tenant} and e.id=${h.environmentId}
+      from environment e,nsgfw_instance i where e.id=h.environment_id and e.tenant_id=${tenant} and e.id=${h.environmentId} and e.deployment_mode='ARM'
       and i.id=h.new_instance and i.id=${h.instanceId} and h.confirmed_at is null returning h.environment_id`.execute(
         trx,
       );

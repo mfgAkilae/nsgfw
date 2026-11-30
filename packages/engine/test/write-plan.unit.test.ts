@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createTranslationSnapshot,
+  closesOnlyNsgWrites,
   evaluateFlow,
   versionWriteState,
   planWrites,
@@ -12,7 +13,7 @@ import {
   type WriteState,
 } from "../src/index.js";
 import { estate, inventory, rule, zone } from "./evaluation-estate.js";
-import type { InventoryVnet } from "../src/types.js";
+import type { InventoryExternalAsg, InventoryVnet } from "../src/types.js";
 
 function row(name: string, overrides: Partial<PolicyRow> = {}): PolicyRow {
   return {
@@ -61,6 +62,29 @@ const state = (
   nsgs: readonly PlanPolicy[],
   subnets: readonly PlanSubnet[] = [web, api],
 ): WriteState => ({ nsgs, subnets });
+function closes(
+  old: PlanPolicy,
+  next: PlanPolicy,
+  ...externalAsgs: InventoryExternalAsg[]
+) {
+  return closesOnlyNsgWrites(
+    state([old], [web]),
+    [{ resourceId: "web", kind: "updateNsg", policy: next }],
+    { externalAsgs },
+  );
+}
+function externalAsg(...addresses: string[]) {
+  return {
+    id: "asg",
+    members: [
+      {
+        id: "nic",
+        addresses: addresses.map((address) => ({ subnetId: "s", address })),
+      },
+    ],
+    ipv6OnlyMemberIds: [],
+  };
+}
 const sshOut = row("ssh-out", { destination: ["VirtualNetwork"] });
 const sshIn = row("ssh-in", { source: ["VirtualNetwork"] });
 const rdpOut = row("rdp-out", {
@@ -372,6 +396,59 @@ describe("Deployment write order", () => {
       ).edges,
     ).toEqual([]);
     expect(() => planWrites(before, state(current))).toThrow(/ASG membership/);
+  });
+  it("proves Terraform close-only from pinned ASGs or IP fallback and batches unresolved selectors", () => {
+    const host = "10.0.2.231";
+    const group = row("members", {
+      source: ["ASG"],
+      sourcePartition: ["asg", 0],
+    });
+    const literal = row("members-ip", { source: [host] });
+    const before = nsg("web", [group]);
+    const closed = nsg("web");
+    const fallback = nsg("web", [literal]);
+    const asg = externalAsg(host);
+    expect(closes(before, closed, asg)).toBe(true);
+    expect(closes(closed, before, asg)).toBe(false);
+    expect(closes(before, fallback, asg)).toBe(false); // equivalent selectors
+    expect(closes(before, closed)).toBe(false);
+    expect(closes(before, closed, { ...asg, members: [] })).toBe(false);
+    expect(closes(before, closed, { id: "asg", addresses: [host] })).toBe(
+      false,
+    );
+    expect(closes(fallback, closed)).toBe(true);
+    // An unresolved, unchanged destination could mask an opening elsewhere.
+    const unknown = row("unknown", {
+      destination: ["other"],
+      destinationPartition: ["asg", 0],
+    });
+    expect(
+      closes(nsg("web", [group], [unknown]), nsg("web", [], [unknown]), asg),
+    ).toBe(false);
+  });
+  it("batches a narrower IPv4 allow when the new ASG reference can also match IPv6", () => {
+    const host = "10.0.2.231";
+    const v6 = "2001:db8::23";
+    const before = nsg("web", [
+      row("fallback", {
+        source: [host, "10.0.2.232"],
+        sourcePartition: ["fallback", "servers", 4],
+      }),
+    ]);
+    const group = row("reference", {
+      source: ["ASG"],
+      sourcePartition: ["asg", 0],
+    });
+    const next = nsg("web", [group]);
+    const asg = externalAsg(host);
+    const ipv6Only = { ...asg, ipv6OnlyMemberIds: ["other-nic"] };
+    expect(closes(before, next, asg)).toBe(true);
+    expect(
+      closes(before, nsg("web", [group, row("ipv6", { source: [v6] })]), asg),
+    ).toBe(false);
+    expect(closes(before, next, ipv6Only)).toBe(false);
+    expect(closes(before, next, externalAsg(host, v6))).toBe(false);
+    expect(closes(before, nsg("web"), ipv6Only)).toBe(true);
   });
   it("requires observed association content and keeps inert creations first and deletions last", () => {
     const before = state([nsg("old"), nsg("web"), nsg("api")]);

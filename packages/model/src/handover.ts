@@ -13,6 +13,8 @@ export interface WriterFinding {
 export interface WriterObservation {
   source: WriterSource;
   status: "complete" | "unknown";
+  /** Pinned commit for incomplete repository observations, even without findings. */
+  repositoryRevision?: string;
   findings: WriterFinding[];
 }
 
@@ -29,7 +31,7 @@ export type ReadWriterEvidence = (
   target: WriterTarget,
 ) => Promise<WriterObservation[]>;
 
-/** A future Terraform Environment supplies a reader scoped to its configured repo. */
+/** A Terraform Environment reader scoped to its configured repository. */
 export type ReadRepositoryWriters = (
   target: WriterTarget,
 ) => Promise<WriterObservation>;

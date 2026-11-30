@@ -182,8 +182,15 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         db,
       );
       await migrate(db);
-      expect((await ledger()).slice(0, -1)).toEqual(history);
-      expect((await ledger()).at(-1)?.name).toBe("039c-managed-asg");
+      const upgraded = await ledger();
+      expect(upgraded.slice(0, history.length)).toEqual(history);
+      expect(upgraded.slice(history.length).map(({ name }) => name)).toEqual([
+        "039c-managed-asg",
+        "040-terraform-github",
+        "040b-terraform-settings",
+        "040c-terraform-bootstrap",
+        "040d-terraform-publication-grants",
+      ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);
       await restartServer("app", { db: current });
