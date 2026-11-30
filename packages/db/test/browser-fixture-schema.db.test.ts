@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import {
+  fixtureExitCode,
   fixtureStartupMs,
   fixtureTimeoutMs,
   stopFixtureServer,
@@ -68,34 +69,19 @@ it("keeps a sibling fixture schema visible throughout migration introspection", 
   }
 });
 
-it("finishes one blocked schema drop when IPC stop and SIGTERM overlap", async () => {
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is required for database tests.");
-  const owner = openDatabase(url, "migrate");
-  const schema = "browser_shutdown_" + randomUUID().replaceAll("-", "");
-  // Windows terminates Node immediately for an OS-level SIGTERM. Dispatch the
-  // same Node event there so both platforms can exercise the graceful handler.
-  const signalProbe = `
-    process.once("SIGTERM", () => process.send("signal received"));
-    if (process.platform === "win32") process.on("message", (message) => {
-      if (message === "test SIGTERM") process.emit("SIGTERM", "SIGTERM");
-    });
-  `;
+function startSettingsFixture(schema: string, probe: string) {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    SETTINGS_PORT: process.env.SHUTDOWN_FIXTURE_PORT ?? "18146",
+    NSGFW_FIXTURE_SCHEMA: schema,
+  };
+  delete env.NSGFW_FIXTURE_API_URL;
   const child = fork("e2e/identity-server.ts", ["--settings"], {
-    execArgv: [
-      "--import",
-      "data:text/javascript," + encodeURIComponent(signalProbe),
-    ],
-    env: {
-      ...process.env,
-      SETTINGS_PORT: process.env.SHUTDOWN_FIXTURE_PORT ?? "18146",
-      NSGFW_FIXTURE_SCHEMA: schema,
-    },
-    stdio: ["ignore", "ignore", "inherit", "ipc"],
+    execArgv: ["--import", "data:text/javascript," + encodeURIComponent(probe)],
+    env,
+    stdio: ["pipe", "ignore", "inherit", "ipc"],
   });
-  const closed = new Promise<number | null>((resolve) =>
-    child.once("close", resolve),
-  );
+  const closed = fixtureExitCode(child);
   const nextMessage = () =>
     Promise.race([
       once(child, "message", { signal: AbortSignal.timeout(fixtureStartupMs) }),
@@ -103,6 +89,25 @@ it("finishes one blocked schema drop when IPC stop and SIGTERM overlap", async (
         throw new Error(`Fixture exited before message (${String(code)})`);
       }),
     ]);
+  return { child, closed, nextMessage };
+}
+
+it("finishes one blocked schema drop when IPC stop and SIGTERM overlap", async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL is required for database tests.");
+  const owner = openDatabase(url, "migrate");
+  const schema = "browser_shutdown_" + randomUUID().replaceAll("-", "");
+  // Windows terminates Node immediately for an OS-level SIGTERM. Dispatch the
+  // same Node event there so both platforms can exercise the graceful handler.
+  const { child, closed, nextMessage } = startSettingsFixture(
+    schema,
+    `
+    process.once("SIGTERM", () => process.send("signal received"));
+    if (process.platform === "win32") process.on("message", (message) => {
+      if (message === "test SIGTERM") process.emit("SIGTERM", "SIGTERM");
+    });
+  `,
+  );
   try {
     expect((await nextMessage())[0]).toBe(schema);
     let stopping: Promise<number | null> | undefined;
@@ -138,6 +143,56 @@ it("finishes one blocked schema drop when IPC stop and SIGTERM overlap", async (
   }
 }, 60_000);
 
+it("drops its schema and exits normally when the parent disconnects at readiness", async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL is required for database tests.");
+  const db = openDatabase(url, "migrate");
+  const schema = "browser_readiness_" + randomUUID().replaceAll("-", "");
+  // Stop inside the readiness send until the parent has closed its end of
+  // the IPC pipe. Node still sees connected=true when it performs the write.
+  const { child, closed, nextMessage } = startSettingsFixture(
+    schema,
+    `
+    import { readSync } from "node:fs";
+    const send = process.send.bind(process);
+    process.send = (message, ...args) => {
+      if (message === process.env.NSGFW_FIXTURE_SCHEMA) {
+        send("sending readiness");
+        if (readSync(0, Buffer.alloc(1), 0, 1, null) !== 1)
+          throw new Error("Missing readiness release");
+      }
+      return send(message, ...args);
+    };
+  `,
+  );
+  try {
+    expect((await nextMessage())[0]).toBe("sending readiness");
+    expect(await db.introspection.getSchemas()).toContainEqual({
+      name: schema,
+    });
+    const disconnected = once(child, "disconnect");
+    child.disconnect();
+    await disconnected;
+    const exited = once(child, "exit", {
+      signal: AbortSignal.timeout(fixtureStartupMs),
+    });
+    if (!child.stdin) throw new Error("Missing fixture stdin");
+    child.stdin.end("x");
+    expect((await exited)[0]).toBe(0);
+    expect(await db.introspection.getSchemas()).not.toContainEqual({
+      name: schema,
+    });
+  } finally {
+    child.kill("SIGKILL");
+    await closed;
+    try {
+      await db.schema.dropSchema(schema).ifExists().cascade().execute();
+    } finally {
+      await db.destroy();
+    }
+  }
+}, 60_000);
+
 it("allows a full sibling startup before forcing an unresponsive child to exit", async () => {
   const child = spawn(
     process.execPath,
@@ -147,9 +202,7 @@ it("allows a full sibling startup before forcing an unresponsive child to exit",
       windowsHide: true,
     },
   );
-  const closed = new Promise<number | null>((resolve) =>
-    child.once("close", resolve),
-  );
+  const closed = fixtureExitCode(child);
   const received = once(child, "message", {
     signal: AbortSignal.timeout(fixtureStartupMs),
   });

@@ -1259,6 +1259,9 @@ process.on("message", (message: unknown) => {
   if (message === "stop") void requestStop();
 });
 if (process.send) {
-  if (process.connected) process.send(schema);
-  else void requestStop();
+  if (process.connected) {
+    process.send(schema, (error: Error | null) => {
+      if (error) void requestStop();
+    });
+  } else void requestStop();
 }

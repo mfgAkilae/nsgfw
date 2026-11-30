@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test as browserTest, expect } from "@playwright/test";
 import {
+  fixtureExitCode,
   fixtureStartupMs,
   fixtureTimeoutMs,
   stopFixtureServer,
@@ -93,9 +94,7 @@ export const test = browserTest.extend<{
           stdio: ["ignore", "ignore", "inherit", "ipc"],
         },
       );
-      const stopped = new Promise<number | null>((resolve) => {
-        server.once("close", resolve);
-      });
+      const stopped = fixtureExitCode(server);
       let ready = false;
       try {
         const message: unknown[] = await Promise.race([
