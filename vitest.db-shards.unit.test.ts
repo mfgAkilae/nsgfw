@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import {
+  buildsSchemaPerTest,
   dbTestFiles,
   parseShard,
   shardFiles,
   sliceTests,
-  slicedFiles,
 } from "./vitest.db-shards.ts";
 
 const shards = (count: number) =>
@@ -28,19 +28,20 @@ it("gives every whole file to one shard and keeps the shards level", () => {
   ]);
 });
 
-it("runs every database test file of the repository in one shard", () => {
+it("runs every database test file in one shard, or test by test in all of them", () => {
+  const all = dbTestFiles({ index: 0, count: 1 });
+  const shared = all.filter(buildsSchemaPerTest);
+  expect(shared).toContain("apps/server/test/versions.db.test.ts");
+  expect(shared).not.toContain("packages/db/test/schema.db.test.ts");
   const plan = shards(7).map((shard) => dbTestFiles(shard));
-  const whole = plan.flat().filter((file) => !slicedFiles.includes(file));
-  expect(new Set(whole).size).toBe(whole.length);
-  expect([...whole, ...slicedFiles].sort()).toEqual(
-    dbTestFiles({ index: 0, count: 1 }).sort(),
-  );
   for (const files of plan)
-    expect(files).toEqual(expect.arrayContaining(slicedFiles));
-  for (const file of slicedFiles) expect(existsSync(file)).toBe(true);
+    expect(files).toEqual(expect.arrayContaining(shared));
+  const whole = plan.flat().filter((file) => !shared.includes(file));
+  expect(new Set(whole).size).toBe(whole.length);
+  expect([...whole, ...shared].sort()).toEqual(all.sort());
 });
 
-it("runs every test of a sliced file in one shard and leaves skipped tests alone", () => {
+it("runs every test of a shared file in one shard and leaves skipped tests alone", () => {
   const collect = () => ({
     type: "suite",
     mode: "run",
@@ -59,19 +60,26 @@ it("runs every test of a sliced file in one shard and leaves skipped tests alone
       { type: "test", mode: "run" },
     ],
   });
-  const modes = shards(3).map((shard) => {
-    const file = collect();
-    sliceTests(file, shard);
-    const [first, skipped, nested, fourth, fifth] = file.tasks;
-    return [first, skipped, nested, ...(nested?.tasks ?? []), fourth, fifth]
-      .map((task) => task?.mode)
-      .join(" ");
-  });
-  expect(modes).toEqual([
-    // Skipped and todo tests count too. A suite left without a test is skipped with its hooks.
+  const modes = (name: string) =>
+    shards(3).map((shard) => {
+      const file = collect();
+      sliceTests(file, shard, name);
+      const [first, skipped, nested, fourth, fifth] = file.tasks;
+      return [first, skipped, nested, ...(nested?.tasks ?? []), fourth, fifth]
+        .map((task) => task?.mode)
+        .join(" ");
+    });
+  // Skipped and todo tests count too. A suite left without a test is skipped with its hooks.
+  expect(modes("")).toEqual([
     "run skip skip skip todo skip skip",
     "skip skip skip skip todo run skip",
     "skip skip run run todo skip run",
+  ]);
+  // Another file name starts the count elsewhere, so short files do not all load the first shard.
+  expect(modes("a")).toEqual([
+    "skip skip run run todo skip run",
+    "run skip skip skip todo skip skip",
+    "skip skip skip skip todo run skip",
   ]);
 });
 
