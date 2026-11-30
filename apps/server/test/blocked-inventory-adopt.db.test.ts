@@ -130,8 +130,11 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
             prefixes,
             privateEndpointNetworkPolicies,
             privateEndpointIps,
+            asgUnsupported: false,
           }),
         ),
+        // Modern NSG placement needs affirmative support and PE absence.
+        privateEndpointSubnetIds: network.privateEndpointSubnetIds,
         externalAsgs: groups,
       }),
     })
