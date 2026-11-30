@@ -49,9 +49,11 @@ export function useChangeSets(
   enabled = true,
 ) {
   const [list, setList] = useState<List | null>(null),
-    [busy, setBusy] = useState(false),
+    [changing, setChanging] = useState(false),
+    [refreshingAfterWrite, setRefreshingAfterWrite] = useState(false),
     [error, setError] = useState(false),
     [loadFailed, setLoadFailed] = useState(false);
+  const busy = changing || refreshingAfterWrite;
   useEffect(() => {
     if (!enabled) return;
     let controller: AbortController | undefined;
@@ -90,6 +92,7 @@ export function useChangeSets(
           localFirstWrite = false;
           previousId = currentId;
           setList(data);
+          setRefreshingAfterWrite(false);
           setLoadFailed(false);
         }
       } catch {
@@ -97,6 +100,8 @@ export function useChangeSets(
       }
     }
     const refresh = (event?: Event) => {
+      // A local draft write can rotate the selection token before this load.
+      if (event) setRefreshingAfterWrite(true);
       if (event instanceof DraftWriteEvent && previousId === null) {
         localFirstWrite = true;
         expectedFirstDraft = event.changeSetId ?? expectedFirstDraft;
@@ -118,7 +123,7 @@ export function useChangeSets(
     extra: Record<string, string> = {},
   ) {
     if (!list || busy) return false;
-    setBusy(true);
+    setChanging(true);
     setError(false);
     try {
       await request("/api/change-sets" + path, {
@@ -131,8 +136,8 @@ export function useChangeSets(
       setError(true);
       return false;
     } finally {
-      setBusy(false);
       window.dispatchEvent(new Event(draftChanged));
+      setChanging(false);
     }
   }
   return {
