@@ -7,7 +7,7 @@ waves that chose the thread count and the container sizes. The control arms
 ran the previous commit `b657ac82` with its two lazily started threads.
 
 **Result.** No measured configuration met the 2 s p95 for 200 NSGs. The best
-wave reached 2.45 s. All 201-NSG waves finished within 3.2 s, far inside their
+200-NSG wave reached 2.48 s. All 201-NSG waves finished within 3.2 s, far inside their
 60 s limit, and showed the computing state. Every artifact matched the
 uncached oracle, and no lease release, statement timeout or OOM occurred.
 
