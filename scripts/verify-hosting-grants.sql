@@ -1,6 +1,9 @@
 -- Evaluate effective privileges, including inherited grants, for the combined login.
 \set ON_ERROR_STOP on
 select audit_runtime_is_safe(:'runtime_role') and
+  has_table_privilege(:'runtime_role','alert_delivery','SELECT') and
+  has_column_privilege(:'runtime_role','alert_delivery','channel','INSERT') and
+  has_column_privilege(:'runtime_role','alert_delivery','status','UPDATE') and
   has_sequence_privilege(:'runtime_role','folder_id_seq','USAGE') and
   not has_table_privilege(:'runtime_role','scheduled_commit','TRUNCATE') and
   not has_table_privilege(:'runtime_role','emergency_commit','DELETE,TRUNCATE') and

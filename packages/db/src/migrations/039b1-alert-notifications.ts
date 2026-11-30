@@ -85,12 +85,14 @@ export async function up(db: Kysely<unknown>) {
       on p.grantee=r.rolname and p.table_schema=current_schema() and p.privilege_type='UPDATE'
       where (p.table_name,p.column_name) in (('instance_settings','overrides'),('arm_deployment','status'))
     loop
-      execute format('grant select on alert_delivery to %I',principal);
-      if has_column_privilege(principal,'instance_settings','overrides','UPDATE') then
-        execute format('grant insert(tenant_id,kind,subject,detail,channel) on alert_delivery to %I',principal);
+      -- Both serving roles update settings. Only the API and combined hosting
+      -- role can update the instance marker created by the recovery migration.
+      if has_column_privilege(principal,'instance_settings','overrides','UPDATE')
+        and has_column_privilege(principal,'nsgfw_instance','id','UPDATE') then
+        execute format('grant select, insert(tenant_id,kind,subject,detail,channel) on alert_delivery to %I',principal);
       end if;
       if has_column_privilege(principal,'arm_deployment','status','UPDATE') then
-        execute format('grant update(attempts,status,due_at) on alert_delivery to %I',principal);
+        execute format('grant select, update(attempts,status,due_at) on alert_delivery to %I',principal);
       end if;
     end loop;
   end $$`.execute(db);

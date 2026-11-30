@@ -476,7 +476,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
           await sql<{
             name: string;
             timestamp: string;
-          }>`select name,timestamp from kysely_migration order by name`.execute(
+          }>`select name,timestamp from kysely_migration order by timestamp,name collate "C"`.execute(
             db,
           )
         ).rows;
