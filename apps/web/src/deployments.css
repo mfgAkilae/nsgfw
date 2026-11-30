@@ -167,6 +167,21 @@
   overflow-wrap: anywhere;
 }
 
+.terraform-roots {
+  margin-top: 1rem;
+}
+
+.terraform-roots > li {
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+dialog.terraform-overwrite {
+  max-width: min(40rem, calc(100vw - 2rem));
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 760px) {
   .drift-layout {
     grid-template-columns: minmax(0, 1fr);

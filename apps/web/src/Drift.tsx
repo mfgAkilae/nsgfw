@@ -4,6 +4,12 @@ import { historyReviewEvent } from "./HistoryDialog.js";
 import { useState } from "react";
 import type { DriftReport } from "@nsgfw/model/deployments";
 import { useText } from "./messages.js";
+import {
+  TerraformRoots,
+  openTerraformRoots,
+  terraformRootKey,
+  terraformRootOf,
+} from "./TerraformDrift.js";
 
 function resourceKey(resource: DriftReport["resources"][number]) {
   return resource.environmentId + "/" + resource.resourceId;
@@ -31,6 +37,7 @@ export function Drift({
     "driftAdoptFailure" | "driftOverwriteFailure" | null
   >(null);
   const [queued, setQueued] = useState("");
+  const [terraformDialog, setTerraformDialog] = useState<string | null>(null);
   function confirmationKey(item: DriftReport["resources"][number]) {
     return [resourceKey(item), item.checkedAt, report?.recoverySince].join("|");
   }
@@ -105,6 +112,10 @@ export function Drift({
   );
   const active =
     filtered?.find((row) => resourceKey(row) === selected) ?? filtered?.[0];
+  const roots = openTerraformRoots(report, environment);
+  const activeRoot = active && terraformRootOf(report, active);
+  // Terraform Drift resolves through the root module, which a Zone reader may not see.
+  const terraform = active?.deploymentMode === "Terraform";
 
   return (
     <section className="dep-panel" aria-label={t("driftTab")}>
@@ -124,7 +135,7 @@ export function Drift({
       ) : !filtered ? (
         <p role="status">{t("depLoading")}</p>
       ) : !active ? (
-        <p>{t("driftEmpty")}</p>
+        !roots.length && <p>{t("driftEmpty")}</p>
       ) : (
         <div className="drift-layout">
           <ul className="drift-list">
@@ -161,21 +172,35 @@ export function Drift({
                 {new Date(active.checkedAt).toLocaleString()}
               </time>
             </p>
-            {active.canResolve && report?.overwriteMode !== "held" && (
-              <button
-                type="button"
-                className="basic-button"
-                disabled={
-                  pending ||
-                  (report?.overwriteMode === "recovery" &&
-                    !report.recoverySince) ||
-                  queued === confirmationKey(active)
-                }
-                onClick={() => void overwrite(active)}
-              >
-                {t("driftOverwrite")}
-              </button>
-            )}
+            {activeRoot
+              ? activeRoot.canOverwrite && (
+                  <button
+                    type="button"
+                    className="basic-button"
+                    onClick={() => {
+                      setTerraformDialog(terraformRootKey(activeRoot));
+                    }}
+                  >
+                    {t("driftTerraformRoot", { path: activeRoot.path })}
+                  </button>
+                )
+              : !terraform &&
+                active.canResolve &&
+                report?.overwriteMode !== "held" && (
+                  <button
+                    type="button"
+                    className="basic-button"
+                    disabled={
+                      pending ||
+                      (report?.overwriteMode === "recovery" &&
+                        !report.recoverySince) ||
+                      queued === confirmationKey(active)
+                    }
+                    onClick={() => void overwrite(active)}
+                  >
+                    {t("driftOverwrite")}
+                  </button>
+                )}
             {queued === confirmationKey(active) && (
               <p role="status">{t("driftQueued")}</p>
             )}
@@ -200,6 +225,7 @@ export function Drift({
                         <pre>{valueText(change.azure)}</pre>
                         {!overwriteOnly &&
                           active.canResolve &&
+                          !terraform &&
                           change.field.startsWith("securityRules/") && (
                             <button
                               type="button"
@@ -218,6 +244,16 @@ export function Drift({
             </div>
           </div>
         </div>
+      )}
+      {!failed && filtered && (
+        <TerraformRoots
+          roots={roots}
+          dialogKey={terraformDialog}
+          openDialog={setTerraformDialog}
+          onRequested={() => {
+            window.dispatchEvent(new Event("deploymentRetry"));
+          }}
+        />
       )}
     </section>
   );

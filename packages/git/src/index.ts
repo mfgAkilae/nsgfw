@@ -1,9 +1,22 @@
 import { createSign } from "node:crypto";
 
+export type RepositoryProvider = "GitHub" | "AzureDevOps";
+
 export interface Repository {
+  /** Absent on repositories recorded before Azure DevOps support: GitHub. */
+  provider?: RepositoryProvider | undefined;
+  /** The GitHub owner or the Azure DevOps organization. */
   owner: string;
+  /** The Azure DevOps project. */
+  project?: string | undefined;
   name: string;
   baseBranch: string;
+}
+
+export function repositoryProvider(
+  repository: Pick<Repository, "provider">,
+): RepositoryProvider {
+  return repository.provider ?? "GitHub";
 }
 
 export interface RepositoryReader {
@@ -16,6 +29,18 @@ export interface RepositoryReader {
     path: string,
     revision?: string,
   ): Promise<string | null>;
+  /** The newest commit at or before the revision that changed the file. */
+  lastCommit?(
+    repository: Repository,
+    path: string,
+    revision?: string,
+  ): Promise<FileCommit | null>;
+}
+
+export interface FileCommit {
+  sha: string;
+  author: string | null;
+  committedAt: string | null;
 }
 
 export interface PullRequest {
@@ -25,9 +50,13 @@ export interface PullRequest {
   mergeSha?: string;
   mergedAt?: string;
   state: "open" | "closed" | "merged";
+  /** A branch policy rejected the merge of this open pull request. */
+  rejectedByPolicy?: true;
 }
 
 export interface RepositoryWriter extends RepositoryReader {
+  /** The providers this writer reaches. Absent: every provider. */
+  readonly providers?: readonly RepositoryProvider[];
   allowsAutoMerge(repository: Repository): Promise<boolean>;
   publish(
     repository: Repository,
@@ -41,6 +70,8 @@ export interface RepositoryWriter extends RepositoryReader {
     },
   ): Promise<PullRequest | null>;
   pullRequest(repository: Repository, number: number): Promise<PullRequest>;
+  /** Paths a commit adds, changes or removes against its first parent. */
+  changedFiles(repository: Repository, revision: string): Promise<string[]>;
   cancelAutoMerge?(repository: Repository, number: number): Promise<void>;
   close(repository: Repository, number: number): Promise<void>;
   mergeWhenAllowed(
@@ -50,6 +81,79 @@ export interface RepositoryWriter extends RepositoryReader {
     beforeSend?: () => Promise<void>,
   ): Promise<void>;
 }
+
+/** A merge commit whose changed files cannot be determined. Retrying does
+ * not help, so the caller fails the step instead of polling forever. */
+export class UnverifiableRevision extends Error {}
+
+export class GitProviderUnavailable extends Error {
+  constructor(readonly provider: RepositoryProvider) {
+    super(provider + " access is not configured");
+  }
+}
+
+/** Route each call to the writer of the repository's provider. */
+export function gitProviders(
+  writers: Partial<Record<RepositoryProvider, RepositoryWriter>>,
+): RepositoryWriter {
+  function writer(repository: Repository) {
+    const provider = repositoryProvider(repository);
+    const selected = writers[provider];
+    if (!selected) throw new GitProviderUnavailable(provider);
+    return selected;
+  }
+  return {
+    providers: (["GitHub", "AzureDevOps"] as const).filter(
+      (provider) => writers[provider],
+    ),
+    async baseRevision(repository) {
+      const selected = writer(repository);
+      if (!selected.baseRevision)
+        throw new Error("The Git provider cannot resolve revisions");
+      return selected.baseRevision(repository);
+    },
+    async listFiles(repository, revision) {
+      return writer(repository).listFiles(repository, revision);
+    },
+    async readFile(repository, path, revision) {
+      return writer(repository).readFile(repository, path, revision);
+    },
+    async lastCommit(repository, path, revision) {
+      const selected = writer(repository);
+      return selected.lastCommit
+        ? selected.lastCommit(repository, path, revision)
+        : null;
+    },
+    async allowsAutoMerge(repository) {
+      return writer(repository).allowsAutoMerge(repository);
+    },
+    async publish(repository, change) {
+      return writer(repository).publish(repository, change);
+    },
+    async pullRequest(repository, number) {
+      return writer(repository).pullRequest(repository, number);
+    },
+    async changedFiles(repository, revision) {
+      return writer(repository).changedFiles(repository, revision);
+    },
+    async cancelAutoMerge(repository, number) {
+      await writer(repository).cancelAutoMerge?.(repository, number);
+    },
+    async close(repository, number) {
+      await writer(repository).close(repository, number);
+    },
+    async mergeWhenAllowed(repository, number, expectedHead, beforeSend) {
+      await writer(repository).mergeWhenAllowed(
+        repository,
+        number,
+        expectedHead,
+        beforeSend,
+      );
+    },
+  };
+}
+
+export { azureDevOps, AzureDevOpsError } from "./azure-devops.js";
 
 interface GitHubOptions {
   appId: string;
@@ -298,6 +402,34 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         throw error;
       }
     },
+    async lastCommit(repository, path, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const query = new URLSearchParams({
+        path,
+        sha: revision ?? repository.baseBranch,
+        per_page: "1",
+      });
+      const [commit] = await call<
+        {
+          sha: string;
+          author?: { login?: string } | null;
+          commit: {
+            author?: { name?: string; date?: string } | null;
+            committer?: { date?: string } | null;
+          };
+        }[]
+      >(repository, "commits?" + query.toString());
+      if (!commit) return null;
+      if (!/^[a-f0-9]{40}$/.test(commit.sha))
+        throw new Error("Invalid repository commit");
+      return {
+        sha: commit.sha,
+        author: commit.author?.login ?? commit.commit.author?.name ?? null,
+        committedAt:
+          commit.commit.committer?.date ?? commit.commit.author?.date ?? null,
+      };
+    },
     async allowsAutoMerge(repository) {
       const info = await call<{ allow_auto_merge?: boolean }>(repository, "");
       await baseSha(repository);
@@ -435,6 +567,39 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
     },
     async pullRequest(repository, number) {
       return view(await pull(repository, number));
+    },
+    async changedFiles(repository, revision) {
+      if (!/^[a-f0-9]{40}$/.test(revision))
+        throw new UnverifiableRevision("Invalid repository revision");
+      const entries = async (sha: string) => {
+        const commit = await call<{
+          tree: { sha: string };
+          parents: { sha: string }[];
+        }>(repository, "git/commits/" + sha);
+        const listing = await call<{
+          truncated: unknown;
+          tree: { type: string; path: string; mode: string; sha: string }[];
+        }>(repository, "git/trees/" + commit.tree.sha + "?recursive=1");
+        if (listing.truncated !== false)
+          throw new UnverifiableRevision(
+            "Repository file listing is incomplete",
+          );
+        return {
+          parent: commit.parents[0]?.sha,
+          files: new Map(
+            listing.tree
+              .filter((entry) => entry.type !== "tree")
+              .map((entry) => [entry.path, entry.mode + " " + entry.sha]),
+          ),
+        };
+      };
+      const after = await entries(revision);
+      if (!after.parent || !/^[a-f0-9]{40}$/.test(after.parent))
+        throw new UnverifiableRevision("Repository revision has no parent");
+      const before = (await entries(after.parent)).files;
+      return [...new Set([...before.keys(), ...after.files.keys()])]
+        .filter((path) => before.get(path) !== after.files.get(path))
+        .sort();
     },
     async close(repository, number) {
       if ((await pull(repository, number)).state === "open")

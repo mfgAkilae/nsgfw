@@ -1126,6 +1126,8 @@ const app = await buildAppServer(undefined, {
       Promise.reject(new Error("This fixture has no Terraform worker")),
     mergeWhenAllowed: () =>
       Promise.reject(new Error("This fixture has no Terraform worker")),
+    changedFiles: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
   },
   accessContact: "access@example.test",
   identityProvider: {

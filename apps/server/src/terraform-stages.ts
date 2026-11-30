@@ -2,11 +2,16 @@ import {
   TerraformMembershipChanged,
   terraformMembership,
 } from "./terraform-membership.js";
+import { terraformOverwriteStep } from "./terraform-overwrite.js";
 import { armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
-import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
+import {
+  UnverifiableRevision,
+  type PullRequest,
+  type RepositoryWriter,
+} from "@nsgfw/git";
 import {
   armWriteWaits,
   deployedBaseline,
@@ -20,7 +25,7 @@ import {
   type TerraformSettings,
 } from "@nsgfw/model/environments";
 
-type ArmReader = Pick<ReturnType<typeof deploymentArm>, "get">;
+export type ArmReader = Pick<ReturnType<typeof deploymentArm>, "get">;
 type Db = ReturnType<typeof openDatabase>;
 type Value = WriteState["nsgs"][number] | WriteState["subnets"][number];
 interface PlannedWrite {
@@ -38,7 +43,7 @@ interface PlannedWrite {
   ready: boolean;
   kind?: string;
 }
-interface Stage {
+export interface Stage {
   version: number;
   position: number;
   write_ids: string[];
@@ -48,13 +53,14 @@ interface Stage {
   status: "publishing" | "open" | "merged";
 }
 
-async function stageFiles(
+export async function stageFiles(
   db: Db,
   env: string,
   settings: TerraformSettings,
   stage: Pick<Stage, "version" | "position">,
-  writes: PlannedWrite[],
+  writes: Pick<PlannedWrite, "resource_id" | "target" | "engine_value">[],
   contractEngineVersion = engineVersion,
+  extraRoots: readonly string[] = [],
 ) {
   const instance = await db
     .selectFrom("nsgfw_instance")
@@ -88,14 +94,15 @@ async function stageFiles(
     asgMemberships: [];
   };
   const roots = new Map<string, Root>();
-  const touched = new Set(
-    writes.map((write) =>
+  const touched = new Set([
+    ...extraRoots,
+    ...writes.map((write) =>
       terraformRoot(
         settings.pathPattern,
         write.resource_id.split("/")[2]?.toLowerCase() ?? "",
       ),
     ),
-  );
+  ]);
   for (const root of touched)
     roots.set(root, {
       root,
@@ -333,12 +340,12 @@ async function observeStage(
 
 class TerraformDrift extends Error {}
 
-async function stageBaselines(
+export async function stageBaselines(
   db: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
-  stage: Stage,
+  stage: Pick<Stage, "version" | "files" | "write_ids" | "pull">,
 ) {
   const touched = new Set(
     Object.keys(stage.files).map((path) =>
@@ -423,6 +430,31 @@ async function precheck(
   }
 }
 
+async function foreignMerge(
+  settings: TerraformSettings,
+  git: Pick<RepositoryWriter, "changedFiles">,
+  stage: Pick<Stage, "files">,
+  observed: PullRequest,
+  expectedHead: string,
+) {
+  if (observed.state !== "merged") return;
+  if (observed.headSha !== expectedHead)
+    return "Terraform pull request merged with an unexpected head.";
+  // A merge that cannot be verified fails the step instead of polling
+  // forever; transient provider errors still propagate and retry.
+  if (!observed.mergeSha)
+    return "Terraform pull request merged without a merge commit.";
+  let changed: string[];
+  try {
+    changed = await git.changedFiles(settings, observed.mergeSha);
+  } catch (error) {
+    if (!(error instanceof UnverifiableRevision)) throw error;
+    return "Terraform merge could not be verified: " + error.message;
+  }
+  if (changed.some((path) => !Object.hasOwn(stage.files, path)))
+    return "Terraform pull request merged with files outside its step.";
+}
+
 export async function terraformStep(
   trx: Db,
   tenant: string,
@@ -461,6 +493,30 @@ export async function terraformStep(
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
   ).rows[0];
+  const batchExempt =
+    !deadlineOnly &&
+    job.automatic &&
+    !(active?.version === job.version && active.pull) &&
+    (await terraformPlanClosesOnly(
+      trx,
+      tenant,
+      env,
+      job.version,
+      job.planVersion,
+    ));
+  const batched = job.automatic && job.inWindow && !batchExempt;
+  const overwrite = await terraformOverwriteStep(
+    trx,
+    tenant,
+    env,
+    settings,
+    git,
+    armReader,
+    { ...job, batched },
+    active,
+    deadlineOnly,
+  );
+  if (overwrite !== null) return overwrite;
   if (active?.status === "merged") {
     if (deadlineOnly && !active.expired) return;
     await observeStage(
@@ -476,17 +532,6 @@ export async function terraformStep(
     return active.expired === true;
   }
   if (deadlineOnly) return;
-  const batchExempt =
-    job.automatic &&
-    !(active?.version === job.version && active.pull) &&
-    (await terraformPlanClosesOnly(
-      trx,
-      tenant,
-      env,
-      job.version,
-      job.planVersion,
-    ));
-  const batched = job.automatic && job.inWindow && !batchExempt;
   if (!active) {
     if (job.status !== "running" || batched) return;
     const { rows } = await sql<PlannedWrite & { status: string }>`
@@ -638,14 +683,14 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    // Azure DevOps auto-complete has no head guard and survives a push.
+    const moved = observed.headSha !== expectedHead;
+    if (moved)
+      rejection = "Terraform pull request branch changed after publication.";
     try {
-      if (!superseded) {
+      if (!superseded && !moved) {
         await stageBaselines(trx, tenant, env, settings, stage);
-        if (
-          active.pull &&
-          settings.autoMerge &&
-          observed.headSha === expectedHead
-        )
+        if (active.pull && settings.autoMerge)
           await git.mergeWhenAllowed(
             settings,
             observed.number,
@@ -662,20 +707,30 @@ export async function terraformStep(
       rejection = error.message;
     }
     if (superseded || rejection) {
+      if (moved) await git.cancelAutoMerge?.(settings, observed.number);
       await git.close(settings, observed.number);
       observed = await git.pullRequest(settings, observed.number);
     }
   }
+  const foreign = await foreignMerge(
+    settings,
+    git,
+    active,
+    observed,
+    expectedHead,
+  );
+  rejection = foreign ?? rejection;
+  const status = foreign ? "closed" : observed.state;
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =
     !active.pull && !(active.version === job.version && batchExempt);
-  await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
+  await sql`update terraform_stage set pull=${JSON.stringify(foreign ? observed : { ...observed, headSha: expectedHead })}::jsonb,
+    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );
-  if (observed.state !== "closed") return;
+  if (status !== "closed") return;
   const obsolete = active.version < job.version;
   const failure = rejection ?? "Terraform pull request was closed.";
   await sql`update arm_resource_write set status=${obsolete ? "superseded" : "failed"}, error=${obsolete ? null : failure}

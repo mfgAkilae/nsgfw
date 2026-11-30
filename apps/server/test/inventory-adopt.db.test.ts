@@ -1002,6 +1002,8 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "041-alert-notifications",
         "042-asg-member-steps",
         "043-precheck-waivers",
+        "044-terraform-drift",
+        "045-terraform-azure-devops",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

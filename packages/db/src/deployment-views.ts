@@ -318,7 +318,10 @@ export async function deploymentDetail(
     (select d.member_step_flows from arm_deployment d where (d.environment_id,d.version)=(j.environment_id,j.version)
       and d.status='failed' and d.error='Not orderable.') as "memberSteps",
     coalesce((select jsonb_agg(jsonb_build_object('position',s.position,'number',s.pull->'number',
-      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false)) order by s.position)
+      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false),
+      'provider',coalesce(e.terraform_settings->>'provider','GitHub'),
+      'rejectedByPolicy',s.status='open' and coalesce((s.pull->>'rejectedByPolicy')::boolean,false),
+      'foreignMerge',s.status='closed' and s.pull->>'state' is not distinct from 'merged') order by s.position)
       from terraform_stage s join environment e on e.id=s.environment_id
       join envs permitted on permitted.id=e.id and permitted.whole
       where s.environment_id=j.environment_id and s.version=j.version and s.pull is not null),'[]'::jsonb) as "terraformPullRequests",

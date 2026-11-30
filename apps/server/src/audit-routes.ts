@@ -134,7 +134,8 @@ export async function recordFailedRequest(
       actor: actor.name,
       kind: status === 403 ? "denied" : "failed",
       action:
-        path === "/api/deployments/drift/overwrite"
+        path === "/api/deployments/drift/overwrite" ||
+        path === "/api/deployments/drift/terraform-overwrite"
           ? "overwriteDrift"
           : path === "/api/deployments/drift/adopt"
             ? "adoptDrift"
