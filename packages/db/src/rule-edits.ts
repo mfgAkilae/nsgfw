@@ -479,9 +479,24 @@ export async function ruleWorkspace(
           id,
           name,
         });
+        const external = base.addresses.filter((o) => o.kind === "externalAsg");
+        const asgs =
+          external.length && access.instance
+            ? ((await draftInventory()).externalAsgs ?? [])
+            : [];
+        const ipv6OnlyAsgs = new Set(
+          asgs.flatMap((a) =>
+            "members" in a && a.ipv6OnlyMemberIds.length
+              ? [a.id.toLowerCase()]
+              : [],
+          ),
+        );
         return {
           status: 200,
           body: {
+            externalAsgWarnings: external
+              .filter((o) => ipv6OnlyAsgs.has(o.asgId.toLowerCase()))
+              .map((o) => o.id),
             rules: rules.filter((r) => visible.has(r.id)),
             totalRules: rules.length,
             folders: projected.folders,
@@ -1359,6 +1374,18 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         const inventory = usedBy.length ? await draftInventory() : undefined;
         const scopes = editScopes(base, usedBy, inventory);
         applyObject(base, ruleEdit.collection, ruleEdit.id, result.value);
+        if (asgPin)
+          objectOps.push({
+            asg_pin: asgPin,
+            set_id: active.id,
+            revision: active.revision,
+            object_id: ruleEdit.id,
+            author_tenant: author.tenant,
+            author_id: author.id,
+            kind: ruleEdit.collection,
+            verb: ruleEdit.action,
+            value: result.value,
+          });
         const updatedInventory =
           inventory &&
           externalAsgPins(inventory, base.addresses, [

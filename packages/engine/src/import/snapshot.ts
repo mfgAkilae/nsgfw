@@ -72,15 +72,22 @@ export function snapshotRules(snapshot: ObservedNsg): LegacyRule[] {
       !Number.isInteger(p.priority)
     )
       throw new Error("Invalid legacy NSG rule");
+    const source = addresses("source");
+    const destination = addresses("destination");
     return {
       id,
       name,
+      ...(snapshot.ipv6OnlyAsgIds?.some((asg) =>
+        [...source, ...destination].some((id) => id.toLowerCase() === asg),
+      ) && {
+        ipv6OnlyAsgMembership: true as const,
+      }),
       priority: p.priority,
       protocol,
       access,
       direction,
-      source: addresses("source"),
-      destination: addresses("destination"),
+      source,
+      destination,
       sourcePorts: ranges("source"),
       destinationPorts: ranges("destination"),
     };

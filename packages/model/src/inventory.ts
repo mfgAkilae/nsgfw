@@ -50,6 +50,7 @@ export interface ObservedNsg {
   nicIds: string[];
   /** Membership of ASGs referenced by these rules at capture time. */
   asgMembers?: Record<string, string[]>;
+  ipv6OnlyAsgIds?: string[];
   rules: { id: string; name: string; properties: Record<string, unknown> }[];
 }
 export interface ObservedExternalAsg {

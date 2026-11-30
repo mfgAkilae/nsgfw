@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
@@ -38,6 +40,7 @@ import {
   edit,
   options,
   restartServer,
+  workspace,
 } from "./publication-fixture.js";
 
 vi.mock("@nsgfw/git", () => ({}));
@@ -109,6 +112,183 @@ const proposals = () =>
   }>`select id,revision from change_set s where inventory_adopt is not null and not discarded and not exists(select from version_commit where set_id=s.id)`.execute(
     db,
   );
+const externalAsgId = zone.managedNsgId.replace(
+  /networksecuritygroups\/[^/]+$/i,
+  "applicationsecuritygroups/aks",
+);
+function externalAsgNetwork() {
+  const network = observed();
+  const [prefix] = zone.prefixes;
+  const [subnet, idle] = network.subnets;
+  if (!prefix || !subnet || !idle)
+    throw new Error("Missing ASG fixture subnet");
+  changePrefix(network, prefix);
+  subnet.asgUnsupported = true;
+  network.externalAsgs = [
+    {
+      id: externalAsgId,
+      ipv6OnlyMemberIds: [],
+      members: [
+        {
+          id: externalAsgId.replace(
+            "/applicationsecuritygroups/",
+            "/networkinterfaces/",
+          ),
+          addresses: [{ subnetId: idle.id, address: "10.0.7.5" }],
+        },
+      ],
+    },
+  ];
+  return network;
+}
+
+it("authors an External ASG through REST and keeps new member IPs out of unrelated Commits until Adopt", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const network = externalAsgNetwork();
+  await poll(network);
+  const put = async (asgId: string) =>
+    app.inject({
+      url: "/api/objects/addresses/aks",
+      method: "PUT",
+      headers: { origin },
+      cookies: admin,
+      payload: {
+        token: (await workspace(admin)).token,
+        verb: "create",
+        object: { kind: "externalAsg", id: "aks", name: "AKS nodes", asgId },
+      },
+    });
+  expect((await put(externalAsgId + "-unknown")).statusCode).toBe(422);
+  const created = await put(externalAsgId.toUpperCase());
+  expect(created.statusCode, created.body).toBe(200);
+  const draft = await edit(admin, "access", "AKS access", "create", {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const translation = (version: number) =>
+    db
+      .selectFrom("version_translation")
+      .select(["inventory", "nsgs"])
+      .where("version", "=", version)
+      .executeTakeFirstOrThrow();
+  const before = await translation(1);
+  expect(
+    before.nsgs[0]?.inbound.some((r) => r.source.includes("10.0.7.5")),
+  ).toBe(true);
+
+  const asg = network.externalAsgs?.[0];
+  const idle = network.subnets[1];
+  if (!asg || !idle) throw new Error("Missing ASG fixture");
+  asg.members.push({
+    id:
+      externalAsgId.replace(
+        "/applicationsecuritygroups/",
+        "/networkinterfaces/",
+      ) + "-second",
+    addresses: [{ subnetId: idle.id, address: "10.0.7.6" }],
+  });
+  await poll(network);
+  const [adopt] = (await proposals()).rows;
+  expect(adopt).toBeDefined();
+  const unrelated = await edit(admin, "unrelated", "Unrelated", "create", {
+    enabled: false,
+  });
+  const independent = await post(app, admin, unrelated);
+  expect(independent.statusCode, independent.body).toBe(201);
+  expect((await translation(2)).inventory.externalAsgs).toEqual(
+    before.inventory.externalAsgs,
+  );
+  expect((await translation(2)).nsgs).toEqual(before.nsgs);
+  if (!adopt) throw new Error("Missing ASG Adopt");
+  await expect
+    .poll(
+      async () => {
+        await submitPreparedExpiries(
+          db,
+          tenantId,
+          options.checkPlannedPolicies,
+          options.paths,
+        );
+        const reviews = await app.inject({
+          url: "/api/change-sets/reviews",
+          cookies: admin,
+        });
+        return reviews
+          .json<{ id: string; canClaim: boolean }[]>()
+          .find((r) => r.id === adopt.id)?.canClaim;
+      },
+      { timeout: 10000 },
+    )
+    .toBe(true);
+  const claimed = await app.inject({
+    url: "/api/instance/inventory-adopt/" + adopt.id + "/claim",
+    method: "POST",
+    headers: { origin },
+    cookies: admin,
+  });
+  expect(claimed.statusCode, claimed.body).toBe(200);
+  const current = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: admin,
+    })
+  ).json<{ revision: number; token: string }>();
+  const adopted = await post(app, admin, {
+    revision: current.revision,
+    token: current.token,
+    setId: adopt.id,
+    description: "Adopt AKS members",
+  });
+  expect(adopted.statusCode, adopted.body).toBe(201);
+  expect(
+    (await translation(3)).nsgs[0]?.inbound.some((r) =>
+      r.source.includes("10.0.7.6"),
+    ),
+  ).toBe(true);
+  expect((await translation(1)).inventory.externalAsgs).toEqual(
+    before.inventory.externalAsgs,
+  );
+}, 30000);
+
+it.runIf(!!process.env.NSGFW_040D_ROOT)(
+  "fences the compiled 040d reader from replacing an ASG-capable observation",
+  async () => {
+    const network = externalAsgNetwork();
+    const root = process.env.NSGFW_040D_ROOT;
+    if (!root) throw new Error("Missing compiled 040d checkout");
+    const legacy = (await import(
+      pathToFileURL(resolve(root, "packages/db/dist/index.js")).href
+    )) as typeof import("@nsgfw/db");
+    const connection = legacy.openDatabase(address);
+    try {
+      const { revision } = await db
+        .selectFrom("environment")
+        .select("revision")
+        .where("id", "=", envId)
+        .executeTakeFirstOrThrow();
+      // An older reader can still serve an estate that has no catalog.
+      await legacy.saveNetworkRead(connection, envId, revision, observed());
+      await saveNetworkRead(db, envId, revision, network);
+      await expect(
+        legacy.saveNetworkRead(connection, envId, revision, observed()),
+      ).rejects.toThrow(/ASG-capable/);
+      const stored = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", envId)
+        .executeTakeFirstOrThrow();
+      expect(stored.snapshot?.externalAsgs).toEqual(network.externalAsgs);
+    } finally {
+      await connection.destroy();
+    }
+  },
+  30000,
+);
+
 it("keeps an impactful inventory delta in Review across restarts and commits independent neutral facts", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);

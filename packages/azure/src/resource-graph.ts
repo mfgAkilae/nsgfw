@@ -523,6 +523,14 @@ export async function readNetworkInventory(
     }
   }
   result.privateEndpointSubnetIds = [...endpointSubnets].sort();
+  for (const nsg of snapshots.values()) {
+    const ipv6Only = Object.keys(nsg.asgMembers ?? {}).filter((id) =>
+      [...(ipv6Membership.get(id) ?? [])].some(
+        (nic) => !ipv4Membership.get(id)?.has(nic),
+      ),
+    );
+    if (ipv6Only.length) nsg.ipv6OnlyAsgIds = ipv6Only.sort();
+  }
   for (const asg of result.externalAsgs ?? []) {
     const included = ipv4Membership.get(asg.id) ?? new Set<string>();
     asg.members = [...included].sort().map((id) => ({

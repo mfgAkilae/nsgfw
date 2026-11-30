@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely, type Selectable } from "kysely";
 import type { PlacementInventory } from "@nsgfw/engine";
 import type { RuleBase } from "@nsgfw/model";
@@ -46,4 +47,39 @@ export function externalAsgPins(
   return pinned.size
     ? { ...inventory, externalAsgs: [...pinned.values()] }
     : inventory;
+}
+
+type ObjectOperation = Selectable<Database["object_operation"]>;
+
+export async function refreshExternalAsgPins(
+  db: Kysely<Database>,
+  tenant: string,
+  source: {
+    objects: readonly ObjectOperation[];
+    stored: { inventory: PlacementInventory } | null;
+  },
+) {
+  const current = new Map(source.objects.map((op) => [op.object_id, op]));
+  const versionAsgs = new Set(
+    source.stored?.inventory.externalAsgs?.flatMap((a) =>
+      "members" in a ? [a.id.toLowerCase()] : [],
+    ),
+  );
+  const refreshed: { operation: ObjectOperation; pin: ObservedExternalAsg }[] =
+    [];
+  for (const operation of current.values()) {
+    const { value } = operation;
+    if (value?.kind !== "externalAsg") continue;
+    const id = value.asgId.toLowerCase();
+    if (versionAsgs.has(id)) continue;
+    const original = source.objects.findLast(
+      (op) => op.object_id === operation.object_id && op.asg_pin?.id === id,
+    )?.asg_pin;
+    if (!original) continue;
+    const observed = await observedExternalAsg(db, tenant, id);
+    if (!observed) return;
+    if (!isDeepStrictEqual(original, observed.asg))
+      refreshed.push({ operation, pin: observed.asg });
+  }
+  return refreshed;
 }

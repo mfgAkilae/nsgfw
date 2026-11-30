@@ -239,6 +239,10 @@ export function ObjectEditor({
             input("External ASG ID", value.asgId, (asgId) => {
               set({ ...value, asgId });
             })}
+          {value.kind === "externalAsg" &&
+            data.externalAsgWarnings?.includes(value.id) && (
+              <p role="status">{t("externalAsgIpv6Only")}</p>
+            )}
           {value.kind === "vnet" &&
             input("VNet ID", value.vnetId, (vnetId) => {
               set({ ...value, vnetId });
