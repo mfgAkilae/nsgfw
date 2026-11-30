@@ -83,6 +83,7 @@ import {
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
+import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { refreshExternalAsgPins } from "./external-asg.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
@@ -1263,11 +1264,19 @@ async function publishReviewedVersion(
           .forShare()
           .execute()
       : [];
+    // saveObservations takes the exclusive access lock for both membership
+    // ownership and permission evidence. Re-read under its shared counterpart.
+    const writerScopes =
+      reviewedDraft.candidate.addresses.some((o) => o.kind === "managedAsg") ||
+      reviewedDraft.baseline.addresses.some((o) => o.kind === "managedAsg")
+        ? await readManagedAsgWriterScopes(trx, tenantId)
+        : [];
     const changed =
+      !isDeepStrictEqual(writerScopes, source.writerScopes) ||
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
     const draft = changed
-      ? materializePreview({ ...source, ...observed })
+      ? materializePreview({ ...source, ...observed, writerScopes })
       : reviewedDraft;
     if (request.emergency) draft.engineReview = "carry";
     const ordinary =
@@ -1306,6 +1315,11 @@ async function publishReviewedVersion(
     if (manualProposal && !requirements.some((r) => r.level === "none"))
       return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
+    if (
+      actual.status === "blocked" &&
+      actual.reason === "managedAsgWriterRequired"
+    )
+      return { status: 409, body: { reason: actual.reason } } as const;
     const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {

@@ -32,7 +32,15 @@ export interface EnvironmentTables {
     revision: Generated<number>;
   };
   environment_member: { resource: string; environment_id: string };
-  permission_check: RoleCheck & { environment_id: string };
+  permission_check: Omit<RoleCheck, "role"> & {
+    role: "Reader" | "Writer";
+    environment_id: string;
+    asg_writer: JSONColumnType<
+      Pick<RoleCheck, "missing" | "unverified"> | null,
+      string | undefined,
+      string | null
+    >;
+  };
 }
 export async function environmentCatalog(
   db: Kysely<Database>,
@@ -55,7 +63,13 @@ export async function environmentCatalog(
       jsonArrayFrom(
         eb
           .selectFrom("permission_check")
-          .select(["permission_check.scope", "role", "missing", "unverified"])
+          .select([
+            "permission_check.scope",
+            "role",
+            "missing",
+            "unverified",
+            "asg_writer",
+          ])
           .whereRef("environment_id", "=", "environment.id")
           .orderBy("scope")
           .orderBy("role"),
@@ -83,7 +97,16 @@ export async function environmentCatalog(
       check: {
         checkedAt: row.checked_at.toISOString(),
         inventory: row.inventory,
-        roles: row.roles,
+        roles: row.roles
+          .flatMap(({ asg_writer, ...role }): RoleCheck[] =>
+            asg_writer
+              ? [role, { scope: role.scope, role: "ASG Writer", ...asg_writer }]
+              : [role],
+          )
+          .sort(
+            (a, b) =>
+              a.scope.localeCompare(b.scope) || a.role.localeCompare(b.role),
+          ),
       },
     };
     return { environment, members, revision: row.revision };
@@ -229,15 +252,38 @@ export async function saveObservations(
         .deleteFrom("permission_check")
         .where("environment_id", "=", env.id)
         .execute();
-      for (let offset = 0; offset < env.check.roles.length; offset += 1000)
+      const asgWriters = new Map(
+        env.check.roles.flatMap((r) =>
+          r.role === "ASG Writer"
+            ? [
+                [
+                  r.scope,
+                  JSON.stringify({
+                    missing: r.missing,
+                    unverified: r.unverified,
+                  }),
+                ] as const,
+              ]
+            : [],
+        ),
+      );
+      const roles = env.check.roles.flatMap(({ role, ...r }) =>
+        role === "ASG Writer"
+          ? []
+          : [
+              {
+                ...r,
+                role,
+                environment_id: env.id,
+                asg_writer:
+                  role === "Writer" ? asgWriters.get(r.scope) : undefined,
+              },
+            ],
+      );
+      for (let offset = 0; offset < roles.length; offset += 1000)
         await trx
           .insertInto("permission_check")
-          .values(
-            env.check.roles.slice(offset, offset + 1000).map((role) => ({
-              environment_id: env.id,
-              ...role,
-            })),
-          )
+          .values(roles.slice(offset, offset + 1000))
           .execute();
     }
     return true;

@@ -1,3 +1,4 @@
+import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import {
@@ -289,16 +290,7 @@ export async function loadPreviewSource(
   const writerScopes =
     base.addresses.some((o) => o.kind === "managedAsg") ||
     objects.some((o) => o.value?.kind === "managedAsg")
-      ? (
-          await sql<{
-            scope: string;
-            id: string;
-          }>`select e.id,p.scope from permission_check p join environment e on e.id=p.environment_id
-       join environment_member m on m.environment_id=e.id and m.resource=lower(p.scope)
-       where e.tenant_id=${set.tenant_id} and e.inventory='verified' and p.role='ASG Writer' and cardinality(p.missing)=0 and cardinality(p.unverified)=0`.execute(
-            trx,
-          )
-        ).rows.map((r) => r.id + "|" + r.scope.toLowerCase())
+      ? await readManagedAsgWriterScopes(trx, set.tenant_id)
       : [];
   const pinned = await (readTranslation
     ? readTranslation(trx, set.tenant_id, set.base_version)

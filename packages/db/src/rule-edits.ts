@@ -240,7 +240,6 @@ export async function ruleWorkspace(
       };
       const needsEditor =
         !!edit &&
-        edit.verb !== "workloads" &&
         edit.verb !== "warnings" &&
         edit.verb !== "folderView" &&
         !readsSettings;
@@ -363,12 +362,7 @@ export async function ruleWorkspace(
       const committedZones = base.zones;
       base.zones = replayZones(committedZones, zoneOps);
       if (edit?.verb === "workloads") {
-        const catalog = await workloadCatalog(
-          trx,
-          author.tenant,
-          base.zones,
-          access,
-        );
+        const catalog = await workloadCatalog(trx, author.tenant, base.zones);
         return { status: 200, body: [...catalog.candidates.values()] } as const;
       }
       const operations = set ? await ruleOperations(trx, set.id) : [];

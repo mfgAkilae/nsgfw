@@ -166,27 +166,34 @@ export async function projectPreview(
     return { ...artifact, edits };
   }
   const p = artifact.preview;
+  const readableMember = (m: import("@nsgfw/model").Workload) =>
+    m.addresses.every(
+      (c) =>
+        resource(c.subnetId) ||
+        (!denied.has(c.subnetId.toLowerCase()) &&
+          access.canReadZone({
+            id: "",
+            environmentId: m.environmentId,
+            vnetId: m.vnetId,
+          })),
+    );
   const preview = {
+    ...(p.privateEndpoints && {
+      privateEndpoints: p.privateEndpoints.filter(
+        (change) =>
+          (!("before" in change) || readableMember(change.before.member)) &&
+          (!("after" in change) || readableMember(change.after.member)),
+      ),
+    }),
     ...(p.managedAsgs && {
       managedAsgs: p.managedAsgs.flatMap<
         NonNullable<typeof p.managedAsgs>[number]
       >((change) => {
-        const visibleGroup = (g: typeof group) => ({
+        type Group = Extract<typeof change, { kind: "added" }>["after"];
+        const visibleGroup = (g: Group) => ({
           ...g,
-          members: g.members.filter((m) =>
-            m.addresses.every(
-              (c) =>
-                resource(c.subnetId) ||
-                (!denied.has(c.subnetId.toLowerCase()) &&
-                  access.canReadZone({
-                    id: "",
-                    environmentId: m.environmentId,
-                    vnetId: m.vnetId,
-                  })),
-            ),
-          ),
+          members: g.members.filter(readableMember),
         });
-        const group = "after" in change ? change.after : change.before;
         const before =
           "before" in change ? visibleGroup(change.before) : undefined;
         const after =

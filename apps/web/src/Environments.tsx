@@ -362,7 +362,9 @@ export function Environments({
                   <input
                     required
                     value={asg}
-                    onChange={(e) => setAsg(e.target.value)}
+                    onChange={(e) => {
+                      setAsg(e.target.value);
+                    }}
                   />
                   <small>
                     {"{object} · {vnet} · {vnetResourceGroup} · {region}"}

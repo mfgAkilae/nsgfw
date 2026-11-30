@@ -14,6 +14,20 @@ type Candidate = {
   zones: string[];
 };
 
+export async function readManagedAsgWriterScopes(
+  db: Kysely<Database>,
+  tenant: string,
+) {
+  const { rows } = await sql<{ id: string; scope: string }>`select e.id,p.scope
+    from permission_check p join environment e on e.id=p.environment_id
+    join environment_member m on m.environment_id=e.id and m.resource=lower(p.scope)
+    where e.tenant_id=${tenant} and e.inventory='verified' and e.checked_at between clock_timestamp()-interval '24 hours' and clock_timestamp() and p.role='Writer'
+      and p.asg_writer='{"missing":[],"unverified":[]}'::jsonb order by e.id,p.scope`.execute(
+    db,
+  );
+  return rows.map((row) => row.id + "|" + row.scope.toLowerCase());
+}
+
 export function readableWorkload(
   w: Workload,
   zones: readonly Zone[],
@@ -34,7 +48,6 @@ export async function workloadCatalog(
   db: Kysely<Database>,
   tenant: string,
   zones: readonly Zone[],
-  access: CoverageAccess,
 ) {
   const { rows } = await sql<{
     id: string;
@@ -92,19 +105,20 @@ export async function workloadCatalog(
         !subscriptions.has(scope(vnet.id))
       )
         return;
+      const first = addresses[0];
+      if (!first) return;
+      const existingIpv4Asgs = memberCounts.get(key(id));
       const workload: Workload = {
         id: key(id),
         kind,
         name,
         environmentId: row.id,
         vnetId: key(vnet.id),
-        ...(memberCounts.has(key(id)) && {
-          existingIpv4Asgs: memberCounts.get(key(id))!,
-        }),
-        addresses: [addresses[0]!, ...addresses.slice(1)],
+        ...(existingIpv4Asgs && { existingIpv4Asgs }),
+        addresses: [first, ...addresses.slice(1)],
         ...(vmId && { vmId: key(vmId) }),
       };
-      if (!readableWorkload(workload, zones, access)) return;
+
       const names: Record<string, string> = {
         vnet: vnet.name,
         region: subnet.region,
@@ -161,6 +175,7 @@ export async function bindWorkloads(
   base: Base,
   id: string,
   input: unknown,
+  conflictMembers: readonly Workload[] = [],
 ) {
   const old = base.addresses.find((o) => o.id === id);
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
@@ -186,11 +201,13 @@ export async function bindWorkloads(
     typeof input.name !== "string"
   )
     return invalid;
-  const retained = new Map(previous.map((w) => [key(w.id), w]));
+  const retained = new Map(
+    [...conflictMembers, ...previous].map((w) => [key(w.id), w]),
+  );
   const groups = new Map(
-    previous
-      .filter((w) => w.managedAsgId)
-      .map((w) => [key(w.vnetId), w.managedAsgId!]),
+    [...retained.values()].flatMap((w) =>
+      w.managedAsgId ? [[key(w.vnetId), w.managedAsgId] as const] : [],
+    ),
   );
   const used = new Set(
     base.addresses.flatMap((o) =>
@@ -213,7 +230,7 @@ export async function bindWorkloads(
       selected.set(pinned.id, pinned);
       continue;
     }
-    catalog ??= await workloadCatalog(db, tenant, base.zones, access);
+    catalog ??= await workloadCatalog(db, tenant, base.zones);
     const candidate = catalog.candidates.get(key(memberId));
     if (!candidate) return invalid;
     const w = candidate.workload;

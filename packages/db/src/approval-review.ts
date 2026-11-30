@@ -80,7 +80,10 @@ export async function approvalRequirements(
     ...translated.preview.affectedZoneIds,
     ...(draft.imports ?? []).map((entry) => entry.zoneId),
   ]);
-  const membership = translated.preview.managedAsgs ?? [];
+  const membership = [
+    ...(translated.preview.managedAsgs ?? []),
+    ...(translated.preview.privateEndpoints ?? []),
+  ];
   const membershipEvidence = membership.length
     ? {
         managedAsgReview: createHash("sha256")

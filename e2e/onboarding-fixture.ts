@@ -150,7 +150,8 @@ export function addWorkloads(
 ) {
   snapshot.workloadCatalogComplete = true;
   snapshot.externalAsgs ??= [];
-  const resource = subnetId.split("/virtualnetworks/")[0]!;
+  const resource = subnetId.toLowerCase().split("/virtualnetworks/")[0];
+  if (!resource) throw new Error("Missing VNet resource group");
   const vmId =
     resource.replace(/microsoft.network$/i, "microsoft.compute") +
     "/virtualmachines/web-vm";

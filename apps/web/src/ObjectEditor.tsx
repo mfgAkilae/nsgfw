@@ -238,7 +238,9 @@ export function ObjectEditor({
           {value.kind === "managedAsg" && (
             <WorkloadPicker
               value={value}
-              onChange={(workloads) => set({ ...value, workloads })}
+              onChange={(workloads) => {
+                set({ ...value, workloads });
+              }}
             />
           )}
           {value.kind === "subnet" &&

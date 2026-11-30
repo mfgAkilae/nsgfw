@@ -677,7 +677,8 @@ if (!adminSetup) {
       .values({
         environment_id: zone.environmentId,
         scope: "/subscriptions/" + subscription,
-        role: "ASG Writer",
+        role: "Writer",
+        asg_writer: JSON.stringify({ missing: [], unverified: [] }),
         missing: [],
         unverified: [],
       })

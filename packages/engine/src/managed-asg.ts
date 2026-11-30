@@ -49,6 +49,18 @@ export function managedAsgs(addresses: RuleBase["addresses"]) {
   return groups;
 }
 
+export function objectWorkloads(addresses: RuleBase["addresses"]) {
+  const members = new Map<string, { objectId: string; member: Workload }>();
+  for (const o of addresses)
+    if (o.kind === "managedAsg")
+      for (const member of o.workloads)
+        members.set(JSON.stringify([o.id, member.id]), {
+          objectId: o.id,
+          member,
+        });
+  return members;
+}
+
 export function membershipLimitFindings(base: RuleBase) {
   const findings: Finding[] = [];
   const perNic = new Map<string, { member: Workload; count: number }>();
@@ -56,7 +68,9 @@ export function membershipLimitFindings(base: RuleBase) {
   const zoneNsg = (w: Workload) =>
     base.zones.find((z) =>
       w.addresses.some((c) => c.subnetId === z.subnetId.toLowerCase()),
-    )?.managedNsgId ?? w.managedAsgId!;
+    )?.managedNsgId ??
+    w.managedAsgId ??
+    w.id;
   function check(
     limit: "asgsPerIpConfiguration" | "ipConfigurationsPerAsg",
     resourceId: string,

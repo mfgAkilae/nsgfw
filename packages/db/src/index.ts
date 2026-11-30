@@ -3,7 +3,13 @@ export { toolWriterObjectId } from "./instance-recovery.js";
 export { readHandover } from "./writer-handover.js";
 import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
 import { connectionOptions } from "./connection-options.js";
-import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
+import {
+  CompiledQuery,
+  Kysely,
+  PostgresDialect,
+  sql,
+  type Generated,
+} from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instanceRecovery from "./migrations/027-instance-recovery.js";
@@ -250,7 +256,16 @@ export function openDatabase(
   pool.on("error", () => {
     console.error("PostgreSQL closed an idle connection.");
   });
-  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  const db = new Kysely<Database>({
+    dialect: new PostgresDialect({
+      pool,
+      async onCreateConnection(connection) {
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.managed_asg_reader = '039c'"),
+        );
+      },
+    }),
+  });
   runtimeConnections.set(db, connectionString);
   return db;
 }

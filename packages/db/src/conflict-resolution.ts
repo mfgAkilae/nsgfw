@@ -593,6 +593,9 @@ export function resolveConflict(
         base,
         id,
         request.value,
+        [conflict.ours, conflict.theirs].flatMap((v) =>
+          v && typeof v === "object" && "workloads" in v ? v.workloads : [],
+        ),
       );
       if (bound.status !== undefined) return bound.status;
       const valid = prepareObject(

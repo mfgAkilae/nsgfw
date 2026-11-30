@@ -13,7 +13,7 @@ import {
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
-import { membershipLimitFindings } from "./managed-asg.js";
+import { managedAsgs, membershipLimitFindings } from "./managed-asg.js";
 import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
 import { policyDeltas } from "./flow-space.js";
@@ -380,11 +380,34 @@ export function computeDraftPreview(
       } as const;
     }
     membershipLimitFindings(snapshot.base);
+    const changedGroups = (preview.managedAsgs ?? []).flatMap((change) => [
+      ...("before" in change ? [change.before] : []),
+      ...("after" in change ? [change.after] : []),
+    ]);
+    const desired = managedAsgs(snapshot.base.addresses);
+    for (const nsg of preview.nsgs)
+      for (const diff of nsg.rules) {
+        if (!("after" in diff)) continue;
+        const rule = diff.after.rule;
+        for (const id of [...rule.source, ...rule.destination]) {
+          const group = desired.get(id.toLowerCase());
+          if (group) changedGroups.push(group);
+        }
+      }
     const missingWriters = new Set<string>();
-    for (const change of preview.managedAsgs ?? []) {
-      const group = "after" in change ? change.after : change.before;
-      const scope = group.vnetId.split("/").slice(0, 3).join("/").toLowerCase();
-      if (!input.writerScopes?.includes(group.environmentId + "|" + scope))
+    const writers = new Set(input.writerScopes);
+    for (const group of changedGroups) {
+      const targets = [group.id, ...group.members.map((member) => member.id)];
+      if (
+        targets.some(
+          (id) =>
+            !writers.has(
+              group.environmentId +
+                "|" +
+                id.split("/").slice(0, 3).join("/").toLowerCase(),
+            ),
+        )
+      )
         missingWriters.add(group.id);
     }
     if (missingWriters.size)

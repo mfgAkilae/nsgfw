@@ -574,6 +574,46 @@ export function Review({
                   })}
                 </section>
               )}
+              {!!artifact.preview.privateEndpoints?.length && (
+                <section>
+                  <h3>{t("endpointMembers")}</h3>
+                  <ul>
+                    {artifact.preview.privateEndpoints.map((change) => {
+                      const item =
+                        "after" in change ? change.after : change.before;
+                      return (
+                        <li
+                          key={JSON.stringify([item.objectId, item.member.id])}
+                        >
+                          {t(labels[change.kind])} · {item.objectId} ·{" "}
+                          {item.member.id}
+                          {(["before", "after"] as const).map((side) => {
+                            const value =
+                              side === "before"
+                                ? "before" in change && change.before
+                                : "after" in change && change.after;
+                            return (
+                              value && (
+                                <div key={side}>
+                                  {t(
+                                    side === "before"
+                                      ? "previewBefore"
+                                      : "previewAfter",
+                                  )}{" "}
+                                  ·{" "}
+                                  {value.member.addresses
+                                    .map((c) => c.address)
+                                    .join(", ")}
+                                </div>
+                              )
+                            );
+                          })}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               <h3>{t("previewNsgs")}</h3>
               {!artifact.preview.nsgs.length && <p>{t("previewNoChanges")}</p>}
               {artifact.preview.nsgs.map((n) => (

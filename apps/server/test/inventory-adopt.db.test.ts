@@ -180,7 +180,8 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
   const admin = await session(randomUUID());
   await allowCommit(admin);
   const network = externalAsgNetwork();
-  const idle = network.subnets[1]!;
+  const idle = network.subnets[1];
+  if (!idle) throw new Error("Missing fixture subnet");
   addWorkloads(network, zone.subnetId, idle.id);
   await saveNetworkRead(db, envId, 1, network);
   const baseline = await edit(admin, "initial", "Initial inventory", "create", {
@@ -195,10 +196,11 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     "web-primary",
     "web-second",
   ]);
-  const nic = catalog.find((c) => c.workload.name === "web-primary")!.workload;
+  const nic = catalog.find((c) => c.workload.name === "web-primary")?.workload;
   const pe = catalog.find(
     (c) => c.workload.kind === "privateEndpoint",
-  )!.workload;
+  )?.workload;
+  if (!nic || !pe) throw new Error("Missing workload candidates");
   const put = async (
     cookies: typeof admin,
     workloads: unknown[],
@@ -226,8 +228,9 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     url: "/api/objects/workloads",
     cookies: scoped,
   });
-  expect(restricted.body).not.toContain(pe.id);
-  expect((await put(scoped, [pe.id])).statusCode).toBe(422);
+  expect(restricted.statusCode).toBe(200);
+  expect(restricted.body).toContain(pe.id);
+  expect((await put(scoped, [pe.id])).statusCode).toBe(200);
   const created = await put(admin, [
     { ...nic, managedAsgId: "forged", addresses: [] },
     pe.id,
@@ -242,7 +245,7 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
             url: "/api/change-sets/current/preview",
             cookies: admin,
           })
-        ).json().summary?.reason,
+        ).json<{ summary: { reason: string } | null }>().summary?.reason,
     )
     .toBe("managedAsgWriterRequired");
   await db
@@ -250,7 +253,8 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     .values({
       environment_id: envId,
       scope: "/subscriptions/" + subscriptionId,
-      role: "ASG Writer",
+      role: "Writer",
+      asg_writer: JSON.stringify({ missing: [], unverified: [] }),
       missing: [],
       unverified: [],
     })
@@ -269,8 +273,11 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
         String(draft.revision),
       cookies: admin,
     });
-  const preview = (await get()).json().artifact;
+  const preview = (await get()).json<{
+    artifact: import("@nsgfw/engine").DraftPreview;
+  }>().artifact;
   expect(preview.status).toBe("ready");
+  if (preview.status !== "ready") throw new Error("Preview blocked");
   const asgId = externalAsgId.replace(/aks$/, "asg-payments-estate");
   expect(preview.preview.managedAsgs).toMatchObject([
     { kind: "added", after: { id: asgId, members: [{ id: nic.id }] } },
@@ -281,11 +288,54 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
   expect(JSON.stringify(inbound)).toContain(asgId);
   expect(JSON.stringify(inbound)).toContain("10.26.3.4");
   const fresh = structuredClone(network);
-  fresh.networkInterfaces.find(
-    (n) => n.name === "web-primary",
-  )!.ipConfigurations[0]!.address = "10.26.2.99";
+  const config = fresh.networkInterfaces.find((n) => n.name === "web-primary")
+    ?.ipConfigurations[0];
+  if (!config) throw new Error("Missing fixture configuration");
+  config.address = "10.26.2.99";
   await saveNetworkRead(db, envId, 1, fresh);
-  expect((await get()).json().artifact).toEqual(preview);
+  expect((await get()).json<{ artifact: unknown }>().artifact).toEqual(preview);
+  const counts = async () =>
+    (
+      await sql`select (select count(*) from version_commit) as versions,
+    (select count(*) from arm_deployment) as jobs`.execute(db)
+    ).rows;
+  const reviewedCounts = await counts();
+  for (const invalidation of ["writer", "owner"] as const) {
+    let checked = false;
+    await restartServer("app", {
+      commitPrecheck: async () => {
+        checked = true;
+        await db.transaction().execute(async (trx) => {
+          await sql`select pg_advisory_xact_lock(1314080582,66)`.execute(trx);
+          if (invalidation === "writer")
+            await sql`update permission_check set asg_writer=null where environment_id=${envId}`.execute(
+              trx,
+            );
+          else
+            await sql`delete from environment_member where environment_id=${envId} and resource=${"/subscriptions/" + subscriptionId}`.execute(
+              trx,
+            );
+        });
+        return null;
+      },
+    });
+    const changed = await post(app, admin, draft);
+    expect(checked).toBe(true);
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(changed.json()).toMatchObject({
+      reason: "managedAsgWriterRequired",
+    });
+    expect(await counts()).toEqual(reviewedCounts);
+    if (invalidation === "writer")
+      await sql`update permission_check set asg_writer='{"missing":[],"unverified":[]}' where environment_id=${envId} and role='Writer'`.execute(
+        db,
+      );
+    else
+      await sql`insert into environment_member(resource,environment_id) values(${"/subscriptions/" + subscriptionId},${envId})`.execute(
+        db,
+      );
+  }
+  await restartServer("app", {});
   const committed = await post(app, admin, draft);
   expect(committed.statusCode, committed.body).toBe(201);
   const retained = await db

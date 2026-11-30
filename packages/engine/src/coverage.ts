@@ -213,7 +213,7 @@ export function resolveCoverage(
           referenceFallback.push(address);
           if (zone) addPrefix(referenceFallbackByZone, zone, address);
         }
-        if (member.privateEndpoint) continue;
+        if (member.privateEndpoint || address.includes(":")) continue;
         const recorded = subnets.get(id)?.vnetId.toLowerCase();
         const observed = vnetId?.toLowerCase();
         memberVnets.add(
@@ -475,6 +475,7 @@ export function resolveCoverage(
     subnets,
     zones,
     zonePrefixes,
+    zonesBySubnet,
     outsideZonePrefixes,
     candidates,
     coveredZoneIds,

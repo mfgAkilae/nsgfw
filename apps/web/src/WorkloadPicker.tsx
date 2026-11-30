@@ -37,7 +37,9 @@ export function WorkloadPicker({
       .catch(() => {
         if (!controller.signal.aborted) setState("error");
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+    };
   }, []);
   const selected = new Map(value.workloads.map((w) => [w.id, w]));
   function toggle(workloads: Workload[], checked: boolean) {
@@ -75,7 +77,9 @@ export function WorkloadPicker({
         <input
           type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+          }}
         />
       </label>
       {state === "error" && <p role="alert">{t("editFailure")}</p>}
@@ -92,7 +96,9 @@ export function WorkloadPicker({
               <input
                 type="checkbox"
                 checked={nics.every((w) => selected.has(w.id))}
-                onChange={(e) => toggle(nics, e.target.checked)}
+                onChange={(e) => {
+                  toggle(nics, e.target.checked);
+                }}
               />{" "}
               VM · {id.split("/").at(-1)}
             </span>
@@ -105,7 +111,9 @@ export function WorkloadPicker({
             <input
               type="checkbox"
               checked={selected.has(w.id)}
-              onChange={(e) => toggle([w], e.target.checked)}
+              onChange={(e) => {
+                toggle([w], e.target.checked);
+              }}
             />{" "}
             {w.name} · {w.addresses.map((c) => c.address).join(", ")}
           </span>
@@ -137,7 +145,9 @@ export function WorkloadPicker({
                   <input
                     type="checkbox"
                     checked
-                    onChange={() => toggle([w], false)}
+                    onChange={() => {
+                      toggle([w], false);
+                    }}
                   />{" "}
                   {w.name}
                 </span>

@@ -209,6 +209,7 @@ The tool has four Azure roles: `nsgfw Reader`, `nsgfw Flow Reader`, `nsgfw Write
 | `Microsoft.Network/networkSecurityGroups/securityRules/read` | Import, Drift, Deployed state comparison |
 | `Microsoft.Network/networkSecurityGroups/defaultSecurityRules/read` | Azure default rules shown read-only |
 | `Microsoft.Network/applicationSecurityGroups/read` | Managed ASGs, Unmanaged ASGs of External ASG objects |
+| `Microsoft.Compute/virtualMachines/read` | Identify standalone VMs and distinguish Flexible scale-set NICs when selecting Managed ASG members |
 | `Microsoft.Network/networkInterfaces/read` | ASG members, NIC-level NSGs, member IPs, IP forwarding |
 | `Microsoft.Network/privateEndpoints/read` | ASG members that are private endpoints |
 | `Microsoft.Compute/virtualMachineScaleSets/read` | scale sets in Unmanaged ASGs |
