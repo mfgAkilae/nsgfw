@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeDraftPreview,
   createTranslationSnapshot,
   evaluateFlow,
   versionWriteState,
@@ -120,6 +121,42 @@ describe("Deployment write order", () => {
       observedVnets: vnets,
     });
     expect(plan.steps).toEqual([["nsg:nsg-web"], ["nsg:nsg-api"]]);
+    const input = {
+      baseline: a.base,
+      candidate: { ...a.base, rules: b.base.rules },
+      stored: a,
+      deployed: before,
+      observedVnets: vnets,
+      edits: [],
+      toolPaths: { reviewKey: "crossing", paths: [] },
+    };
+    const artifact = computeDraftPreview(input);
+    expect(artifact).toEqual(
+      computeDraftPreview({
+        ...input,
+        candidate: structuredClone(input.candidate),
+      }),
+    );
+    expect(artifact).toMatchObject({ status: "ready", plan });
+
+    // The unrelated observed NSG still participates in the write plan.
+    const drifted = {
+      ...input,
+      deployed: { ...before, nsgs: [...before.nsgs, nsg("unrelated")] },
+    };
+    const withDrift = computeDraftPreview(drifted);
+    expect(withDrift).toEqual(
+      computeDraftPreview({
+        ...drifted,
+        candidate: structuredClone(input.candidate),
+      }),
+    );
+    if (withDrift.status !== "ready") throw new Error("Expected ready Preview");
+    expect(withDrift.plan.writes).toContainEqual({
+      id: "nsg:unrelated",
+      kind: "deleteNsg",
+      resourceId: "unrelated",
+    });
     const packet = plan.edges[0]?.crossings[0]?.witness;
     expect(packet?.destinationPort).toBe(1433);
     if (!packet) throw new Error("Missing Crossing flow");

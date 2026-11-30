@@ -68,8 +68,21 @@ export function translateIncremental(
   layoutMoveIds: readonly string[] = [],
 ) {
   const read = rangeReader();
+  const sameEngine = previous.engineVersion === engineVersion;
   const before = versionContext(previous.base, previous.inventory, read);
-  const after = versionContext(base, inventory, read);
+  // Placement context reads the catalog and inventory, never the Rule list.
+  // A materialized Rule-only draft shares these exact version inputs.
+  const sameCatalog =
+    sameEngine &&
+    inventory === previous.inventory &&
+    base.zones === previous.base.zones &&
+    base.addresses === previous.base.addresses &&
+    base.services === previous.base.services &&
+    base.serviceGroups === previous.base.serviceGroups &&
+    base.internalAddressSpace === previous.base.internalAddressSpace;
+  const after = sameCatalog
+    ? { ...before, base }
+    : versionContext(base, inventory, read);
   const {
     affected,
     targets: editTargets,
@@ -77,7 +90,6 @@ export function translateIncremental(
   } = dependencies(before, after, movedRuleIds, layoutMoveIds);
   // Neither the placement index nor the retained rows prove what a different
   // engine would emit. Rebuild every active target from the pinned inputs.
-  const sameEngine = previous.engineVersion === engineVersion;
   const targets = sameEngine ? editTargets : new Set(after.zones.keys());
   const byZone = new Map(previous.nsgs.map((n) => [n.zoneId, n]));
   const byNsg = new Map(
