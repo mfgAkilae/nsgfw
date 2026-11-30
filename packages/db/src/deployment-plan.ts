@@ -608,6 +608,7 @@ export async function prepareDeployment(
       target,
       members,
       asgMembers,
+      facts.pinnedVnets,
     );
     const heldResources = local
       .filter((w) => held.has(w.resource_id.toLowerCase()))

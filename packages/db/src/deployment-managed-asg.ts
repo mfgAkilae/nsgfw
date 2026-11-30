@@ -2,10 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
   addressRange,
+  addressUnion,
   pinnedAsgMembers,
   policyDeltas,
   versionWriteState,
   type PlanPolicy,
+  type InventoryVnet,
   type TranslationSnapshot,
   type WriteState,
 } from "@nsgfw/engine";
@@ -45,15 +47,14 @@ export async function pendingManagedAsgMembers(
         .map((a) => a.address)
         .filter((ip) => !ip.includes(":"))
         .sort();
-      if (ips.length)
-        put({
-          nic: workload.id.toLowerCase(),
-          asg: workload.managedAsgId.toLowerCase(),
-          owner: workload.environmentId,
-          vnet: workload.vnetId.toLowerCase(),
-          ips,
-          desired: true,
-        });
+      put({
+        nic: workload.id.toLowerCase(),
+        asg: workload.managedAsgId.toLowerCase(),
+        owner: workload.environmentId,
+        vnet: workload.vnetId.toLowerCase(),
+        ips,
+        desired: true,
+      });
     }
   }
   return Array.from(members.entries())
@@ -62,13 +63,15 @@ export async function pendingManagedAsgMembers(
 }
 
 /** ADR 0024. Compare effective first-match decisions on both packet axes.
- * An empty local-tag proof leaves unknown Service Tag membership symbolic.
+ * Only the pinned local VNet is unconditional. Peering and other unknown
+ * Service Tag memberships remain symbolic.
  * An unconfirmed association can see both its old and its desired policy. */
 export function managedAsgWriteDependencies(
   deployed: WriteState,
   target: WriteState,
   members: readonly ManagedAsgBoundaryMember[],
   asgs: ReadonlyMap<string, readonly string[]>,
+  vnets: readonly InventoryVnet[] = [],
 ) {
   const result = new Map<string, Set<string>>();
   if (!members.length) return result;
@@ -86,6 +89,9 @@ export function managedAsgWriteDependencies(
     ...m,
     points: m.ips.map((ip) => addressRange(ip).first),
   }));
+  const local = new Map(
+    vnets.map((v) => [v.id.toLowerCase(), addressUnion(v.addressSpaces)]),
+  );
   function compare(
     id: string,
     a: PlanPolicy | null | undefined,
@@ -94,12 +100,29 @@ export function managedAsgWriteDependencies(
     prior: WriteState["subnets"][number] | undefined,
   ) {
     const owners = result.get(id) ?? new Set<string>();
+    const references = new Set<string>();
+    for (const policy of [a, b])
+      if (policy)
+        for (const row of [...policy.inbound, ...policy.outbound])
+          for (const side of ["source", "destination"] as const)
+            if (row[`${side}Partition`]?.[0] === "asg")
+              for (const group of row[side])
+                references.add(group.toLowerCase());
     const remote = points.filter((m) => {
+      // No IPv4 configuration means no NIC atom. A concrete ASG reference
+      // still needs the group to exist before the NSG or association write.
+      if (!m.points.length) {
+        if (references.has(m.asg)) owners.add(m.owner);
+        return false;
+      }
       if (m.vnet !== subnet.vnetId.toLowerCase()) return true;
       owners.add(m.owner);
       return false;
     });
-    if (remote.length && !isDeepStrictEqual(a, b)) {
+    if (
+      remote.length &&
+      (a === undefined || b === undefined || !isDeepStrictEqual(a, b))
+    ) {
       // Missing policy evidence cannot prove independence. Uncertain tag
       // membership and endpoint filtering admit both cases (a safe bound).
       if (a === undefined || b === undefined) {
@@ -129,7 +152,11 @@ export function managedAsgWriteDependencies(
             b,
             direction,
             prefixes,
-            { local: [], asgs, includeLoadBalancer: true },
+            {
+              local: local.get(subnet.vnetId.toLowerCase()) ?? [],
+              asgs,
+              includeLoadBalancer: true,
+            },
             bypass,
           );
           for (const { box } of deltas) {
@@ -151,7 +178,8 @@ export function managedAsgWriteDependencies(
   for (const id of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(id),
       b = after.get(id),
-      subnet = b ?? a!;
+      subnet = b ?? a;
+    if (!subnet) continue;
     const from = a?.nsgId?.toLowerCase(),
       to = b?.nsgId?.toLowerCase();
     const previous = from ? old.get(from) : null,
@@ -206,6 +234,7 @@ export async function managedAsgExecutionFacts(
     versionWriteState(snapshot),
     members,
     asgs,
+    snapshot.inventory.vnets,
   );
   const holds = new Map<
     string,
