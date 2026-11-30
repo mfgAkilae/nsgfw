@@ -93,6 +93,7 @@ jobs:
             packages/contract/test/nightly/README.md \
             docs/version-export.md docs/adr | tar -x -C "$RUNNER_TEMP/installation"
           jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
+          printf 'NSGFW_IMAGE=%s\n' "$repo_digest" >> "$RUNNER_TEMP/installation/infra/compose/.env.example"
           tar -C "$RUNNER_TEMP/installation" -czf "$RUNNER_TEMP/nsgfw-installation.tar.gz" .
       - name: Attach the installation pinned to the verified image
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

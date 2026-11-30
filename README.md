@@ -6,6 +6,10 @@ nsgfw is a firewall console for Azure Network Security Groups. The [architecture
 
 Use the [guided Instance installation](infra/installation/README.md) with the release image digest.
 
+## On-premises installation
+
+Use the [Docker Compose example](infra/compose/README.md) with PostgreSQL and a mounted Entra certificate.
+
 ## Local development
 
 Use Node.js 24, pnpm 10.32.1 and PostgreSQL. From the repository root, run:
