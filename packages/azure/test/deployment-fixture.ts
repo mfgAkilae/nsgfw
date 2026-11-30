@@ -102,6 +102,12 @@ export function deploymentFixture(subnet: string) {
             "https://management.azure.com/operations/fixture",
           );
         }
+      } else if (request.method === "DELETE") {
+        const current = resources.get(id);
+        if (current && request.headers.get("if-match") !== current.etag)
+          return Promise.resolve({ request, headers, status: 412 });
+        writes.push(id);
+        resources.delete(id);
       } else throw new Error("Unexpected ARM request.");
       return Promise.resolve({
         request,

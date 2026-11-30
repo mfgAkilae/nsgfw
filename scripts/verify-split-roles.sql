@@ -1,5 +1,11 @@
 do $$ begin
   if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+    or not has_column_privilege('nsgfw_api','alert_delivery','channel','INSERT')
+    or has_any_column_privilege('nsgfw_runtime','alert_delivery','INSERT')
+    or has_any_column_privilege('nsgfw_api','alert_delivery','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','alert_delivery','status','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','rule_expiry_notice','reason','UPDATE')
+    or has_any_column_privilege('nsgfw_api','rule_expiry_notice','UPDATE')
     or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
     or has_table_privilege('nsgfw_api','terraform_contract_file','INSERT,UPDATE,DELETE')
     or has_table_privilege('nsgfw_api','terraform_contract_check','INSERT,UPDATE,DELETE')
@@ -37,12 +43,23 @@ do $$ begin
           where has_column_privilege(login,'emergency_commit',col,'UPDATE') <> writable
         )
         or exists (
+          select from (values ('applies',true),('checked_at',true),('finding_keys',false),('findings',false),
+            ('reason',false),('granted_by',false),('granted_at',false)) as cols(col,writable)
+          where has_column_privilege(login,'precheck_waiver',col,'UPDATE') <> writable
+        )
+        -- Only the API grants and withdraws a Pre-check waiver.
+        or exists (
+          select from (values ('INSERT'),('DELETE'),('TRUNCATE')) as waiver(priv)
+          where has_table_privilege(login,'precheck_waiver',priv) <> (login='nsgfw_api' and priv<>'TRUNCATE')
+        )
+        or exists (
           select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
           where has_any_column_privilege(login,tbl,'UPDATE') or has_table_privilege(login,tbl,'DELETE,TRUNCATE')
         )
         or exists (
           select from (values ('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
             ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
+            ('precheck_waiver','SELECT'),
             ('approved_preview','SELECT'),
             ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
             ('scheduled_commit','SELECT'),('scheduled_commit','DELETE'),

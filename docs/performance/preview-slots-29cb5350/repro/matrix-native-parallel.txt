@@ -1,0 +1,8 @@
+s4p-200-s15 src 4 200 15000 1 par
+s6p-200-s15 src 6 200 15000 1 par
+s8p-200-s15 src 8 200 15000 1 par
+s4x2p-200-s15 src 4 200 15000 2 par
+s2x2p-200-s15 src 2 200 15000 2 par
+s3x2p-200-s15 src 3 200 15000 2 par
+s4p-201-s15 src 4 201 15000 1 par
+ctlp-200-s15 ctl default 200 15000 1 par

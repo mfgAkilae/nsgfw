@@ -7,8 +7,11 @@ import type {
   DeploymentEnvironment,
   DeploymentSummary,
 } from "@nsgfw/model/deployments";
+import type { Zone } from "@nsgfw/model";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+import { coverageFromGrants } from "./coverage-access.js";
 import type { Database } from "./index.js";
+import { visibleMemberStepFlows } from "./preview-projection.js";
 
 type Db = Kysely<Database>;
 type Key = { environmentId: string; version: number };
@@ -100,6 +103,28 @@ function visibility(tenant: string, grants: AccessGrant[]) {
 const summaryColumns = sql`j.environment_id as "environmentId",j.name as "environmentName",
   j.version,j.status,j.error,j.actor_name as actor,j.description,j.committed_at as "committedAt",
   counts.total as "totalWrites", counts.confirmed as "confirmedWrites"`;
+
+export async function failedDeploymentsFor(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  actor: string,
+) {
+  const administrators = grants.filter((grant) => grant.role === "admin");
+  return (
+    await sql<{
+      environmentId: string;
+      version: number;
+      environmentName: string;
+    }>`
+    with ${visibility(tenant, grants)}
+    select j.environment_id as "environmentId",j.version,j.name as "environmentName"
+    from jobs j join version_commit v on v.number=j.version join change_set s on s.id=v.set_id
+    where j.status='failed' and (v.actor_id=${actor} or s.owner_id=${actor}
+      or (j.environment_id,j.version) in (with ${visibility(tenant, administrators)} select environment_id,version from jobs))
+    order by j.version desc,j.name,j.environment_id`.execute(db)
+  ).rows;
+}
 const writeCounts = sql`cross join lateral (
   select count(*)::int as total, (count(*) filter(where w.status='confirmed'))::int as confirmed
   from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
@@ -223,6 +248,46 @@ export function retrySelection(state: RetryState, writeId?: string) {
   };
 }
 
+type MemberSteps = NonNullable<DeploymentDetail["memberSteps"]>;
+
+/** The Zones of the Deployment's Version and later decide which network
+ * interfaces, witness addresses and NSG tags a viewer sees (ADR 0023). */
+async function visibleMemberSteps(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  memberSteps: MemberSteps,
+  version: number,
+): Promise<MemberSteps> {
+  const access = coverageFromGrants(grants);
+  if (access.instance) return memberSteps;
+  const { rows } = await sql<{
+    value: Zone;
+  }>`select z.value from rule_base_value z join environment e on e.id::text=z.value->>'environmentId'
+    where z.kind='zone' and e.tenant_id=${tenant} and (z.end_version is null or z.end_version>${version})`.execute(
+    db,
+  );
+  const hidden: string[] = [],
+    readable = new Set<string>(),
+    denied = new Set<string>();
+  for (const { value } of rows)
+    if (access.canReadZone(value))
+      readable.add(value.managedNsgId.toLowerCase());
+    else {
+      denied.add(value.managedNsgId.toLowerCase());
+      hidden.push(...value.prefixes, ...value.settings.extraPrefixes);
+    }
+  return {
+    ...memberSteps,
+    flows: visibleMemberStepFlows(
+      memberSteps.flows,
+      access,
+      hidden,
+      (id) => readable.has(id.toLowerCase()) && !denied.has(id.toLowerCase()),
+    ),
+  };
+}
+
 export async function deploymentDetail(
   db: Db,
   tenant: string,
@@ -250,6 +315,8 @@ export async function deploymentDetail(
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
     select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry,
+    (select d.member_step_flows from arm_deployment d where (d.environment_id,d.version)=(j.environment_id,j.version)
+      and d.status='failed' and d.error='Not orderable.') as "memberSteps",
     coalesce((select jsonb_agg(jsonb_build_object('position',s.position,'number',s.pull->'number',
       'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false)) order by s.position)
       from terraform_stage s join environment e on e.id=s.environment_id
@@ -300,13 +367,16 @@ export async function deploymentDetail(
   );
   const row = rows[0];
   if (!row) return;
-  const { retry: state, ...view } = row;
+  const { retry: state, memberSteps, ...view } = row;
   const selection = retrySelection(state);
   const allowed = new Set(
     state.failures.filter((w) => w.editable).map((w) => w.id),
   );
   return {
     ...view,
+    memberSteps:
+      memberSteps &&
+      (await visibleMemberSteps(db, tenant, grants, memberSteps, key.version)),
     canRetry: selection.eligible && selection.authorized,
     retryQueued: state.queued,
     writes: view.writes.map((w) => ({

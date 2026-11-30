@@ -26,7 +26,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql, type KyselyPlugin } from "kysely";
 import { readFile, writeFile } from "node:fs/promises";
+import { configureAlerts } from "./alert-fixture.js";
 import {
+  deliverDueAlerts,
   migrate,
   migrateJobQueue,
   openDatabase,
@@ -186,7 +188,7 @@ const putExternalAsg = async (
     },
   });
 
-it("publishes pinned Managed ASG memberships and fences ARM execution after a scoped REST review", async () => {
+it("publishes pinned Managed ASG memberships and plans member steps after a scoped REST review", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);
   const network = externalAsgNetwork();
@@ -376,15 +378,27 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     options.commitPrecheck,
   ).deploy(tenantId, envId);
   expect(fake.writes).toEqual([]);
+  // The member steps are planned: the ASG first, then the join, then the
+  // NSG write that references it. Azure lacks the network interface, so the
+  // Deployment pre-check stops before any write.
+  expect(
+    (
+      await sql`select id from arm_resource_write where version=2 order by position`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { id: "asg:" + asgId },
+    { id: "nic1:" + nic.id },
+    { id: "nsg:" + zone.managedNsgId.toLowerCase() },
+  ]);
   expect(
     (
       await sql`select status,error from arm_deployment where version=2`.execute(
         db,
       )
     ).rows,
-  ).toEqual([
-    { status: "failed", error: "Managed ASG member steps required." },
-  ]);
+  ).toEqual([{ status: "failed", error: "Drift: " + nic.id }]);
   const renamed = await put(admin, [nic.id, pe.id], "edit", "Renamed");
   expect(renamed.statusCode, renamed.body).toBe(200);
   expect(renamed.body).toContain(asgId);
@@ -969,7 +983,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
           await sql<{
             name: string;
             timestamp: string;
-          }>`select name,timestamp from kysely_migration order by name`.execute(
+          }>`select name,timestamp from kysely_migration order by timestamp,name collate "C"`.execute(
             db,
           )
         ).rows;
@@ -985,6 +999,9 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
         "040d-terraform-publication-grants",
+        "041-alert-notifications",
+        "042-asg-member-steps",
+        "043-precheck-waivers",
         "044-terraform-drift",
       ]);
       await restartServer("app", {});
@@ -1798,6 +1815,99 @@ it("publishes a proven closing Adopt under none after a restart without a claim 
     ).rows,
   ).toHaveLength(0);
 });
+
+const submissionOf = async (setId: string) =>
+  (
+    await sql<{
+      revision: number;
+      pending: boolean;
+    }>`select revision,policy_pending pending from change_set_submission where set_id=${setId}`.execute(
+      db,
+    )
+  ).rows;
+async function submitAdopt(setId: string, revision: number) {
+  await expect
+    .poll(
+      async () => {
+        await submitPreparedExpiries(
+          db,
+          tenantId,
+          options.checkPlannedPolicies,
+          options.paths,
+        );
+        return submissionOf(setId);
+      },
+      { timeout: 10000 },
+    )
+    .toEqual([{ revision, pending: false }]);
+}
+const waitingAlerts = (sent: string[]) =>
+  deliverDueAlerts(db, tenantId, (_channel, message) => {
+    if (message.kind === "waitingChangeSet")
+      sent.push(message.subject + " " + message.detail);
+    return Promise.resolve();
+  });
+
+it("announces a reviewed Inventory Adopt once per Submission across a forced rebase", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await configureAlerts(admin, { kind: "email", address: "ops@example.test" });
+  await poll(observed());
+  const [set] = (await proposals()).rows;
+  if (!set) throw Error("Missing Adopt");
+  await submitAdopt(set.id, set.revision);
+  const sent: string[] = [];
+  await waitingAlerts(sent);
+  expect(sent).toEqual([set.id + " " + String(set.revision)]);
+  const neutral = await edit(admin, "neutral", "Independent change", "create", {
+    enabled: false,
+  });
+  expect((await post(app, admin, neutral)).statusCode).toBe(201);
+  const [rebased] = (await proposals()).rows;
+  expect(rebased?.id).toBe(set.id);
+  if (!rebased || rebased.revision <= set.revision)
+    throw Error("Adopt was not rebased");
+  await submitAdopt(set.id, rebased.revision);
+  await waitingAlerts(sent);
+  expect(sent).toEqual([
+    set.id + " " + String(set.revision),
+    set.id + " " + String(rebased.revision),
+  ]);
+}, 30000);
+
+it("lets the tool commit a proven closing Adopt without announcing a waiting Change set", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await configureAlerts(admin, { kind: "email", address: "ops@example.test" });
+  const ordinary = await edit(
+    admin,
+    "egress",
+    "Allow egress from Edge",
+    "create",
+    { action: "allow" },
+  );
+  expect((await post(app, admin, ordinary)).statusCode).toBe(201);
+  const network = observed();
+  changePrefix(network, "10.0.0.0/25");
+  await poll(network);
+  const [set] = (await proposals()).rows;
+  if (!set) throw Error("Missing closing proposal");
+  await submitAdopt(set.id, set.revision);
+  const sent: string[] = [];
+  await waitingAlerts(sent);
+  await publishApprovedExpiries(db, options, options.commitPrecheck);
+  expect(
+    (
+      await sql<{
+        actor: string;
+      }>`select actor_id actor from version_commit where set_id=${set.id}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ actor: "tool:inventory-adopt" }]);
+  await waitingAlerts(sent);
+  expect(sent).toEqual([]);
+}, 30000);
 
 it("keeps the queued NSG write skipped across worker restarts when its Zone subnet disappears", async () => {
   const admin = await session(randomUUID());

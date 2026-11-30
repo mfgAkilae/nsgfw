@@ -1,5 +1,16 @@
 variable "image" { type = string }
 variable "access_contact" { type = string }
+variable "alert_mail" {
+  description = "Sender mailbox and optional SMTP relay. The password setting is a Key Vault secret name."
+  type = object({
+    sender               = string
+    smtp_host            = optional(string, "")
+    smtp_port            = optional(number, 587)
+    smtp_user            = optional(string, "")
+    smtp_password_secret = optional(string, "")
+  })
+  default = null
+}
 variable "container_subnet_prefix" { type = string }
 variable "dns_servers" {
   type    = set(string)
@@ -7,6 +18,17 @@ variable "dns_servers" {
 }
 
 locals {
+  # The combined container serves the API with its Preview worker threads and
+  # runs the Deployment Worker. Consumption allows at most 4 vCPU and 8 GiB per
+  # replica. Two replicas each admit four Rule writes and run four Preview
+  # slots; the Deployment lease fences the second worker. Measured in
+  # docs/performance/preview-slots-29cb5350.
+  instance_size = {
+    cpu             = 4
+    memory          = "8Gi"
+    preview_workers = 4
+    replicas        = 2
+  }
   database_url = { for role in ["tool", "migrator"] : role => "postgresql://nsgfw_${role}@${local.database_server.fqdn}/postgres?sslmode=verify-full" }
   tool_paths = concat([for key, endpoint in azurerm_private_endpoint.service : {
     source = { address = var.container_subnet_prefix }, destination = { address = endpoint.private_service_connection[0].private_ip_address }, protocol = "tcp", port = key == "postgres" ? 5432 : 443
@@ -75,16 +97,18 @@ resource "azurerm_container_app" "instance" {
     identity_ids = [azurerm_user_assigned_identity.instance["tool"].id]
   }
   template {
-    min_replicas = 1
+    min_replicas = local.instance_size.replicas
+    max_replicas = local.instance_size.replicas
     container {
       name   = "nsgfw"
       image  = var.image
-      memory = "1Gi"
-      cpu    = 0.5
+      memory = local.instance_size.memory
+      cpu    = local.instance_size.cpu
       dynamic "env" {
         for_each = merge({
           NSGFW_DATABASE_GENERATION           = terraform_data.db_logins.id
           ACCESS_CONTACT                      = var.access_contact
+          NSGFW_KEY_VAULT_NAME                = azurerm_key_vault.instance.name
           DATABASE_URL                        = local.database_url["tool"]
           DATABASE_MANAGED_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.instance["tool"].client_id
           ENTRA_TENANT_ID                     = data.azurerm_client_config.current.tenant_id
@@ -93,6 +117,13 @@ resource "azurerm_container_app" "instance" {
           PUBLIC_ORIGIN                       = local.origin
           NSGFW_TOOL_SUBNET_IDS               = join(",", [var.container_subnet_id, var.endpoint_subnet_id])
           NSGFW_TOOL_PATHS                    = jsonencode(local.tool_paths)
+          NSGFW_PREVIEW_WORKERS               = tostring(local.instance_size.preview_workers)
+          }, var.alert_mail == null ? {} : {
+          NSGFW_MAIL_SENDER          = var.alert_mail.sender
+          NSGFW_SMTP_HOST            = var.alert_mail.smtp_host
+          NSGFW_SMTP_PORT            = tostring(var.alert_mail.smtp_port)
+          NSGFW_SMTP_USER            = var.alert_mail.smtp_user
+          NSGFW_SMTP_PASSWORD_SECRET = var.alert_mail.smtp_password_secret
           }, var.restore == null ? {} : {
           NSGFW_RESTORE_MARKER = "${var.restore.source_server_id} ${var.restore.time_utc}"
         })

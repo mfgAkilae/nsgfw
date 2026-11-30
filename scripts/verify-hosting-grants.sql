@@ -1,6 +1,9 @@
 -- Evaluate effective privileges, including inherited grants, for the combined login.
 \set ON_ERROR_STOP on
 select audit_runtime_is_safe(:'runtime_role') and
+  has_table_privilege(:'runtime_role','alert_delivery','SELECT') and
+  has_column_privilege(:'runtime_role','alert_delivery','channel','INSERT') and
+  has_column_privilege(:'runtime_role','alert_delivery','status','UPDATE') and
   has_sequence_privilege(:'runtime_role','folder_id_seq','USAGE') and
   not has_table_privilege(:'runtime_role','scheduled_commit','TRUNCATE') and
   not has_table_privilege(:'runtime_role','emergency_commit','DELETE,TRUNCATE') and
@@ -8,6 +11,11 @@ select audit_runtime_is_safe(:'runtime_role') and
     select from (values ('decisions',true),('revert_id',true),
       ('version',false),('request',false),('policy',false),('owed',false)) as cols(col,writable)
     where has_column_privilege(:'runtime_role','emergency_commit',col,'UPDATE') <> writable
+  ) and
+  not exists (
+    select from (values ('applies',true),('checked_at',true),('finding_keys',false),('findings',false),
+      ('reason',false),('granted_by',false),('granted_at',false)) as cols(col,writable)
+    where has_column_privilege(:'runtime_role','precheck_waiver',col,'UPDATE') <> writable
   ) and
   not exists (
     select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
@@ -24,13 +32,15 @@ select audit_runtime_is_safe(:'runtime_role') and
     select from (values ('scope_approval_level','level'),('change_set_submission','policy_review'),
       ('change_set_submission','handover'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
-      ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at')) as needed(tbl,col)
+      ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at'),
+      ('rule_expiry_notice','reason')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
       ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
+      ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),

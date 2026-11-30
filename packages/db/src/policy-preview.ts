@@ -12,7 +12,14 @@ import {
   emergencyMissing,
   emergencyScopeKey,
   findingKey,
+  coveringWaivers,
+  matchPrecheckWaivers,
+  precheckWaivers,
+  readableFinding,
+  waiverId,
+  waiverKey,
 } from "./emergency.js";
+import { administers, reviewedChangeSet } from "./change-sets.js";
 import { heldResourceIds } from "./inventory-flags.js";
 import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
@@ -61,8 +68,37 @@ export async function draftPolicyCheck(
   if (purpose !== "preview" && (await recoveryStatus(db)).mode !== "normal")
     return { status: 409 };
   // The worker has no Session. Select only a retained tool proposal waiting for Policy.
-  const selectionFor = async (trx: Kysely<Database>) => {
-    if (actor) return currentPreview(trx, tenant, actor.id);
+  const selectionFor = async (
+    trx: Kysely<Database>,
+    access?: CoverageAccess,
+  ) => {
+    if (actor) {
+      const selected = await currentPreview(trx, tenant, actor.id);
+      if (selected?.setId === setId || purpose !== "preview" || !access)
+        return selected;
+      // An admin checks a Change set in the Review that is not their own.
+      const reviewed = await reviewedChangeSet(
+        trx,
+        tenant,
+        setId,
+        access.grants,
+      );
+      return reviewed &&
+        !(
+          await sql`select from version_commit where set_id=${setId}`.execute(
+            trx,
+          )
+        ).rows.length
+        ? {
+            setId,
+            revision: reviewed.revision,
+            token: reviewed.token,
+            owned: false,
+            summary: reviewed.summary,
+            reviewed: true,
+          }
+        : null;
+    }
     return (
       await sql<{
         setId: string;
@@ -103,6 +139,7 @@ export async function draftPolicyCheck(
   if (selection.status !== 200) return { status: selection.status };
   const current = selection.body;
   if (!current || current.setId !== setId) return { status: 404 };
+  const reviewed = "reviewed" in current;
   if (purpose === "submit" && !current.owned) return { status: 403 };
   if (current.revision !== revision || current.summary?.status !== "ready")
     return { status: 409 };
@@ -134,7 +171,7 @@ export async function draftPolicyCheck(
         (await recoveryStatus(trx)).mode !== "normal"
       )
         return;
-      const latest = await selectionFor(trx);
+      const latest = await selectionFor(trx, access);
       if (
         latest?.token !== current.token ||
         latest.revision !== revision ||
@@ -143,6 +180,7 @@ export async function draftPolicyCheck(
         return;
       if (
         purpose === "preview" &&
+        !reviewed &&
         access &&
         (
           await missingEditorScopes(
@@ -161,6 +199,14 @@ export async function draftPolicyCheck(
       )
         return;
       let scopeKey;
+      const canWaive =
+        purpose === "preview" &&
+        !!access &&
+        administers(
+          access.grants,
+          await approvalRequirements(trx, tenant, draft, translation),
+        );
+      if (reviewed && !canWaive) return;
       if (purpose === "emergency") {
         if (!access || !actor || !("sessionHash" in actor)) return;
         const requirements = await approvalRequirements(
@@ -232,6 +278,7 @@ export async function draftPolicyCheck(
       if (head.number !== source.baseVersion) return;
       return {
         scopeKey,
+        canWaive,
         instanceId: instance.id,
         version: await nextVersionNumber(trx, head.number),
         verified,
@@ -304,9 +351,7 @@ export async function draftPolicyCheck(
     const ruleId = rule?.origin.kind === "rule" ? rule.origin.ruleId : null;
     return { ...f, ruleId };
   });
-  const findings = configAfter.full
-    ? evidence
-    : evidence.map((f) => ({ resourceId: f.resourceId, effect: f.effect }));
+  const findings = evidence.map((f) => readableFinding(f, configAfter));
   const unverifiedDeletes = writes
     .filter(
       (w) =>
@@ -323,6 +368,27 @@ export async function draftPolicyCheck(
       ? digestEvidence(writes.map((w) => [w.resourceId, w.kind, w.target]))
       : "";
   const keys = result.findings.map(findingKey);
+  await matchPrecheckWaivers(db, setId, revision, result.findings);
+  const stored = await precheckWaivers(db, setId);
+  const waivers = coveringWaivers(result.findings, stored);
+  const denied = keys.filter((_, i) =>
+    blockingEffect(result.findings[i]?.effect ?? ""),
+  );
+  const blocked =
+    result.blocked &&
+    !(denied.length && denied.every((key) => waivers.has(key)));
+  const waiverOf = (i: number) => {
+    const waiver = waivers.get(keys[i] ?? "");
+    return (
+      waiver && {
+        waiver: {
+          reason: waiver.reason,
+          grantedBy: waiver.grantedBy,
+          grantedAt: waiver.grantedAt,
+        },
+      }
+    );
+  };
   if (
     purpose === "emergency" &&
     result.findings.some(
@@ -338,6 +404,7 @@ export async function draftPolicyCheck(
       ? {
           writeKey,
           scopeKey: config.scopeKey,
+          waiverKey: waiverKey(stored),
           version: config.version,
           policy: evidence,
           reviewKey: digestEvidence([
@@ -353,17 +420,19 @@ export async function draftPolicyCheck(
             keys,
             unverifiedDeletes,
             result.blocked,
+            keys.filter((k) => waivers.has(k)).sort(),
           ]),
           blockingKeys: [
             ...new Set(
               result.findings
                 .filter((f) => blockingEffect(f.effect))
-                .map(findingKey),
+                .map(findingKey)
+                .filter((k) => !waivers.has(k)),
             ),
           ].sort(),
         }
       : undefined;
-  if (emergency && result.blocked && !emergency.blockingKeys.length)
+  if (emergency && blocked && !emergency.blockingKeys.length)
     return { status: 503 };
   return {
     status: 200,
@@ -371,16 +440,28 @@ export async function draftPolicyCheck(
     token: current.token,
     evidence: { revision, findings: evidence, unverifiedDeletes },
     body: {
-      blocked: result.blocked,
+      blocked,
+      ...(purpose === "preview" && { canWaive: configAfter.canWaive }),
       findings: emergency
-        ? findings.map((f, i) => ({
-            ...f,
-            resourceId: configAfter.visible.has(f.resourceId.toLowerCase())
-              ? f.resourceId
-              : "",
-            key: keys[i],
-          }))
-        : findings,
+        ? findings.map((f, i) => {
+            const visible = configAfter.visible.has(f.resourceId.toLowerCase());
+            return {
+              ...f,
+              resourceId: visible ? f.resourceId : "",
+              key: keys[i],
+              ...(visible && waiverOf(i)),
+            };
+          })
+        : findings.map((f, i) => {
+            const finding = result.findings[i];
+            return {
+              ...f,
+              // Only a reader who sees the details or may waive needs the keys.
+              ...((configAfter.full || configAfter.canWaive) &&
+                finding && { key: keys[i], waiverId: waiverId(finding) }),
+              ...waiverOf(i),
+            };
+          }),
       ...(emergency && {
         resourceIds: [...configAfter.visible],
         reviewKey: emergency.reviewKey,
@@ -452,9 +533,12 @@ export async function submitPreparedExpiries(
       if (!live.rows.length) return;
       if (blocked) {
         if (row.rule === null) return;
+        // An earlier tool-path or translation hold already owns this key.
         const notice =
           await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
-       values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied') on conflict do nothing returning 1`.execute(
+       values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied')
+       on conflict(tenant_id,rule_id,expiry_date,kind,audience,recipient_id) do update set reason=excluded.reason
+       where rule_expiry_notice.reason is distinct from excluded.reason returning 1`.execute(
             trx,
           );
         if (!notice.rows.length) return;

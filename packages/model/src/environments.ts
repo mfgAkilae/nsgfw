@@ -218,6 +218,14 @@ export type ArmTarget =
       tags: Record<string, unknown>;
       flushConnection: boolean;
       location: string | null;
+    }
+  | { kind: "asg"; tags: Record<string, unknown>; location: string | null }
+  | {
+      /** Every IPv4 IP configuration holds exactly `asgs` out of `managed`.
+       * IPv6 IP configurations go back unchanged (ADR 0024). */
+      kind: "nic";
+      asgs: string[];
+      managed: string[];
     };
 
 export type ArmBaseline =
