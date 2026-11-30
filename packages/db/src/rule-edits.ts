@@ -1,3 +1,4 @@
+import { publishedCatalogRules } from "./rule-base-validation.js";
 import {
   flagOptions,
   uncoveredForgottenZones,
@@ -21,7 +22,10 @@ import {
   type TrafficFlow,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
-import { publishedRuleBaseReader } from "./published-rule-base.js";
+import {
+  isRetainedRuleBase,
+  publishedRuleBaseReader,
+} from "./published-rule-base.js";
 import { baseline } from "./version-values.js";
 export { baseline } from "./version-values.js";
 import { visibleRuleHits } from "./rule-hits.js";
@@ -74,7 +78,11 @@ import {
   selectDraft,
   selectRemainingDraft,
 } from "./change-sets.js";
-import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
+import {
+  editScopes,
+  publishedEditScopeResolver,
+  usersOfObjects,
+} from "./edit-audit-scopes.js";
 import {
   policySettings,
   type PolicySettingsRequest,
@@ -1404,13 +1412,27 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         await updatePointer(active);
         return workspace();
       }
-      const plan = planRuleOperations(rules, base, changed, ruleEdit);
+      const unchangedCatalog =
+        !fromFlow &&
+        !zoneOps.length &&
+        !objectOps.length &&
+        isRetainedRuleBase(committed);
+      const prepared = unchangedCatalog
+        ? publishedCatalogRules(committed)
+        : undefined;
+      const plan = planRuleOperations(rules, base, changed, ruleEdit, prepared);
       if ("status" in plan) return plan;
       const pending = plan.operations;
       const first = pending[0]?.value;
       if (!first) return workspace();
       const active = await ensureChangeSet();
-      const inventory = await draftInventory();
+      const publishedScopes = unchangedCatalog
+        ? publishedEditScopeResolver(
+            committed,
+            (await storedFacts())?.inventory,
+          )
+        : undefined;
+      const inventory = publishedScopes ? undefined : await draftInventory();
       if (fromFlow) {
         for (const kind of ["addresses", "services"] as const) {
           for (const value of fromFlow[kind]) {
@@ -1476,7 +1498,9 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           (pending.length === 1 && first.comment.trim()) ||
           "Changed Rules in the current Change set",
         ticket: pending.length === 1 ? first.ticketReference : null,
-        scopes: editScopes(base, scopeRules, inventory),
+        scopes: publishedScopes
+          ? publishedScopes(scopeRules)
+          : editScopes(base, scopeRules, inventory),
       });
       for (const op of pending) {
         changed.add(op.value.id);

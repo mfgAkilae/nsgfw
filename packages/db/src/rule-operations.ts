@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   validateRuleBase,
+  type rulesAgainstCatalog,
   type Rule,
   type RuleBase,
   type TableAction,
@@ -35,9 +36,18 @@ type Plan =
       };
     };
 
-function validateValues(catalog: Catalog, values: unknown[]) {
-  const result = validateRuleBase({ ...catalog, rules: values });
-  if (result.ok) return { rules: result.data.rules };
+function validateValues(
+  catalog: Catalog,
+  values: unknown[],
+  prepared?: ReturnType<typeof rulesAgainstCatalog>,
+) {
+  const result = prepared
+    ? prepared.validate(values)
+    : validateRuleBase({ ...catalog, rules: values });
+  if (result.ok)
+    return {
+      rules: Array.isArray(result.data) ? result.data : result.data.rules,
+    };
   return {
     status: 422,
     body: {
@@ -128,6 +138,7 @@ export function planRuleOperations(
   catalog: Catalog,
   touched: Set<string>,
   edit: RuleEdit | TableAction,
+  prepared?: ReturnType<typeof rulesAgainstCatalog>,
 ): Plan {
   let operations: Operation[];
   if ("ids" in edit) {
@@ -179,6 +190,7 @@ export function planRuleOperations(
         const validation = validateValues(
           catalog,
           operations.map((op) => op.value),
+          prepared,
         );
         if (validation.status === 422) return validation;
       }
@@ -193,7 +205,7 @@ export function planRuleOperations(
         ? rules.length - 1
         : rules.findIndex((r) => r.id === edit.after);
     if (edit.after !== undefined && after < 0) return { status: 409 };
-    const result = validateValues(catalog, [edit.value]);
+    const result = validateValues(catalog, [edit.value], prepared);
     if (result.status === 422) return result;
     const [rule] = result.rules;
     if (!rule || rule.id !== edit.id)

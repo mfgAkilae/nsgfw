@@ -6,6 +6,11 @@ import {
   type RuleBase,
 } from "@nsgfw/model";
 import { zoneScopes } from "./audit-log.js";
+import {
+  isRetainedRuleBase,
+  type PublishedRuleBase,
+} from "./published-rule-base.js";
+import { pinnedInventory } from "./zone-onboarding.js";
 
 export function editScopes(
   base: Omit<RuleBase, "internalAddressSpace">,
@@ -13,6 +18,13 @@ export function editScopes(
   inventory: PlacementInventory | undefined,
 ) {
   if (!rules.length || !base.zones.length) return [];
+  return createEditScopeResolver(base, inventory)(rules);
+}
+
+function createEditScopeResolver(
+  base: Omit<RuleBase, "internalAddressSpace">,
+  inventory: PlacementInventory | undefined,
+) {
   // A draft may contain newly onboarded Zones outside its base Version.
   // Use pinned subnet geometry where it exists and draft geometry for those additions.
   const subnets = new Map(
@@ -51,19 +63,48 @@ export function editScopes(
       ...inventory,
       subnets: [...subnets.values()],
     },
+    undefined,
+    // A retained geometry can outlive an edit. Keep per-object coverage sets
+    // local so overlapping prefixes cannot grow a cache across requests.
+    { retainAddressMembers: false },
   );
-  const refs = [
-    ...new Set(rules.flatMap((r) => [...r.source, ...r.destination])),
-  ];
-  const ids = new Set(
-    coverage
-      .addressMembers(
-        refs.filter((id) => known.has(id)),
-        true,
-      )
-      .flatMap((m) => [...m.zones]),
+  return (rules: readonly Rule[]) => {
+    const refs = [
+      ...new Set(rules.flatMap((r) => [...r.source, ...r.destination])),
+    ];
+    const ids = new Set(
+      coverage
+        .addressMembers(
+          refs.filter((id) => known.has(id)),
+          true,
+        )
+        .flatMap((m) => [...m.zones]),
+    );
+    return zoneScopes(base.zones.filter((z) => ids.has(z.id)));
+  };
+}
+
+const publishedResolvers = new WeakMap<
+  PublishedRuleBase,
+  { key: string; resolve: ReturnType<typeof createEditScopeResolver> }
+>();
+
+/** The caller reads inventory in its current workspace transaction. */
+export function publishedEditScopeResolver(
+  base: PublishedRuleBase,
+  inventory: PlacementInventory | undefined,
+) {
+  if (!isRetainedRuleBase(base) || !base.zones.length) return;
+  const key = JSON.stringify(inventory ?? null);
+  if (key.length > 8 * 1024 * 1024) return;
+  const previous = publishedResolvers.get(base);
+  if (previous?.key === key) return previous.resolve;
+  const resolve = createEditScopeResolver(
+    base,
+    pinnedInventory(inventory, base.zones, []),
   );
-  return zoneScopes(base.zones.filter((z) => ids.has(z.id)));
+  publishedResolvers.set(base, { key, resolve });
+  return resolve;
 }
 
 export function usersOfObjects(
