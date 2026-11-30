@@ -142,7 +142,6 @@ export function versionRoutes(
               items: digest,
               minItems: 1,
               maxItems: 100,
-              uniqueItems: true,
             },
             reason: { type: "string", pattern: "\\S", maxLength: 2000 },
           },

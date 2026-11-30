@@ -8,7 +8,8 @@ export interface WaiverNote {
   grantedAt: string;
 }
 export interface PrecheckWaiver extends WaiverNote {
-  id: string;
+  /** Only who may waive or reads the instance learns the waiver ID. */
+  id?: string;
   keys?: string[];
   resourceId: string;
   applies: boolean;
@@ -96,8 +97,8 @@ export function WaiverList({
   if (!waivers.length) return null;
   return (
     <ul aria-label={t("precheckWaivers")}>
-      {waivers.map((w) => (
-        <li key={w.id}>
+      {waivers.map((w, i) => (
+        <li key={i}>
           {w.findings.map((f, i) => (
             <p key={i}>
               <strong>
@@ -110,7 +111,7 @@ export function WaiverList({
           {w.findings.some((f) => f.displayName) && <p>{w.resourceId}</p>}
           {w.findings[0]?.assignmentId && <p>{w.findings[0].assignmentId}</p>}
           <WaivedBy waiver={w} />
-          {withdraw && (
+          {withdraw && w.id && (
             <button
               type="button"
               className="basic-button"
@@ -160,7 +161,7 @@ export function WaiverDialog({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           revision,
-          keys: findings.map((f) => f.key),
+          keys: [...new Set(findings.map((f) => f.key))],
           reason,
         }),
       });
@@ -195,7 +196,7 @@ export function WaiverDialog({
         <h2 id="precheck-waiver-title">{t("waiverDialogTitle")}</h2>
         <ul aria-label={t("waiverFindings")}>
           {findings.map((f, i) => (
-            <li key={f.key ?? i}>
+            <li key={i}>
               <strong>
                 {f.effect} · {f.displayName ?? f.resourceId}
               </strong>
@@ -303,13 +304,13 @@ export function PolicyCheck({
   };
   const order = (f: WaivableFinding) =>
     !blockingFinding(f.effect) ? 2 : waiverOf(f) ? 1 : 0;
-  async function withdraw(waiver: PrecheckWaiver) {
+  async function withdraw(id: string) {
     setWithdrawFailed(undefined);
-    const status = await withdrawWaiver(set.setId, waiver.id).catch(() => 0);
+    const status = await withdrawWaiver(set.setId, id).catch(() => 0);
     if (status === 403) setWithdrawFailed("waiverAdminRequired");
     else if (status < 200 || status >= 300)
       setWithdrawFailed("workspaceFailure");
-    else setChanged((current) => ({ ...current, [waiver.id]: null }));
+    else setChanged((current) => ({ ...current, [id]: null }));
     refresh();
   }
   const findings = [...(result?.findings ?? [])].sort(
@@ -356,7 +357,7 @@ export function PolicyCheck({
             {findings.map((f, i) => {
               const waiver = waiverOf(f);
               return (
-                <li key={f.key ?? i}>
+                <li key={i}>
                   <strong>
                     {f.effect} · {f.displayName ?? f.resourceId}
                   </strong>
@@ -394,7 +395,9 @@ export function PolicyCheck({
           <WaiverList
             waivers={waivers}
             {...(result?.canWaive && {
-              withdraw: (waiver: PrecheckWaiver) => void withdraw(waiver),
+              withdraw: ({ id }: PrecheckWaiver) => {
+                if (id) void withdraw(id);
+              },
             })}
           />
         </>
@@ -410,13 +413,14 @@ export function PolicyCheck({
           }}
           granted={({ id, keys, reason, grantedBy, grantedAt }) => {
             setWaiving(undefined);
-            setChanged((current) => ({
-              ...current,
-              [id]: {
-                note: { reason, grantedBy, grantedAt },
-                keys: keys ?? waiving.flatMap((f) => (f.key ? [f.key] : [])),
-              },
-            }));
+            if (id)
+              setChanged((current) => ({
+                ...current,
+                [id]: {
+                  note: { reason, grantedBy, grantedAt },
+                  keys: keys ?? waiving.flatMap((f) => (f.key ? [f.key] : [])),
+                },
+              }));
             refresh();
           }}
         />

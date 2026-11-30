@@ -215,10 +215,25 @@ test("waives a deny Policy finding in Review with a reason and commits the Chang
   await page.getByRole("link", { name: "Test Rule editor" }).click();
   await openPolicyReview(page);
   const review = page.getByRole("dialog", { name: "Review" });
+  // Azure can report one evaluation twice; the waiver names its key once.
+  const twice = async (route: import("@playwright/test").Route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { findings: unknown[] };
+    await route.fulfill({
+      response,
+      json: { ...body, findings: [...body.findings, ...body.findings] },
+    });
+  };
+  await page.route("**/policy-check", twice);
   await review.getByRole("button", { name: "Check Azure Policy" }).click();
   await expect(review).toContainText("Azure Policy blocks this Commit.");
+  await page.unroute("**/policy-check", twice);
+  await expect(review.getByRole("button", { name: "Waive…" })).toHaveCount(1);
   await review.getByRole("button", { name: "Waive…" }).click();
   const waiver = page.getByRole("dialog", { name: "Pre-check waiver" });
+  await expect(
+    waiver.getByRole("listitem").filter({ hasText: "Subnet guardrail" }),
+  ).toHaveCount(2);
   await expect(waiver).toContainText("Deny · Subnet guardrail");
   await expect(waiver).toContainText(
     "Management access requires an exception.",
@@ -254,7 +269,10 @@ test("waives a deny Policy finding in Review with a reason and commits the Chang
       r.request().method() === "POST" && r.url().endsWith("/precheck-waivers"),
   );
   await grant.click();
-  expect((await granted).status()).toBe(201);
+  const response = await granted;
+  expect(response.status()).toBe(201);
+  const { keys } = response.request().postDataJSON() as { keys: string[] };
+  expect(keys).toHaveLength(1);
   await expect(waiver).toHaveCount(0);
   await expect(review.getByRole("status")).toHaveText(
     "Every deny finding has a Pre-check waiver. Azure decides on the write.",

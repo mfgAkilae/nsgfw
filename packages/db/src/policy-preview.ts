@@ -15,6 +15,7 @@ import {
   coveringWaivers,
   matchPrecheckWaivers,
   precheckWaivers,
+  readableFinding,
   waiverId,
   waiverKey,
 } from "./emergency.js";
@@ -350,17 +351,7 @@ export async function draftPolicyCheck(
     const ruleId = rule?.origin.kind === "rule" ? rule.origin.ruleId : null;
     return { ...f, ruleId };
   });
-  // An admin who may waive sees the name and reason of each evaluation.
-  const findings = configAfter.full
-    ? evidence
-    : evidence.map((f) => ({
-        resourceId: f.resourceId,
-        effect: f.effect,
-        ...(configAfter.canWaive && {
-          displayName: f.displayName,
-          reason: f.reason,
-        }),
-      }));
+  const findings = evidence.map((f) => readableFinding(f, configAfter));
   const unverifiedDeletes = writes
     .filter(
       (w) =>

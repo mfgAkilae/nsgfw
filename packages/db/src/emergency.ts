@@ -139,22 +139,19 @@ export async function waivedPolicyKeys(
   context: import("./precheck.js").PrecheckContext,
   findings: readonly ResourceFinding[],
 ) {
-  if (context.stage === "commit")
+  if (context.stage === "commit") {
     await matchPrecheckWaivers(db, context.setId, context.revision, findings);
-  const { rows } =
-    context.stage === "commit"
-      ? await sql<{
-          assignment: string;
-          resource: string;
-          keys: string[];
-        }>`select assignment_id as assignment,resource_id as resource,finding_keys as keys from precheck_waiver where set_id=${context.setId}`.execute(
-          db,
-        )
-      : await sql<{ assignment: string; resource: string; keys: string[] }>`
+    return new Set(coveringWaivers(findings, context.waivers).keys());
+  }
+  const { rows } = await sql<{
+    assignment: string;
+    resource: string;
+    keys: string[];
+  }>`
     select w.assignment_id as assignment,w.resource_id as resource,w.finding_keys as keys
     from precheck_waiver w join version_commit c on c.set_id=w.set_id where c.number=${context.version}`.execute(
-          db,
-        );
+    db,
+  );
   const waived = new Set(
     coveringWaivers(
       findings,
@@ -167,14 +164,12 @@ export async function waivedPolicyKeys(
       })),
     ).keys(),
   );
-  if (context.stage === "deployment") {
-    const emergency = await sql<{
-      key: string;
-    }>`select jsonb_object_keys(request->'waivers') as key from emergency_commit where version=${context.version}`.execute(
-      db,
-    );
-    for (const { key } of emergency.rows) waived.add(key);
-  }
+  const emergency = await sql<{
+    key: string;
+  }>`select jsonb_object_keys(request->'waivers') as key from emergency_commit where version=${context.version}`.execute(
+    db,
+  );
+  for (const { key } of emergency.rows) waived.add(key);
   return waived;
 }
 export interface PrecheckWaiver {
@@ -226,23 +221,35 @@ export function waiverKey(waivers: readonly PrecheckWaiver[]) {
       .sort(([a], [b]) => a.localeCompare(b)),
   );
 }
+/** Scoped readers see the resource and the effect of a finding. Readers who
+ * may waive also see the evaluation's name and reason; the Azure details need
+ * instance read. */
+export function readableFinding<
+  F extends PolicyFinding & { resourceId: string },
+>(finding: F, reader: { full: boolean; canWaive: boolean }) {
+  if (reader.full) return finding;
+  return {
+    resourceId: finding.resourceId,
+    effect: finding.effect,
+    ...(reader.canWaive && {
+      displayName: finding.displayName,
+      reason: finding.reason,
+    }),
+  };
+}
 /** Scoped readers see the resource and the decision. Readers who may waive
- * also see each evaluation's name and reason and the keys; the Azure details
- * need instance read. */
+ * also see each evaluation's name and reason, the keys and the waiver ID, which
+ * is derived from the assignment. */
 export function readableWaiver(
   waiver: PrecheckWaiver,
   reader: { full: boolean; canWaive: boolean },
 ) {
   if (reader.full) return waiver;
-  const { keys, findings, ...rest } = waiver;
+  const { id, keys, findings, ...rest } = waiver;
   return {
     ...rest,
-    ...(reader.canWaive && { keys }),
-    findings: findings.map((f) => ({
-      resourceId: f.resourceId,
-      effect: f.effect,
-      ...(reader.canWaive && { displayName: f.displayName, reason: f.reason }),
-    })),
+    ...(reader.canWaive && { id, keys }),
+    findings: findings.map((f) => readableFinding(f, reader)),
   };
 }
 export async function emergencyScopeKey(

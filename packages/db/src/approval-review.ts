@@ -40,6 +40,7 @@ import {
   coveringWaivers,
   findingKey,
   precheckWaivers,
+  readableFinding,
   readableWaiver,
 } from "./emergency.js";
 import { reviewedProjection } from "./preview-projection.js";
@@ -896,9 +897,7 @@ export async function submittedReviewReport(
             .map((f) => {
               const waiver = waived.get(findingKey(f));
               return {
-                ...(access.instance
-                  ? f
-                  : { resourceId: f.resourceId, effect: f.effect }),
+                ...readableFinding(f, { full: access.instance, canWaive }),
                 ...(waiver && {
                   waiver: {
                     reason: waiver.reason,

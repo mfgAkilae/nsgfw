@@ -19,6 +19,8 @@ import {
   type EmergencyRequest,
   findingKey,
   precheckWaiverKey,
+  precheckWaivers,
+  waiverKey,
 } from "./emergency.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
 import type { draftPolicyCheck } from "./policy-preview.js";
@@ -1159,13 +1161,16 @@ async function publishReviewedVersion(
           w.environmentId,
         );
     } else {
-      // Read before stage 1, so the Commit sees any waiver change after it.
-      checkedWaivers = await precheckWaiverKey(db, request.setId);
+      // Stage 1 checks these waivers and no others, so the Commit sees any
+      // waiver change after this read.
+      const waivers = await precheckWaivers(db, request.setId);
+      checkedWaivers = waiverKey(waivers);
       precheckFailure = await check(resources, {
         stage: "commit",
         setId: request.setId,
         revision: request.revision,
         baseVersion: source.baseVersion,
+        waivers: waivers.map(({ id, keys }) => ({ id, keys })),
       }).catch(() => "Deployment pre-check unavailable.");
     }
   }

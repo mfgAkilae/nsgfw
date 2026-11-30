@@ -110,6 +110,7 @@ it("matches the waivers at stage 1 even without a deny finding and asks for them
     setId: "set",
     revision: 2,
     baseVersion: 1,
+    waivers: [],
   };
   const deployment = {
     stage: "deployment" as const,
