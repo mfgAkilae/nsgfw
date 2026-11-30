@@ -13,7 +13,7 @@ import {
   resolveCoverage,
   translateDraft,
 } from "@nsgfw/engine";
-import { lockSelection, selectDraft } from "./change-sets.js";
+import { lockSelection, selectDraft, selection } from "./change-sets.js";
 import { lockDraftAuthor } from "./draft-author.js";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
 import { lockDraftPublication } from "./effective-operations.js";
@@ -624,7 +624,7 @@ export async function claimExpiryProposal(
   tenant: string,
   actor: AccessActor & { name: string },
   setId: string,
-  options: { management?: boolean; dismissal?: string } = {},
+  options: { management?: boolean; dismissal?: string; token?: string } = {},
 ) {
   const { dismissal, management } = options;
   if (dismissal !== undefined && !dismissal.trim()) return 422;
@@ -679,6 +679,11 @@ export async function claimExpiryProposal(
       ))
     )
       return 404;
+    if (
+      options.token !== undefined &&
+      (await selection(trx, person)).token !== options.token
+    )
+      return 409;
     if (dismissal !== undefined) {
       if (own || !(await expiryEscalated(trx, tenant, setId))) return 409;
       await trx

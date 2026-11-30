@@ -378,6 +378,35 @@ it("submits a Deny prepared by a pre-029 worker once and respects rejection", as
       db,
     );
   expect(open.rows).toHaveLength(0);
+  const selection = () =>
+    app.inject({ url: "/api/change-sets", cookies: owner });
+  const { token } = (await selection()).json<{ token: string }>();
+  const otherTab = await app.inject({
+    method: "POST",
+    url: "/api/change-sets",
+    cookies: owner,
+    headers: { origin },
+    payload: { token },
+  });
+  expect(otherTab.statusCode, otherTab.body).toBe(204);
+  const currentToken = (await selection()).json<{ token: string }>().token;
+  expect(currentToken).not.toBe(token);
+  for (const [action, payload] of [
+    ["take-over-expiry", { token }],
+    ["dismiss-expiry", { token, reason: "Older tab" }],
+  ] as const) {
+    const stale = await app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + proposal.id + "/" + action,
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+  }
+  expect((await selection()).json<{ token: string }>().token).toBe(
+    currentToken,
+  );
   const dismissal = (reason: string) =>
     app.inject({
       method: "POST",

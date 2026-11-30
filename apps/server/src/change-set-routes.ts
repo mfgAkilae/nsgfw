@@ -207,7 +207,7 @@ export function changeSetRoutes(
         tenant,
         who(req),
         req.params.id,
-        { management: true },
+        { management: true, token: req.body.token },
       );
       return reply.code(status === 200 ? 204 : status).send();
     },
@@ -237,6 +237,7 @@ export function changeSetRoutes(
           await claimExpiryProposal(db, tenant, who(req), req.params.id, {
             management: true,
             dismissal: req.body.reason,
+            ...(req.body.token !== undefined && { token: req.body.token }),
           }),
         )
         .send(),

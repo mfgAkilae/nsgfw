@@ -734,6 +734,97 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
   ).toEqual(["10.0.4.0/24"]);
 }, 30000);
 
+it.each(["management", "inbox"] as const)(
+  "locks a lower-ID Inventory proposal before the selected draft on %s takeover",
+  async (route) => {
+    const person = randomUUID();
+    const editor = await session(person);
+    await allowCommit(editor);
+    await poll(observed());
+    const [proposal] = (await proposals()).rows;
+    if (!proposal) throw new Error("Missing Inventory proposal");
+    await expect
+      .poll(
+        async () => {
+          await submitPreparedExpiries(
+            db,
+            tenantId,
+            options.checkPlannedPolicies,
+            options.paths,
+          );
+          const response = await app.inject({
+            url: "/api/me/inbox",
+            cookies: editor,
+          });
+          return response
+            .json<{ id: string }[]>()
+            .some((entry) => entry.id === proposal.id);
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true);
+
+    // A fixed UUID keeps the selected draft after every generated proposal in PostgreSQL order.
+    const draft = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version)
+      select ${draft},${tenantId},${person},max(number) from rule_base_version`.execute(
+      db,
+    );
+    await sql`insert into current_change_set(tenant_id,owner_id,set_id) values(${tenantId},${person},${draft})
+      on conflict (tenant_id,owner_id) do update set set_id=excluded.set_id, token=excluded.token`.execute(
+      db,
+    );
+    const current = await app.inject({
+      url: "/api/change-sets",
+      cookies: editor,
+    });
+    const { token } = current.json<{ token: string }>();
+    const takeOver = async () =>
+      (
+        await app.inject({
+          url:
+            route === "management"
+              ? "/api/change-sets/" + proposal.id + "/take-over"
+              : "/api/instance/inventory-adopt/" + proposal.id + "/claim",
+          method: "POST",
+          cookies: editor,
+          headers: { origin },
+          ...(route === "management" && { payload: { token } }),
+        })
+      ).statusCode;
+    let pending: Promise<number> | undefined;
+    try {
+      await db.transaction().execute(async (holder) => {
+        const pid = (
+          await sql<{
+            pid: number;
+          }>`select pg_backend_pid() as pid from change_set
+          where id=${proposal.id} for no key update`.execute(holder)
+        ).rows[0]?.pid;
+        if (!pid) throw new Error("Missing locked proposal");
+        pending = takeOver();
+        await expect
+          .poll(
+            async () =>
+              (
+                await sql<{ waiting: boolean }>`select exists(
+          select from pg_stat_activity where ${pid}::int=any(pg_blocking_pids(pid))
+        ) as waiting`.execute(db)
+              ).rows[0]?.waiting,
+          )
+          .toBe(true);
+        await sql`select id from change_set where id=${draft} for no key update nowait`.execute(
+          holder,
+        );
+      });
+    } finally {
+      await pending;
+    }
+    expect(await pending).toBe(route === "management" ? 204 : 200);
+  },
+  30000,
+);
+
 it.each(["session", "membership"] as const)(
   "leaves Adopt ownership and selection unchanged when %s expires during Claim",
   async (expiry) => {
