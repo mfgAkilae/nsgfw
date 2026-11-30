@@ -255,12 +255,21 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
   return steps;
 }
 
+export function equalPolicyRules(observed: PlanPolicy, desired: PlanPolicy) {
+  return (
+    isDeepStrictEqual(observed.inbound, desired.inbound) &&
+    isDeepStrictEqual(observed.outbound, desired.outbound)
+  );
+}
+export type ComparePolicyRules = typeof equalPolicyRules;
+
 /** Plan from what the subnets actually carry. An adopted or Retired NSG is an
  * ordinary policy in these states. A shared legacy NSG has managed: false. */
 export function planWrites(
   deployed: WriteState,
   target: WriteState,
   facts: WriteFacts = {},
+  comparePolicyRules: ComparePolicyRules = equalPolicyRules,
 ) {
   const old = indexed(deployed.nsgs, (n) => n.managedNsgId);
   const desired = indexed(target.nsgs, (n) => n.managedNsgId);
@@ -300,14 +309,7 @@ export function planWrites(
     if (a === b || b?.managed === false || (!b && a?.managed === false))
       continue;
     // Re-onboarding transfers the ownership tag even when the NSG rules match.
-    if (
-      a &&
-      b &&
-      a.zoneId === b.zoneId &&
-      isDeepStrictEqual(a.inbound, b.inbound) &&
-      isDeepStrictEqual(a.outbound, b.outbound)
-    )
-      continue;
+    if (a && b && a.zoneId === b.zoneId && comparePolicyRules(a, b)) continue;
     const resourceId =
       b?.managedNsgId ?? required(old, id, "deployed NSG").managedNsgId;
     writes.set(nsgWrite(id), {
