@@ -81,3 +81,9 @@ The probe-only path keeps the existing caps and fixture and exits after the cold
 python docs/performance/preview-windows-cd41f5e2/prepare.py E:/preview-correctness --warm-only
 python E:/preview-correctness/run.py full sha256:<verified-image-id>
 ```
+
+### Corrected Windows probe result
+
+One isolated 40,000-row run exited zero on commit `d235d04b513df440642bc0b385bf87e3ec4c17cb`, tree `fab8006031883ae8c37436d50191df60daeacc02` and application image `sha256:7991075620d062c48b7dc23bee86d9d1e3a722fe5cd8d1d2f936be86d6256864`. The probe measured 125,145,044 estimated units for the retained rows before the key. The warm follow-up returned the same retained rows. PostgreSQL counted one full SELECT cold and zero warm, plus one tuple projection for each read.
+
+The probe process ran at 2 vCPU and 4 GiB with no swap. Its cgroup peaked at 282,554,368 bytes (269.46 MiB) and recorded zero throttled periods, memory-cap hits or OOM events. The seed and PostgreSQL also recorded zero OOM events. The dedicated Docker network, containers and volumes were gone after exit. The runner did not start an API or client container. The corrected run establishes cache reuse and the retention estimate on this fixture. The historical API wave timings above remain measurements of their original images. [Probe evidence](corrected-probe.json)
