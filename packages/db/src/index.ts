@@ -3,7 +3,13 @@ export { toolWriterObjectId } from "./instance-recovery.js";
 export { readHandover } from "./writer-handover.js";
 import * as recoveryResolution from "./migrations/031-recovery-resolution.js";
 import { connectionOptions } from "./connection-options.js";
-import { Kysely, PostgresDialect, sql, type Generated } from "kysely";
+import {
+  CompiledQuery,
+  Kysely,
+  PostgresDialect,
+  sql,
+  type Generated,
+} from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import pg from "pg";
 import * as instanceRecovery from "./migrations/027-instance-recovery.js";
@@ -65,6 +71,11 @@ import * as folders from "./migrations/034-rule-folders.js";
 import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
+import * as managedAsg from "./migrations/039c-managed-asg.js";
+import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstrap.js";
+import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
+import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
+import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
@@ -226,6 +237,11 @@ const migrations = {
   "039-folder-history": folderHistory,
   "039a-rule-base-generation": ruleBaseGeneration,
   "039b-external-asg": externalAsg,
+  "039c-managed-asg": managedAsg,
+  "040-terraform-github": terraformGithub,
+  "040b-terraform-settings": terraformSettingsUpgrade,
+  "040c-terraform-bootstrap": terraformBootstrapUpgrade,
+  "040d-terraform-publication-grants": terraformPublicationGrants,
   "043-precheck-waivers": precheckWaivers,
 } satisfies Record<string, Migration>;
 
@@ -250,7 +266,16 @@ export function openDatabase(
   pool.on("error", () => {
     console.error("PostgreSQL closed an idle connection.");
   });
-  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  const db = new Kysely<Database>({
+    dialect: new PostgresDialect({
+      pool,
+      async onCreateConnection(connection) {
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.managed_asg_reader = '039c'"),
+        );
+      },
+    }),
+  });
   runtimeConnections.set(db, connectionString);
   return db;
 }
@@ -308,3 +333,9 @@ export * from "./precheck-waivers.js";
 export * from "./emergency-reviews.js";
 
 export { createPreviewLoader } from "./draft-previews.js";
+export { withDeploymentLease } from "./deployment-lease.js";
+export {
+  prepareDeployment,
+  publicationLock,
+  terraformPlanClosesOnly,
+} from "./deployment-plan.js";

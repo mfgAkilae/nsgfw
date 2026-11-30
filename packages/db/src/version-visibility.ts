@@ -1,3 +1,5 @@
+import { readableWorkload } from "./managed-asg.js";
+import type { Workload } from "@nsgfw/model";
 import { defaultInternalAddressSpace } from "@nsgfw/model";
 import { readableRules } from "@nsgfw/engine";
 import type { Kysely } from "kysely";
@@ -51,6 +53,16 @@ export async function versionVisibility(
     rules: visible,
     zones: ids,
     allows({ kind, id, value }: VersionValue) {
+      if (
+        kind === "address" &&
+        value &&
+        typeof value === "object" &&
+        "workloads" in value &&
+        Array.isArray(value.workloads)
+      )
+        return (value.workloads as Workload[]).every((w) =>
+          readableWorkload(w, base.zones, access),
+        );
       if (["address", "service", "serviceGroup"].includes(kind)) return true;
       if (kind === "folder")
         return !occupiedFolders.has(id) || visibleFolders.has(id);

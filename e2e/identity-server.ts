@@ -1,4 +1,10 @@
 import { withFixturePublicationLock } from "./fixture-publication.ts";
+import { writerEvidence } from "../packages/azure/dist/index.js";
+import { environmentWriterEvidence } from "../apps/server/dist/terraform-writer-evidence.js";
+import {
+  handoverRepository,
+  startHandoverRepository,
+} from "./handover-repository.ts";
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
 import { withFixtureSchemaLock } from "./fixture-schema.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
@@ -39,11 +45,11 @@ import {
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import {
+  addHubWorkload,
+  addWorkloads,
   importFixture,
   vnetId,
   group,
-  writerFixture,
-  repositoryWriterFixture,
 } from "./onboarding-fixture.ts";
 
 const deploymentFixture = process.argv.includes("--deployments");
@@ -667,6 +673,23 @@ if (!adminSetup) {
       })
       .execute();
     const snapshot = importFixture();
+    addHubWorkload(snapshot);
+    addWorkloads(
+      snapshot,
+      zone.vnetId + "/subnets/blue",
+      zone.vnetId + "/subnets/green",
+    );
+    await db
+      .insertInto("permission_check")
+      .values({
+        environment_id: zone.environmentId,
+        scope: "/subscriptions/" + subscription,
+        role: "Writer",
+        asg_writer: JSON.stringify({ missing: [], unverified: [] }),
+        missing: [],
+        unverified: [],
+      })
+      .execute();
     snapshot.externalAsgs = [
       {
         id: zone.managedNsgId.replace(
@@ -839,6 +862,9 @@ const tags = { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" };
 if (recoverImport && marked) {
   marked.recoveryMarkers = tags;
   recoverImport.managedNsgs = [{ owner: recoveryOwner, snapshot: marked }];
+  // A current reader always reports the workload catalog. 039c rejects a
+  // complete read without it after the cataloged onboarding read above.
+  recoverImport.workloadCatalogComplete = true;
   await saveNetworkRead(db, zone.environmentId, 1, recoverImport);
 }
 const restricted =
@@ -900,27 +926,60 @@ const fixturePaths = [
     port: 53,
   },
 ];
-let writerEvidenceVersion = 1;
+const fixtureActivityAt = new Date().toISOString();
+const fixtureArm = (legacy: boolean) =>
+  writerEvidence(
+    (url) => {
+      if (url.pathname.startsWith("/providers/Microsoft.ResourceGraph/")) {
+        const data = legacy ? [] : [{ id: "/subscriptions/" + subscription }];
+        return Promise.resolve({
+          data,
+          count: data.length,
+          totalRecords: data.length,
+          resultTruncated: "false",
+        });
+      }
+      if (url.pathname.includes("/Microsoft.Insights/")) {
+        return Promise.resolve({
+          value: legacy
+            ? [vnetId, zone.vnetId].map((resourceId) => ({
+                resourceId,
+                caller: "bicep-pipeline-1",
+                eventDataId: "fixture-event-" + resourceId,
+                eventTimestamp: fixtureActivityAt,
+                operationName: {
+                  value: "Microsoft.Network/virtualNetworks/write",
+                },
+                status: { value: "Succeeded" },
+              }))
+            : [],
+        });
+      }
+      return Promise.resolve({ id: url.pathname });
+    },
+    { get: (id) => Promise.resolve({ id }) },
+    [],
+  );
+const legacyArm = fixtureArm(true);
+const emptyArm = fixtureArm(false);
+const fixtureGit =
+  onboarding && !policyFixture
+    ? await startHandoverRepository(zone.subnetId)
+    : undefined;
 const app = await buildAppServer(undefined, {
   ...(onboarding && {
-    readWriterEvidence: async (target) => {
-      if (
-        target.ownNsg &&
-        target.nsgId === zone.managedNsgId.toLowerCase() &&
-        target.subnetId === zone.subnetId.toLowerCase()
-      )
-        return writerFixture(writerEvidenceVersion)(target);
-      if (!target.nsgId?.toLowerCase().includes("/legacy-"))
-        return [
-          { source: "markers", status: "complete", findings: [] },
-          { source: "resourceChanges", status: "complete", findings: [] },
-          { source: "activityLog", status: "complete", findings: [] },
-        ];
-      return [
-        ...(await writerFixture(writerEvidenceVersion)(target)),
-        await repositoryWriterFixture(target),
-      ];
-    },
+    readWriterEvidence: environmentWriterEvidence(
+      runtime,
+      tenantId,
+      fixtureGit?.reader,
+      (target) =>
+        (target.nsgId?.toLowerCase().includes("/legacy-") ||
+          (target.ownNsg &&
+            target.nsgId === zone.managedNsgId.toLowerCase() &&
+            target.subnetId === zone.subnetId.toLowerCase())
+          ? legacyArm
+          : emptyArm)(target),
+    ),
   }),
   ...(plannedPolicies
     ? { checkPlannedPolicies: plannedPolicies }
@@ -1055,6 +1114,19 @@ const app = await buildAppServer(undefined, {
     },
   },
   azure: offlineAccess,
+  git: {
+    allowsAutoMerge: () => Promise.resolve(false),
+    listFiles: () => Promise.resolve([]),
+    readFile: () => Promise.resolve(null),
+    publish: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    pullRequest: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    close: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    mergeWhenAllowed: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+  },
   accessContact: "access@example.test",
   identityProvider: {
     directory: {
@@ -1147,11 +1219,45 @@ if (scheduleFixture)
     },
   );
 
-if (onboarding)
-  app.post("/fixture/change-writer-evidence", () => {
-    writerEvidenceVersion++;
-    return { version: writerEvidenceVersion };
-  });
+if (fixtureGit) {
+  app.post<{ Params: { mode: string } }>(
+    "/fixture/writer-repository/:mode",
+    async (request) => {
+      const { mode } = request.params;
+      if (mode === "terraform" || mode === "arm") {
+        await db
+          .updateTable("environment")
+          .set({
+            deployment_mode: mode === "terraform" ? "Terraform" : "ARM",
+            terraform_settings:
+              mode === "terraform" ? JSON.stringify(handoverRepository) : null,
+            terraform_bootstrapped: mode === "terraform",
+            revision: (eb) => eb("revision", "+", 1),
+          })
+          .where("id", "=", zone.environmentId)
+          .execute();
+        fixtureGit.mode("available");
+      } else if (mode === "move") {
+        fixtureGit.moveWriter();
+      } else if (mode === "add-dynamic") {
+        await fixtureGit.addDynamicWriter();
+      } else if (mode === "remove-dynamic") {
+        fixtureGit.removeDynamicWriter();
+      } else if (mode === "template") {
+        await fixtureGit.useTemplate();
+      } else if (mode === "add-module" || mode === "change-module") {
+        await fixtureGit.changeModule(
+          mode === "add-module" ? "5.0.0" : "5.1.0",
+        );
+      } else if (mode === "restore-writer") {
+        fixtureGit.restoreWriter();
+      } else {
+        fixtureGit.mode(mode);
+      }
+      return { reads: fixtureGit.reads(), revision: fixtureGit.revision() };
+    },
+  );
+}
 
 if (onboarding)
   app.post("/fixture/change-import-source", async () => {
@@ -1259,6 +1365,7 @@ await app.listen({ host: "127.0.0.1", port: appPort });
 
 async function stop() {
   provider.close();
+  await fixtureGit?.close();
   await stopDrift?.();
   await stopRecovery?.();
   await app.close();

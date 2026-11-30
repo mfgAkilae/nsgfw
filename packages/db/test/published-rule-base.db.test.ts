@@ -79,10 +79,17 @@ it("rechecks version, current database visibility and transactional changes befo
     const afterUpgrade = await ledger();
     expect(afterUpgrade.slice(0, beforeUpgrade.length)).toEqual(beforeUpgrade);
     expect(
-      afterUpgrade
-        .slice(beforeUpgrade.length)
-        .map((migration) => migration.name),
-    ).toEqual(["039a-rule-base-generation", "039b-external-asg"]);
+      afterUpgrade.slice(beforeUpgrade.length).map(({ name }) => name),
+    ).toEqual([
+      "039a-rule-base-generation",
+      "039b-external-asg",
+      "039c-managed-asg",
+      "040-terraform-github",
+      "040b-terraform-settings",
+      "040c-terraform-bootstrap",
+      "040d-terraform-publication-grants",
+      "043-precheck-waivers",
+    ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {
         await sql`set local role ${role}`.execute(trx);

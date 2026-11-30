@@ -6,11 +6,30 @@ import type {
   EnvironmentScope,
   PermissionCheck,
   RoleCheck,
+  TerraformSettings,
 } from "@nsgfw/model/environments";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+
+export interface TerraformBootstrapReceipt {
+  number: number;
+  url: string;
+  headSha: string;
+  state: string;
+}
+
+export interface TerraformBootstrapState {
+  completed: string[];
+  intent?: {
+    repository: Pick<TerraformSettings, "owner" | "name" | "baseBranch">;
+    subscriptions: string[];
+    pathPattern: string;
+    branch: string;
+    files: Record<string, string>;
+  };
+}
 
 export interface EnvironmentTables {
   environment: {
@@ -18,7 +37,25 @@ export interface EnvironmentTables {
     tenant_id: string;
     name: string;
     scope: JSONColumnType<EnvironmentScope>;
-    deployment_mode: "ARM";
+    deployment_mode: Environment["deploymentMode"];
+    asg_pattern: Generated<string>;
+    terraform_settings: JSONColumnType<
+      TerraformSettings | null,
+      string | TerraformSettings | null | undefined,
+      string | null
+    >;
+    repository_allows_auto_merge: Generated<boolean | null>;
+    terraform_bootstrap_pr: JSONColumnType<
+      TerraformBootstrapReceipt | null,
+      string | TerraformBootstrapReceipt | null | undefined,
+      string | null
+    >;
+    terraform_bootstrapped: Generated<boolean>;
+    terraform_bootstrap_state: JSONColumnType<
+      TerraformBootstrapState | null,
+      string | TerraformBootstrapState | null | undefined,
+      string | null
+    >;
     nsg_pattern: string;
     resource_group_pattern: string;
     inventory: PermissionCheck["inventory"];
@@ -31,7 +68,15 @@ export interface EnvironmentTables {
     revision: Generated<number>;
   };
   environment_member: { resource: string; environment_id: string };
-  permission_check: RoleCheck & { environment_id: string };
+  permission_check: Omit<RoleCheck, "role"> & {
+    role: "Reader" | "Writer";
+    environment_id: string;
+    asg_writer: JSONColumnType<
+      Pick<RoleCheck, "missing" | "unverified"> | null,
+      string | undefined,
+      string | null
+    >;
+  };
 }
 export async function environmentCatalog(
   db: Kysely<Database>,
@@ -54,7 +99,13 @@ export async function environmentCatalog(
       jsonArrayFrom(
         eb
           .selectFrom("permission_check")
-          .select(["permission_check.scope", "role", "missing", "unverified"])
+          .select([
+            "permission_check.scope",
+            "role",
+            "missing",
+            "unverified",
+            "asg_writer",
+          ])
           .whereRef("environment_id", "=", "environment.id")
           .orderBy("scope")
           .orderBy("role"),
@@ -69,6 +120,14 @@ export async function environmentCatalog(
       name: row.name,
       scope: row.scope,
       deploymentMode: row.deployment_mode,
+      asgPattern: row.asg_pattern,
+      ...(row.terraform_bootstrap_pr && {
+        terraformBootstrap: row.terraform_bootstrap_pr,
+      }),
+      ...(row.terraform_settings && { terraform: row.terraform_settings }),
+      ...(row.repository_allows_auto_merge !== null && {
+        repositoryAllowsAutoMerge: row.repository_allows_auto_merge,
+      }),
       nsgPattern: row.nsg_pattern,
       resourceGroupPattern: row.resource_group_pattern,
       driftPollMinutes: row.drift_poll_minutes,
@@ -81,7 +140,16 @@ export async function environmentCatalog(
       check: {
         checkedAt: row.checked_at.toISOString(),
         inventory: row.inventory,
-        roles: row.roles,
+        roles: row.roles
+          .flatMap(({ asg_writer, ...role }): RoleCheck[] =>
+            asg_writer
+              ? [role, { scope: role.scope, role: "ASG Writer", ...asg_writer }]
+              : [role],
+          )
+          .sort(
+            (a, b) =>
+              a.scope.localeCompare(b.scope) || a.role.localeCompare(b.role),
+          ),
       },
     };
     return { environment, members, revision: row.revision };
@@ -201,6 +269,11 @@ export async function saveObservations(
           name: env.name,
           scope: JSON.stringify(env.scope),
           deployment_mode: env.deploymentMode,
+          asg_pattern: env.asgPattern,
+          terraform_settings: env.terraform
+            ? JSON.stringify(env.terraform)
+            : null,
+          repository_allows_auto_merge: env.repositoryAllowsAutoMerge ?? null,
           nsg_pattern: env.nsgPattern,
           flush_connection: env.flushConnection ?? false,
           resource_group_pattern: env.resourceGroupPattern,
@@ -226,15 +299,38 @@ export async function saveObservations(
         .deleteFrom("permission_check")
         .where("environment_id", "=", env.id)
         .execute();
-      for (let offset = 0; offset < env.check.roles.length; offset += 1000)
+      const asgWriters = new Map(
+        env.check.roles.flatMap((r) =>
+          r.role === "ASG Writer"
+            ? [
+                [
+                  r.scope,
+                  JSON.stringify({
+                    missing: r.missing,
+                    unverified: r.unverified,
+                  }),
+                ] as const,
+              ]
+            : [],
+        ),
+      );
+      const roles = env.check.roles.flatMap(({ role, ...r }) =>
+        role === "ASG Writer"
+          ? []
+          : [
+              {
+                ...r,
+                role,
+                environment_id: env.id,
+                asg_writer:
+                  role === "Writer" ? asgWriters.get(r.scope) : undefined,
+              },
+            ],
+      );
+      for (let offset = 0; offset < roles.length; offset += 1000)
         await trx
           .insertInto("permission_check")
-          .values(
-            env.check.roles.slice(offset, offset + 1000).map((role) => ({
-              environment_id: env.id,
-              ...role,
-            })),
-          )
+          .values(roles.slice(offset, offset + 1000))
           .execute();
     }
     return true;

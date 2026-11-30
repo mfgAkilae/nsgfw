@@ -130,7 +130,7 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
     id: string;
     tenant_id: string;
-  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
+  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
     or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
@@ -371,7 +371,8 @@ async function runWrites(
       if (
         step.overwrite &&
         (
-          await sql`select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id}`.execute(
+          await sql`select where managed_asg_overwrite_held(${env})
+            or exists(select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id})`.execute(
             trx,
           )
         ).rows.length
@@ -718,7 +719,9 @@ async function runWrites(
         and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
           where dep.id=b.id and coalesce(dep.version,w.version)=b.version)
     ) select version,
-    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('failed','uncertain') order by w.position limit 1) failure,
+    coalesce((select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status in ('failed','uncertain') order by w.position limit 1),
+      (select 'Managed ASG member steps required.' where managed_asg_members_held(d.environment_id))) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
     where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)

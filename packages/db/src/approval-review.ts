@@ -85,15 +85,26 @@ export async function approvalRequirements(
     ...translated.preview.affectedZoneIds,
     ...(draft.imports ?? []).map((entry) => entry.zoneId),
   ]);
+  const membership = [
+    ...(translated.preview.managedAsgs ?? []),
+    ...(translated.preview.privateEndpoints ?? []),
+  ];
+  const membershipEvidence = membership.length
+    ? {
+        managedAsgReview: createHash("sha256")
+          .update(JSON.stringify(membership))
+          .digest("hex"),
+      }
+    : {};
   if (!ids.size)
     return [
       {
         scope: "instance",
         path: ["instance"],
         level: effectiveApprovalLevel(levels, ["instance"]),
-        artifact: {},
+        artifact: membershipEvidence,
         rules: [],
-        content: [],
+        content: membership.length ? [membershipEvidence] : [],
       },
     ];
   return Array.from(ids, (id) => {
@@ -140,11 +151,14 @@ export async function approvalRequirements(
     const rules = nsg ? armSecurityRules(nsg) : [];
     return {
       rules,
-      content: rules.map(({ properties }) =>
-        Object.fromEntries(
-          Object.entries(properties).filter(([key]) => key !== "priority"),
+      content: [
+        ...(membership.length ? [membershipEvidence] : []),
+        ...rules.map(({ properties }) =>
+          Object.fromEntries(
+            Object.entries(properties).filter(([key]) => key !== "priority"),
+          ),
         ),
-      ),
+      ],
       ...(zone && {
         zone: {
           id: zone.id,
@@ -161,7 +175,11 @@ export async function approvalRequirements(
       scope: "zone:" + id,
       path,
       level: effectiveApprovalLevel(levels, levelPath),
-      artifact: { inbound: content("inbound"), outbound: content("outbound") },
+      artifact: {
+        ...membershipEvidence,
+        inbound: content("inbound"),
+        outbound: content("outbound"),
+      },
     };
   });
 }

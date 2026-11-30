@@ -1,3 +1,5 @@
+import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
+import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import {
@@ -118,7 +120,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -300,6 +302,13 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
+  const pendingMembers = await pendingManagedAsgMembers(trx, set.tenant_id, []);
+  const writerScopes =
+    pendingMembers.length ||
+    base.addresses.some((o) => o.kind === "managedAsg") ||
+    objects.some((o) => o.value?.kind === "managedAsg")
+      ? await readManagedAsgWriterScopes(trx, set.tenant_id)
+      : [];
   const pinned = await (readTranslation
     ? readTranslation(trx, set.tenant_id, set.base_version)
     : pinnedTranslation(trx, set.base_version));
@@ -311,6 +320,8 @@ export async function loadPreviewSource(
       policy,
       deployment,
     ),
+    writerScopes,
+    pendingMembers,
     retranslationEngine: set.retranslationEngine,
     baseVersion: set.base_version,
     adopt: set.adopt,
@@ -480,6 +491,8 @@ export function materializePreview(source: PreviewSource): DraftInput {
   }
   return {
     ...(source.imports.length && { imports: source.imports }),
+    writerScopes: source.writerScopes,
+    pendingMembers: source.pendingMembers,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

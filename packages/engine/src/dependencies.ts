@@ -1,3 +1,4 @@
+import { objectWorkloads } from "./managed-asg.js";
 import { isDeepStrictEqual as equal } from "node:util";
 import { anyAddress, type Rule, type RuleBase } from "@nsgfw/model";
 import { required, resolveCoverage, type Member } from "./coverage.js";
@@ -145,6 +146,11 @@ function inventorySelectors(
         const b = after.coverage.vnets.get(id)?.addressSpaces;
         if (changedVnets.has(id) || !equal(a, b)) inspect.add(object.id);
         prefixes = coverage.vnets.get(id)?.addressSpaces;
+      } else if (object.kind === "managedAsg") {
+        if (zoneSubnetsChanged) inspect.add(object.id);
+        prefixes = object.workloads.flatMap((w) =>
+          w.addresses.map((c) => c.address),
+        );
       } else if (object.kind === "externalAsg") {
         const id = object.asgId.toLowerCase();
         if (
@@ -252,7 +258,12 @@ export function dependencies(
     if (old && next) {
       const oldFacts = before.localFacts(old);
       const newFacts = after.localFacts(next);
-      if (!equal(oldFacts, newFacts)) targets.add(id);
+      if (
+        !equal(oldFacts, newFacts) ||
+        before.coverage.pinnedEndpoints.has(old.subnetId.toLowerCase()) !==
+          after.coverage.pinnedEndpoints.has(next.subnetId.toLowerCase())
+      )
+        targets.add(id);
       if (oldFacts.gateway !== newFacts.gateway) affected.add(id);
     }
     if (!old || !next) inspect.add(anyAddress.id);
@@ -292,6 +303,24 @@ export function dependencies(
     zoneSubnetsChanged,
   );
   objectChanges(before.base, after.base, changedSelectors, inspect, proof);
+  const oldMembers = objectWorkloads(before.base.addresses);
+  const newMembers = objectWorkloads(after.base.addresses);
+  for (const id of new Set([...oldMembers.keys(), ...newMembers.keys()])) {
+    const a = oldMembers.get(id),
+      b = newMembers.get(id);
+    if (equal(a, b)) continue;
+    for (const [entry, version] of [
+      [a, before],
+      [b, after],
+    ] as const) {
+      for (const c of entry?.member.addresses ?? []) {
+        const zone = version.coverage.zonesBySubnet.get(
+          c.subnetId.toLowerCase(),
+        );
+        if (zone) affected.add(zone);
+      }
+    }
+  }
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);
   const moved = movedRules(

@@ -1,3 +1,4 @@
+import { managedAsgs, objectWorkloads } from "./managed-asg.js";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { PolicyRow, PlanPolicy } from "./flow-space.js";
 import type { RuleBase } from "@nsgfw/model";
@@ -109,5 +110,33 @@ export function previewResources(before: TargetVersion, after: TargetVersion) {
     } else if (b) links.push({ kind: "added", after: b });
     else if (a) links.push({ kind: "removed", before: a });
   }
-  return { nsgs, associations: links };
+  function diff<T>(previous: Map<string, T>, target: Map<string, T>) {
+    const changes: Change<T>[] = [];
+    for (const id of new Set([...previous.keys(), ...target.keys()])) {
+      const a = previous.get(id),
+        b = target.get(id);
+      if (equal(a, b)) continue;
+      if (a && b) changes.push({ kind: "changed", before: a, after: b });
+      else if (b) changes.push({ kind: "added", after: b });
+      else if (a) changes.push({ kind: "removed", before: a });
+    }
+    return changes;
+  }
+  const endpoints = (base: RuleBase) =>
+    new Map(
+      [...objectWorkloads(base.addresses)].filter(
+        ([, w]) => w.member.kind === "privateEndpoint",
+      ),
+    );
+  const changes = diff(
+    managedAsgs(before.base.addresses),
+    managedAsgs(after.base.addresses),
+  );
+  const privateEndpoints = diff(endpoints(before.base), endpoints(after.base));
+  return {
+    nsgs,
+    associations: links,
+    ...(changes.length && { managedAsgs: changes }),
+    ...(privateEndpoints.length && { privateEndpoints }),
+  };
 }
