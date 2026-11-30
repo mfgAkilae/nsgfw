@@ -112,6 +112,7 @@ export function resolveCoverage(
   base: RuleBase,
   inventory: PlacementInventory,
   read = rangeReader(),
+  { retainAddressMembers = true } = {},
 ) {
   const vnets = resources(inventory.vnets ?? []);
   const subnets = resources(inventory.subnets ?? []);
@@ -312,7 +313,7 @@ export function resolveCoverage(
           };
         } else {
           member = resolveLeaf(object);
-          leaves.set(id, member);
+          if (retainAddressMembers) leaves.set(id, member);
         }
       }
       members.push(member);

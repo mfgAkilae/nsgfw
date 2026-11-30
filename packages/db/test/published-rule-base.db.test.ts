@@ -11,6 +11,12 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { migrate, openDatabase } from "../src/index.js";
 import { publishedRuleBaseReader } from "../src/published-rule-base.js";
+import { publishedCatalogRules } from "../src/rule-base-validation.js";
+import {
+  editScopes,
+  publishedEditScopeResolver,
+} from "../src/edit-audit-scopes.js";
+import { anyService, type Rule } from "@nsgfw/model";
 
 it("rechecks version, current database visibility and transactional changes before reusing a base", async () => {
   const url = process.env.DATABASE_URL;
@@ -92,6 +98,8 @@ it("rechecks version, current database visibility and transactional changes befo
     const old = await fresh(0);
     expect(await fresh(0)).toBe(old);
     expect(Object.isFrozen(old.zones[0])).toBe(true);
+    // The retained historical fixture deliberately lacks required Zone fields.
+    expect(publishedCatalogRules(old)).toBeUndefined();
     expect(await fresh(0, "other-tenant")).not.toBe(old);
     await db.transaction().execute(async (trx) => {
       await sql`insert into rule_base_version values (1)`.execute(trx);
@@ -198,7 +206,55 @@ it("rechecks version, current database visibility and transactional changes befo
       const fallback = await read(trx, "tenant", 1);
       expect(fallback.zones[0]?.environmentId).toBe("current");
       expect(await read(trx, "tenant", 1)).not.toBe(fallback);
+      expect(publishedEditScopeResolver(fallback, undefined)).toBeUndefined();
     });
+    const zone = {
+      id: "a",
+      environmentId: "current",
+      subnetId: "subnet",
+      vnetId: "vnet",
+      prefixes: ["10.0.0.0/24"],
+      settings: { extraPrefixes: [] },
+    };
+    await sql`update rule_base_value set value=${JSON.stringify(zone)}::jsonb where id='a' and first_version=1`.execute(
+      db,
+    );
+    await sql`insert into rule_base_value(kind,id,first_version,value)
+      values ('address','host',1,'{"id":"host","kind":"ip","address":"10.0.0.12"}')`.execute(
+      db,
+    );
+    const base = await fresh(1);
+    const rule: Rule = {
+      id: "scope-rule",
+      name: "Scope rule",
+      enabled: true,
+      action: "allow",
+      source: ["host"],
+      destination: ["missing-historical-ref"],
+      service: [anyService.id],
+      owner: { kind: "user", id: "editor" },
+      comment: "",
+      ticketReference: "",
+    };
+    const facts = (prefix: string) => ({
+      outsideZonePrefixes: [],
+      applicationGatewayV2SubnetIds: [],
+      subnets: [{ id: "subnet", vnetId: "vnet", prefixes: [prefix] }],
+    });
+    const original = facts("10.0.0.0/24");
+    const resolver = publishedEditScopeResolver(base, original);
+    expect(resolver?.([rule])).toEqual(editScopes(base, [rule], original));
+    expect(resolver?.([rule])).toEqual([
+      "zone:a",
+      "vnet:vnet",
+      "environment:current",
+    ]);
+    expect(publishedEditScopeResolver(base, facts("10.0.0.0/24"))).toBe(
+      resolver,
+    );
+    const moved = facts("10.1.0.0/24");
+    expect(publishedEditScopeResolver(base, moved)?.([rule])).toEqual([]);
+    expect(publishedEditScopeResolver(base, original)).not.toBe(resolver);
   } finally {
     await db.destroy();
     await root.schema

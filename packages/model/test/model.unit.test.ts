@@ -5,6 +5,8 @@ import {
   anyService,
   defaultInternalAddressSpace,
   serviceObjectSchema,
+  ruleBaseSchema,
+  rulesAgainstCatalog,
   validateRuleBase,
   type AddressGroup,
   type ModelError,
@@ -392,4 +394,21 @@ it("allows shared descendants, deep acyclic groups and overlaps with another Zon
     ],
   };
   expect(validateRuleBase(input).ok).toBe(true);
+});
+
+it("reports the same Rule errors with a previously parsed catalog", () => {
+  const catalog = ruleBaseSchema.parse({ ...base, rules: [] });
+  const prepared = rulesAgainstCatalog(catalog);
+  for (const rules of [
+    [rule],
+    [rule, rule],
+    [{ ...rule, source: ["missing"], service: ["zone"] }],
+    [{ ...rule, source: [], expiryDate: "not-a-date", unknownField: true }],
+    [{ ...rule, owner: { kind: "user", id: "" } }],
+  ]) {
+    const full = validateRuleBase({ ...base, rules });
+    expect(prepared.validate(rules)).toEqual(
+      full.ok ? { ok: true, data: full.data.rules } : full,
+    );
+  }
 });
