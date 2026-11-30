@@ -36,7 +36,10 @@ export function terraformGitFixture() {
       if (pull) pull.state = "closed";
       return Promise.resolve();
     }),
-    mergeWhenAllowed: vi.fn(() => Promise.resolve()), // Branch protection is pending.
+    mergeWhenAllowed: vi.fn<RepositoryWriter["mergeWhenAllowed"]>(
+      (_repo, _number, _head, beforeSend) =>
+        beforeSend?.() ?? Promise.resolve(),
+    ), // Branch protection is pending.
   } satisfies RepositoryWriter;
   return { git, pulls };
 }

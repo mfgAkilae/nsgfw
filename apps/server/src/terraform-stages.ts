@@ -1,3 +1,7 @@
+import {
+  TerraformMembershipChanged,
+  terraformMembership,
+} from "./terraform-membership.js";
 import { armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
@@ -137,12 +141,12 @@ async function stageFiles(
 
 class TerraformDrift extends Error {}
 
-async function precheck(
+async function stageBaselines(
   db: Db,
+  tenant: string,
   env: string,
   settings: TerraformSettings,
   stage: Stage,
-  armReader: ArmReader,
 ) {
   const touched = new Set(
     Object.keys(stage.files).map((path) =>
@@ -177,6 +181,39 @@ async function precheck(
   const tracked = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
   for (const id of pending)
     if (!tracked.has(id.toLowerCase())) baselines.set(id, null);
+  const membership = await terraformMembership(db, tenant, env);
+  const authorized = new Set(
+    membership.subscriptions.filter(
+      (sub) =>
+        membership.completed.has(sub) ||
+        (stage.pull && membership.legacyReceipt),
+    ),
+  );
+  const roots = new Set(
+    [...authorized].map((sub) => terraformRoot(settings.pathPattern, sub)),
+  );
+  for (const id of baselines.keys()) {
+    if (!authorized.has(id.split("/")[2]?.toLowerCase() ?? ""))
+      throw new TerraformMembershipChanged(
+        "Terraform Subscription is no longer verified and bootstrapped: " + id,
+      );
+  }
+  if ([...touched].some((root) => !roots.has(root)))
+    throw new TerraformMembershipChanged(
+      "Terraform root is outside verified and bootstrapped Membership.",
+    );
+  return baselines;
+}
+
+async function precheck(
+  db: Db,
+  tenant: string,
+  env: string,
+  settings: TerraformSettings,
+  stage: Stage,
+  armReader: ArmReader,
+) {
+  const baselines = await stageBaselines(db, tenant, env, settings, stage);
   for (const [id, baseline] of baselines) {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
@@ -346,7 +383,8 @@ export async function terraformStep(
       pull = await git.publish(settings, {
         branch,
         recoverOnly: superseded,
-        beforeCreate: () => precheck(trx, env, settings, stage, armReader),
+        beforeCreate: () =>
+          precheck(trx, tenant, env, settings, stage, armReader),
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -357,7 +395,11 @@ export async function terraformStep(
         ),
       });
     } catch (error) {
-      if (!(error instanceof TerraformDrift)) throw error;
+      if (
+        !(error instanceof TerraformDrift) &&
+        !(error instanceof TerraformMembershipChanged)
+      )
+        throw error;
       await sql`update terraform_stage set status='closed' where environment_id=${env}
         and version=${active.version} and position=${active.position}`.execute(
         trx,
@@ -385,16 +427,35 @@ export async function terraformStep(
   }
   const expectedHead = pull.headSha;
   let observed = await git.pullRequest(settings, pull.number);
+  let rejection: string | undefined;
   if (observed.state === "open") {
-    if (superseded) {
+    const stage = active;
+    try {
+      if (!superseded) {
+        await stageBaselines(trx, tenant, env, settings, stage);
+        if (
+          active.pull &&
+          settings.autoMerge &&
+          observed.headSha === expectedHead
+        )
+          await git.mergeWhenAllowed(
+            settings,
+            observed.number,
+            expectedHead,
+            () => precheck(trx, tenant, env, settings, stage, armReader),
+          );
+      }
+    } catch (error) {
+      if (
+        !(error instanceof TerraformDrift) &&
+        !(error instanceof TerraformMembershipChanged)
+      )
+        throw error;
+      rejection = error.message;
+    }
+    if (superseded || rejection) {
       await git.close(settings, observed.number);
       observed = await git.pullRequest(settings, observed.number);
-    } else if (
-      active.pull &&
-      settings.autoMerge &&
-      observed.headSha === expectedHead
-    ) {
-      await git.mergeWhenAllowed(settings, observed.number, expectedHead);
     }
   }
   // opened_at records a charged admission. Keep pure closing PRs out of
@@ -408,7 +469,7 @@ export async function terraformStep(
   );
   if (observed.state !== "closed") return;
   const obsolete = active.version < job.version;
-  const failure = "Terraform pull request was closed.";
+  const failure = rejection ?? "Terraform pull request was closed.";
   await sql`update arm_resource_write set status=${obsolete ? "superseded" : "failed"}, error=${obsolete ? null : failure}
     where environment_id=${env} and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(
     trx,

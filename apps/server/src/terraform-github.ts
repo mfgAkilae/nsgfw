@@ -13,9 +13,18 @@ import {
   withDeploymentLease,
   withRecoveryWrite,
   type openDatabase,
+  type TerraformBootstrapState,
+  type TerraformBootstrapReceipt,
 } from "@nsgfw/db";
 import { terraformStep } from "./terraform-stages.js";
-import { terraformRoot } from "@nsgfw/model/environments";
+import {
+  TerraformMembershipChanged,
+  terraformMembership,
+} from "./terraform-membership.js";
+import {
+  terraformRoot,
+  type TerraformSettings,
+} from "@nsgfw/model/environments";
 
 interface VaultCredential {
   getToken(scope: string): Promise<{ token: string } | null>;
@@ -84,13 +93,16 @@ export function terraformGithubJobs(
       const { rows } = await sql<{ id: string; tenant_id: string }>`
         select id,tenant_id from environment where tenant_id=${tenant}
         and deployment_mode='Terraform' and inventory='verified' and (
-          (not terraform_bootstrapped and terraform_bootstrap_pr->>'state' is distinct from 'closed')
-          or (terraform_bootstrapped and (
+          terraform_bootstrap_state ? 'intent'
+          or terraform_bootstrap_pr->>'state'='open'
+          or exists(select from environment_member m where m.environment_id=environment.id and m.resource like '/subscriptions/%'
+            and not coalesce((terraform_bootstrap_state->'completed') ? split_part(m.resource,'/',3),false))
+          or (
             exists(select from terraform_stage s where s.environment_id=environment.id and s.status in ('publishing','open'))
             or exists(select from arm_deployment_retry r where r.environment_id=environment.id)
             or exists(select from arm_deployment d where d.environment_id=environment.id and d.status in ('queued','running','waiting')
               and not exists(select from arm_deployment next where next.environment_id=d.environment_id and next.version>d.version))
-          ))
+          )
         )
         order by id
       `.execute(db);
@@ -113,16 +125,27 @@ export function terraformGithubJobs(
             return;
           const current = await conn
             .selectFrom("environment")
-            .select(["terraform_bootstrapped", "terraform_bootstrap_pr"])
+            .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
             .where("id", "=", id)
             .executeTakeFirstOrThrow();
-          if (current.terraform_bootstrapped) {
-            const {
-              rows: [active],
-            } = await sql<{ active: boolean }>`
+          const {
+            rows: [active],
+          } = await sql<{ active: boolean }>`
             select exists(select from terraform_stage where environment_id=${id}
               and status in ('publishing','open','merged')) as active
           `.execute(conn);
+          const missing = entry.environment.subscriptionIds.filter(
+            (subscription) =>
+              !current.terraform_bootstrap_state?.completed.includes(
+                subscription,
+              ),
+          );
+          if (
+            active?.active ||
+            (!missing.length &&
+              !current.terraform_bootstrap_state?.intent &&
+              current.terraform_bootstrap_pr?.state !== "open")
+          ) {
             if (
               !active?.active &&
               (await recoveryStatus(conn)).mode === "normal"
@@ -159,110 +182,14 @@ export function terraformGithubJobs(
             }
             return;
           }
-          if (current.terraform_bootstrap_pr?.state === "closed") return;
           try {
-            await withRecoveryWrite(
-              conn,
-              "automatic",
-              async (_resource, trx) => {
-                await guard(trx);
-                let pull = current.terraform_bootstrap_pr;
-                if (!pull) {
-                  const hcl = await readFile(
-                    new URL(
-                      "../hcl/nsgfw.tf",
-                      import.meta.resolve("@nsgfw/contract"),
-                    ),
-                    "utf8",
-                  );
-                  const files = new Map<string, string>();
-                  const roots = new Set<string>();
-                  for (const subscription of entry.environment
-                    .subscriptionIds) {
-                    const root = terraformRoot(
-                      settings.pathPattern,
-                      subscription,
-                    );
-                    roots.add(root);
-                    files.set(
-                      root === "." ? "nsgfw.tf" : root + "/nsgfw.tf",
-                      hcl,
-                    );
-                  }
-                  if (!files.size) return;
-                  const instance = await trx
-                    .selectFrom("nsgfw_instance")
-                    .select("id")
-                    .executeTakeFirstOrThrow();
-                  for (const [path, bytes] of Object.entries(
-                    renderDataContracts({
-                      instanceId: instance.id,
-                      engineVersion: "bootstrap",
-                      revision: "bootstrap",
-                      roots: [...roots].map((root) => ({
-                        root,
-                        nsgs: [],
-                        subnetAssociations: [],
-                        asgs: [],
-                        asgMemberships: [],
-                      })),
-                    }),
-                  ))
-                    files.set(path, bytes);
-                  pull = await git.publish(settings, {
-                    branch: [
-                      "nsgfw",
-                      id,
-                      "bootstrap",
-                      createHash("sha256")
-                        .update(
-                          JSON.stringify([
-                            settings.owner,
-                            settings.name,
-                            settings.baseBranch,
-                            settings.pathPattern,
-                          ]),
-                        )
-                        .digest("hex")
-                        .slice(0, 16),
-                    ].join("/"),
-                    title: "Bootstrap nsgfw Terraform",
-                    files,
-                    addOnly: true,
-                  });
-                }
-                let observedBootstrapHead: string | undefined;
-                if (pull) {
-                  const observed = await git.pullRequest(settings, pull.number);
-                  if (
-                    current.terraform_bootstrap_pr &&
-                    observed.state === "open" &&
-                    settings.autoMerge
-                  )
-                    await git.mergeWhenAllowed(
-                      settings,
-                      observed.number,
-                      pull.headSha,
-                    );
-                  observedBootstrapHead = observed.headSha;
-                  pull = { ...observed, headSha: pull.headSha };
-                }
-                await trx
-                  .updateTable("environment")
-                  .set({
-                    terraform_bootstrapped:
-                      !pull ||
-                      (pull.state === "merged" &&
-                        pull.headSha === observedBootstrapHead),
-                    terraform_bootstrap_pr: pull ? JSON.stringify(pull) : null,
-                  })
-                  .where("id", "=", id)
-                  .execute();
-              },
-              id,
-            );
+            await bootstrap(conn, tenant, id, settings, current, git, guard);
           } catch (error) {
-            if (!(error instanceof RecoveryWriteHeld)) throw error;
+            if (
+              !(error instanceof RecoveryWriteHeld) &&
+              !(error instanceof TerraformMembershipChanged)
+            )
+              throw error;
           }
         },
         undefined,
@@ -270,4 +197,176 @@ export function terraformGithubJobs(
       );
     },
   };
+}
+
+async function bootstrap(
+  conn: Db,
+  tenant: string,
+  id: string,
+  settings: TerraformSettings,
+  current: {
+    terraform_bootstrap_state: TerraformBootstrapState | null;
+    terraform_bootstrap_pr: TerraformBootstrapReceipt | null;
+  },
+  git: RepositoryWriter,
+  guard: (trx: Db) => Promise<void>,
+) {
+  let state = current.terraform_bootstrap_state ?? { completed: [] };
+  let pull = current.terraform_bootstrap_pr;
+  if (!state.intent && pull?.state !== "open") {
+    state = await withRecoveryWrite(
+      conn,
+      "automatic",
+      async (_resource, trx) => {
+        await guard(trx);
+        const membership = await terraformMembership(trx, tenant, id);
+        const subscriptions = membership.subscriptions.filter(
+          (sub) => !membership.completed.has(sub),
+        );
+        if (!subscriptions.length) return state;
+        const hcl = await readFile(
+          new URL("../hcl/nsgfw.tf", import.meta.resolve("@nsgfw/contract")),
+          "utf8",
+        );
+        const roots = subscriptions.map((sub) =>
+          terraformRoot(settings.pathPattern, sub),
+        );
+        const instance = await trx
+          .selectFrom("nsgfw_instance")
+          .select("id")
+          .executeTakeFirstOrThrow();
+        const files = {
+          ...Object.fromEntries(
+            roots.map((root) => [
+              root === "." ? "nsgfw.tf" : root + "/nsgfw.tf",
+              hcl,
+            ]),
+          ),
+          ...renderDataContracts({
+            instanceId: instance.id,
+            engineVersion: "bootstrap",
+            revision: "bootstrap",
+            roots: roots.map((root) => ({
+              root,
+              nsgs: [],
+              subnetAssociations: [],
+              asgs: [],
+              asgMemberships: [],
+            })),
+          }),
+        };
+        const repository = {
+          owner: settings.owner,
+          name: settings.name,
+          baseBranch: settings.baseBranch,
+        };
+        const branch = [
+          "nsgfw",
+          id,
+          "bootstrap",
+          createHash("sha256")
+            .update(
+              JSON.stringify([repository, subscriptions, settings.pathPattern]),
+            )
+            .digest("hex")
+            .slice(0, 16),
+        ].join("/");
+        const pending = {
+          ...state,
+          intent: {
+            repository,
+            subscriptions,
+            pathPattern: settings.pathPattern,
+            branch,
+            files,
+          },
+        };
+        await trx
+          .updateTable("environment")
+          .set({
+            terraform_bootstrap_state: JSON.stringify(pending),
+            terraform_bootstrap_pr: null,
+            terraform_bootstrapped: false,
+          })
+          .where("id", "=", id)
+          .execute();
+        return pending;
+      },
+      id,
+    );
+    if (!state.intent) return;
+    pull = null;
+  }
+
+  await withRecoveryWrite(
+    conn,
+    "automatic",
+    async (_resource, trx) => {
+      await guard(trx);
+      const membership = await terraformMembership(trx, tenant, id);
+      const intent = state.intent;
+      const repository = intent?.repository ?? settings;
+      const departed =
+        intent?.subscriptions.some(
+          (sub) => !membership.subscriptions.includes(sub),
+        ) ?? false;
+      const hadReceipt = Boolean(pull);
+      if (!pull && intent)
+        pull = await git.publish(repository, {
+          branch: intent.branch,
+          title: "Bootstrap nsgfw Terraform",
+          files: new Map(Object.entries(intent.files)),
+          addOnly: true,
+          recoverOnly: departed,
+        });
+      if (pull) {
+        let observed = await git.pullRequest(repository, pull.number);
+        if (observed.state === "open" && departed) {
+          await git.close(repository, observed.number);
+          observed = await git.pullRequest(repository, observed.number);
+        } else if (
+          intent &&
+          hadReceipt &&
+          observed.state === "open" &&
+          settings.autoMerge
+        ) {
+          await git.mergeWhenAllowed(repository, observed.number, pull.headSha);
+        }
+        if (observed.state === "merged" && observed.headSha !== pull.headSha)
+          throw new Error(
+            "Bootstrap pull request merged with an unexpected head",
+          );
+        pull = { ...observed, headSha: pull.headSha };
+      }
+      if (
+        intent &&
+        (!pull ||
+          pull.state === "merged" ||
+          (departed && pull.state === "closed"))
+      ) {
+        state = {
+          completed: [
+            ...new Set([
+              ...state.completed,
+              ...(!departed ? intent.subscriptions : []),
+            ]),
+          ].sort(),
+        };
+      }
+      await trx
+        .updateTable("environment")
+        .set({
+          terraform_bootstrap_state: JSON.stringify(state),
+          terraform_bootstrapped:
+            !state.intent &&
+            membership.subscriptions.every((sub) =>
+              state.completed.includes(sub),
+            ),
+          terraform_bootstrap_pr: pull ? JSON.stringify(pull) : null,
+        })
+        .where("id", "=", id)
+        .execute();
+    },
+    id,
+  );
 }

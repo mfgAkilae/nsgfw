@@ -1078,6 +1078,7 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
       branch: git.publish.mock.calls[0]?.[1].branch,
       title: "Bootstrap nsgfw Terraform",
       addOnly: true,
+      recoverOnly: false,
       files: new Map([
         ["nsgfw.tf", expect.stringContaining("required_providers")],
         ["nsgfw.contract.json", expect.stringContaining('"nsgs": {}')],
@@ -1133,4 +1134,84 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
   expect(git.publish.mock.calls[1]?.[1].files.has("landing/nsgfw.tf")).toBe(
     true,
   );
+});
+
+it("resumes a durable Terraform bootstrap after a lost receipt and bootstraps newly verified subscriptions separately", async () => {
+  const old = randomUUID(),
+    next = randomUUID();
+  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [old] });
+  const response = await create({
+    ...groupInput("bootstrap-membership"),
+    deploymentMode: "Terraform",
+    terraform: {
+      owner: "test",
+      name: "durable",
+      baseBranch: "release",
+      pathPattern: "roots/{subscriptionId}",
+    },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  const env = environmentView.parse(response.json());
+  const fake = terraformGitFixture();
+  const publish = fake.git.publish.getMockImplementation();
+  if (!publish) throw new Error("Missing Git fixture");
+  fake.git.publish.mockImplementationOnce(async (repo, change) => {
+    await publish(repo, change);
+    throw new Error("lost provider response");
+  });
+  const jobs = terraformGithubJobs(db, tenantId, fake.git, { get: vi.fn() });
+  await expect(jobs.deploy(tenantId, env.id)).rejects.toThrow(
+    "lost provider response",
+  );
+  const persisted = await db
+    .selectFrom("environment")
+    .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
+    .where("id", "=", env.id)
+    .executeTakeFirstOrThrow();
+  expect(persisted.terraform_bootstrap_pr).toBeNull();
+  expect(persisted.terraform_bootstrap_state?.intent).toMatchObject({
+    repository: { name: "durable", baseBranch: "release" },
+    subscriptions: [old],
+  });
+  const moved = await app.inject({
+    url: "/api/environments/" + env.id + "/settings",
+    method: "PATCH",
+    headers: { origin },
+    cookies: admin,
+    payload: { terraform: { baseBranch: "other" } },
+  });
+  expect(moved.statusCode).toBe(409);
+  await sql`update arm_environment_lease set expires_at=statement_timestamp() where environment_id=${env.id}`.execute(
+    db,
+  );
+  const restarted = terraformGithubJobs(db, tenantId, fake.git, {
+    get: vi.fn(),
+  });
+  await restarted.deploy(tenantId, env.id);
+  expect(fake.pulls.size).toBe(1);
+  expect(fake.git.publish.mock.calls[1]?.[1].branch).toBe(
+    persisted.terraform_bootstrap_state?.intent?.branch,
+  );
+  await db
+    .updateTable("environment")
+    .set({ next_check_at: new Date(0) })
+    .where("id", "=", env.id)
+    .execute();
+  azure.groupInventory.mockResolvedValue({
+    groups: [],
+    subscriptions: [old, next],
+  });
+  await refreshDuePermissions(ctx);
+  const first = fake.pulls.get(1);
+  if (!first) throw new Error("Missing recovered bootstrap");
+  first.state = "merged";
+  await restarted.deploy(tenantId, env.id);
+  await restarted.deploy(tenantId, env.id);
+  expect(fake.pulls.size).toBe(2);
+  expect(
+    [...(fake.git.publish.mock.calls[2]?.[1].files.keys() ?? [])].sort(),
+  ).toEqual([
+    "roots/" + next + "/nsgfw.contract.json",
+    "roots/" + next + "/nsgfw.tf",
+  ]);
 });

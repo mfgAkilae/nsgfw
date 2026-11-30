@@ -39,6 +39,7 @@ export interface RepositoryWriter extends RepositoryReader {
     repository: Repository,
     number: number,
     expectedHead: string,
+    beforeSend?: () => Promise<void>,
   ): Promise<void>;
 }
 
@@ -168,10 +169,13 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
     path: string,
     method?: string,
     body?: unknown,
+    beforeSend?: () => Promise<void>,
   ) {
+    const token = await tokenFor(repository);
+    await beforeSend?.();
     return request<T>(
       repoPath(repository) + (path ? "/" + path : ""),
-      await tokenFor(repository),
+      token,
       method,
       body,
     );
@@ -321,7 +325,6 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         if (!(error instanceof GitHubError && error.status === 404))
           throw error;
       }
-      await change.beforeCreate?.();
       if (head) {
         await verifyHead(head);
       } else {
@@ -339,18 +342,30 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
           },
         );
         head = revision.sha;
-        await call(repository, "git/refs", "POST", {
-          ref: "refs/heads/" + change.branch,
-          sha: head,
-        });
+        await call(
+          repository,
+          "git/refs",
+          "POST",
+          {
+            ref: "refs/heads/" + change.branch,
+            sha: head,
+          },
+          change.beforeCreate,
+        );
       }
       let candidate: GitHubPull;
       try {
-        candidate = await call<GitHubPull>(repository, "pulls", "POST", {
-          title: change.title,
-          head: change.branch,
-          base: repository.baseBranch,
-        });
+        candidate = await call<GitHubPull>(
+          repository,
+          "pulls",
+          "POST",
+          {
+            title: change.title,
+            head: change.branch,
+            base: repository.baseBranch,
+          },
+          change.beforeCreate,
+        );
       } catch (error) {
         if (!(error instanceof GitHubError && error.status === 422))
           throw error;
@@ -387,7 +402,7 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
       if (result.errors?.length)
         throw new Error("GitHub declined to disable auto-merge");
     },
-    async mergeWhenAllowed(repository, number, expectedHead) {
+    async mergeWhenAllowed(repository, number, expectedHead, beforeSend) {
       const current = await pull(repository, number);
       if (
         current.state !== "open" ||
@@ -422,14 +437,17 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
           "pulls/" + String(number) + "/merge",
           "PUT",
           { sha: expectedHead, merge_method: method.toLowerCase() },
+          beforeSend,
         );
         if (!result.merged) throw new Error("GitHub declined the merge");
         return;
       }
       if (!info.allow_auto_merge) return;
+      const token = await tokenFor(repository);
+      await beforeSend?.();
       const result = await request<{ errors?: unknown[] }>(
         "graphql",
-        await tokenFor(repository),
+        token,
         "POST",
         {
           query:

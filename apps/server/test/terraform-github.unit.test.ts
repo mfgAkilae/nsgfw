@@ -140,3 +140,96 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
   await git.mergeWhenAllowed(repo, 1, "expected");
   expect(vault).toHaveBeenCalledTimes(1);
 });
+
+it("checks Drift after Git object preparation and again before PR creation on branch resume", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "release" };
+  const origin = "/repos/test/terraform/";
+  const change = {
+    branch: "nsgfw/step",
+    title: "Step",
+    files: new Map([["nsgfw.contract.json", "{}"]]),
+  };
+  let headExists = false;
+  let drift = false;
+  let induceDrift = true;
+  let refs = 0;
+  let pulls = 0;
+  const provider = vi.fn<typeof fetch>((input, init) => {
+    const path = new URL(href(input)).pathname;
+    const method = init?.method;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "pulls" && method === "GET") return json([]);
+    if (path === origin + "git/ref/heads/nsgfw/step")
+      return headExists
+        ? json({ object: { sha: "head" } })
+        : Promise.resolve(new Response(null, { status: 404 }));
+    if (path === origin + "git/ref/heads/release")
+      return json({ object: { sha: "base" } });
+    if (path === origin + "git/commits/base")
+      return json({ tree: { sha: "before" } });
+    if (path === origin + "git/commits/head")
+      return json({
+        message: change.title,
+        tree: { sha: "after" },
+        parents: [{ sha: "base" }],
+      });
+    if (path === origin + "git/trees") {
+      if (headExists && induceDrift) drift = true;
+      return json({ sha: "after" });
+    }
+    if (path === origin + "git/commits") {
+      if (induceDrift) drift = true;
+      return json({ sha: "head" });
+    }
+    if (path === origin + "git/refs") {
+      refs++;
+      headExists = true;
+      if (!induceDrift) drift = true; // Drift after ref, before actual PR creation.
+      return json({});
+    }
+    if (path === origin + "pulls" && method === "POST") {
+      pulls++;
+      return json({
+        number: 1,
+        state: "open",
+        html_url: "https://example.test/1",
+        head: { sha: "head" },
+      });
+    }
+    throw new Error("Unexpected GitHub request " + path);
+  });
+  const git = githubApp({
+    appId: "613",
+    privateKeySecret: "fake",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    fetch: provider,
+    now: () => Date.parse("2030-01-01"),
+  });
+  const beforeCreate = vi.fn(() =>
+    drift ? Promise.reject(new Error("Root Drift")) : Promise.resolve(),
+  );
+  const attempt = () => git.publish(repo, { ...change, beforeCreate });
+  await expect(attempt()).rejects.toThrow("Root Drift");
+  expect({ refs, pulls }).toEqual({ refs: 0, pulls: 0 });
+  drift = false;
+  induceDrift = false;
+  await expect(attempt()).rejects.toThrow("Root Drift");
+  expect({ refs, pulls }).toEqual({ refs: 1, pulls: 0 });
+  drift = false;
+  induceDrift = true;
+  await expect(attempt()).rejects.toThrow("Root Drift");
+  expect({ refs, pulls }).toEqual({ refs: 1, pulls: 0 });
+  drift = false;
+  induceDrift = false;
+  await expect(attempt()).resolves.toMatchObject({ number: 1 });
+  expect({ refs, pulls }).toEqual({ refs: 1, pulls: 1 });
+});

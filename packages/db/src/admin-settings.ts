@@ -130,6 +130,8 @@ export function updateEnvironmentSettings(
     let capability = env.repository_allows_auto_merge;
     let move = false;
     if (patch.terraform) {
+      if (env.terraform_bootstrap_state?.intent && !env.terraform_bootstrap_pr)
+        return 409;
       if (!terraform) return 409;
       const parsed = terraformSettings.safeParse({
         ...terraform,
@@ -153,6 +155,7 @@ export function updateEnvironmentSettings(
           rows: [guard],
         } = await sql<{ busy: boolean }>`select
           exists(select from terraform_stage where environment_id=${id} and status in ('publishing','open','merged'))
+          or ${Boolean(env.terraform_bootstrap_state?.intent && env.terraform_bootstrap_pr?.state !== "closed")}
           or (${env.terraform_bootstrap_pr?.state ?? null}::text = 'open')
           or exists(select from environment where id<>${id} and deployment_mode='Terraform'
             and lower(terraform_settings->>'owner')=lower(${next.owner})
@@ -214,6 +217,7 @@ export function updateEnvironmentSettings(
         ...(move && {
           terraform_bootstrapped: false,
           terraform_bootstrap_pr: null,
+          terraform_bootstrap_state: null,
         }),
         revision: sql<number>`revision+1`,
       })

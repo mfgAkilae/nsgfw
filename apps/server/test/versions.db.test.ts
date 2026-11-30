@@ -10582,6 +10582,9 @@ it("publishes a Terraform Data contract after the REST Commit and holds on Git m
     .set({
       deployment_mode: "Terraform",
       terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
       terraform_settings: JSON.stringify({
         owner: "test",
         name: "terraform",
@@ -10679,6 +10682,7 @@ it("publishes a Terraform Data contract after the REST Commit and holds on Git m
     expect.anything(),
     1,
     "head-1",
+    expect.any(Function),
   );
   const first = pulls.get(1);
   if (!first) throw new Error("Expected step pull request");
@@ -10725,6 +10729,9 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
     .set({
       deployment_mode: "Terraform",
       terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
       terraform_settings: JSON.stringify({
         owner: "test",
         name: "terraform",
@@ -10859,6 +10866,9 @@ it.each([false, true])(
       .set({
         deployment_mode: "Terraform",
         terraform_bootstrapped: true,
+        terraform_bootstrap_state: JSON.stringify({
+          completed: [subscriptionId],
+        }),
         terraform_settings: JSON.stringify({
           owner: "test",
           name: "terraform",
@@ -11000,6 +11010,16 @@ it.each([false, true])(
       db,
     );
     expect(opened.rows).toEqual([{ version: 3, exempt: pureClosing }]);
+    await db
+      .deleteFrom("environment_member")
+      .where("environment_id", "=", envId)
+      .execute();
+    await restarted.deploy(tenantId, envId);
+    expect(pulls.get(2)?.state).toBe("closed");
+    expect(git.mergeWhenAllowed).not.toHaveBeenCalled();
+    const failed = await jobFor(envId);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("no longer verified");
   },
   20_000,
 );
