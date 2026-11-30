@@ -554,8 +554,10 @@ for (const language of ["en", "de"] as const) {
             await reviewer
               .getByRole("link", { name: "Inbox (1 offen)" })
               .click();
-            await reviewer
-              .getByRole("region", { name: "Wartet auf dich" })
+            const inbox = reviewer.getByRole("region", {
+              name: "Wartet auf dich",
+            });
+            await inbox
               .getByRole("listitem")
               .filter({ hasText: first.slice(0, 8) })
               .getByRole("button", { name: "Review", exact: true })
@@ -581,11 +583,14 @@ for (const language of ["en", "de"] as const) {
               .click();
             await expect(challenge).toHaveCount(0);
             await expect(
-              reviewer.getByRole("heading", {
-                name: "Freigegeben",
-                exact: true,
-              }),
-            ).toBeVisible();
+              inbox.getByText(
+                "Derzeit warten keine Änderungspakete auf dich.",
+                { exact: true },
+              ),
+            ).toBeVisible({ timeout: 12000 });
+            await expect(
+              reviewer.getByRole("dialog", { name: "Review", exact: true }),
+            ).toHaveCount(0);
           } finally {
             await independent.close();
           }
