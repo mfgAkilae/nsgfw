@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
+import { performance } from "node:perf_hooks";
 import { auditHash, collectAudit, openDatabase } from "@nsgfw/db";
 import { rule, session, tenantId } from "./estate.mjs";
 

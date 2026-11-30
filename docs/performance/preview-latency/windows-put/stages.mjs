@@ -1,6 +1,8 @@
 import { Server } from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { Buffer } from "node:buffer";
 import { registerHooks } from "node:module";
+import { performance } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";
 if (isMainThread && process.argv[1]?.endsWith("/bench/api.mjs")) {
   const traces = new AsyncLocalStorage();
@@ -24,10 +26,10 @@ if (isMainThread && process.argv[1]?.endsWith("/bench/api.mjs")) {
       return emit.call(this, event, ...args);
     const t = { id: req.url.split("/").pop() };
     return traces.run(t, () => {
-      putStage("receive");
+      globalThis.putStage("receive");
       const end = res.end;
       res.end = function (chunk, ...rest) {
-        putStage("write");
+        globalThis.putStage("write");
         t.bytes =
           typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk?.length;
         return end.call(this, chunk, ...rest);
@@ -57,9 +59,9 @@ if (isMainThread && process.argv[1]?.endsWith("/bench/api.mjs")) {
         }),
       );
     }
-    putStage("json");
+    globalThis.putStage("json");
     const bytes = stringify.call(this, v, ...args);
-    putStage("jsonDone");
+    globalThis.putStage("jsonDone");
     return bytes;
   };
   registerHooks({
