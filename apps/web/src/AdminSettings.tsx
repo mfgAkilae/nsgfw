@@ -235,7 +235,10 @@ export function InstancePanel({
       ) : !view ? (
         <p>{t("loading")}</p>
       ) : alert ? (
-        <ChannelForm current={view.settings.alertChannel} />
+        <>
+          <ChannelForm current={view.settings.alertChannel} />
+          <ChannelDeliveries configured={view.settings.alertChannel !== null} />
+        </>
       ) : (
         <>
           <SettingsForm
@@ -416,10 +419,84 @@ function ChannelForm({
                 </label>
               </>
             )}
-            <p>{t("alertDelivery")}</p>
           </>
         );
       }}
     </SettingsForm>
+  );
+}
+
+function ChannelDeliveries({ configured }: { configured: boolean }) {
+  const t = useText();
+  const url = "/api/instance/alerts";
+  const history = useQuery({
+    queryKey: ["admin-alert-deliveries"],
+    queryFn: ({ signal }) =>
+      readAdmin<
+        {
+          id: string;
+          kind:
+            | "test"
+            | "newDrift"
+            | "deploymentFailed"
+            | "expiryNotice"
+            | "waitingChangeSet";
+          status: "pending" | "retry" | "sent" | "cancelled";
+          createdAt: string;
+        }[]
+      >(url, signal),
+    refetchInterval: 5000,
+    gcTime: 0,
+  });
+  const test = useMutation({
+    mutationFn: () => request(url + "/test", { method: "POST" }),
+    onSuccess: () => history.refetch(),
+  });
+  const states = {
+    pending: "alertQueued",
+    retry: "alertRetry",
+    sent: "alertSent",
+    cancelled: "alertCancelled",
+  } as const;
+  const kinds = {
+    test: "alertTestEvent",
+    newDrift: "inboxNewDrift",
+    deploymentFailed: "inboxDeploymentFailed",
+    expiryNotice: "inboxExpiryNotice",
+    waitingChangeSet: "inboxWaitingSet",
+  } as const;
+  return (
+    <section>
+      <button
+        type="button"
+        className="basic-button"
+        disabled={!configured || test.isPending}
+        onClick={() => {
+          test.mutate();
+        }}
+      >
+        {t("alertTest")}
+      </button>
+      {test.isError && <p role="alert">{t("failure")}</p>}
+      <h3>{t("alertRecent")}</h3>
+      {history.isError ? (
+        <p role="alert">{t("failure")}</p>
+      ) : !history.data ? (
+        <p>{t("loading")}</p>
+      ) : !history.data.length ? (
+        <p>{t("alertNoDeliveries")}</p>
+      ) : (
+        <ul>
+          {history.data.map((row) => (
+            <li key={row.id}>
+              {t(kinds[row.kind])} · {t(states[row.status])} ·{" "}
+              <time dateTime={row.createdAt}>
+                {new Date(row.createdAt).toLocaleString()}
+              </time>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

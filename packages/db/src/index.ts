@@ -66,6 +66,7 @@ import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
+import * as alerts from "./migrations/039b1-alert-notifications.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
@@ -101,6 +102,14 @@ export {
   type ScheduleTime,
 } from "./commit-schedules.js";
 export { personalInbox } from "./inbox.js";
+export {
+  deliverDueAlerts,
+  recentAlerts,
+  queueTestAlert,
+  type AlertChannel,
+  type DeliverAlert,
+  type AlertMessage,
+} from "./alert-delivery.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";
@@ -225,6 +234,7 @@ const migrations = {
   "039-folder-history": folderHistory,
   "039a-rule-base-generation": ruleBaseGeneration,
   "039b-external-asg": externalAsg,
+  "039b1-alert-notifications": alerts,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

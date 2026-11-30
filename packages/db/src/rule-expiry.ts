@@ -595,10 +595,16 @@ export async function expiryNoticesFor(
   db: Db,
   tenant: string,
   actor: AccessActor,
+  liveOnly = false,
 ) {
   return (
-    await sql`with recursive principal as (
-    ${activePrincipal(tenant, actor)}
+    await sql<{
+      ruleId: string;
+      expiryDate: string;
+      kind: "upcoming" | "held";
+      reason: string | null;
+    }>`with recursive principal as (
+    ${activePrincipal(tenant, actor, liveOnly)}
   ), editors(scope,role) as (
     select a.scope,a.role from scope_assignment a cross join principal p
       where a.tenant_id=${tenant} and a.role in ('editor','approver','admin')
@@ -608,7 +614,13 @@ export async function expiryNoticesFor(
     union select n.key,e.role from access_scope n join editors e on e.scope=n.parent where n.tenant_id=${tenant}
   )
     select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",notice.kind,reason
-    from rule_expiry_notice notice cross join principal p where tenant_id=${tenant} and (
+    from rule_expiry_notice notice cross join principal p where tenant_id=${tenant}
+    ${
+      liveOnly
+        ? sql`and exists(select from rule_base_value r where r.kind='rule' and r.id=notice.rule_id
+      and r.end_version is null and r.value->>'enabled'='true' and r.value->>'expiryDate'=to_char(notice.expiry_date,'YYYY-MM-DD'))`
+        : sql``
+    } and (
       (audience='user' and p.kind='user' and lower(recipient_id)=lower(p.object_id))
       or (audience='group' and lower(recipient_id)=any(p.groups))
       or (audience='zoneEditors' and (p.instance_admin or exists(select 1 from editors where scope='instance') or 'zone:'||recipient_id in (select scope from editors)))

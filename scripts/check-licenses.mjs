@@ -21,8 +21,9 @@ for (const [license, packages] of licenses) {
   const rejected = packages.filter(
     (pkg) =>
       !(
-        license === "OFL-1.1" &&
-        pkg.name === "@fontsource-variable/atkinson-hyperlegible-next"
+        (license === "MIT-0" && pkg.name === "nodemailer") ||
+        (license === "OFL-1.1" &&
+          pkg.name === "@fontsource-variable/atkinson-hyperlegible-next")
       ),
   );
   if (rejected.length) {

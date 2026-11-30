@@ -7,7 +7,9 @@ import { hasRole } from "@nsgfw/model/access";
 import { scopedRead } from "./coverage-access.js";
 import type { Database } from "./index.js";
 import { sql, type Kysely } from "kysely";
-import { waitingExpiryProposals } from "./rule-expiry.js";
+import { expiryNoticesFor, waitingExpiryProposals } from "./rule-expiry.js";
+import { failedDeploymentsFor } from "./deployment-views.js";
+import { driftAlertsFor } from "./drift.js";
 
 export function personalInbox(
   db: Kysely<Database>,
@@ -70,6 +72,25 @@ export function personalInbox(
           ).rows
         : [];
       return [
+        ...(
+          await failedDeploymentsFor(trx, tenant, access.grants, actor.id)
+        ).map((row) => ({
+          kind: "deploymentFailed" as const,
+          id: row.environmentId + "/" + String(row.version),
+          ...row,
+        })),
+        ...(await driftAlertsFor(trx, tenant, access.grants)).map((row) => ({
+          kind: "newDrift" as const,
+          id: row.environmentId + "/" + row.resourceId,
+          ...row,
+        })),
+        ...(await expiryNoticesFor(trx, tenant, actor, true)).map((row) => ({
+          kind: "expiryNotice" as const,
+          id: JSON.stringify([row.ruleId, row.expiryDate, row.kind]),
+          ruleId: row.ruleId,
+          expiryDate: row.expiryDate,
+          notice: row.kind,
+        })),
         ...escalated.map(({ id, producer }) => ({
           id,
           producer,

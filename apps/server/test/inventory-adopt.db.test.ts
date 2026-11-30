@@ -484,8 +484,10 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
       expect(original.at(-1)?.name).toBe("039a-rule-base-generation");
       await migrate(db);
       const upgraded = await ledger();
-      expect(upgraded.slice(0, -1)).toEqual(original);
-      expect(upgraded.at(-1)?.name).toBe("039b-external-asg");
+      expect(upgraded.slice(0, original.length)).toEqual(original);
+      expect(
+        upgraded.slice(original.length).map((entry) => entry.name),
+      ).toEqual(["039b-external-asg", "039b1-alert-notifications"]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
       await expect(

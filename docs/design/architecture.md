@@ -618,6 +618,8 @@ Provider verification after #91 still needs real reports for workspace permissio
 
 ### Notifications and the alert channel
 
+The [alert channel runbook](../runbooks/alert-channel.md) covers sender identity, Key Vault, test alerts, recipients and retries.
+
 The in-app inbox reaches the people the tickets name: committer, Change set owner, admins, approvers of Affected Zones and the Rule owner, by severity. The alert channel, e-mail or a webhook, is part of the setup, and the health view warns while none is configured. Webhooks come in two formats: Teams Workflows, an Adaptive Card in `attachments` for the trigger "When a Teams webhook request is received", and generic JSON. Every webhook URL is a secret in Key Vault, and the setting names the secret ([Grilling: Operations: restore, exit, upgrades and exposure][t29]). A Workflows URL carries its signature (`sig`), and with the trigger open to "Anyone", whoever has the URL can post. The Office 365 connectors behind the old Teams incoming webhooks were retired in May 2026. A workflow belongs to one user and is orphaned when that user leaves, so the setup guide advises a co-owner. Sources, retrieved 2026-11-10: [incoming webhooks](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook) (page date 2026-10-28), [Teams connector](https://learn.microsoft.com/en-us/connectors/teams/) (2026-11-05), [regenerate the SAS key](https://learn.microsoft.com/en-us/power-automate/regenerate-sas-key) (2026-10-29).
 
 ### Audit log and export

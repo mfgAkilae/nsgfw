@@ -77,7 +77,11 @@ it("rechecks version, current database visibility and transactional changes befo
       afterUpgrade
         .slice(beforeUpgrade.length)
         .map((migration) => migration.name),
-    ).toEqual(["039a-rule-base-generation", "039b-external-asg"]);
+    ).toEqual([
+      "039a-rule-base-generation",
+      "039b-external-asg",
+      "039b1-alert-notifications",
+    ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {
         await sql`set local role ${role}`.execute(trx);

@@ -3,11 +3,27 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { DraftManagement } from "./ChangeSets.js";
 import { draftChanged } from "./draft-events.js";
+import { deploymentLink } from "./deployment-api.js";
 import { Review } from "./DraftBar.js";
 import { useText } from "./messages.js";
 import { isAccessFailure, request, sessionKey } from "./session.js";
 
 type InboxRow =
+  | {
+      id: string;
+      kind: "deploymentFailed";
+      environmentId: string;
+      environmentName: string;
+      version: number;
+    }
+  | { id: string; kind: "newDrift"; environmentId: string; resourceId: string }
+  | {
+      id: string;
+      kind: "expiryNotice";
+      ruleId: string;
+      expiryDate: string;
+      notice: "upcoming" | "held";
+    }
   | {
       id: string;
       kind: "approval" | "commit" | "proposalCommit";
@@ -30,6 +46,9 @@ type InboxRow =
   | { id: string; kind: "inventoryAdopt"; canTakeOver: boolean };
 
 const labels = {
+  deploymentFailed: "inboxDeploymentFailed",
+  newDrift: "inboxNewDrift",
+  expiryNotice: "inboxExpiryNotice",
   handover: "inboxHandedOver",
   toolEscalated: "inboxToolEscalated",
   inventoryAdopt: "claimInventoryReview",
@@ -290,43 +309,68 @@ export function Inbox({
           <ul className="inbox-list">
             {shown
               .filter((row) => row.kind !== "postCommit")
-              .map((row) => (
-                <li key={row.kind + "/" + row.id} className="set-row">
-                  <span>
+              .map((row) =>
+                row.kind === "deploymentFailed" ? (
+                  <li key={row.id}>
+                    <a href={deploymentLink(row.environmentId, row.version)}>
+                      {t(labels[row.kind])} · {row.environmentName} · V
+                      {row.version}
+                    </a>
+                  </li>
+                ) : row.kind === "newDrift" ? (
+                  <li key={row.id}>
+                    <a href="#/deployments/drift">
+                      {t(labels[row.kind])} · {row.resourceId}
+                    </a>
+                  </li>
+                ) : row.kind === "expiryNotice" ? (
+                  <li key={row.id}>
                     {t(
-                      row.kind === "toolEscalated"
-                        ? row.producer === "inventoryAdopt"
-                          ? "inboxEscalatedAdopt"
-                          : "inboxEscalatedRevert"
+                      row.notice === "held"
+                        ? "inboxExpiryHeld"
                         : labels[row.kind],
                     )}{" "}
-                    · {row.id.slice(0, 8)}
-                  </span>{" "}
-                  <button
-                    className="basic-button"
-                    disabled={
-                      (row.kind === "commit" ||
-                        row.kind === "rejection" ||
-                        row.kind === "handover") &&
-                      management.busy
-                    }
-                    onClick={() => void open(row)}
-                  >
-                    {t(
-                      row.kind === "toolEscalated"
-                        ? "dismissToolSet"
-                        : "canTakeOver" in row
-                          ? row.kind === "expiryEscalated" && row.canDismiss
-                            ? "reviewDraft"
-                            : claimLabel(row)
-                          : row.kind === "handover"
-                            ? "makeCurrent"
-                            : "reviewDraft",
-                    )}
-                  </button>
-                  {row.kind === "rejection" && <p>{row.reason}</p>}
-                </li>
-              ))}
+                    · {row.ruleId} ·{" "}
+                    <time dateTime={row.expiryDate}>{row.expiryDate}</time>
+                  </li>
+                ) : (
+                  <li key={row.kind + "/" + row.id} className="set-row">
+                    <span>
+                      {t(
+                        row.kind === "toolEscalated"
+                          ? row.producer === "inventoryAdopt"
+                            ? "inboxEscalatedAdopt"
+                            : "inboxEscalatedRevert"
+                          : labels[row.kind],
+                      )}{" "}
+                      · {row.id.slice(0, 8)}
+                    </span>{" "}
+                    <button
+                      className="basic-button"
+                      disabled={
+                        (row.kind === "commit" ||
+                          row.kind === "rejection" ||
+                          row.kind === "handover") &&
+                        management.busy
+                      }
+                      onClick={() => void open(row)}
+                    >
+                      {t(
+                        row.kind === "toolEscalated"
+                          ? "dismissToolSet"
+                          : "canTakeOver" in row
+                            ? row.kind === "expiryEscalated" && row.canDismiss
+                              ? "reviewDraft"
+                              : claimLabel(row)
+                            : row.kind === "handover"
+                              ? "makeCurrent"
+                              : "reviewDraft",
+                      )}
+                    </button>
+                    {row.kind === "rejection" && <p>{row.reason}</p>}
+                  </li>
+                ),
+              )}
           </ul>
           <EmergencyReviews
             entries={shown.flatMap((row) =>
@@ -344,6 +388,9 @@ export function Inbox({
         />
       )}
       {current &&
+        current.kind !== "deploymentFailed" &&
+        current.kind !== "newDrift" &&
+        current.kind !== "expiryNotice" &&
         current.kind !== "toolEscalated" &&
         current.kind !== "postCommit" &&
         current.kind !== "handover" &&

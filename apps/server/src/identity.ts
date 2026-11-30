@@ -72,7 +72,9 @@ async function readCertificate(path: string) {
   };
 }
 
-export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
+function identityClient(
+  config: Pick<EntraConfig, "tenantId" | "clientId" | "credential">,
+) {
   const credential =
     "managedIdentityClientId" in config.credential
       ? {
@@ -83,7 +85,7 @@ export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
       : config.credential;
   // A fresh MSAL client per leg avoids retaining user tokens across requests
   // and lets the next exchange pick up a rotated certificate at the same path.
-  async function client() {
+  return async function client() {
     const auth =
       "certificatePath" in credential
         ? {
@@ -99,17 +101,29 @@ export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
         authority: `https://login.microsoftonline.com/${config.tenantId}`,
       },
     });
-  }
+  };
+}
+
+export function graphAppToken(
+  config: Pick<EntraConfig, "tenantId" | "clientId" | "credential">,
+) {
+  const client = identityClient(config);
+  return async () => {
+    const result = await (
+      await client()
+    ).acquireTokenByClientCredential({
+      scopes: ["https://graph.microsoft.com/.default"],
+    });
+    if (!result?.accessToken) throw new Error("Graph token unavailable");
+    return result.accessToken;
+  };
+}
+
+export function entraIdentityProvider(config: EntraConfig): IdentityProvider {
+  const client = identityClient(config);
   const scopes = ["openid", "profile"];
   return {
-    directory: graphDirectory(async () => {
-      const msal = await client();
-      const result = await msal.acquireTokenByClientCredential({
-        scopes: ["https://graph.microsoft.com/.default"],
-      });
-      if (!result?.accessToken) throw new Error("Directory token unavailable");
-      return result.accessToken;
-    }),
+    directory: graphDirectory(graphAppToken(config)),
     async authorizationUrl({ stepUp, ...request }) {
       const msal = await client();
       return msal.getAuthCodeUrl({

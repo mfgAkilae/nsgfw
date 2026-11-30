@@ -4,6 +4,8 @@ import {
   jobHealth,
   instanceSettings,
   updateInstanceSettings,
+  recentAlerts,
+  queueTestAlert,
   updateEnvironmentSettings,
   environmentCatalog,
   setupStatus,
@@ -70,6 +72,15 @@ export function adminRoutes(
       )
       .send();
   });
+  app.get("/api/instance/alerts", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return (
+      (await recentAlerts(db, tenantId, actor(req))) ?? reply.code(403).send()
+    );
+  });
+  app.post("/api/instance/alerts/test", async (req, reply) =>
+    reply.code(await queueTestAlert(db, tenantId, actor(req))).send(),
+  );
   app.get("/api/health/readiness", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     const { grants } = actor(req);

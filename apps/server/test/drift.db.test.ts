@@ -1,4 +1,5 @@
 import { withDriftRoles } from "./drift-resolution-roles.js";
+import { configureAlerts, alertInbox } from "./alert-fixture.js";
 import { buildAppServer } from "../src/http.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,7 @@ import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
 import {
   checkRecovery,
   dispatchOverwrites,
+  deliverDueAlerts,
   sharedReadBudget,
   openDatabase,
   startInstanceWorker,
@@ -639,6 +641,54 @@ it("detects only verified checkpoint differences and applies current REST scope 
     await restarted.destroy();
   }
 }, 30_000);
+
+it("sends new Drift once to the alert channel and exposes only affected Zones to current approvers and admins", async () => {
+  const { jobs, live, fake } = await setup();
+  const worker = jobs(),
+    admin = await session(randomUUID()),
+    reviewerId = randomUUID();
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "teams",
+    secretName: "drift-workflow",
+  });
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${reviewerId},'approver','fixture')`.execute(
+    db,
+  );
+  const reviewer = await session(reviewerId, false);
+  await worker.observe(tenantId, envId);
+  delete live(nsg).tags?.["nsgfw-version"];
+  delete live(sibling).tags?.["nsgfw-version"];
+  fake.changes(nsg, sibling);
+  await advance();
+  await worker.observe(tenantId, envId);
+  expect((await alertInbox(reviewer)).map((row) => row.resourceId)).toEqual([
+    nsg,
+  ]);
+  expect((await alertInbox(admin)).map((row) => row.resourceId).sort()).toEqual(
+    [nsg, sibling].sort(),
+  );
+  await advance();
+  fake.changes(nsg, sibling);
+  await worker.observe(tenantId, envId);
+  const posted: string[] = [];
+  await deliverDueAlerts(db, tenantId, (channel, msg) => {
+    expect(channel).toEqual({
+      kind: "webhook",
+      format: "teams",
+      secretName: "drift-workflow",
+    });
+    expect(msg.kind).toBe("newDrift");
+    posted.push(msg.subject);
+    return Promise.resolve();
+  });
+  expect(posted.sort()).toEqual([nsg, sibling].sort());
+  await sql`update scope_assignment set role='editor' where principal_id=${reviewerId}::uuid`.execute(
+    db,
+  );
+  expect(await alertInbox(reviewer)).toEqual([]);
+});
 
 it("reconciles legacy confirmed checkpoints and excludes initial Import and pending targets", async () => {
   const { fake, jobs, live } = await setup();

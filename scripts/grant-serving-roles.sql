@@ -1,4 +1,7 @@
 grant select on rule_base_generation to :"worker_role", :"api_role";
+grant select on alert_delivery to :"api_role", :"worker_role";
+grant insert(tenant_id,kind,subject,detail,channel) on alert_delivery to :"api_role";
+grant update(status,attempts,due_at) on alert_delivery to :"worker_role";
 grant select on kysely_migration to :"worker_role", :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";

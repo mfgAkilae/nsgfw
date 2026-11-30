@@ -1,0 +1,461 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
+import { expect, it, vi } from "vitest";
+import { sql } from "kysely";
+import {
+  deliverDueAlerts,
+  runArmDeployment,
+  runRuleExpiry,
+  startInstanceWorker,
+  migrateJobQueue,
+  openDatabase,
+} from "@nsgfw/db";
+import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
+import { alertTransport } from "../src/alerts.js";
+import { alertInbox, configureAlerts } from "./alert-fixture.js";
+import {
+  address,
+  allowCommit,
+  app,
+  db,
+  edit,
+  envId,
+  origin,
+  post,
+  root,
+  schema,
+  session,
+  tenantId,
+  workspace,
+  zone,
+  type Cookies,
+} from "./publication-fixture.js";
+
+const vault = "offline-alerts";
+const sender = "sender@example.test",
+  recipient = "alerts@example.test";
+const tokens = {
+  vault: () => Promise.resolve("fake-vault-token"),
+  graph: () => Promise.resolve("fake-graph-token"),
+};
+const requestTest = (cookies: Cookies) =>
+  app.inject({
+    method: "POST",
+    url: "/api/instance/alerts/test",
+    headers: { origin },
+    cookies,
+  });
+const history = async (cookies: Cookies) => {
+  const res = await app.inject({ url: "/api/instance/alerts", cookies });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<
+    { id: string; kind: string; attempts: number; status: string }[]
+  >();
+};
+async function grant(id: string, role: string, scope = "instance") {
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${scope},'user',${id},${role},'fixture')
+    on conflict(tenant_id,scope,kind,principal_id) do update set role=excluded.role`.execute(
+    db,
+  );
+}
+
+it("sends failed Deployment and expiry alerts through the configured email alert channel and projects only current recipients", async () => {
+  const admin = await session(randomUUID());
+  const editorId = randomUUID(),
+    ownerId = randomUUID(),
+    viewerId = randomUUID();
+  const editor = await session(editorId, false),
+    owner = await session(ownerId, false),
+    viewer = await session(viewerId, false);
+  await grant(editorId, "editor", "zone:" + zone.id);
+  await grant(ownerId, "viewer");
+  await grant(viewerId, "viewer");
+  await allowCommit(admin);
+  await configureAlerts(admin, { kind: "email", address: recipient });
+  const day = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const authorId = randomUUID(),
+    committerId = randomUUID();
+  const author = await session(authorId, false),
+    committer = await session(committerId, false);
+  await grant(authorId, "editor");
+  await grant(committerId, "editor");
+  await sql`update instance_commit_policy set sharing_enabled=true`.execute(db);
+  const draft = await edit(author, "temporary", "Temporary access", "create", {
+    destination: [zone.id],
+    owner: { kind: "user", id: ownerId },
+    expiryDate: day,
+  });
+  for (const [cookies, path] of [
+    [author, "co-editors/" + committerId],
+    [committer, "current"],
+  ] as const) {
+    const { token } = await workspace(cookies);
+    const change = await app.inject({
+      method: "PUT",
+      url: "/api/change-sets/" + draft.setId + "/" + path,
+      cookies,
+      headers: { origin },
+      payload: { token },
+    });
+    expect(change.statusCode, change.body).toBe(204);
+  }
+  const committed = await post(app, committer, {
+    ...draft,
+    token: (await workspace(committer)).token,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  await runArmDeployment(
+    db,
+    tenantId,
+    envId,
+    () => Promise.reject(Error("Unexpected ARM write")),
+    () => Promise.resolve({ status: "confirmed" }),
+    () => Promise.resolve("Policy denied the Deployment"),
+  );
+  await runRuleExpiry(db, { tenantId });
+  await runRuleExpiry(db, { tenantId });
+  const failed: unknown = expect.objectContaining({
+    kind: "deploymentFailed",
+    environmentId: envId,
+    version: 1,
+  });
+  const expiry: unknown = expect.objectContaining({
+    kind: "expiryNotice",
+    ruleId: "temporary",
+    expiryDate: day,
+  });
+  expect(await alertInbox(admin)).toEqual(
+    expect.arrayContaining([failed, expiry]),
+  );
+  for (const cookies of [author, committer])
+    expect(await alertInbox(cookies)).toEqual(
+      expect.arrayContaining([failed, expiry]),
+    );
+  expect(await alertInbox(owner)).toEqual([expiry]);
+  expect(await alertInbox(editor)).toEqual([expiry]);
+  expect(await alertInbox(viewer)).toEqual([]);
+  await grant(editorId, "viewer", "zone:" + zone.id);
+  expect(await alertInbox(editor)).toEqual([]);
+  expect((await requestTest(viewer)).statusCode).toBe(403);
+  expect(
+    (await app.inject({ url: "/api/instance/alerts", cookies: viewer }))
+      .statusCode,
+  ).toBe(403);
+  const sent: string[] = [];
+  const transport = alertTransport(
+    { NSGFW_MAIL_SENDER: sender },
+    tokens,
+    async (url, request) => {
+      expect(String(url)).toBe(
+        "https://graph.microsoft.com/v1.0/users/" +
+          encodeURIComponent(sender) +
+          "/sendMail",
+      );
+      expect(new Headers(request.headers).get("authorization")).toBe(
+        "Bearer fake-graph-token",
+      );
+      const { message } = (await new Request(url, request).json()) as {
+        message: { toRecipients: unknown; subject: string };
+      };
+      expect(message.toRecipients).toEqual([
+        { emailAddress: { address: recipient } },
+      ]);
+      sent.push(message.subject);
+      return new Response(null, { status: 202 });
+    },
+  );
+  await deliverDueAlerts(db, tenantId, transport);
+  expect(sent.sort()).toEqual(["Deployment failed", "Rule expiry notice"]);
+  expect((await history(admin)).map((r) => r.status)).toEqual(["sent", "sent"]);
+});
+
+it("delivers a waiting Change set once to the JSON alert channel through pg-boss and keeps the four-eyes Inbox scoped", async () => {
+  const admin = await session(randomUUID()),
+    reviewerId = randomUUID(),
+    viewerId = randomUUID();
+  await grant(reviewerId, "approver", "zone:" + zone.id);
+  await grant(viewerId, "viewer");
+  const reviewer = await session(reviewerId, false),
+    viewer = await session(viewerId, false);
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "json",
+    secretName: "alert-url",
+  });
+  const draft = await edit(admin, "review", "Review me", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  const current = await workspace(admin);
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: path + "/details",
+        cookies: admin,
+        headers: { origin },
+        payload: { token: current.token, description: "Review me", ticket: "" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const result = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: admin,
+    headers: { origin },
+    payload: { revision: draft.revision, decision: "submit" },
+  });
+  expect(result.statusCode, result.body).toBe(204);
+  const replay = await app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies: admin,
+    headers: { origin },
+    payload: { revision: draft.revision, decision: "submit" },
+  });
+  expect(replay.statusCode).toBe(409);
+  expect(await alertInbox(reviewer)).toEqual([
+    { id: draft.setId, kind: "approval", revision: draft.revision },
+  ]);
+  expect(await alertInbox(admin)).toEqual([]);
+  expect(await alertInbox(viewer)).toEqual([]);
+  const target = "https://receiver.example.test/alerts?sig=synthetic";
+  const posts: unknown[] = [];
+  const transport = alertTransport(
+    { NSGFW_KEY_VAULT_NAME: vault },
+    tokens,
+    async (url, req) => {
+      if (
+        String(url) ===
+        `https://${vault}.vault.azure.net/secrets/alert-url?api-version=2025-07-01`
+      ) {
+        expect(new Headers(req.headers).get("authorization")).toBe(
+          "Bearer fake-vault-token",
+        );
+        return Response.json({ value: target });
+      }
+      expect(String(url)).toBe(target);
+      expect(new Headers(req.headers).has("authorization")).toBe(false);
+      const body = (await new Request(url, req).json()) as { id: string };
+      expect(new Headers(req.headers).get("Idempotency-Key")).toBe(body.id);
+      posts.push(body);
+      return new Response(null, { status: 204 });
+    },
+  );
+  const queue = schema + "_boss";
+  await migrateJobQueue(address.href, queue);
+  const stop = await startInstanceWorker(
+    address.href,
+    {
+      permissions: () => Promise.resolve(),
+      alerts: () => deliverDueAlerts(db, tenantId, transport),
+    },
+    queue,
+  );
+  try {
+    await expect
+      .poll(async () => (await history(admin))[0]?.status, { timeout: 12000 })
+      .toBe("sent");
+    expect(posts).toEqual([
+      expect.objectContaining({
+        kind: "waitingChangeSet",
+        subject: draft.setId,
+        detail: String(draft.revision),
+      }),
+    ]);
+  } finally {
+    await stop();
+    await root.schema.dropSchema(queue).cascade().execute();
+  }
+}, 25000);
+
+it("fences alert deliveries across replicas and Recovery, retries Teams with a rotated secret and cancels an obsolete channel", async () => {
+  const admin = await session(randomUUID()),
+    target = "https://workflow.example.test/path?sig=synthetic-";
+  expect((await requestTest(admin)).statusCode).toBe(409);
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "teams",
+    secretName: "workflow",
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const ids: string[] = [];
+  let lookups = 0;
+  const transport = alertTransport(
+    { NSGFW_KEY_VAULT_NAME: vault },
+    tokens,
+    async (url, req) => {
+      if (
+        String(url).startsWith(
+          "https://" + vault + ".vault.azure.net/secrets/workflow?",
+        )
+      ) {
+        return Response.json({ value: target + String(++lookups) });
+      }
+      expect(String(url)).toBe(target + String(lookups));
+      expect(req.redirect).toBe("error");
+      const body: unknown = await new Request(url, req).json();
+      expect(body).toMatchObject({
+        type: "message",
+        attachments: [
+          {
+            contentType: "application/vnd.microsoft.card.adaptive",
+            content: {
+              type: "AdaptiveCard",
+              body: [
+                { text: "Alert channel test" },
+                { text: "Instance alert channel" },
+              ],
+            },
+          },
+        ],
+      });
+      ids.push(new Headers(req.headers).get("Idempotency-Key") ?? "");
+      if (lookups === 1) throw Error(String(url));
+      return new Response(null, { status: 202 });
+    },
+  );
+  const flush = () => deliverDueAlerts(db, tenantId, transport);
+  await Promise.all([flush(), flush()]);
+  const [retry] = await history(admin);
+  expect(retry).toMatchObject({ status: "retry", attempts: 1 });
+  await sql`update alert_delivery set due_at=now()`.execute(db);
+  await sql`update instance_recovery set since=now()`.execute(db);
+  await flush();
+  expect(lookups).toBe(1);
+  await sql`update instance_recovery set since=null`.execute(db);
+  await Promise.all([flush(), flush()]);
+  expect(ids).toEqual([retry?.id, retry?.id]);
+  expect((await history(admin))[0]).toMatchObject({
+    status: "sent",
+    attempts: 2,
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  await configureAlerts(admin, null);
+  await flush();
+  expect((await history(admin))[0]).toMatchObject({
+    status: "cancelled",
+    attempts: 0,
+  });
+  const stored = await sql<{
+    doc: string;
+  }>`select row_to_json(t)::text as doc from alert_delivery t union all select row_to_json(s)::text from instance_settings s union all select row_to_json(a)::text from audit_entry a`.execute(
+    db,
+  );
+  expect(JSON.stringify(stored.rows)).not.toContain("synthetic-");
+});
+
+it("recovers an unacknowledged alert delivery after the worker loses its database connection", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, { kind: "email", address: recipient });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const ids: string[] = [];
+  const worker = new Worker(
+    new URL("./interrupted-alert.mjs", import.meta.url),
+    {
+      execArgv: [],
+      workerData: { url: address.href, tenant: tenantId },
+    },
+  );
+  try {
+    const accepted: unknown = (
+      await once(worker, "message", {
+        signal: AbortSignal.timeout(10000),
+      })
+    )[0];
+    if (typeof accepted !== "string") throw Error("Missing accepted alert ID");
+    ids.push(accepted);
+  } finally {
+    await worker.terminate();
+  }
+  expect(await history(admin)).toMatchObject([
+    { id: ids[0], status: "pending", attempts: 0 },
+  ]);
+  await deliverDueAlerts(db, tenantId, (_channel, event) => {
+    ids.push(event.id);
+    return Promise.resolve();
+  });
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toBe(ids[0]);
+  expect(await history(admin)).toMatchObject([
+    { id: ids[0], status: "sent", attempts: 1 },
+  ]);
+});
+
+it("uses TLS and a backend Key Vault password for the SMTP alert transport", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, { kind: "email", address: recipient });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const sendMail = vi.fn(() => Promise.resolve({})),
+    close = vi.fn();
+  const smtp = vi.fn(() => ({ sendMail, close }));
+  const transport = alertTransport(
+    {
+      NSGFW_KEY_VAULT_NAME: vault,
+      NSGFW_MAIL_SENDER: sender,
+      NSGFW_SMTP_HOST: "relay.example.test",
+      NSGFW_SMTP_USER: "mailer",
+      NSGFW_SMTP_PASSWORD_SECRET: "smtp-password",
+    },
+    tokens,
+    (url) => {
+      expect(String(url)).toBe(
+        `https://${vault}.vault.azure.net/secrets/smtp-password?api-version=2025-07-01`,
+      );
+      return Promise.resolve(Response.json({ value: "offline-pass" }));
+    },
+    smtp,
+  );
+  const suffix = randomUUID().replaceAll("-", ""),
+    apiRole = "alert_api_" + suffix,
+    workerRole = "alert_worker_" + suffix;
+  const connection = (role: string) => {
+    const url = new URL(address);
+    url.searchParams.set(
+      "options",
+      "-c search_path=" + schema + " -c role=" + role,
+    );
+    return openDatabase(url.href);
+  };
+  await sql.raw(await splitRoleGrants(apiRole, workerRole)).execute(db);
+  const reader = connection(apiRole),
+    worker = connection(workerRole);
+  try {
+    await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(apiRole)},${sql.id(workerRole)}`.execute(
+      db,
+    );
+    await expect(
+      sql`update alert_delivery set status='sent'`.execute(reader),
+    ).rejects.toMatchObject({ code: "42501" });
+    await deliverDueAlerts(worker, tenantId, transport);
+    expect(
+      (
+        await sql<{
+          status: string;
+        }>`select status from alert_delivery`.execute(reader)
+      ).rows,
+    ).toEqual([{ status: "sent" }]);
+  } finally {
+    await Promise.all([reader.destroy(), worker.destroy()]);
+    for (const role of [apiRole, workerRole]) {
+      await sql`drop owned by ${sql.id(role)}`.execute(db);
+      await sql`drop role ${sql.id(role)}`.execute(db);
+    }
+  }
+  expect(smtp).toHaveBeenCalledWith(
+    expect.objectContaining({
+      host: "relay.example.test",
+      port: 587,
+      requireTLS: true,
+      auth: { user: "mailer", pass: "offline-pass" },
+    }),
+  );
+  expect(sendMail).toHaveBeenCalledWith(
+    expect.objectContaining({
+      from: sender,
+      to: recipient,
+      subject: "Alert channel test",
+      messageId: "<" + ((await history(admin))[0]?.id ?? "missing") + "@nsgfw>",
+    }),
+  );
+  expect(close).toHaveBeenCalledOnce();
+});
