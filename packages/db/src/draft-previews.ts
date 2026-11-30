@@ -26,6 +26,10 @@ import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { publishedRuleBaseReader } from "./published-rule-base.js";
+import {
+  deployedResources,
+  previewDeployedResourcesReader,
+} from "./preview-deployed-state.js";
 import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
@@ -207,20 +211,29 @@ export function loadPreview(
   deployment: readonly Flow[] = [],
   readTranslation?: ReturnType<typeof previewTranslationReader>,
   readBase?: ReturnType<typeof publishedRuleBaseReader>,
+  readDeployed?: ReturnType<typeof previewDeployedResourcesReader>,
 ) {
   return db
     .transaction()
     .setIsolationLevel("repeatable read")
     .execute((trx) =>
-      loadPreviewSource(trx, claim, deployment, readTranslation, readBase),
+      loadPreviewSource(
+        trx,
+        claim,
+        deployment,
+        readTranslation,
+        readBase,
+        readDeployed,
+      ),
     );
 }
 
 export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
   const read = previewTranslationReader();
   const readBase = publishedRuleBaseReader();
+  const readDeployed = previewDeployedResourcesReader();
   return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
-    loadPreview(db, claim, deployment, read, readBase);
+    loadPreview(db, claim, deployment, read, readBase, readDeployed);
 }
 export async function loadPreviewSource(
   trx: Db,
@@ -228,6 +241,7 @@ export async function loadPreviewSource(
   deployment: readonly Flow[] = [],
   readTranslation?: ReturnType<typeof previewTranslationReader>,
   readBase?: ReturnType<typeof publishedRuleBaseReader>,
+  readDeployed?: ReturnType<typeof previewDeployedResourcesReader>,
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -311,28 +325,21 @@ export async function loadPreviewSource(
     stored: pinned?.stored ?? null,
     spaceEdits,
     internalAddressSpace: pinned?.internalAddressSpace,
-    ...(await observedPreviewState(trx, set.tenant_id)),
+    ...(await observedPreviewState(trx, set.tenant_id, readDeployed)),
   };
 }
 
-export async function observedPreviewState(trx: Db, tenantId: string) {
-  const resources = await sql<
-    {
-      environment_id: string;
-      resource_id: string;
-      arm_state: ArmTarget | null;
-    } & (
-      | { kind: "nsg"; value: WriteState["nsgs"][number] }
-      | { kind: "subnet"; value: WriteState["subnets"][number] }
-    )
-  >`
-      select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
-      where e.tenant_id=${tenantId} order by d.kind,d.resource_id`.execute(trx);
+export async function observedPreviewState(
+  trx: Db,
+  tenantId: string,
+  readDeployed = deployedResources,
+) {
+  const resources = await readDeployed(trx, tenantId);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
       where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);
   return {
-    resources: resources.rows,
+    resources,
     observedVnets: peering.rows.flatMap((r) => r.vnets),
   };
 }
