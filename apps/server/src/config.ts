@@ -3,6 +3,10 @@ import { parseArgs } from "node:util";
 
 export class StartupError extends Error {}
 
+export const defaultPreviewWorkerSlots = 2;
+const previewSlotCounts = [1, 2, 3, 4, 5] as const;
+export type PreviewWorkerSlots = (typeof previewSlotCounts)[number];
+
 function readPort(
   value: string | undefined,
   fallback: number,
@@ -50,7 +54,20 @@ export function readConfig(args: string[], env: NodeJS.ProcessEnv) {
   const appPort = readPort(env.APP_PORT, 8080, "APP_PORT");
   if (appPort === healthPort)
     throw new StartupError("APP_PORT and HEALTH_PORT must differ.");
-  return { role, databaseUrl, healthPort, appPort } as const;
+  const slots = env.NSGFW_PREVIEW_WORKER_SLOTS;
+  const previewWorkerSlots =
+    slots === undefined
+      ? defaultPreviewWorkerSlots
+      : previewSlotCounts.find((count) => String(count) === slots);
+  if (previewWorkerSlots === undefined)
+    throw new StartupError("NSGFW_PREVIEW_WORKER_SLOTS must be 1 through 5.");
+  return {
+    role,
+    databaseUrl,
+    healthPort,
+    appPort,
+    previewWorkerSlots,
+  } as const;
 }
 
 export function readToolPathsConfig(input: string | undefined) {

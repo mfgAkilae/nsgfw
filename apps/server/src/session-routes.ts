@@ -51,6 +51,7 @@ import {
 import { type PrepareStepUp } from "./step-up.js";
 
 export interface SessionOptions {
+  previewWorkerSlots?: import("./config.js").PreviewWorkerSlots;
   certificatePath?: string;
   readWriterEvidence?: import("@nsgfw/model").ReadWriterEvidence;
   checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;

@@ -178,7 +178,10 @@ beforeAll(async () => {
     ])
     .execute();
   app = await buildAppServer(undefined, options);
-  replica = await buildAppServer(undefined, options);
+  replica = await buildAppServer(undefined, {
+    ...options,
+    previewWorkerSlots: 5,
+  });
   await Promise.all([app.ready(), replica.ready()]);
 });
 afterAll(async () => {

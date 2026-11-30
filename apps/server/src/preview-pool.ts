@@ -1,6 +1,10 @@
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import {
+  defaultPreviewWorkerSlots,
+  type PreviewWorkerSlots,
+} from "./config.js";
+import {
   claimPreview,
   databaseUrlForWorker,
   releasePreview,
@@ -16,9 +20,10 @@ interface Slot {
 export function startPreviewPool(
   db: ReturnType<typeof openDatabase>,
   paths: readonly import("@nsgfw/model").ToolPath[] = [],
+  slotLimit: PreviewWorkerSlots = defaultPreviewWorkerSlots,
 ) {
   const slots: Slot[] = Array.from(
-    { length: Math.min(2, availableParallelism()) },
+    { length: Math.min(slotLimit, availableParallelism()) },
     () => ({}),
   );
   let closing = false;

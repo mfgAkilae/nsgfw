@@ -8,6 +8,28 @@ import { buildAppServer, buildHealthServer } from "../src/http.js";
 
 const databaseEnv = { DATABASE_URL: "postgresql://localhost/nsgfw" };
 
+it("limits the API Preview worker configuration to one through five slots", () => {
+  expect(readConfig([], databaseEnv)).toHaveProperty("previewWorkerSlots", 2);
+  for (const slots of ["1", "2", "3", "4", "5"])
+    expect(
+      readConfig(["--role=api"], {
+        ...databaseEnv,
+        NSGFW_PREVIEW_WORKER_SLOTS: slots,
+      }),
+    ).toHaveProperty("previewWorkerSlots", Number(slots));
+  for (const slots of ["", "0", "-1", "6", "1.5", "unbounded"])
+    expect(() =>
+      readConfig([], { ...databaseEnv, NSGFW_PREVIEW_WORKER_SLOTS: slots }),
+    ).toThrow("NSGFW_PREVIEW_WORKER_SLOTS");
+  for (const role of ["worker", "migrate"])
+    expect(
+      readConfig(["--role", role], {
+        ...databaseEnv,
+        NSGFW_PREVIEW_WORKER_SLOTS: "unused",
+      }),
+    ).not.toHaveProperty("previewWorkerSlots");
+});
+
 it("defaults to all with separate ports, and reads role and port overrides", () => {
   expect(readConfig([], databaseEnv)).toMatchObject({
     role: "all",

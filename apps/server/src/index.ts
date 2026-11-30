@@ -144,6 +144,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         entra && read ? await toolWriterObjectId(db) : undefined;
       const sessions = entra && {
         db,
+        previewWorkerSlots: config.previewWorkerSlots,
         origin: entra.origin,
         tenantId: entra.tenantId,
         accessContact: entra.accessContact,
