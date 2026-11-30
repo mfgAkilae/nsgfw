@@ -317,6 +317,14 @@ The worker records the bootstrap target and exact files before sending GitHub re
 
 For the stage watcher in #111, migration 040 persists the immutable contract files, expected GitHub head, merge timestamp, and ordered write IDs in `terraform_stage`. The worker leaves a merged stage active. After Azure matches the intended target, the watcher must checkpoint Deployed state and confirm the corresponding writes in the same transaction that marks the stage `observed`. The stage remains a barrier to both a later step and a newer Deployment while observation is in progress. The reader for #113 uses `RepositoryReader.listFiles` and `readFile` in `@nsgfw/git` with the Environment's owner, repository name and base branch.
 
+## Terraform Environments on Azure DevOps
+
+An Environment can name a repository in Azure DevOps Services instead of GitHub. Select **Azure DevOps** as the Git provider and enter the organization, project, repository and base branch. The tool reaches `dev.azure.com` as the Instance Tool identity with a Microsoft Entra token for the Azure DevOps resource. It needs no secret and no further configuration. Add the Tool identity's service principal to the organization with Basic access, then grant it Contribute and Contribute to pull requests on the repository. The onboarding check reads the repository and base branch with that identity.
+
+Bootstrap, one pull request per step, the merge watch and Azure observation work as on GitHub. Azure DevOps offers auto-complete on every repository. With **Merge pull requests automatically** on, the tool completes a pull request at once with its expected source commit when no blocking branch policy applies and Azure DevOps reports a clean merge. Otherwise it sets auto-complete, and Azure DevOps completes the pull request once its branch policies pass. The merge type follows the base branch's merge type policy in the order squash, merge commit, rebase, semi-linear merge. A completed pull request counts as merged at its last merge commit. The step then waits for Azure to show the target, as on GitHub. Auto-complete has no expected head, so keep pushes to `nsgfw/` branches limited to the Tool identity with branch security.
+
+Migration 045 adds the provider and project to the unique repository index. During the rolling upgrade, previous workers keep deploying GitHub Environments and cannot lease an Azure DevOps Environment.
+
 ## Checks
 
 ```sh

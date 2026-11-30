@@ -74,6 +74,7 @@ import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
 import * as managedAsg from "./migrations/039c-managed-asg.js";
 import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstrap.js";
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
+import * as terraformAzureDevOps from "./migrations/045-terraform-azure-devops.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
@@ -241,6 +242,7 @@ const migrations = {
   "040b-terraform-settings": terraformSettingsUpgrade,
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,
   "040d-terraform-publication-grants": terraformPublicationGrants,
+  "045-terraform-azure-devops": terraformAzureDevOps,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

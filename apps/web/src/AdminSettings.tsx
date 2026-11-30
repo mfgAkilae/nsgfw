@@ -10,6 +10,7 @@ import {
   environmentSettingsInput,
   operationalDefaults,
   type Environment,
+  type RepositoryProvider,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
 import { request, isAccessFailure } from "./session.js";
@@ -133,6 +134,55 @@ const str = (f: FormData, k: string) => {
   const value = f.get(k);
   return typeof value === "string" ? value : "";
 };
+/** The fields that name a Terraform repository, with their labels. */
+export function repositoryFields(provider: RepositoryProvider | undefined) {
+  return provider === "AzureDevOps"
+    ? ([
+        ["owner", "azureDevOpsOrganization"],
+        ["project", "azureDevOpsProject"],
+        ["name", "azureDevOpsRepository"],
+      ] as const)
+    : ([
+        ["owner", "githubOwner"],
+        ["name", "terraformRepository"],
+      ] as const);
+}
+function RepositorySettings({
+  env,
+  fields,
+}: {
+  env: Environment;
+  fields: DraftFields;
+}) {
+  const t = useText();
+  const provider = fields.text("provider", env.terraform?.provider ?? "GitHub");
+  return (
+    <>
+      <label>
+        {t("gitProvider")}
+        <select {...provider}>
+          <option value="GitHub">GitHub</option>
+          <option value="AzureDevOps">{t("azureDevOps")}</option>
+        </select>
+      </label>
+      {[
+        ...repositoryFields(
+          provider.value === "AzureDevOps" ? "AzureDevOps" : "GitHub",
+        ),
+        ["baseBranch", "baseBranch"] as const,
+        ["pathPattern", "terraformPathPatternLabel"] as const,
+      ].map(([field, label]) => (
+        <label key={field}>
+          {t(label)}
+          <input
+            required
+            {...fields.text(field, env.terraform?.[field] ?? "")}
+          />
+        </label>
+      ))}
+    </>
+  );
+}
 export function EnvironmentForm({ env }: { env: Environment }) {
   const t = useText();
   return (
@@ -153,14 +203,19 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               automaticOverwrite: f.has("automaticOverwrite"),
             }),
             ...(env.terraform && {
-              terraform: fields.edited({
-                owner: str(f, "owner"),
-                name: str(f, "name"),
-                baseBranch: str(f, "baseBranch"),
-                pathPattern: str(f, "pathPattern"),
-                applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
-                autoMerge: f.has("autoMerge"),
-              }),
+              terraform: {
+                ...fields.edited({
+                  provider: str(f, "provider"),
+                  owner: str(f, "owner"),
+                  name: str(f, "name"),
+                  baseBranch: str(f, "baseBranch"),
+                  pathPattern: str(f, "pathPattern"),
+                  applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
+                  autoMerge: f.has("autoMerge"),
+                }),
+                ...(str(f, "provider") === "AzureDevOps" &&
+                  fields.edited({ project: str(f, "project") })),
+              },
             }),
           })
         }
@@ -199,22 +254,7 @@ export function EnvironmentForm({ env }: { env: Environment }) {
             <small>{t("flushHelp")}</small>
             {env.terraform && (
               <>
-                {(
-                  [
-                    ["owner", "githubOwner"],
-                    ["name", "terraformRepository"],
-                    ["baseBranch", "baseBranch"],
-                    ["pathPattern", "terraformPathPatternLabel"],
-                  ] as const
-                ).map(([field, label]) => (
-                  <label key={field}>
-                    {t(label)}
-                    <input
-                      required
-                      {...fields.text(field, env.terraform?.[field] ?? "")}
-                    />
-                  </label>
-                ))}
+                <RepositorySettings env={env} fields={fields} />
                 <label>
                   {t("terraformApplyTimeout")}
                   <input

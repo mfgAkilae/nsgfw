@@ -336,7 +336,9 @@ function Detail({
                 {t(
                   pull.status === "open"
                     ? pull.autoMerge
-                      ? "depPullAutoMerge"
+                      ? pull.provider === "AzureDevOps"
+                        ? "depPullAutoComplete"
+                        : "depPullAutoMerge"
                       : "depPullManualMerge"
                     : pull.status === "merged"
                       ? "depPullAwaitAzure"

@@ -1,4 +1,4 @@
-import { EnvironmentForm } from "./AdminSettings.js";
+import { EnvironmentForm, repositoryFields } from "./AdminSettings.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type SubmitEvent } from "react";
 import { useIntl } from "react-intl";
@@ -9,6 +9,7 @@ import {
   permissionCheck,
   type EnvironmentInput,
   type PermissionCheck,
+  type RepositoryProvider,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
 import "./environments.css";
@@ -42,6 +43,18 @@ class FormError extends Error {
     super(kind);
   }
 }
+
+const blankTerraform = () => ({
+  provider: "GitHub" as RepositoryProvider,
+  owner: "",
+  project: "",
+  name: "",
+  baseBranch: "main",
+  pathPattern: "{subscriptionId}",
+  autoMerge: false,
+  applyTimeoutMinutes: 120,
+  contractVersion: 1 as const,
+});
 
 function Report({ check }: { check: PermissionCheck }) {
   const t = useText(),
@@ -114,15 +127,7 @@ export function Environments({
   const [flushConnection, setFlushConnection] = useState(false);
   const [checked, setChecked] = useState<PermissionCheck>();
   const [mode, setMode] = useState<EnvironmentInput["deploymentMode"]>("ARM");
-  const [terraform, setTerraform] = useState({
-    owner: "",
-    name: "",
-    baseBranch: "main",
-    pathPattern: "{subscriptionId}",
-    autoMerge: false,
-    applyTimeoutMinutes: 120,
-    contractVersion: 1 as const,
-  });
+  const [terraform, setTerraform] = useState(blankTerraform);
   const [allowsAutoMerge, setAllowsAutoMerge] = useState<boolean>();
   const invalidateSession = async (res: Response) => {
     if (res.status === 401 || res.status === 403)
@@ -195,15 +200,7 @@ export function Environments({
     mutation.reset();
     setName("");
     setMode("ARM");
-    setTerraform({
-      owner: "",
-      name: "",
-      baseBranch: "main",
-      pathPattern: "{subscriptionId}",
-      autoMerge: false,
-      applyTimeoutMinutes: 120,
-      contractVersion: 1,
-    });
+    setTerraform(blankTerraform());
     setAllowsAutoMerge(undefined);
     setIds("");
     setGroup("");
@@ -217,12 +214,18 @@ export function Environments({
   }
   function submit(e: SubmitEvent) {
     e.preventDefault();
+    const { provider, project, ...repository } = terraform;
     mutation.mutate({
       preview: step === "scope",
       input: {
         name,
         deploymentMode: mode,
-        ...(mode === "Terraform" && { terraform }),
+        ...(mode === "Terraform" && {
+          terraform:
+            provider === "AzureDevOps"
+              ? { ...repository, provider, project }
+              : repository,
+        }),
         scope:
           kind === "managementGroup"
             ? { kind, groupId: group.trim() }
@@ -300,10 +303,19 @@ export function Environments({
               </p>
               {env.terraform && (
                 <p>
-                  {t("terraformRepository")} ·{" "}
+                  {t(
+                    env.terraform.provider === "AzureDevOps"
+                      ? "azureDevOpsRepository"
+                      : "terraformRepository",
+                  )}{" "}
+                  ·{" "}
                   <code>
-                    {env.terraform.owner}/{env.terraform.name} ·{" "}
-                    {env.terraform.baseBranch}
+                    {[
+                      env.terraform.owner,
+                      ...(env.terraform.project ? [env.terraform.project] : []),
+                      env.terraform.name,
+                    ].join("/")}{" "}
+                    · {env.terraform.baseBranch}
                   </code>
                   {env.terraformBootstrap && (
                     <>
@@ -395,22 +407,31 @@ export function Environments({
                 </label>
                 {mode === "Terraform" && (
                   <>
-                    {(
-                      ["owner", "name", "baseBranch", "pathPattern"] as const
-                    ).map((field) => (
+                    <label>
+                      {t("gitProvider")}
+                      <select
+                        value={terraform.provider}
+                        onChange={(event) => {
+                          setTerraform({
+                            ...terraform,
+                            provider:
+                              event.target.value === "AzureDevOps"
+                                ? "AzureDevOps"
+                                : "GitHub",
+                          });
+                        }}
+                      >
+                        <option value="GitHub">GitHub</option>
+                        <option value="AzureDevOps">{t("azureDevOps")}</option>
+                      </select>
+                    </label>
+                    {[
+                      ...repositoryFields(terraform.provider),
+                      ["baseBranch", "baseBranch"] as const,
+                      ["pathPattern", "terraformPathPatternLabel"] as const,
+                    ].map(([field, label]) => (
                       <label key={field}>
-                        {t(
-                          {
-                            owner: "githubOwner",
-                            name: "terraformRepository",
-                            baseBranch: "baseBranch",
-                            pathPattern: "terraformPathPatternLabel",
-                          }[field] as
-                            | "githubOwner"
-                            | "terraformRepository"
-                            | "baseBranch"
-                            | "terraformPathPatternLabel",
-                        )}
+                        {t(label)}
                         <input
                           required
                           value={terraform[field]}
@@ -530,7 +551,17 @@ export function Environments({
               <div className="feedback" role="alert">
                 {error instanceof FormError ? (
                   <>
-                    {t(error.kind === "access" ? "grantReader" : error.kind)}
+                    {t(
+                      error.kind === "access"
+                        ? "grantReader"
+                        : terraform.provider === "AzureDevOps" &&
+                            error.kind === "gitRepositoryAccess"
+                          ? "azureDevOpsRepositoryAccess"
+                          : terraform.provider === "AzureDevOps" &&
+                              error.kind === "gitUnavailable"
+                            ? "azureDevOpsUnavailable"
+                            : error.kind,
+                    )}
                     {error.fields.map((f) => (
                       <span key={f}>
                         {" "}

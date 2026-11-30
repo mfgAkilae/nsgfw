@@ -1,9 +1,22 @@
 import { createSign } from "node:crypto";
 
+export type RepositoryProvider = "GitHub" | "AzureDevOps";
+
 export interface Repository {
+  /** Absent on repositories recorded before Azure DevOps support: GitHub. */
+  provider?: RepositoryProvider | undefined;
+  /** The GitHub owner or the Azure DevOps organization. */
   owner: string;
+  /** The Azure DevOps project. */
+  project?: string | undefined;
   name: string;
   baseBranch: string;
+}
+
+export function repositoryProvider(
+  repository: Pick<Repository, "provider">,
+): RepositoryProvider {
+  return repository.provider ?? "GitHub";
 }
 
 export interface RepositoryReader {
@@ -28,6 +41,8 @@ export interface PullRequest {
 }
 
 export interface RepositoryWriter extends RepositoryReader {
+  /** The providers this writer reaches. Absent: every provider. */
+  readonly providers?: readonly RepositoryProvider[];
   allowsAutoMerge(repository: Repository): Promise<boolean>;
   publish(
     repository: Repository,
@@ -50,6 +65,66 @@ export interface RepositoryWriter extends RepositoryReader {
     beforeSend?: () => Promise<void>,
   ): Promise<void>;
 }
+
+export class GitProviderUnavailable extends Error {
+  constructor(readonly provider: RepositoryProvider) {
+    super(provider + " access is not configured");
+  }
+}
+
+/** Route each call to the writer of the repository's provider. */
+export function gitProviders(
+  writers: Partial<Record<RepositoryProvider, RepositoryWriter>>,
+): RepositoryWriter {
+  function writer(repository: Repository) {
+    const provider = repositoryProvider(repository);
+    const selected = writers[provider];
+    if (!selected) throw new GitProviderUnavailable(provider);
+    return selected;
+  }
+  return {
+    providers: (["GitHub", "AzureDevOps"] as const).filter(
+      (provider) => writers[provider],
+    ),
+    async baseRevision(repository) {
+      const selected = writer(repository);
+      if (!selected.baseRevision)
+        throw new Error("The Git provider cannot resolve revisions");
+      return selected.baseRevision(repository);
+    },
+    async listFiles(repository, revision) {
+      return writer(repository).listFiles(repository, revision);
+    },
+    async readFile(repository, path, revision) {
+      return writer(repository).readFile(repository, path, revision);
+    },
+    async allowsAutoMerge(repository) {
+      return writer(repository).allowsAutoMerge(repository);
+    },
+    async publish(repository, change) {
+      return writer(repository).publish(repository, change);
+    },
+    async pullRequest(repository, number) {
+      return writer(repository).pullRequest(repository, number);
+    },
+    async cancelAutoMerge(repository, number) {
+      await writer(repository).cancelAutoMerge?.(repository, number);
+    },
+    async close(repository, number) {
+      await writer(repository).close(repository, number);
+    },
+    async mergeWhenAllowed(repository, number, expectedHead, beforeSend) {
+      await writer(repository).mergeWhenAllowed(
+        repository,
+        number,
+        expectedHead,
+        beforeSend,
+      );
+    },
+  };
+}
+
+export { azureDevOps, AzureDevOpsError } from "./azure-devops.js";
 
 interface GitHubOptions {
   appId: string;

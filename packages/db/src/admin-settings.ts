@@ -4,6 +4,7 @@ import { defaultWarningSettings } from "@nsgfw/engine";
 import { instanceSettingsInput, type InstanceSettings } from "@nsgfw/model";
 import { hasRole, scopePath, type AccessGrant } from "@nsgfw/model/access";
 import {
+  sameTerraformRepository,
   terraformSettings,
   type EnvironmentSettings,
   type TerraformSettings,
@@ -133,10 +134,13 @@ export function updateEnvironmentSettings(
       if (env.terraform_bootstrap_state?.intent && !env.terraform_bootstrap_pr)
         return 409;
       if (!terraform) return 409;
-      const parsed = terraformSettings.safeParse({
-        ...terraform,
-        ...patch.terraform,
-      });
+      const merged = { ...terraform, ...patch.terraform };
+      if (
+        merged.provider !== "AzureDevOps" &&
+        patch.terraform.project === undefined
+      )
+        delete merged.project;
+      const parsed = terraformSettings.safeParse(merged);
       if (!parsed.success) return 400;
       const next = parsed.data;
       if (
@@ -146,9 +150,7 @@ export function updateEnvironmentSettings(
       )
         return 400;
       move =
-        next.owner.toLowerCase() !== terraform.owner.toLowerCase() ||
-        next.name.toLowerCase() !== terraform.name.toLowerCase() ||
-        next.baseBranch !== terraform.baseBranch ||
+        !sameTerraformRepository(next, terraform) ||
         next.pathPattern !== terraform.pathPattern;
       if (move) {
         const {
@@ -158,6 +160,8 @@ export function updateEnvironmentSettings(
           or ${Boolean(env.terraform_bootstrap_state?.intent && env.terraform_bootstrap_pr?.state !== "closed")}
           or (${env.terraform_bootstrap_pr?.state ?? null}::text = 'open')
           or exists(select from environment where id<>${id} and deployment_mode='Terraform'
+            and coalesce(terraform_settings->>'provider','GitHub')=${next.provider ?? "GitHub"}
+            and lower(coalesce(terraform_settings->>'project',''))=lower(${next.project ?? ""})
             and lower(terraform_settings->>'owner')=lower(${next.owner})
             and lower(terraform_settings->>'name')=lower(${next.name})
             and terraform_settings->>'baseBranch'=${next.baseBranch}) as busy`.execute(

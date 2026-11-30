@@ -105,6 +105,8 @@ export const deploymentDetailSchema = summary.extend({
           "applyTimeout",
         ]),
         autoMerge: z.boolean(),
+        // API replicas before migration 045 omit the provider: GitHub.
+        provider: z.enum(["GitHub", "AzureDevOps"]).optional(),
       }),
     )
     .optional(),

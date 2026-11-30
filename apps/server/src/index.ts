@@ -82,9 +82,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       writerEvidence,
     } = await import("@nsgfw/azure");
     const credential = identity && armCredential(identity);
-    const { configuredGitHub, terraformGithubJobs } =
+    const { configuredGit, terraformGithubJobs } =
       await import("./terraform-github.js");
-    const git = configuredGitHub(credential || undefined);
+    const git = configuredGit(credential || undefined);
     const { environmentWriterEvidence } =
       await import("./terraform-writer-evidence.js");
     const budget = sharedReadBudget(db);

@@ -23,7 +23,10 @@ export interface TerraformBootstrapReceipt {
 export interface TerraformBootstrapState {
   completed: string[];
   intent?: {
-    repository: Pick<TerraformSettings, "owner" | "name" | "baseBranch">;
+    repository: Pick<
+      TerraformSettings,
+      "provider" | "owner" | "project" | "name" | "baseBranch"
+    >;
     subscriptions: string[];
     pathPattern: string;
     branch: string;

@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sql } from "kysely";
 import { renderDataContracts } from "@nsgfw/contract";
-import { githubApp, type RepositoryWriter } from "@nsgfw/git";
+import {
+  azureDevOps,
+  githubApp,
+  gitProviders,
+  repositoryProvider,
+  type RepositoryWriter,
+} from "@nsgfw/git";
 import {
   environmentCatalog,
   recoveryStatus,
@@ -22,6 +28,7 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import {
+  terraformRepository,
   terraformRoot,
   type TerraformSettings,
 } from "@nsgfw/model/environments";
@@ -79,6 +86,16 @@ export function configuredGitHub(credential: VaultCredential | undefined) {
   });
 }
 
+/** GitHub through the configured App, Azure DevOps through the Tool identity. */
+export function configuredGit(credential: VaultCredential | undefined) {
+  const github = configuredGitHub(credential);
+  if (!github && !credential) return;
+  return gitProviders({
+    ...(github && { GitHub: github }),
+    ...(credential && { AzureDevOps: azureDevOps({ credential }) }),
+  });
+}
+
 type Db = ReturnType<typeof openDatabase>;
 
 export function terraformGithubJobs(
@@ -92,7 +109,10 @@ export function terraformGithubJobs(
       if ((await recoveryStatus(db)).mode !== "normal") return [];
       const { rows } = await sql<{ id: string; tenant_id: string }>`
         select id,tenant_id from environment where tenant_id=${tenant}
-        and deployment_mode='Terraform' and (
+        and deployment_mode='Terraform'
+        and (${git.providers ?? null}::text[] is null
+          or coalesce(terraform_settings->>'provider','GitHub')=any(${git.providers ?? null}::text[]))
+        and (
           (terraform_bootstrap_pr->>'state'='open' and not coalesce(terraform_bootstrap_state ? 'intent',false))
           or exists(select from terraform_stage s where s.environment_id=environment.id
             and s.status='merged' and s.merged_at + coalesce((environment.terraform_settings->>'applyTimeoutMinutes')::int,120)
@@ -122,7 +142,13 @@ export function terraformGithubJobs(
         async (conn, guard) => {
           const [entry] = await environmentCatalog(conn, tenant, id);
           const settings = entry?.environment.terraform;
-          if (!entry || !settings) return;
+          if (
+            !entry ||
+            !settings ||
+            (git.providers &&
+              !git.providers.includes(repositoryProvider(settings)))
+          )
+            return;
           const runStep = async (deadlineOnly = false) => {
             try {
               return await withRecoveryWrite(
@@ -325,11 +351,7 @@ async function bootstrap(
             })),
           }),
         };
-        const repository = {
-          owner: settings.owner,
-          name: settings.name,
-          baseBranch: settings.baseBranch,
-        };
+        const repository = terraformRepository(settings);
         const branch = [
           "nsgfw",
           id,

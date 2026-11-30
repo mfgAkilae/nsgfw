@@ -88,6 +88,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "040b-terraform-settings",
       "040c-terraform-bootstrap",
       "040d-terraform-publication-grants",
+      "045-terraform-azure-devops",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

@@ -251,7 +251,8 @@ export async function deploymentDetail(
     )
     select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry,
     coalesce((select jsonb_agg(jsonb_build_object('position',s.position,'number',s.pull->'number',
-      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false)) order by s.position)
+      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false),
+      'provider',coalesce(e.terraform_settings->>'provider','GitHub')) order by s.position)
       from terraform_stage s join environment e on e.id=s.environment_id
       join envs permitted on permitted.id=e.id and permitted.whole
       where s.environment_id=j.environment_id and s.version=j.version and s.pull is not null),'[]'::jsonb) as "terraformPullRequests",
