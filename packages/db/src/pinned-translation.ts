@@ -68,7 +68,90 @@ async function canReadFacts(db: Db) {
 
 export async function pinnedTranslation(db: Db, version: number) {
   if (!(await canReadFacts(db))) return readView(db, version);
+  return readFacts(db, version);
+}
 
+type PinnedTranslation = Awaited<ReturnType<typeof readFacts>>;
+
+const previewTranslationLifetimeMs = 60_000;
+const previewTranslationMaxUnits = 128 * 1024 * 1024;
+
+// Bound retained JSON by charging for both container entries and string data.
+// Only the Preview worker receives the retained snapshot as read-only input.
+function retainable(value: unknown, budget: { remaining: number }): boolean {
+  budget.remaining -= 32 + (typeof value === "string" ? value.length * 2 : 0);
+  if (budget.remaining < 0) return false;
+  if (!value || typeof value !== "object") return true;
+  for (const entry of Object.values(value))
+    if (!retainable(entry, budget)) return false;
+  return true;
+}
+
+// The retained value is JSON shared by subsequent drafts on this worker.
+function freezeTranslation(value: unknown): void {
+  if (value === null || typeof value !== "object") return;
+  for (const entry of Object.values(value)) freezeTranslation(entry);
+  Object.freeze(value);
+}
+
+/** One published translation per Preview worker. Drafts, provider observations,
+ * and legacy views are always read from the current transaction. */
+export function previewTranslationReader() {
+  let cached:
+    { key: string; translation: NonNullable<PinnedTranslation> } | undefined;
+  let expiry: NodeJS.Timeout | undefined;
+  function clear() {
+    clearTimeout(expiry);
+    expiry = undefined;
+    cached = undefined;
+  }
+  return async (db: Db, tenant: string, version: number) => {
+    if (!(await canReadFacts(db))) {
+      clear();
+      return readView(db, version);
+    }
+    const {
+      rows: [access],
+    } = await sql<{ instance: boolean }>`select
+      has_column_privilege('nsgfw_instance','id','SELECT') and
+      has_table_privilege('instance_recovery','SELECT') as instance`.execute(
+      db,
+    );
+    if (!db.isTransaction || !access?.instance) {
+      clear();
+      return readFacts(db, version);
+    }
+    const {
+      rows: [identity],
+    } = await sql<{ key: string }>`select
+      jsonb_build_array(
+        current_database(),current_schema(),current_user,pg_postmaster_start_time(),
+        pg_relation_filenode('version_fact'),i.id,r.handled_markers,c.number,c.set_id,c.edit_token
+      )::text as key
+      from version_commit c cross join nsgfw_instance i cross join instance_recovery r
+      where c.number=${version} and not c.translation_pending and r.since is null and not r.check_pending and not r.identity_pending
+        and not exists(select from legacy_version_translation where version=${version})`.execute(
+      db,
+    );
+    const key = identity && JSON.stringify([tenant, identity.key]);
+    if (key && cached?.key === key) return cached.translation;
+    clear();
+    const translation = await readFacts(db, version);
+    if (
+      key &&
+      translation &&
+      translation.stored.engineVersion != null &&
+      retainable(translation, { remaining: previewTranslationMaxUnits })
+    ) {
+      freezeTranslation(translation);
+      cached = { key, translation };
+      expiry = setTimeout(clear, previewTranslationLifetimeMs).unref();
+    }
+    return translation;
+  };
+}
+
+async function readFacts(db: Db, version: number) {
   // All data, including the commit stamp, comes from one statement snapshot.
   // Let PostgreSQL order identifiers using the same collations as schema 009.
   // Rules need only a local priority sort within their owning NSG/direction.

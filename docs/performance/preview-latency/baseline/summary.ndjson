@@ -1,0 +1,1 @@
+{"nsgs": 1, "samples": 20, "databaseWaves": 1, "verified": 20, "p50": 22471.727379000004, "p95": 34152.859067, "pending": 20, "timeouts": 0, "successP50": 22471.727379000004, "successP95": 34152.859067, "httpStatus": {}, "errors": {}, "acceptance": false}

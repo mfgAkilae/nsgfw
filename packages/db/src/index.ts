@@ -66,6 +66,7 @@ import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
+import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
@@ -220,6 +221,7 @@ const migrations = {
   "037-inventory-adopt": inventoryAdopt,
   "038-engine-retranslation": retranslation,
   "039-folder-history": folderHistory,
+  "039a-rule-base-generation": ruleBaseGeneration,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -296,3 +298,5 @@ export {
   freshEmergencySession,
 } from "./emergency.js";
 export * from "./emergency-reviews.js";
+
+export { createPreviewLoader } from "./draft-previews.js";

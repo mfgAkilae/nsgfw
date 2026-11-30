@@ -1,0 +1,15 @@
+2246574080
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 66812783
+user_usec 61257855
+system_usec 5554928
+nr_periods 440
+nr_throttled 236
+throttled_usec 28863997
+nr_bursts 0
+burst_usec 0
