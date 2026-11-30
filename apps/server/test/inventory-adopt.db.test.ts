@@ -379,7 +379,189 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
   expect(renamed.statusCode, renamed.body).toBe(200);
   expect(renamed.body).toContain(asgId);
   expect(renamed.body).not.toContain("10.26.2.99");
+  const managed = (response: typeof renamed) =>
+    response
+      .json<{ objects: { id: string; workloads: { id: string }[] }[] }>()
+      .objects.find((o) => o.id === "payments");
+  const original = managed(renamed);
+  expect(original?.workloads.map((w) => w.id)).toContain(nic.id);
+  const removed = await put(admin, [pe.id], "edit", "Renamed");
+  expect(removed.statusCode, removed.body).toBe(200);
+  expect(managed(removed)?.workloads.map((w) => w.id)).toEqual([pe.id]);
+  const restored = await put(admin, [nic.id, pe.id], "edit", "Renamed");
+  expect(restored.statusCode, restored.body).toBe(200);
+  expect(managed(restored)).toEqual(original);
 }, 30000);
+
+it("persists both Rule directions for two Managed ASGs and the IP-only endpoint Zone through REST", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await addSecondZone("endpoint-zone", "strict", true);
+  const endpointSubnet = zone.subnetId + "-b";
+  const network = externalAsgNetwork(true);
+  const [local, remote] = network.subnets;
+  if (!local || !remote) throw Error("Missing VNet subnets");
+  network.subnets.push({
+    ...local,
+    id: endpointSubnet,
+    name: "endpoint-zone",
+    prefixes: ["10.0.1.0/24"],
+    nsgId: zone.managedNsgId + "-b",
+    privateEndpointIps: ["10.0.1.4"],
+  });
+  addWorkloads(network, zone.subnetId, endpointSubnet);
+  for (const nic of network.networkInterfaces) {
+    const config = nic.ipConfigurations[0];
+    if (!config) throw Error("Missing synthetic IP configuration");
+    if (nic.name === "web-second") {
+      config.subnetId = remote.id;
+      config.address = "10.0.7.11";
+    }
+    if (nic.name === "web-primary") config.address = "10.0.0.10";
+    if (nic.name === "endpoint-interface") config.address = "10.0.1.4";
+  }
+  // Establish a known PE-containing Zone in genesis before any receipt exists.
+  await sql`update legacy_version_translation set inventory=inventory || ${JSON.stringify(
+    {
+      vnets: network.vnets,
+      subnets: network.subnets,
+      privateEndpointSubnetIds: [endpointSubnet],
+    },
+  )}::jsonb where version=0`.execute(db);
+  await saveNetworkRead(db, envId, 1, network);
+  await sql`insert into permission_check(environment_id,scope,role,missing,unverified,asg_writer) values
+    (${envId},${"/subscriptions/" + subscriptionId},'Writer','{}','{}','{"missing":[],"unverified":[]}')`.execute(
+    db,
+  );
+  const catalog = (
+    await app.inject({ url: "/api/objects/workloads", cookies: admin })
+  ).json<{ workload: import("@nsgfw/model").Workload }[]>();
+  const pe = catalog.find(
+    (c) => c.workload.kind === "privateEndpoint",
+  )?.workload;
+  if (!pe) throw Error("Missing PE");
+  const put = async (cookies: typeof admin, id: string, workloads: string[]) =>
+    app.inject({
+      url: "/api/objects/addresses/" + id,
+      method: "PUT",
+      headers: { origin },
+      cookies,
+      payload: {
+        token: (await workspace(cookies)).token,
+        verb: "create",
+        object: { id, name: id, kind: "managedAsg", workloads },
+      },
+    });
+  const limited = randomUUID(),
+    scoped = await session(limited, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','fixture')`.execute(
+    db,
+  );
+  const foreign = await put(scoped, "external-endpoint", [pe.id]);
+  expect(foreign.statusCode, foreign.body).toBe(200);
+  await readyPreview(scoped);
+  const foreignState = await workspace(scoped);
+  if (!foreignState.changeSet) throw Error("Missing scoped Change set");
+  const denied = await post(app, scoped, {
+    setId: foreignState.changeSet.id,
+    revision: foreignState.changeSet.revision,
+    token: foreignState.token,
+    description: "Draft across Scopes",
+  });
+  expect(denied.statusCode, denied.body).toBe(403);
+  expect(denied.json()).toMatchObject({
+    reason: "editorRequired",
+    scopes: ["zone:endpoint-zone"],
+  });
+  const mixed = await put(
+    admin,
+    "estate",
+    catalog.map((c) => c.workload.id),
+  );
+  expect(mixed.statusCode, mixed.body).toBe(200);
+  const zoneIds = [zone.id, "endpoint-zone"];
+  await edit(
+    admin,
+    "to-zones",
+    "Inbound",
+    "create",
+    { source: ["estate"], destination: zoneIds, action: "allow" },
+    false,
+  );
+  const request = await edit(admin, "from-zones", "Outbound", "create", {
+    source: zoneIds,
+    destination: ["estate"],
+    action: "allow",
+  });
+  const fetched = await app.inject({
+    url:
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision),
+    cookies: admin,
+  });
+  const artifact = fetched.json<{
+    artifact: import("@nsgfw/engine").DraftPreview;
+  }>().artifact;
+  expect(artifact.status).toBe("ready");
+  if (artifact.status !== "ready") throw Error("Missing ready artifact");
+  const groups =
+    artifact.preview.managedAsgs?.flatMap((c) =>
+      "after" in c ? [c.after] : [],
+    ) ?? [];
+  expect(groups).toHaveLength(2);
+  expect(groups.flatMap((g) => g.members.map((w) => w.kind))).toEqual([
+    "nic",
+    "nic",
+  ]);
+  const localAsg = groups.find((g) => g.vnetId === zone.vnetId)?.id;
+  const remoteAsg = groups.find((g) => g.vnetId === remote.vnetId)?.id;
+  if (!localAsg || !remoteAsg) throw Error("Missing VNet groups");
+  expect(artifact.preview.privateEndpoints).toMatchObject([
+    { kind: "added", after: { member: { id: pe.id } } },
+  ]);
+  const published = await post(app, admin, request);
+  expect(published.statusCode, published.body).toBe(201);
+  const stored = await db
+    .selectFrom("version_translation")
+    .select("nsgs")
+    .where("version", "=", published.json<{ number: number }>().number)
+    .executeTakeFirstOrThrow();
+  for (const nsg of [zone.managedNsgId, zone.managedNsgId + "-b"]) {
+    const planned = artifact.preview.nsgs.find((n) => n.managedNsgId === nsg);
+    const saved = stored.nsgs.find((n) => n.managedNsgId === nsg);
+    if (!planned || !saved) throw Error("Missing Zone translation");
+    for (const [direction, side, ruleId] of [
+      ["inbound", "source", "to-zones"],
+      ["outbound", "destination", "from-zones"],
+    ] as const) {
+      const rows = planned.rules.flatMap((change) =>
+        "after" in change &&
+        change.after.direction === direction &&
+        change.after.rule.origin?.kind === "rule" &&
+        change.after.rule.origin.ruleId === ruleId
+          ? [change.after.rule]
+          : [],
+      );
+      const values = rows.flatMap((row) => row[side]);
+      if (nsg === zone.managedNsgId) expect(values).toContain(localAsg);
+      else {
+        expect(values).not.toContain(localAsg);
+        expect(values).toContain("10.0.0.10");
+      }
+      expect(values).not.toContain(remoteAsg);
+      expect(values).toEqual(expect.arrayContaining(["10.0.7.11", "10.0.1.4"]));
+      const committed = saved[direction].filter(
+        (row) => row.origin.kind === "rule" && row.origin.ruleId === ruleId,
+      );
+      expect(rows.toSorted((a, b) => a.name.localeCompare(b.name))).toEqual(
+        committed.toSorted((a, b) => a.name.localeCompare(b.name)),
+      );
+    }
+  }
+}, 45000);
 
 it("authors an External ASG through REST and keeps new member IPs out of unrelated Commits until Adopt", async () => {
   const admin = await session(randomUUID());

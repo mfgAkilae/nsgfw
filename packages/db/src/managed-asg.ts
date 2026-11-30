@@ -176,7 +176,7 @@ export async function bindWorkloads(
   base: Base,
   id: string,
   input: unknown,
-  conflictMembers: readonly Workload[] = [],
+  retainedMembers: readonly Workload[] = [],
 ) {
   const old = base.addresses.find((o) => o.id === id);
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
@@ -203,12 +203,12 @@ export async function bindWorkloads(
   )
     return invalid;
   const retained = new Map(
-    [...conflictMembers, ...previous].map((w) => [key(w.id), w]),
+    [...retainedMembers, ...previous].map((w) => [key(w.id), w]),
   );
-  // The merge editor sends displayed JSON. Only an exact server-retained
-  // conflict variant can select a different immutable pin for the same ID.
+  // The Object and Conflict editors may echo a previously displayed value.
+  // Only a pin retained for this Object can select an alternate configuration.
   const variants = new Map<string, Workload[]>();
-  for (const w of conflictMembers) {
+  for (const w of retainedMembers) {
     const matched = variants.get(key(w.id)) ?? [];
     matched.push(w);
     variants.set(key(w.id), matched);

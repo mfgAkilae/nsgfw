@@ -377,6 +377,11 @@ export async function ruleWorkspace(
       const changed = new Set(operations.map((op) => op.value.id));
       const ownEdits = ownRuleEdits(operations, author);
       const objectOps = set ? await objectOperations(trx, set.id) : [];
+      // Capture the Version pin before replay mutates the writable base.
+      const originalAddress =
+        edit?.verb === "object" && edit.collection === "addresses"
+          ? base.addresses.find((o) => o.id === edit.id)
+          : undefined;
       for (const op of objectOps)
         applyObject(base, op.kind, op.object_id, op.value);
       const changedObjects = new Set(objectOps.map((op) => op.object_id));
@@ -1345,6 +1350,20 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           base,
           ruleEdit.id,
           ruleEdit.value,
+          ruleEdit.collection === "addresses"
+            ? [
+                ...(originalAddress?.kind === "managedAsg"
+                  ? originalAddress.workloads
+                  : []),
+                ...objectOps.flatMap((op) =>
+                  op.kind === "addresses" &&
+                  op.object_id === ruleEdit.id &&
+                  op.value?.kind === "managedAsg"
+                    ? op.value.workloads
+                    : [],
+                ),
+              ]
+            : [],
         );
         if (bound.status !== undefined) return bound;
         const result = prepareObject(

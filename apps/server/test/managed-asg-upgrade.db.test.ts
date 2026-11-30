@@ -10,6 +10,7 @@ import {
   setupStatus,
   environmentCatalog,
 } from "@nsgfw/db";
+import { refreshDuePermissions } from "../src/environment-service.js";
 import { previousSplitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import {
   address,
@@ -95,7 +96,8 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       "options",
       "-c search_path=" + schema + " -c role=" + workerRole,
     );
-    const legacyWorker = oldDb.openDatabase(url.href);
+    const legacyWorker = oldDb.openDatabase(url.href),
+      currentWorker = openDatabase(url.href);
     try {
       await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(
         db,
@@ -190,6 +192,16 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       expect((await setupStatus(current, tenantId, adminId)).permissions).toBe(
         true,
       );
+      await db
+        .updateTable("environment")
+        .set({
+          scope: JSON.stringify({
+            kind: "subscriptions",
+            subscriptionIds: [subscriptionId],
+          }),
+        })
+        .where("id", "=", envId)
+        .execute();
       const oldCatalog = await oldDb.environmentCatalog(legacyWorker, tenantId);
       const entry = oldCatalog[0];
       if (!entry) throw new Error("Missing 039b Environment");
@@ -223,6 +235,53 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
           )
         ).rows,
       ).toEqual([{ fresh: false, due: true }]);
+      // Advance the due time and let the normal current worker inspect the same subscription.
+      await sql`update environment set next_check_at=clock_timestamp() where id=${envId}`.execute(
+        db,
+      );
+      await refreshDuePermissions({
+        db: currentWorker,
+        tenantId,
+        azure: {
+          verifySubscription: (id) => {
+            expect(id).toBe(subscriptionId);
+            return Promise.resolve();
+          },
+          groupInventory: () =>
+            Promise.reject(Error("Unexpected management group")),
+          permissions: (scope) => {
+            expect(scope).toBe("/subscriptions/" + subscriptionId);
+            return Promise.resolve([
+              {
+                actions: ["*"],
+                notActions: [],
+                dataActions: [],
+                notDataActions: [],
+                conditional: false,
+                flowTableCondition: false,
+              },
+            ]);
+          },
+        },
+      });
+      expect(
+        (await environmentCatalog(current, tenantId))[0]?.environment.check
+          .roles,
+      ).toContainEqual({
+        role: "ASG Writer",
+        scope: "/subscriptions/" + subscriptionId,
+        missing: [],
+        unverified: [],
+      });
+      expect(
+        (
+          await sql<{
+            healthy: boolean;
+          }>`select next_check_at>clock_timestamp()+interval '23 hours' healthy from environment where id=${envId}`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual([{ healthy: true }]);
       const selector = await app.inject({
         url: "/api/objects/workloads",
         cookies: viewer,
@@ -487,6 +546,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         current.destroy(),
         legacy.destroy(),
         legacyWorker.destroy(),
+        currentWorker.destroy(),
       ]);
       await sql`drop owned by ${roles}; drop role ${roles}`.execute(db);
     }
