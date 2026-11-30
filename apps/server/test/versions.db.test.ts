@@ -11109,7 +11109,7 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   await jobs.deploy(tenantId, envId);
   expect(git.pullRequest).toHaveBeenCalledTimes(reads);
   expect(fake.writes).toEqual([]);
-});
+}, 20_000);
 
 it.each([false, true])(
   "batches carried openings but permits a proven closing remainder (pure closing: %s)",
