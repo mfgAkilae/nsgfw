@@ -13,6 +13,7 @@ import {
   translateIncremental,
   type TranslationSnapshot,
 } from "./incremental.js";
+import { membershipLimitFindings } from "./managed-asg.js";
 import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
 import { policyDeltas } from "./flow-space.js";
@@ -100,6 +101,7 @@ export interface PreviewEdit {
   };
 }
 export interface DraftInput {
+  writerScopes?: readonly string[];
   releaseZoneIds?: readonly string[];
   inventoryAdopt?: boolean;
   engineReview?: "ordinary" | "proposal" | "carry";
@@ -377,6 +379,23 @@ export function computeDraftPreview(
         },
       } as const;
     }
+    membershipLimitFindings(snapshot.base);
+    const missingWriters = new Set<string>();
+    for (const change of preview.managedAsgs ?? []) {
+      const group = "after" in change ? change.after : change.before;
+      const scope = group.vnetId.split("/").slice(0, 3).join("/").toLowerCase();
+      if (!input.writerScopes?.includes(group.environmentId + "|" + scope))
+        missingWriters.add(group.id);
+    }
+    if (missingWriters.size)
+      return {
+        ...imported,
+        status: "blocked",
+        reason: "managedAsgWriterRequired",
+        resources: [...missingWriters].sort(),
+        edits,
+        preview,
+      } as const;
     const target = versionWriteState(snapshot);
     for (const entry of details ?? []) {
       const nsg = snapshot.nsgs.find((n) => n.zoneId === entry.zoneId);
@@ -509,7 +528,10 @@ export function computeDraftPreview(
     try {
       const plan = planWrites(deployed, target, {
         pinnedVnets: snapshot.inventory.vnets ?? [],
-        asgMembers: pinnedAsgMembers(snapshot.inventory),
+        asgMembers: pinnedAsgMembers(
+          snapshot.inventory,
+          snapshot.base.addresses,
+        ),
         observedVnets,
       });
       const toolPaths = {

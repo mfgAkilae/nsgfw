@@ -214,6 +214,48 @@ async function readCommittedZone(
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
 });
+test("groups inventory workloads in the Managed ASG Object editor and reviews saved memberships", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.getByRole("link", { name: "Objects", exact: true }).click();
+  await page.getByRole("button", { name: "New Object" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Object type").selectOption("managedAsg");
+  await dialog.getByLabel("Name", { exact: true }).fill("Payments");
+  const search = dialog.getByRole("searchbox");
+  await search.fill("web-vm");
+  await dialog
+    .getByRole("checkbox", { name: "VM · web-vm", exact: true })
+    .check();
+  await dialog.getByRole("checkbox", { name: /web-second ·/ }).uncheck();
+  await search.fill("10.26.3.4");
+  await dialog.getByRole("checkbox", { name: /private-db ·/ }).check();
+  await expect(
+    dialog.getByRole("group", { name: "Private endpoints (by IP)" }),
+  ).toContainText("private-db");
+  await expect(
+    dialog.getByRole("group", { name: /asg-Payments-spoke/i }),
+  ).toContainText("web-primary");
+  await search.fill("scale-set-node");
+  await expect(dialog).toContainText("No matching workloads");
+  await dialog.getByRole("button", { name: "Save Object" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(dialog).toContainText("Managed ASGs and memberships");
+  await expect(dialog).toContainText(
+    "applicationsecuritygroups/asg-payments-spoke",
+  );
+  await expect(dialog).toContainText("networkinterfaces/web-primary");
+  await expect(dialog).not.toContainText("networkinterfaces/web-second");
+  await expect(dialog).not.toContainText(
+    "networkinterfaces/endpoint-interface",
+  );
+});
+
 test("creates an External ASG Address from the normal Object editor", async ({
   page,
 }) => {

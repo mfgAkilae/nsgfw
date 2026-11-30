@@ -24,6 +24,7 @@ export type {
   ZoneSettings,
   RuleBase,
   AddressObject,
+  Workload,
   AddressGroup,
   ServiceObject,
   ServiceGroup,

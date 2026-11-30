@@ -13,6 +13,7 @@ export const environmentMessages = {
     fixedMode: "ARM · fixed at onboarding",
     flushConnection: "Reevaluate existing connections when NSG rules change",
     naming: "Naming patterns",
+    asgPattern: "Managed ASG name pattern",
     nsgPattern: "Managed NSG name pattern",
     resourceGroupPattern: "Resource group pattern",
     checkAccess: "Check Azure access",
@@ -58,6 +59,7 @@ export const environmentMessages = {
     flushConnection:
       "Bestehende Connections bei Änderungen der NSG Rules erneut prüfen",
     naming: "Naming Patterns",
+    asgPattern: "Name Pattern für Managed ASGs",
     nsgPattern: "Name Pattern für Managed NSGs",
     resourceGroupPattern: "Resource Group Pattern",
     checkAccess: "Azure Access prüfen",

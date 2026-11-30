@@ -292,7 +292,15 @@ export async function prepareDeployment(
     );
     const facts = {
       pinnedVnets: stored.inventory.vnets ?? [],
-      asgMembers: pinnedAsgMembers(stored.inventory),
+      asgMembers: pinnedAsgMembers(
+        stored.inventory,
+        (
+          await versionEntities(trx, planVersion)
+            .where("kind", "=", "address")
+            .where(sql<boolean>`value->>'kind'='managedAsg'`)
+            .execute()
+        ).flatMap((v) => (v.kind === "address" ? [v.value] : [])),
+      ),
       observedVnets: observed.flatMap((o) => o.vnets),
     };
     let plan: ReturnType<typeof planWrites>;

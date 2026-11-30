@@ -1,3 +1,4 @@
+import { addWorkloads } from "../../../e2e/onboarding-fixture.js";
 import {
   onboardingCandidate,
   pinnedInventory,
@@ -174,6 +175,156 @@ const putExternalAsg = async (
       object: { kind: "externalAsg", id: "aks", name: "AKS nodes", asgId },
     },
   });
+
+it("publishes pinned Managed ASG memberships and fences ARM execution after a scoped REST review", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const network = externalAsgNetwork();
+  const idle = network.subnets[1]!;
+  addWorkloads(network, zone.subnetId, idle.id);
+  await saveNetworkRead(db, envId, 1, network);
+  const baseline = await edit(admin, "initial", "Initial inventory", "create", {
+    enabled: false,
+  });
+  expect((await post(app, admin, baseline)).statusCode).toBe(201);
+  const catalog = (
+    await app.inject({ url: "/api/objects/workloads", cookies: admin })
+  ).json<{ workload: import("@nsgfw/model").Workload }[]>();
+  expect(catalog.map((c) => c.workload.name).sort()).toEqual([
+    "private-db",
+    "web-primary",
+    "web-second",
+  ]);
+  const nic = catalog.find((c) => c.workload.name === "web-primary")!.workload;
+  const pe = catalog.find(
+    (c) => c.workload.kind === "privateEndpoint",
+  )!.workload;
+  const put = async (
+    cookies: typeof admin,
+    workloads: unknown[],
+    verb = "create",
+    name = "Payments",
+  ) =>
+    app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/payments",
+      cookies,
+      headers: { origin },
+      payload: {
+        token: (await workspace(cookies)).token,
+        verb,
+        object: { id: "payments", name, kind: "managedAsg", workloads },
+      },
+    });
+  const limited = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','test')`.execute(
+    db,
+  );
+  const scoped = await session(limited, false);
+  const restricted = await app.inject({
+    url: "/api/objects/workloads",
+    cookies: scoped,
+  });
+  expect(restricted.body).not.toContain(pe.id);
+  expect((await put(scoped, [pe.id])).statusCode).toBe(422);
+  const created = await put(admin, [
+    { ...nic, managedAsgId: "forged", addresses: [] },
+    pe.id,
+  ]);
+  expect(created.statusCode, created.body).toBe(200);
+  expect(created.body).not.toContain("forged");
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: admin,
+          })
+        ).json().summary?.reason,
+    )
+    .toBe("managedAsgWriterRequired");
+  await db
+    .insertInto("permission_check")
+    .values({
+      environment_id: envId,
+      scope: "/subscriptions/" + subscriptionId,
+      role: "ASG Writer",
+      missing: [],
+      unverified: [],
+    })
+    .execute();
+  const draft = await edit(admin, "access", "Payments access", "create", {
+    source: ["payments"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const get = () =>
+    app.inject({
+      url:
+        "/api/change-sets/" +
+        draft.setId +
+        "/previews/" +
+        String(draft.revision),
+      cookies: admin,
+    });
+  const preview = (await get()).json().artifact;
+  expect(preview.status).toBe("ready");
+  const asgId = externalAsgId.replace(/aks$/, "asg-payments-estate");
+  expect(preview.preview.managedAsgs).toMatchObject([
+    { kind: "added", after: { id: asgId, members: [{ id: nic.id }] } },
+  ]);
+  const inbound = preview.preview.nsgs.flatMap(
+    (n: { rules: unknown[] }) => n.rules,
+  );
+  expect(JSON.stringify(inbound)).toContain(asgId);
+  expect(JSON.stringify(inbound)).toContain("10.26.3.4");
+  const fresh = structuredClone(network);
+  fresh.networkInterfaces.find(
+    (n) => n.name === "web-primary",
+  )!.ipConfigurations[0]!.address = "10.26.2.99";
+  await saveNetworkRead(db, envId, 1, fresh);
+  expect((await get()).json().artifact).toEqual(preview);
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const retained = await db
+    .selectFrom("rule_base_value")
+    .select("value")
+    .where("kind", "=", "address")
+    .where("id", "=", "payments")
+    .executeTakeFirstOrThrow();
+  expect(JSON.stringify(retained)).toContain("10.26.2.10");
+  expect(JSON.stringify(retained)).not.toContain("10.26.2.99");
+  const fake = deploymentFixture(zone.subnetId),
+    budget = sharedReadBudget(db);
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    driftFixture(zone.subnetId).transport,
+  );
+  await armDeploymentJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(tenantId, read),
+    deploymentArm(fakeCredential, budget, fake.transport),
+    options.commitPrecheck,
+  ).deploy(tenantId, envId);
+  expect(fake.writes).toEqual([]);
+  expect(
+    (
+      await sql`select status,error from arm_deployment where version=2`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { status: "failed", error: "Managed ASG member steps required." },
+  ]);
+  const renamed = await put(admin, [nic.id, pe.id], "edit", "Renamed");
+  expect(renamed.statusCode, renamed.body).toBe(200);
+  expect(renamed.body).toContain(asgId);
+  expect(renamed.body).not.toContain("10.26.2.99");
+}, 30000);
 
 it("authors an External ASG through REST and keeps new member IPs out of unrelated Commits until Adopt", async () => {
   const admin = await session(randomUUID());
@@ -484,8 +635,11 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
       expect(original.at(-1)?.name).toBe("039a-rule-base-generation");
       await migrate(db);
       const upgraded = await ledger();
-      expect(upgraded.slice(0, -1)).toEqual(original);
-      expect(upgraded.at(-1)?.name).toBe("039b-external-asg");
+      expect(upgraded.slice(0, original.length)).toEqual(original);
+      expect(upgraded.slice(original.length).map((r) => r.name)).toEqual([
+        "039b-external-asg",
+        "039c-managed-asg",
+      ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
       await expect(

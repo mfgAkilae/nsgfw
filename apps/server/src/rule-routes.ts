@@ -759,6 +759,12 @@ export function ruleRoutes(
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.get("/api/objects/workloads", async (req, reply) => {
+      const result = await workspace(req, { verb: "workloads" });
+      return reply
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
+    });
     for (const method of ["PUT", "DELETE"] as const) {
       scope.route<{
         Params: {

@@ -1,3 +1,8 @@
+import {
+  workloadCatalog,
+  bindWorkloads,
+  readableWorkload,
+} from "./managed-asg.js";
 import { publishedCatalogRules } from "./rule-base-validation.js";
 import {
   flagOptions,
@@ -132,6 +137,7 @@ type Edit =
       | TableAction
       | ({ verb: "onboard" } & ZoneOnboardingInput)
     ))
+  | { verb: "workloads" }
   | { verb: "inspectRemoval"; id: string }
   | ({ verb: "proposeZone" } & Pick<
       ZoneOnboardingInput,
@@ -214,6 +220,7 @@ export async function ruleWorkspace(
     !("token" in edit);
   const mode =
     !edit ||
+    edit.verb === "workloads" ||
     edit.verb === "proposeZone" ||
     edit.verb === "inspectRemoval" ||
     edit.verb === "warnings" ||
@@ -233,6 +240,7 @@ export async function ruleWorkspace(
       };
       const needsEditor =
         !!edit &&
+        edit.verb !== "workloads" &&
         edit.verb !== "warnings" &&
         edit.verb !== "folderView" &&
         !readsSettings;
@@ -354,6 +362,15 @@ export async function ruleWorkspace(
       const zoneOps = set ? await zoneOperations(trx, set.id) : [];
       const committedZones = base.zones;
       base.zones = replayZones(committedZones, zoneOps);
+      if (edit?.verb === "workloads") {
+        const catalog = await workloadCatalog(
+          trx,
+          author.tenant,
+          base.zones,
+          access,
+        );
+        return { status: 200, body: [...catalog.candidates.values()] } as const;
+      }
       const operations = set ? await ruleOperations(trx, set.id) : [];
       let rules = replayRules(base.rules, operations);
       const folderOps = await folderOperations(trx, set?.id);
@@ -544,7 +561,16 @@ export async function ruleWorkspace(
                 }
               : null,
             objects: [
-              ...base.addresses,
+              ...base.addresses.map((o) =>
+                o.kind === "managedAsg" && !access.instance
+                  ? {
+                      ...o,
+                      workloads: o.workloads.filter((w) =>
+                        readableWorkload(w, base.zones, access),
+                      ),
+                    }
+                  : o,
+              ),
               ...base.services,
               ...base.serviceGroups,
             ],
@@ -1318,7 +1344,20 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           } as const;
       }
       if (ruleEdit.verb === "object") {
-        const result = prepareObject({ ...base, rules }, ruleEdit, serviceTags);
+        const bound = await bindWorkloads(
+          trx,
+          author.tenant,
+          access,
+          base,
+          ruleEdit.id,
+          ruleEdit.value,
+        );
+        if (bound.status !== undefined) return bound;
+        const result = prepareObject(
+          { ...base, rules },
+          { ...ruleEdit, value: bound.value },
+          serviceTags,
+        );
         if (result.status === 422 && result.body.usedBy && !access.instance) {
           const { visible } = await visibility();
           return {
@@ -1406,7 +1445,23 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             "]",
           reason:
             "Changed " + ruleEdit.collection + " in the current Change set",
-          scopes: [...scopes, ...editScopes(base, usedBy, updatedInventory)],
+          scopes: [
+            ...scopes,
+            ...editScopes(base, usedBy, updatedInventory),
+            ...zoneScopes(
+              base.zones.filter((z) =>
+                [previous, result.value].some(
+                  (o) =>
+                    o?.kind === "managedAsg" &&
+                    o.workloads.some((w) =>
+                      w.addresses.some(
+                        (c) => c.subnetId === z.subnetId.toLowerCase(),
+                      ),
+                    ),
+                ),
+              ),
+            ),
+          ],
         });
         changedObjects.add(ruleEdit.id);
         await updatePointer(active);

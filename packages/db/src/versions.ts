@@ -206,6 +206,7 @@ export async function publicationFacts(
       "name",
       "scope",
       "deployment_mode as deploymentMode",
+      "asg_pattern as asgPattern",
       "nsg_pattern as nsgPattern",
       "resource_group_pattern as resourceGroupPattern",
       "drift_poll_minutes as driftPollMinutes",
@@ -416,7 +417,7 @@ async function replaceValues(
     table === "rule_base_value"
       ? sql``
       : sql`and (
-    prev.kind = any(${[...translationFactKinds, "environmentSetting", "environmentSettingsRecorded"]}::text[])
+    prev.kind = any(${[...translationFactKinds, "managedAsgHold", "environmentSetting", "environmentSettingsRecorded"]}::text[])
     or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
   await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
@@ -478,7 +479,7 @@ export async function publishVersion(
       ...translationValues(snapshot),
     ];
   }
-  await sql`select set_config('nsgfw.external_asg_publication',${request.setId},true),
+  await sql`select set_config('nsgfw.managed_asg_publication',${request.setId},true),set_config('nsgfw.external_asg_publication',${request.setId},true),
     set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
     trx,
   );
@@ -527,6 +528,44 @@ export async function publishVersion(
       trx,
     );
   await replaceValues(trx, "rule_base_value", number, baseValues);
+  // Hold precisely the Environments which own a planned membership or consume
+  // its local reference / remote IP fallback until member steps are executable.
+  const objectIds = new Set<string>(),
+    asgIds = new Set<string>(),
+    holds = new Set<string>();
+  for (const object of snapshot.base.addresses) {
+    if (object.kind !== "managedAsg") continue;
+    for (const member of object.workloads) {
+      if (!member.managedAsgId) continue;
+      holds.add(member.environmentId);
+      objectIds.add(object.id);
+      asgIds.add(member.managedAsgId);
+    }
+  }
+  if (asgIds.size) {
+    const owners = new Map(
+      snapshot.base.zones.map((z) => [z.id, z.environmentId]),
+    );
+    for (const nsg of snapshot.nsgs) {
+      const env = owners.get(nsg.zoneId);
+      if (
+        env &&
+        [...nsg.inbound, ...nsg.outbound].some(
+          (r) =>
+            "sourcePartition" in r &&
+            ([r.sourcePartition, r.destinationPartition].some(
+              (p) => p[0] === "fallback" && objectIds.has(p[1]),
+            ) ||
+              [...r.source, ...r.destination].some((id) =>
+                asgIds.has(id.toLowerCase()),
+              )),
+        )
+      )
+        holds.add(env);
+    }
+  }
+  for (const env of holds)
+    facts.push({ kind: "managedAsgHold", id: env, value: true });
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
     trx,

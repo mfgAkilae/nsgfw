@@ -1,3 +1,5 @@
+import type { RuleBase } from "@nsgfw/model";
+import { managedAsgs } from "./managed-asg.js";
 import type { PlacementInventory } from "./types.js";
 import { isDeepStrictEqual } from "node:util";
 import { vnetSpaces } from "./evaluate.js";
@@ -87,7 +89,10 @@ export function versionWriteState(
 /** ASG membership can change outside the Tool. For one plan, compare both
  * policies against the same pinned membership so a live join is not treated
  * as a change caused by an NSG write. */
-export function pinnedAsgMembers(inventory: PlacementInventory) {
+export function pinnedAsgMembers(
+  inventory: PlacementInventory,
+  addresses: RuleBase["addresses"] = [],
+) {
   const result = new Map<string, string[]>();
   for (const asg of inventory.externalAsgs ?? []) {
     if (!("members" in asg)) continue;
@@ -100,6 +105,13 @@ export function pinnedAsgMembers(inventory: PlacementInventory) {
       ),
     );
   }
+  for (const group of managedAsgs(addresses).values())
+    result.set(
+      group.id,
+      group.members.flatMap((w) =>
+        w.addresses.map((c) => c.address).filter((a) => !a.includes(":")),
+      ),
+    );
   return result;
 }
 

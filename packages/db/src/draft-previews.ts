@@ -114,7 +114,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -286,6 +286,20 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
+  const writerScopes =
+    base.addresses.some((o) => o.kind === "managedAsg") ||
+    objects.some((o) => o.value?.kind === "managedAsg")
+      ? (
+          await sql<{
+            scope: string;
+            id: string;
+          }>`select e.id,p.scope from permission_check p join environment e on e.id=p.environment_id
+       join environment_member m on m.environment_id=e.id and m.resource=lower(p.scope)
+       where e.tenant_id=${set.tenant_id} and e.inventory='verified' and p.role='ASG Writer' and cardinality(p.missing)=0 and cardinality(p.unverified)=0`.execute(
+            trx,
+          )
+        ).rows.map((r) => r.id + "|" + r.scope.toLowerCase())
+      : [];
   const pinned = await (readTranslation
     ? readTranslation(trx, set.tenant_id, set.base_version)
     : pinnedTranslation(trx, set.base_version));
@@ -297,6 +311,7 @@ export async function loadPreviewSource(
       policy,
       deployment,
     ),
+    writerScopes,
     retranslationEngine: set.retranslationEngine,
     baseVersion: set.base_version,
     adopt: set.adopt,
@@ -473,6 +488,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
   }
   return {
     ...(source.imports.length && { imports: source.imports }),
+    writerScopes: source.writerScopes,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

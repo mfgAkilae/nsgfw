@@ -18,6 +18,7 @@ const fields = {
   name: "environmentName",
   scope: "scopeType",
   deploymentMode: "mode",
+  asgPattern: "asgPattern",
   nsgPattern: "nsgPattern",
   resourceGroupPattern: "resourceGroupPattern",
 } as const;
@@ -103,6 +104,7 @@ export function Environments({
     [ids, setIds] = useState(""),
     [group, setGroup] = useState("");
   const [nsg, setNsg] = useState(patternDefaults.nsgPattern),
+    [asg, setAsg] = useState(patternDefaults.asgPattern),
     [rg, setRg] = useState(patternDefaults.resourceGroupPattern);
   const [flushConnection, setFlushConnection] = useState(false);
   const [checked, setChecked] = useState<PermissionCheck>();
@@ -168,6 +170,7 @@ export function Environments({
     setIds("");
     setGroup("");
     setKind("subscriptions");
+    setAsg(patternDefaults.asgPattern);
     setNsg(patternDefaults.nsgPattern);
     setRg(patternDefaults.resourceGroupPattern);
     setChecked(undefined);
@@ -193,7 +196,12 @@ export function Environments({
               },
         ...(step === "scope"
           ? patternDefaults
-          : { nsgPattern: nsg, resourceGroupPattern: rg, flushConnection }),
+          : {
+              asgPattern: asg,
+              nsgPattern: nsg,
+              resourceGroupPattern: rg,
+              flushConnection,
+            }),
       },
     });
   }
@@ -225,7 +233,9 @@ export function Environments({
                 {t(
                   env.check.inventory === "verified" &&
                     env.check.roles.every(
-                      (r) => !r.missing.length && !r.unverified.length,
+                      (r) =>
+                        r.role === "ASG Writer" ||
+                        (!r.missing.length && !r.unverified.length),
                     )
                     ? "verified"
                     : "incomplete",
@@ -238,6 +248,10 @@ export function Environments({
                   : t("subscriptions")}
               </p>
               <p>{env.subscriptionIds.join(", ") || t("noSubscriptions")}</p>
+              <p>
+                {t("asgPattern")} ·{" "}
+                <code>{env.asgPattern ?? patternDefaults.asgPattern}</code>
+              </p>
               <p>
                 {t("nsgPattern")} · <code>{env.nsgPattern}</code>
               </p>
@@ -341,6 +355,17 @@ export function Environments({
                   />
                   <small>
                     {"{vnet} · {subnet} · {vnetResourceGroup} · {region}"}
+                  </small>
+                </label>
+                <label>
+                  {t("asgPattern")}
+                  <input
+                    required
+                    value={asg}
+                    onChange={(e) => setAsg(e.target.value)}
+                  />
+                  <small>
+                    {"{object} · {vnet} · {vnetResourceGroup} · {region}"}
                   </small>
                 </label>
                 <label>

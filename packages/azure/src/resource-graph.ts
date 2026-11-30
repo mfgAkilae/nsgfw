@@ -12,6 +12,7 @@ const networks = "microsoft.network/virtualnetworks";
 const asgs = "microsoft.network/applicationsecuritygroups";
 const nsgs = "microsoft.network/networksecuritygroups";
 const gateways = "microsoft.network/applicationgateways";
+const vms = "microsoft.compute/virtualmachines";
 const interfaces = "microsoft.network/networkinterfaces";
 const scaleSetInterfaces =
   "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces";
@@ -19,7 +20,7 @@ const endpoints = "microsoft.network/privateendpoints";
 const subscriptions = "microsoft.resources/subscriptions";
 const resourceGroups = subscriptions + "/resourcegroups";
 // Include subscription witnesses: an inaccessible subscription can disappear from ARG without an error.
-const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}', '${asgs}')
+const query = `Resources | where type in~ ('${networks}', '${vms}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}', '${asgs}')
 | union (ComputeResources | where type =~ '${scaleSetInterfaces}')
 | union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
 | project id, name, type, location, properties, managedBy, tags
@@ -194,6 +195,7 @@ export async function readNetworkInventory(
     nsgs: [],
     vnets: [],
     subnets: [],
+    workloadCatalogComplete: true,
     networkInterfaces: [],
     privateEndpoints: [],
     privateEndpointSubnetIds: [],
@@ -421,6 +423,8 @@ export async function readNetworkInventory(
         }
         break;
       }
+      case vms:
+        break;
       case endpoints: {
         const networkInterfaceIds = list(props.networkInterfaces).map(ref);
         if (!networkInterfaceIds.length) incomplete();
@@ -445,7 +449,18 @@ export async function readNetworkInventory(
           return { subnetId: ref(config.subnet), address };
         });
         if (!ipConfigurations.length) incomplete();
+        const vmId =
+          props.virtualMachine == null ? undefined : ref(props.virtualMachine);
+        const vm = vmId && rows.get(vmId);
+        // Flexible VMSS NICs have ordinary Microsoft.Network resource IDs.
+        const scaleSet =
+          type === scaleSetInterfaces ||
+          (vmId && !vm) ||
+          vmId?.includes("/virtualmachinescalesets/") ||
+          (vm && record(vm.properties ?? {}).virtualMachineScaleSet != null);
         result.networkInterfaces.push({
+          ...(vmId && { vmId }),
+          ...(scaleSet && { scaleSet: true as const }),
           id: key,
           name,
           ipForwarding: bool(props.enableIPForwarding),

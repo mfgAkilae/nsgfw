@@ -144,6 +144,7 @@ export function EnvironmentForm({ env }: { env: Environment }) {
         patch={(f, fields) =>
           environmentSettingsInput.partial().parse(
             fields.edited({
+              asgPattern: str(f, "asgPattern"),
               nsgPattern: str(f, "nsgPattern"),
               resourceGroupPattern: str(f, "resourceGroupPattern"),
               driftPollMinutes: Number(f.get("driftPollMinutes")),
@@ -156,10 +157,12 @@ export function EnvironmentForm({ env }: { env: Environment }) {
       >
         {(fields) => (
           <>
-            {(["nsgPattern", "resourceGroupPattern"] as const).map((k) => (
+            {(
+              ["asgPattern", "nsgPattern", "resourceGroupPattern"] as const
+            ).map((k) => (
               <label key={k}>
                 {t(k)}
-                <input required {...fields.text(k, env[k])} />
+                <input required {...fields.text(k, env[k] ?? "")} />
               </label>
             ))}
             {(["driftPollMinutes", "hitsWindowDays"] as const).map((k) => (

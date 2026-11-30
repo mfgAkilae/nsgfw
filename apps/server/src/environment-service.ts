@@ -92,6 +92,7 @@ async function inspect(
           roles: await checkScope(verified ? azure : undefined, resource, [
             "Reader",
             "Writer",
+            "ASG Writer",
           ]),
         };
       }),

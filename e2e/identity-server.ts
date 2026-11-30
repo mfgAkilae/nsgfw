@@ -38,6 +38,7 @@ import {
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import {
+  addWorkloads,
   importFixture,
   vnetId,
   group,
@@ -666,6 +667,21 @@ if (!adminSetup) {
       })
       .execute();
     const snapshot = importFixture();
+    addWorkloads(
+      snapshot,
+      zone.vnetId + "/subnets/blue",
+      zone.vnetId + "/subnets/green",
+    );
+    await db
+      .insertInto("permission_check")
+      .values({
+        environment_id: zone.environmentId,
+        scope: "/subscriptions/" + subscription,
+        role: "ASG Writer",
+        missing: [],
+        unverified: [],
+      })
+      .execute();
     snapshot.externalAsgs = [
       {
         id: zone.managedNsgId.replace(

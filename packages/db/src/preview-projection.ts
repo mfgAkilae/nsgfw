@@ -167,6 +167,37 @@ export async function projectPreview(
   }
   const p = artifact.preview;
   const preview = {
+    ...(p.managedAsgs && {
+      managedAsgs: p.managedAsgs.flatMap<
+        NonNullable<typeof p.managedAsgs>[number]
+      >((change) => {
+        const visibleGroup = (g: typeof group) => ({
+          ...g,
+          members: g.members.filter((m) =>
+            m.addresses.every(
+              (c) =>
+                resource(c.subnetId) ||
+                (!denied.has(c.subnetId.toLowerCase()) &&
+                  access.canReadZone({
+                    id: "",
+                    environmentId: m.environmentId,
+                    vnetId: m.vnetId,
+                  })),
+            ),
+          ),
+        });
+        const group = "after" in change ? change.after : change.before;
+        const before =
+          "before" in change ? visibleGroup(change.before) : undefined;
+        const after =
+          "after" in change ? visibleGroup(change.after) : undefined;
+        if (!before?.members.length && !after?.members.length) return [];
+        if (before && after)
+          return [{ kind: "changed" as const, before, after }];
+        if (before) return [{ kind: "removed" as const, before }];
+        return after ? [{ kind: "added" as const, after }] : [];
+      }),
+    }),
     nsgs: p.nsgs.filter((n) => resource(n.managedNsgId)),
     affectedZoneIds: p.affectedZoneIds.filter((id) => zones.has(id)),
     usage: p.usage.filter((u) => resource(u.managedNsgId)),

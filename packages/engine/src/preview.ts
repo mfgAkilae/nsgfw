@@ -1,3 +1,4 @@
+import { managedAsgs } from "./managed-asg.js";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { PolicyRow, PlanPolicy } from "./flow-space.js";
 import type { RuleBase } from "@nsgfw/model";
@@ -109,5 +110,21 @@ export function previewResources(before: TargetVersion, after: TargetVersion) {
     } else if (b) links.push({ kind: "added", after: b });
     else if (a) links.push({ kind: "removed", before: a });
   }
-  return { nsgs, associations: links };
+  const previous = managedAsgs(before.base.addresses);
+  const target = managedAsgs(after.base.addresses);
+  type Group = NonNullable<ReturnType<typeof target.get>>;
+  const changes: Change<Group>[] = [];
+  for (const id of new Set([...previous.keys(), ...target.keys()])) {
+    const a = previous.get(id),
+      b = target.get(id);
+    if (equal(a, b)) continue;
+    if (a && b) changes.push({ kind: "changed", before: a, after: b });
+    else if (b) changes.push({ kind: "added", after: b });
+    else if (a) changes.push({ kind: "removed", before: a });
+  }
+  return {
+    nsgs,
+    associations: links,
+    ...(changes.length && { managedAsgs: changes }),
+  };
 }

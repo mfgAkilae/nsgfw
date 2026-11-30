@@ -108,6 +108,7 @@ export function updateEnvironmentSettings(
       .executeTakeFirst();
     if (!env) return 404;
     const fields = {
+      asg_pattern: patch.asgPattern,
       nsg_pattern: patch.nsgPattern,
       resource_group_pattern: patch.resourceGroupPattern,
       drift_poll_minutes: patch.driftPollMinutes,

@@ -20,7 +20,7 @@ grant select on environment, environment_member, permission_check to :"api_role"
 grant insert on environment to :"api_role";
 grant update(inventory,checked_at,next_check_at) on environment to :"api_role";
 grant insert,delete on environment_member,permission_check to :"api_role";
-grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to :"api_role";
+grant update(asg_pattern,nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to :"api_role";
 grant select,insert,update on instance_settings to :"worker_role",:"api_role";
 grant select on instance_approval_event to :"worker_role",:"api_role";
 grant select, insert, update(language, theme, setup_hidden) on user_preferences to :"worker_role", :"api_role";

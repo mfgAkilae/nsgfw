@@ -145,6 +145,11 @@ function inventorySelectors(
         const b = after.coverage.vnets.get(id)?.addressSpaces;
         if (changedVnets.has(id) || !equal(a, b)) inspect.add(object.id);
         prefixes = coverage.vnets.get(id)?.addressSpaces;
+      } else if (object.kind === "managedAsg") {
+        if (zoneSubnetsChanged) inspect.add(object.id);
+        prefixes = object.workloads.flatMap((w) =>
+          w.addresses.map((c) => c.address),
+        );
       } else if (object.kind === "externalAsg") {
         const id = object.asgId.toLowerCase();
         if (
@@ -252,7 +257,12 @@ export function dependencies(
     if (old && next) {
       const oldFacts = before.localFacts(old);
       const newFacts = after.localFacts(next);
-      if (!equal(oldFacts, newFacts)) targets.add(id);
+      if (
+        !equal(oldFacts, newFacts) ||
+        before.coverage.pinnedEndpoints.has(old.subnetId.toLowerCase()) !==
+          after.coverage.pinnedEndpoints.has(next.subnetId.toLowerCase())
+      )
+        targets.add(id);
       if (oldFacts.gateway !== newFacts.gateway) affected.add(id);
     }
     if (!old || !next) inspect.add(anyAddress.id);
@@ -292,6 +302,14 @@ export function dependencies(
     zoneSubnetsChanged,
   );
   objectChanges(before.base, after.base, changedSelectors, inspect, proof);
+  for (const version of [before, after]) {
+    for (const object of version.base.addresses) {
+      if (object.kind !== "managedAsg" || !changedSelectors.has(object.id))
+        continue;
+      for (const zone of version.coverage.coveredZoneIds([object.id]))
+        affected.add(zone);
+    }
+  }
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);
   const moved = movedRules(

@@ -22,6 +22,7 @@ export const environmentScope = z.discriminatedUnion("kind", [
   }),
 ]);
 export const patternDefaults = {
+  asgPattern: "asg-{object}-{vnet}",
   nsgPattern: "nsg-{vnet}-{subnet}",
   resourceGroupPattern: "{vnetResourceGroup}",
 };
@@ -37,6 +38,18 @@ export const environmentInput = z.strictObject({
   scope: environmentScope,
   deploymentMode: z.literal("ARM"),
   flushConnection: z.boolean().optional(),
+  asgPattern: z
+    .string()
+    .refine((pattern) => {
+      const name = pattern.replace(
+        /\{(?:object|vnet|vnetResourceGroup|region)\}/g,
+        "x",
+      );
+      return (
+        name.length <= 80 && /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_])?$/i.test(name)
+      );
+    })
+    .optional(),
   nsgPattern: z.string().refine((pattern) => {
     const name = pattern.replace(
       /\{(?:vnet|subnet|vnetResourceGroup|region)\}/g,
@@ -68,7 +81,7 @@ export const operationalDefaults = {
   flushConnection: false,
 };
 export const environmentSettingsInput = environmentInput
-  .pick({ nsgPattern: true, resourceGroupPattern: true })
+  .pick({ asgPattern: true, nsgPattern: true, resourceGroupPattern: true })
   .extend({
     driftPollMinutes: z.int().min(1).max(1440),
     flushConnection: z.boolean(),
@@ -94,7 +107,7 @@ export type EnvironmentScope = z.infer<typeof environmentScope>;
 export type EnvironmentInput = z.infer<typeof environmentInput>;
 export const roleCheck = z.object({
   scope: z.string(),
-  role: z.enum(["Reader", "Writer"]),
+  role: z.enum(["Reader", "Writer", "ASG Writer"]),
   missing: z.array(z.string()),
   unverified: z.array(z.string()),
 });

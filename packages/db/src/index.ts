@@ -65,6 +65,7 @@ import * as folders from "./migrations/034-rule-folders.js";
 import * as retranslation from "./migrations/038-engine-retranslation.js";
 import * as emergency from "./migrations/036-emergency-commit.js";
 import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
+import * as managedAsg from "./migrations/039c-managed-asg.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
@@ -225,6 +226,7 @@ const migrations = {
   "039-folder-history": folderHistory,
   "039a-rule-base-generation": ruleBaseGeneration,
   "039b-external-asg": externalAsg,
+  "039c-managed-asg": managedAsg,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

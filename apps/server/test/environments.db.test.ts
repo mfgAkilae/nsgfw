@@ -554,6 +554,12 @@ it("returns every missing action per scope, keeps unknowns distinct and requires
       unverified: [],
     },
     {
+      role: "ASG Writer",
+      scope: subscriptionScope(a),
+      missing: [...requiredActions["ASG Writer"]],
+      unverified: [],
+    },
+    {
       role: "Reader",
       scope: subscriptionScope(b),
       missing: [],
@@ -563,6 +569,14 @@ it("returns every missing action per scope, keeps unknowns distinct and requires
       role: "Writer",
       scope: subscriptionScope(b),
       missing: ["Microsoft.Network/virtualNetworks/subnets/write"],
+      unverified: [],
+    },
+    {
+      role: "ASG Writer",
+      scope: subscriptionScope(b),
+      missing: requiredActions["ASG Writer"].filter((a) =>
+        a.endsWith("/write"),
+      ),
       unverified: [],
     },
     {
@@ -576,6 +590,12 @@ it("returns every missing action per scope, keeps unknowns distinct and requires
       scope: subscriptionScope(c),
       missing: [],
       unverified: [...requiredActions.Writer],
+    },
+    {
+      role: "ASG Writer",
+      scope: subscriptionScope(c),
+      missing: [],
+      unverified: [...requiredActions["ASG Writer"]],
     },
   ]);
   expect(await list()).toEqual([]);
