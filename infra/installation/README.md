@@ -62,6 +62,19 @@ snapshot until recovery is accepted. The application records the source and UTC
 time during startup. Check the Recovery reason, Instance ID and Azure evidence
 before reopening writes. Follow the [Recovery runbook](../../docs/runbooks/backup-recovery-exit.md).
 
+### Size
+
+The Instance runs two replicas of the combined container, each with 4 vCPU
+and 8 GiB, the largest Consumption size. Each replica serves the API, starts
+four Preview worker threads (`NSGFW_PREVIEW_WORKERS`) and runs the Deployment
+Worker. The Deployment lease lets one worker write an Environment at a time.
+A replica admits four Rule writes at once, so the second replica halves the
+queue of a 20-Editor burst. In the [Full Estate measurement](../../docs/performance/preview-slots-29cb5350/README.md)
+one 4 vCPU replica reached a Preview p95 of 3.8 s and two replicas 2.5 to
+3.6 s, above the 2 s target for 200 NSGs. Memory peaked at 3.4 GiB per
+replica plus the Deployment Worker's measured 0.45 GiB. Check the PostgreSQL
+server's CPU when you raise replicas: the waves used up to two cores.
+
 ### Ingress and health
 
 From a client on the VNet, resolve the private origin to the environment's

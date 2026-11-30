@@ -12,8 +12,13 @@ HTTPS proxy publishes a host port. By default it listens on loopback.
 
 Compose limits the separate Deployment Worker to 2 vCPU and 4 GiB of RAM.
 The full-estate sizing run confirmed 201 NSG writes at these limits. Allow
-additional host capacity for the API (including Preview), PostgreSQL and the
-proxy. [Worker sizing and measurement](../../docs/performance/worker-sizing.md)
+additional host capacity for the API, PostgreSQL and the proxy. [Worker sizing and measurement](../../docs/performance/worker-sizing.md)
+
+Compose limits the API to 4 vCPU and 8 GiB. It then starts four Preview worker
+threads, each holding about 350 MiB once loaded. A Full Estate wave of 20
+Editors peaked at 3.4 GiB and reached a Preview p95 of 3.8 s at this limit,
+above the 2 s target. To change the thread count, change `cpus` or add
+`NSGFW_PREVIEW_WORKERS` to `api`, and keep the memory limit in step. [Preview slot measurement](../../docs/performance/preview-slots-29cb5350/README.md)
 
 ## Register the Tool identity
 

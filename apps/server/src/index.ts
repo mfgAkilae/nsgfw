@@ -164,6 +164,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
             readRecoveryResources(read, subscriptions),
         }),
         ...(paths && { paths }),
+        ...(config.previewWorkers !== undefined && {
+          previewWorkers: config.previewWorkers,
+        }),
         ...(azure && { azure }),
         ...(credential && {
           recoveryArm: deploymentArm(credential, budget),
