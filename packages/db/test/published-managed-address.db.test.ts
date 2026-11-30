@@ -143,3 +143,70 @@ it("preserves a serving Role policy through 039c and reuses only visible, curren
     await db.destroy();
   }
 });
+
+it("waits for a publication in another schema before 039c writes the Rule Base", async () => {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw Error("Missing test database");
+  const schema = "managed_lock_" + randomUUID().replaceAll("-", "");
+  const address = new URL(url);
+  address.searchParams.set("options", "-c search_path=" + schema);
+  const db = openDatabase(address.href, "migrate");
+  const other = openDatabase(url, "migrate");
+  try {
+    await db.schema.createSchema(schema).execute();
+    const previous = new Migrator({
+      db,
+      migrationTableSchema: schema,
+      provider: new FileMigrationProvider({
+        fs,
+        path,
+        migrationFolder: fileURLToPath(
+          new URL("../dist/migrations/", import.meta.url),
+        ),
+        import: (file) =>
+          import(pathToFileURL(file).href) as Promise<Migration>,
+      }),
+    });
+    const { error } = await previous.migrateTo("039b-external-asg");
+    if (error) throw Error("039b migration failed", { cause: error });
+    const publication = await other.startTransaction().execute();
+    let upgrade: Promise<void> | undefined;
+    try {
+      const {
+        rows: [holder],
+      } = await sql<{
+        pid: number;
+      }>`select pg_backend_pid() as pid, pg_advisory_xact_lock(1314080582,69)`.execute(
+        publication,
+      );
+      if (!holder) throw Error("Publication session did not return a PID");
+      upgrade = migrate(db);
+      void upgrade.catch(() => undefined);
+      await expect
+        .poll(async () => {
+          const { rows } = await sql<{
+            waiting: boolean;
+          }>`select exists(select from pg_stat_activity a where a.datname=current_database()
+            and ${holder.pid}=any(pg_blocking_pids(a.pid))) as waiting`.execute(
+            db,
+          );
+          return rows[0]?.waiting;
+        })
+        .toBe(true);
+      await publication.commit().execute();
+    } catch (failure) {
+      await publication.rollback().execute();
+      throw failure;
+    }
+    await upgrade;
+    const { rows } = await sql<{
+      name: string;
+    }>`select name from kysely_migration where name='039c-managed-asg'`.execute(
+      db,
+    );
+    expect(rows).toEqual([{ name: "039c-managed-asg" }]);
+  } finally {
+    await db.schema.dropSchema(schema).ifExists().cascade().execute();
+    await Promise.all([db.destroy(), other.destroy()]);
+  }
+});
