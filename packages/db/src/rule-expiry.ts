@@ -156,6 +156,7 @@ async function canClaimExpiry(
   zones: RuleBase["zones"],
   affected: string[],
   escalated?: boolean,
+  management = false,
 ) {
   if (!hasRole(grants, "editor")) return false;
   if (escalated ?? (await expiryEscalated(db, tenant, setId))) {
@@ -167,6 +168,15 @@ async function canClaimExpiry(
           affected.includes(zone.id) &&
           hasRole(grants, "admin", committedZonePath(nodes, zone)),
       )
+    );
+  }
+  if (management) {
+    if (hasRole(grants, "viewer", ["instance"])) return true;
+    const nodes = await scopeNodes(db, tenant);
+    return zones.some(
+      (zone) =>
+        affected.includes(zone.id) &&
+        hasRole(grants, "viewer", committedZonePath(nodes, zone)),
     );
   }
   return !(
@@ -545,6 +555,7 @@ export async function waitingExpiryProposals(
   tenant: string,
   grants: Awaited<ReturnType<typeof sessionGrants>>,
   ready: ReadonlySet<string>,
+  includeUnsubmitted = false,
 ) {
   const proposals = await liveProposals(db, tenant);
   if (!proposals.length) return [];
@@ -554,7 +565,7 @@ export async function waitingExpiryProposals(
   for (const proposal of proposals) {
     const id = proposal.setId;
     const escalated = await expiryEscalated(db, tenant, id);
-    if (!escalated && !ready.has(id)) continue;
+    if (!includeUnsubmitted && !escalated && !ready.has(id)) continue;
     const affected = denyImpact(source, proposal.proposedRule);
     if (
       await canClaimExpiry(
@@ -565,6 +576,7 @@ export async function waitingExpiryProposals(
         source.base.zones,
         affected,
         escalated,
+        includeUnsubmitted,
       )
     )
       waiting.push({
@@ -573,6 +585,7 @@ export async function waitingExpiryProposals(
           ? ("expiryEscalated" as const)
           : ("expiryCommit" as const),
         canTakeOver: true,
+        canDismiss: escalated,
       });
   }
   return waiting;
@@ -611,7 +624,10 @@ export async function claimExpiryProposal(
   tenant: string,
   actor: AccessActor & { name: string },
   setId: string,
+  options: { management?: boolean; dismissal?: string } = {},
 ) {
+  const { dismissal, management } = options;
+  if (dismissal !== undefined && !dismissal.trim()) return 422;
   const user = actor.id;
   return auditTransaction(db, async (trx, record) => {
     if ((await recoveryStatus(trx, "share")).mode !== "normal") return 409;
@@ -658,9 +674,32 @@ export async function claimExpiryProposal(
         await sessionGrants(trx, tenant, actor, true),
         source.base.zones,
         affected,
+        undefined,
+        management,
       ))
     )
       return 404;
+    if (dismissal !== undefined) {
+      if (own || !(await expiryEscalated(trx, tenant, setId))) return 409;
+      await trx
+        .updateTable("change_set")
+        .set({ discarded: true })
+        .where("id", "=", setId)
+        .execute();
+      record({
+        tenantId: tenant,
+        actorId: user,
+        actor: actor.name,
+        kind: "changeSets",
+        action: "dismissExpiredDeny",
+        subject: setId,
+        setId,
+        reason: dismissal.trim(),
+        result: "success",
+        scopes: await affectedScopes(trx, tenant, source.base.zones, affected),
+      });
+      return 204;
+    }
     if (own) return 200;
     await trx
       .updateTable("change_set")

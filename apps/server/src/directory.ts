@@ -3,6 +3,7 @@ import type { DirectoryPrincipal, PrincipalKind } from "@nsgfw/model/access";
 export interface Directory {
   groups: (id: string, kind?: "user" | "servicePrincipal") => Promise<string[]>;
   search(kind: PrincipalKind, query: string): Promise<DirectoryPrincipal[]>;
+  userExists?(id: string): Promise<boolean>;
 }
 const graph = "https://graph.microsoft.com";
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -104,6 +105,25 @@ export function graphDirectory(
           break;
       }
       throw new Error("Incomplete directory membership");
+    },
+    async userExists(id) {
+      if (!uuid.test(id)) return false;
+      const url = new URL("/v1.0/users/" + id, graph);
+      url.searchParams.set("$select", "id");
+      const response = await transport(url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+        headers: { Authorization: "Bearer " + (await token()) },
+      });
+      if (response.status === 404) return false;
+      if (!response.ok) throw new Error("Directory lookup unavailable");
+      const user = (await response.json()) as { id?: unknown };
+      if (
+        typeof user.id !== "string" ||
+        user.id.toLowerCase() !== id.toLowerCase()
+      )
+        throw new Error("Invalid directory user");
+      return true;
     },
     async search(kind, query) {
       const url = new URL(

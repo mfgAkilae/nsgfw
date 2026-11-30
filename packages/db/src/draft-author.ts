@@ -20,6 +20,7 @@ export async function lockDraftAuthor(
     .selectFrom("user_preferences")
     .select("object_id")
     .where((eb) => eb.and(owner))
-    .forUpdate()
+    // Serialize workspace changes while allowing hand-over's owner foreign key.
+    .forNoKeyUpdate()
     .executeTakeFirstOrThrow();
 }

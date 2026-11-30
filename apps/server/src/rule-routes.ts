@@ -67,6 +67,13 @@ export function ruleRoutes(
       ].includes(route);
       const currentMembership =
         reviewRoute ||
+        route === "/api/change-sets/:id/owner" ||
+        route === "/api/change-sets/:id/take-over" ||
+        route === "/api/change-sets/:id/take-over-expiry" ||
+        route === "/api/change-sets/:id/dismiss" ||
+        route === "/api/change-sets/:id/dismiss-expiry" ||
+        (route === "/api/change-sets" &&
+          (req.query as { all?: string }).all === "true") ||
         route === "/api/change-sets/:id/previews/:revision/handover" ||
         route === "/api/versions/:version/emergency-review" ||
         (req.method === "POST" && route === "/api/versions");

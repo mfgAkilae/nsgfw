@@ -30,7 +30,8 @@ import {
   resolutionAllowed,
   validInventoryProposal,
 } from "./inventory-flags.js";
-import { inventoryActor, neutralSnapshot } from "./inventory-adopt.js";
+import { neutralSnapshot } from "./inventory-adopt.js";
+import { inventoryActor } from "./inventory-delta.js";
 import {
   importedBaseline,
   deployedBaseline,

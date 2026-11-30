@@ -1191,3 +1191,74 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
     }
   },
 );
+
+it("dismisses a rejected inventory Adopt once and does not regenerate the same cause", async () => {
+  const owner = await session(randomUUID());
+  const network = observed();
+  await poll(network);
+  const [proposal] = (await proposals()).rows;
+  if (!proposal) throw Error("Missing inventory proposal");
+  const path = "/api/change-sets/" + proposal.id;
+  await expect
+    .poll(
+      async () => {
+        await submitPreparedExpiries(
+          db,
+          tenantId,
+          options.checkPlannedPolicies,
+          options.paths,
+        );
+        return (
+          await app.inject({
+            method: "POST",
+            url: path + "/decision",
+            headers: { origin },
+            cookies: owner,
+            payload: {
+              decision: "reject",
+              revision: proposal.revision,
+              comment: "Keep current inventory",
+            },
+          })
+        ).statusCode;
+      },
+      { timeout: 10000 },
+    )
+    .toBe(204);
+  const all = async () =>
+    (
+      await app.inject({ url: "/api/change-sets?all=true", cookies: owner })
+    ).json<{ token: string; all: unknown[] }>();
+  const { token, all: rows } = await all();
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "rejected",
+      takeOver: "managed",
+      canDismiss: true,
+    }),
+  );
+  const dismiss = await app.inject({
+    method: "POST",
+    url: path + "/dismiss",
+    cookies: owner,
+    headers: { origin },
+    payload: { token, reason: "Retain the currently enforced prefixes" },
+  });
+  expect(dismiss.statusCode, dismiss.body).toBe(204);
+  await poll(network);
+  expect((await proposals()).rows).toEqual([]);
+  expect((await all()).all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "discarded",
+      takeOver: null,
+      canDismiss: false,
+    }),
+  );
+  changePrefix(network, "10.0.9.0/24");
+  await poll(network);
+  const regenerated = (await proposals()).rows;
+  expect(regenerated).toHaveLength(1);
+  expect(regenerated[0]?.id).not.toBe(proposal.id);
+}, 30000);
