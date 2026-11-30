@@ -404,7 +404,7 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
       "/fixture/writer-repository/" + mode,
     );
     expect(response.ok()).toBe(true);
-    return (await response.json()) as { reads: number };
+    return (await response.json()) as { reads: number; revision: string };
   };
   const read = async () => {
     const response = await page.request.get(endpoint);
@@ -425,10 +425,13 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
     review.getByText("Environment repository · Unknown or incomplete"),
   ).toBeVisible();
   for (const mode of ["denied", "truncated", "missing", "partial", "moving"]) {
-    await setMode(mode);
+    const head = await setMode(mode);
     expect(await repository()).toEqual({
       source: "repository",
       status: "unknown",
+      ...(!["denied", "moving"].includes(mode) && {
+        repositoryRevision: head.revision,
+      }),
       findings: [],
     });
   }
@@ -438,7 +441,7 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
     status: "unknown",
     findings: [{ value: "network/legacy.tf" }],
   });
-  await setMode("remove-dynamic");
+  const staticHead = await setMode("remove-dynamic");
   expect(await repository()).toEqual({
     source: "repository",
     status: "complete",
@@ -449,7 +452,7 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
         ),
         operation: "Terraform azurerm_network_security_group",
         value: "network/legacy.tf",
-        recordId: expect.stringMatching(/^[a-f0-9]{40}$/),
+        recordId: staticHead.revision,
       },
     ],
   });
@@ -486,11 +489,66 @@ test("imports an attached NSG and confirms the translated traffic in Review", as
       data: grant,
     });
   }
+  const template = await setMode("template");
+  expect(await repository()).toEqual({
+    source: "repository",
+    status: "unknown",
+    repositoryRevision: template.revision,
+    findings: [],
+  });
+  const moduleHead = await setMode("add-module");
+  expect(await repository()).toMatchObject({
+    repositoryRevision: moduleHead.revision,
+  });
+  await review.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(
+    review.getByText("Environment repository · Unknown or incomplete"),
+  ).toBeVisible();
+  const submitEndpoint = `/api/change-sets/${current.setId}/decision`;
+  const submitEvidence = (handoverKey: string | undefined) =>
+    page.request.post(submitEndpoint, {
+      headers: { origin },
+      data: { decision: "submit", revision: current.revision, handoverKey },
+    });
+  const initial = await read();
+  expect((await read()).key).toBe(initial.key);
+  await review.getByLabel("Description").fill("Adopt existing NSG");
+  for (const check of await review.getByRole("checkbox").all())
+    await check.check();
+  await review.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(review).toContainText("Handover confirmed by");
+  const first = await read();
+  expect(first.confirmation?.id).toBeTruthy();
+  expect((await submitEvidence(initial.key)).status()).toBe(409);
+  expect((await read()).confirmation?.id).toBe(first.confirmation?.id);
+
+  const changed = await setMode("change-module");
+  const stale = await read();
+  expect(stale.stale).toBe(true);
+  expect(stale.key).not.toBe(initial.key);
+  expect(await repository()).toEqual({
+    source: "repository",
+    status: "unknown",
+    repositoryRevision: changed.revision,
+    findings: [],
+  });
+  const staleReplay = await submitEvidence(initial.key);
+  expect(staleReplay.status()).toBe(409);
+  expect(await staleReplay.json()).toEqual({ reason: "writerHandoverChanged" });
+  expect((await read()).confirmation?.id).toBe(first.confirmation?.id);
+  expect((await submitEvidence(stale.key)).status()).toBe(204);
+  const confirmed = await read();
+  expect(confirmed.stale).toBe(false);
+  expect(confirmed.confirmation?.id).not.toBe(first.confirmation?.id);
+  expect((await submitEvidence(stale.key)).status()).toBe(409);
+  expect((await read()).confirmation?.id).toBe(confirmed.confirmation?.id);
+
+  await setMode("restore-writer");
   await review.getByRole("button").first().click();
   await page.getByRole("button", { name: "Review", exact: true }).click();
   await expect(review).toContainText("network/legacy.tf");
   await expect(review).toContainText("Unknown or incomplete");
-  await review.getByLabel("Description").fill("Adopt existing NSG");
   const submit = review.getByRole("button", { name: "Submit", exact: true });
   const checks = review.getByRole("checkbox");
   await expect(submit).toBeDisabled();

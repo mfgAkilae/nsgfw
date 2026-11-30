@@ -1126,10 +1126,18 @@ if (fixtureGit) {
         await fixtureGit.addDynamicWriter();
       } else if (mode === "remove-dynamic") {
         fixtureGit.removeDynamicWriter();
+      } else if (mode === "template") {
+        await fixtureGit.useTemplate();
+      } else if (mode === "add-module" || mode === "change-module") {
+        await fixtureGit.changeModule(
+          mode === "add-module" ? "5.0.0" : "5.1.0",
+        );
+      } else if (mode === "restore-writer") {
+        fixtureGit.restoreWriter();
       } else {
         fixtureGit.mode(mode);
       }
-      return { reads: fixtureGit.reads() };
+      return { reads: fixtureGit.reads(), revision: fixtureGit.revision() };
     },
   );
 }

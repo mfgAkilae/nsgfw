@@ -225,6 +225,18 @@ function inspectModule(
       complete = false;
       continue;
     }
+    // ARM deployments can declare writers inside inline, linked or generated templates.
+    if (
+      /^azurerm_(?:(?:resource_group|subscription|management_group|tenant)_)?template_deployment$/.test(
+        type,
+      ) ||
+      /^azurerm_(?:resource_group|subscription|management_group|tenant)_deployment_stack$/.test(
+        type,
+      )
+    ) {
+      complete = false;
+      continue;
+    }
     const collection = resourcePaths.get(type);
     const azapi = type === "azapi_resource" || type === "azapi_update_resource";
     const association =
@@ -258,7 +270,12 @@ function inspectModule(
       const armType = stringAttribute(block, "type")
         ?.split("@")[0]
         ?.toLowerCase();
-      if (!armType) {
+      if (
+        !armType ||
+        /^microsoft\.resources\/(?:deployments|deploymentstacks|deploymentscripts)$/.test(
+          armType,
+        )
+      ) {
         complete = false;
         continue;
       }
@@ -349,17 +366,32 @@ async function scan(
 ): Promise<WriterObservation> {
   if (!git.baseRevision) return unknown;
   const revision = await git.baseRevision(repository);
-  const paths = (await git.listFiles(repository, revision)).filter((path) =>
-    /\.tf(?:\.json)?$/.test(path),
-  );
+  const baseRevision = git.baseRevision.bind(git);
+  async function observation(
+    complete: boolean,
+    findings: WriterFinding[] = [],
+  ): Promise<WriterObservation> {
+    if ((await baseRevision(repository)) !== revision) return unknown;
+    return {
+      source: "repository",
+      status: complete ? "complete" : "unknown",
+      ...(!complete && { repositoryRevision: revision }),
+      findings,
+    };
+  }
+  const listing = await git
+    .listFiles(repository, revision)
+    .catch(() => undefined);
+  if (!listing) return observation(false);
+  const paths = listing.filter((path) => /\.tf(?:\.json)?$/.test(path));
   const modules = new Map<string, { path: string; block: Block }[]>();
   const incomplete = new Set<string>();
   // Cap work per review. A larger repository still requires independent verification.
   if (paths.length > 200 || new Set(paths).size !== paths.length)
-    return unknown;
+    return observation(false);
   const deadline = Date.now() + 15_000;
   for (const path of paths) {
-    if (Date.now() >= deadline) return unknown;
+    if (Date.now() >= deadline) return observation(false);
     const slash = path.lastIndexOf("/");
     const module = path.slice(0, slash + 1);
     const name = path.slice(slash + 1);
@@ -389,12 +421,7 @@ async function scan(
     if (incomplete.has(module)) continue;
     if (!inspectModule(entries, target, revision, findings)) complete = false;
   }
-  if ((await git.baseRevision(repository)) !== revision) return unknown;
-  return {
-    source: "repository",
-    status: complete ? "complete" : "unknown",
-    findings,
-  };
+  return observation(complete, findings);
 }
 
 export function environmentWriterEvidence(

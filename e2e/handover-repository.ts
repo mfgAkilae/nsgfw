@@ -120,7 +120,9 @@ resource "azurerm_subnet" "retained" {
       }
       const revision = url.searchParams.get("ref");
       if (
-        /^contents\/network\/(?:legacy|current|dynamic)\.tf$/.test(resource) &&
+        /^contents\/network\/(?:legacy|current|dynamic|template|modules)\.tf$/.test(
+          resource,
+        ) &&
         revision &&
         /^[a-f0-9]{40}$/.test(revision)
       ) {
@@ -174,6 +176,7 @@ resource "azurerm_subnet" "retained" {
       },
     }),
     reads: () => reads,
+    revision: () => git("rev-parse", "HEAD").trim(),
     mode: (mode: string) => {
       readMode = mode;
     },
@@ -199,6 +202,62 @@ resource "azurerm_subnet" "dynamic" {
     removeDynamicWriter() {
       git("rm", "--quiet", "network/dynamic.tf");
       git("commit", "--quiet", "-m", "Remove the dynamic resource");
+    },
+    async useTemplate() {
+      git("mv", "network/legacy.tf", "network/legacy.txt");
+      const template = {
+        $schema:
+          "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        contentVersion: "1.0.0.0",
+        resources: [
+          {
+            type: "Microsoft.Network/networkSecurityGroups",
+            apiVersion: "2024-05-01",
+            name: "Legacy-adopt",
+            location: "eastus",
+          },
+        ],
+      };
+      await writeFile(
+        join(directory, "network/template.tf"),
+        `
+provider "azurerm" {
+  subscription_id = "${subscription}"
+  features {}
+}
+resource "azurerm_resource_group_template_deployment" "legacy" {
+  name = "legacy"
+  resource_group_name = "Legacy"
+  deployment_mode = "Incremental"
+  template_content = ${JSON.stringify(JSON.stringify(template))}
+}
+`,
+      );
+      git("add", ".");
+      git(
+        "commit",
+        "--quiet",
+        "-m",
+        "Manage the legacy NSG with an ARM template",
+      );
+    },
+    async changeModule(version: string) {
+      await writeFile(
+        join(directory, "network/modules.tf"),
+        `
+module "legacy" {
+  source = "Azure/network/azurerm"
+  version = ${JSON.stringify(version)}
+}
+`,
+      );
+      git("add", "network/modules.tf");
+      git("commit", "--quiet", "-m", "Switch to a different network module");
+    },
+    restoreWriter() {
+      git("rm", "--quiet", "network/template.tf", "network/modules.tf");
+      git("mv", "network/legacy.txt", "network/legacy.tf");
+      git("commit", "--quiet", "-m", "Restore the static network writer");
     },
     async close() {
       server.close();

@@ -13,6 +13,8 @@ export interface WriterFinding {
 export interface WriterObservation {
   source: WriterSource;
   status: "complete" | "unknown";
+  /** Pinned commit for incomplete repository observations, even without findings. */
+  repositoryRevision?: string;
   findings: WriterFinding[];
 }
 
