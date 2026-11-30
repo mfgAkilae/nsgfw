@@ -7,8 +7,10 @@ export function terraformGitFixture() {
   const branches = new Map<string, number>();
   const git = {
     allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
-    readFile: vi.fn<RepositoryWriter["readFile"]>((repo, path) =>
-      Promise.resolve(revisions.get(repo.baseBranch)?.get(path) ?? null),
+    readFile: vi.fn<RepositoryWriter["readFile"]>((repo, path, revision) =>
+      Promise.resolve(
+        revisions.get(revision ?? repo.baseBranch)?.get(path) ?? null,
+      ),
     ),
     listFiles: vi.fn(() => Promise.resolve([])),
     publish: vi.fn<RepositoryWriter["publish"]>(async (_repo, change) => {

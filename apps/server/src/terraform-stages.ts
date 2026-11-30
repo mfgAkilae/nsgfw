@@ -172,10 +172,7 @@ async function observeStage(
       // the merge commit itself: the current branch may already have moved.
       matched = true;
       for (const [path, bytes] of Object.entries(stage.files)) {
-        const merged = await git.readFile(
-          { ...settings, baseBranch: mergeSha },
-          path,
-        );
+        const merged = await git.readFile(settings, path, mergeSha);
         if (merged !== bytes) {
           matched = false;
           break;

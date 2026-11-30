@@ -7,9 +7,15 @@ export interface Repository {
 }
 
 export interface RepositoryReader {
-  listFiles(repository: Repository): Promise<string[]>;
-  /** Read a UTF-8 repository file at the configured base branch. */
-  readFile(repository: Repository, path: string): Promise<string | null>;
+  /** Resolve the configured base branch to an immutable commit. */
+  baseRevision?(repository: Repository): Promise<string>;
+  listFiles(repository: Repository, revision?: string): Promise<string[]>;
+  /** Read a UTF-8 repository file at the base branch or at a resolved commit. */
+  readFile(
+    repository: Repository,
+    path: string,
+    revision?: string,
+  ): Promise<string | null>;
 }
 
 export interface PullRequest {
@@ -214,27 +220,61 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
   }
 
   return {
-    async listFiles(repository) {
+    async baseRevision(repository) {
       const sha = await baseSha(repository);
+      if (!/^[a-f0-9]{40}$/.test(sha))
+        throw new Error("Invalid base branch revision");
+      return sha;
+    },
+    async listFiles(repository, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const sha = revision ?? (await baseSha(repository));
       const commit = await call<{ tree: { sha: string } }>(
         repository,
         "git/commits/" + sha,
       );
+      if (revision && !/^[a-f0-9]{40}$/.test(commit.tree.sha))
+        throw new Error("Invalid repository tree");
       const listing = await call<{
-        truncated: boolean;
+        truncated: unknown;
         tree: { type: string; path: string; mode: string }[];
       }>(repository, "git/trees/" + commit.tree.sha + "?recursive=1");
-      if (listing.truncated)
+      if (
+        listing.truncated === true ||
+        (revision &&
+          (listing.truncated !== false ||
+            listing.tree.some(
+              (entry) =>
+                (entry.type !== "blob" && entry.type !== "tree") ||
+                typeof entry.path !== "string" ||
+                !entry.path
+                  .split("/")
+                  .every((part) => part && part !== "." && part !== "..") ||
+                (entry.type === "blob" &&
+                  !["100644", "100755", "120000"].includes(entry.mode)) ||
+                (entry.mode === "120000" &&
+                  /\.tf(?:\.json)?$/.test(entry.path)),
+            )))
+      )
         throw new Error("Repository file listing is incomplete");
       return listing.tree
         .filter((entry) => entry.type === "blob" && entry.mode !== "120000")
         .map((entry) => entry.path)
         .sort();
     },
-    async readFile(repository, path) {
-      const query = new URLSearchParams({ ref: repository.baseBranch });
+    async readFile(repository, path, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const query = new URLSearchParams({
+        ref: revision ?? repository.baseBranch,
+      });
       try {
-        const file = await call<{ encoding: string; content: string }>(
+        const file = await call<{
+          encoding: string;
+          content: string;
+          size: number;
+        }>(
           repository,
           "contents/" +
             path.split("/").map(encode).join("/") +
@@ -243,7 +283,16 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         );
         if (file.encoding !== "base64")
           throw new Error("Expected a repository file");
-        return Buffer.from(file.content, "base64").toString("utf8");
+        const bytes = Buffer.from(file.content, "base64");
+        if (revision) {
+          if (
+            bytes.length !== file.size ||
+            bytes.toString("base64") !== file.content.replace(/\s/g, "")
+          )
+            throw new Error("Repository file is incomplete");
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        }
+        return bytes.toString("utf8");
       } catch (error) {
         if (error instanceof GitHubError && error.status === 404) return null;
         throw error;

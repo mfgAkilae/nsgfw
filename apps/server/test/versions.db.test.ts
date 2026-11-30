@@ -10899,8 +10899,9 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   unchanged.properties.securityRules = openingRules;
   await restartedObserver.deploy(tenantId, envId);
   expect(git.readFile).toHaveBeenCalledWith(
-    expect.objectContaining({ baseBranch: "merge-1" }),
+    expect.objectContaining({ baseBranch: "main" }),
     "nsgfw.contract.json",
+    "merge-1",
   );
   const observed = await app.inject({
     url: "/api/deployments/" + envId + "/1",

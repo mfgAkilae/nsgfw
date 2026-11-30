@@ -85,6 +85,8 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
     const { configuredGitHub, terraformGithubJobs } =
       await import("./terraform-github.js");
     const git = configuredGitHub(credential || undefined);
+    const { environmentWriterEvidence } =
+      await import("./terraform-writer-evidence.js");
     const budget = sharedReadBudget(db);
     const read = credential && azureRead(credential, budget);
     const policies =
@@ -165,10 +167,14 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         ...(credential && {
           recoveryArm: deploymentArm(credential, budget),
           ...(read && {
-            readWriterEvidence: writerEvidence(
-              read,
-              deploymentArm(credential, budget),
-              [identity.clientId, ...(writerObjectId ? [writerObjectId] : [])],
+            readWriterEvidence: environmentWriterEvidence(
+              db,
+              identity.tenantId,
+              git,
+              writerEvidence(read, deploymentArm(credential, budget), [
+                identity.clientId,
+                ...(writerObjectId ? [writerObjectId] : []),
+              ]),
             ),
           }),
         }),
@@ -281,10 +287,15 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
                   arm,
                   policyGate,
                 ),
-                writerEvidence(read, arm, [
-                  identity.clientId,
-                  ...(objectId ? [objectId] : []),
-                ]),
+                environmentWriterEvidence(
+                  db,
+                  identity.tenantId,
+                  git,
+                  writerEvidence(read, arm, [
+                    identity.clientId,
+                    ...(objectId ? [objectId] : []),
+                  ]),
+                ),
               );
             },
             approvedExpiries: async () => {
