@@ -7,7 +7,11 @@ import {
   renewPreview,
   type openDatabase,
 } from "@nsgfw/db";
-import { Publication, type PreviewJob } from "./preview-publication.js";
+import {
+  previewJob,
+  Publication,
+  type PreviewJob,
+} from "./preview-publication.js";
 
 interface Slot {
   worker?: Worker;
@@ -91,12 +95,7 @@ export function startPreviewPool(
         empty = true;
         continue;
       }
-      const job = {
-        ...claim,
-        publication: new Int32Array(
-          new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
-        ),
-      };
+      const job = previewJob(claim);
       slot.job = job;
       try {
         workerFor(slot).postMessage(job);

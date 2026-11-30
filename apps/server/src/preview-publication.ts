@@ -7,6 +7,15 @@ export interface PreviewJob extends PreviewClaim {
 
 export const Publication = { Inactive: 0, Pending: 1, Committed: 2 } as const;
 
+export function previewJob(claim: PreviewClaim): PreviewJob {
+  return {
+    ...claim,
+    publication: new Int32Array(
+      new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+    ),
+  };
+}
+
 export async function finishPreview(
   db: Parameters<typeof persistPreview>[0],
   job: PreviewJob,

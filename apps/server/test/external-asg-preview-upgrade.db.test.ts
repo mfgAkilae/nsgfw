@@ -10,6 +10,7 @@ import {
 } from "@nsgfw/db";
 import { anyService } from "@nsgfw/model";
 import { previousSplitRoleGrants } from "../../../scripts/split-role-grants.ts";
+import { previewJob, Publication } from "../src/preview-publication.js";
 import {
   address,
   app,
@@ -290,7 +291,9 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         )
         .toBe(1);
       const current = await next(id, runtime, claimPreview);
-      await runWorker(currentScript, urlFor(workerRole), current);
+      const job = previewJob(current);
+      await runWorker(currentScript, urlFor(workerRole), job);
+      expect(Atomics.load(job.publication, 0)).toBe(Publication.Committed);
       expect(await artifact(id)).toMatchObject([
         {
           read_external_asgs: true,
