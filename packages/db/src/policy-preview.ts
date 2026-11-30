@@ -38,7 +38,10 @@ import { retiredZones } from "./retired-zones.js";
 import { auditTransaction } from "./audit-log.js";
 import { plannedArmTarget } from "./deployment-plan.js";
 import { memberPrecheckWrites } from "./deployment-members.js";
-import { visibleMemberWrites } from "./preview-projection.js";
+import {
+  visibleMemberWrites,
+  type VnetPrefixes,
+} from "./preview-projection.js";
 
 export type CheckPlannedPolicies = (
   writes: readonly {
@@ -197,11 +200,16 @@ export async function draftPolicyCheck(
           op.pins.resolution?.action === "rehome"
         )
           held.delete(op.value.managedNsgId.toLowerCase());
-      const readable: string[] = [],
-        hidden: string[] = [];
+      const readable: VnetPrefixes[] = [],
+        hidden: VnetPrefixes[] = [];
       for (const zone of new Set(zones.values()))
-        if (access?.canReadZone(zone) ?? true) readable.push(...zone.prefixes);
-        else hidden.push(...zone.prefixes, ...zone.settings.extraPrefixes);
+        if (access?.canReadZone(zone) ?? true)
+          readable.push({ vnetId: zone.vnetId, prefixes: zone.prefixes });
+        else
+          hidden.push({
+            vnetId: zone.vnetId,
+            prefixes: [...zone.prefixes, ...zone.settings.extraPrefixes],
+          });
       const members =
         access &&
         visibleMemberWrites(preview.plan.writes, access, readable, hidden);

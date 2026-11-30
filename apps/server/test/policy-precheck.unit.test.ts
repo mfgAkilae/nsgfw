@@ -83,3 +83,59 @@ it("rejects a missing PUT target before contacting ARM", async () => {
   ).rejects.toThrow("planned target");
   expect(read).not.toHaveBeenCalled();
 });
+
+it("checks at most eight writes at once and keeps the findings in write order", async () => {
+  const group =
+    "/subscriptions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/resourceGroups/test";
+  const asg = (index: number) =>
+    group +
+    "/providers/Microsoft.Network/applicationSecurityGroups/asg-" +
+    String(index);
+  let active = 0,
+    peak = 0;
+  const check = policyPrecheck(
+    (url) =>
+      Promise.resolve(
+        url.pathname.endsWith("/policyExemptions")
+          ? { value: [] }
+          : url.pathname.endsWith("/checkPolicyRestrictions")
+            ? {
+                contentEvaluationResult: {
+                  policyEvaluations: [
+                    {
+                      policyInfo: {
+                        policyAssignmentId:
+                          group +
+                          "/providers/Microsoft.Authorization/policyAssignments/audit",
+                      },
+                      evaluationResult: "NonCompliant",
+                      effectDetails: { policyEffect: "Audit" },
+                      evaluationDetails: { reason: "Audit" },
+                    },
+                  ],
+                },
+              }
+            : { properties: { displayName: "Audit" } },
+      ),
+    {
+      get: async (id) => {
+        active++;
+        peak = Math.max(peak, active);
+        // Later writes answer first.
+        await new Promise((r) => setTimeout(r, 40 - Number(id.slice(-2))));
+        active--;
+        return null;
+      },
+    },
+  );
+  const writes = Array.from({ length: 20 }, (_, i) => ({
+    kind: "createAsg",
+    resourceId: asg(10 + i),
+    target: { kind: "asg" as const, location: "eastus", tags: {} },
+  }));
+  const result = await check(writes);
+  expect(peak).toBe(8);
+  expect(result.findings.map((f) => f.resourceId)).toEqual(
+    writes.map((w) => w.resourceId),
+  );
+});

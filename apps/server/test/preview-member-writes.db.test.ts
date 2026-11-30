@@ -11,6 +11,8 @@ import {
 } from "@nsgfw/engine";
 import type { AddressObject, Zone } from "@nsgfw/model";
 import type { CheckPlannedPolicies, PrecheckResource } from "@nsgfw/db";
+import { deploymentPrecheck } from "../src/deployment-precheck.js";
+import { policyGate } from "../src/policy-precheck.js";
 import {
   ruleBaseValues,
   translationValues,
@@ -55,6 +57,7 @@ const data: Zone = {
 const ips: Record<string, string> = {
   "vm-web1": "10.0.0.4",
   "vm-web2": "10.0.0.5",
+  "vm-app1": "10.0.0.6",
 };
 const facts = {
   ...inventory,
@@ -130,8 +133,10 @@ const v1: TranslationSnapshot = {
 };
 
 /** Version 1 references two Managed ASGs that no Deployment has written yet. */
-async function published() {
-  const deployed = versionWriteState({ ...first, nsgs: policies([]) });
+async function published(
+  version = v1,
+  deployed = versionWriteState({ ...first, nsgs: policies([]) }),
+) {
   for (const z of [zone, data]) {
     const policy = deployed.nsgs.find((n) => n.zoneId === z.id);
     const subnet = deployed.subnets.find((s) => s.zoneId === z.id);
@@ -159,13 +164,13 @@ async function published() {
       1,
       actor,
       { setId, revision: 1, token: "test", description: "Member writes" },
-      ruleBaseValues(v1.base),
+      ruleBaseValues(version.base),
       [
-        ...translationValues(v1),
+        ...translationValues(version),
         { kind: "setting", id: "settleSeconds", value: 1 },
       ],
       "0".repeat(64),
-      v1,
+      version,
       () => {},
     );
   });
@@ -461,4 +466,324 @@ it("keeps Previews with member writes away from older Preview workers and reader
     await sql`drop owned by ${sql.id(role)}`.execute(db);
     await sql`drop role ${sql.id(role)}`.execute(db);
   }
+}, 60000);
+
+/** Confirms Deployed Managed ASGs and their network interface members. */
+async function deployMembers(groups: Record<string, string[]>) {
+  const nics = new Map<string, string[]>();
+  for (const [name, members] of Object.entries(groups)) {
+    const asg = {
+      id: asgId(name),
+      environmentId: envId,
+      vnetId: zone.vnetId.toLowerCase(),
+      location: "eastus",
+    };
+    const state = { kind: "asg", location: "eastus", tags: {} };
+    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+      values(${envId},'asg',${asg.id},${JSON.stringify(asg)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+      db,
+    );
+    for (const member of members)
+      nics.set(member, [...(nics.get(member) ?? []), asg.id].sort());
+  }
+  for (const [name, asgs] of nics) {
+    const nic = {
+      nicId: nicId(name),
+      environmentId: envId,
+      vnetId: zone.vnetId.toLowerCase(),
+      ips: [ips[name]],
+      asgs,
+      region: "eastus",
+    };
+    const state = { kind: "nic", asgs, managed: asgs };
+    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+      values(${envId},'nic',${nic.nicId},${JSON.stringify(nic)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+      db,
+    );
+  }
+}
+
+// vm-web2 moves from batch to admins: it leaves batch in the first member
+// step and joins admins in the second.
+const moved: TranslationSnapshot = {
+  ...v1,
+  base: {
+    ...v1.base,
+    addresses: [
+      object("admins", ["vm-web1", "vm-web2"]),
+      object("batch", ["vm-app1"]),
+    ],
+  },
+};
+async function publishedMove() {
+  await published(moved, versionWriteState(moved));
+  await deployMembers({ admins: ["vm-web1"], batch: ["vm-web2", "vm-app1"] });
+}
+const moveWrites = [
+  "nic1:" + nicId("vm-web2"),
+  "nsg:" + data.managedNsgId.toLowerCase(),
+  "nic2:" + nicId("vm-web2"),
+];
+const nicWrites = <T extends { kind: string }>(list: T[][]) =>
+  list.flat().filter((w) => w.kind === "updateNic");
+const policyCheck = (
+  cookies: Cookies,
+  draft: { setId: string; revision: number },
+  kind = "policy-check",
+) =>
+  app.inject({
+    url:
+      "/api/change-sets/" +
+      draft.setId +
+      "/previews/" +
+      String(draft.revision) +
+      "/" +
+      kind,
+    method: "POST",
+    cookies,
+    headers: { origin },
+  });
+async function submit(
+  cookies: Cookies,
+  draft: { setId: string; revision: number },
+) {
+  const path = "/api/change-sets/" + draft.setId;
+  const { token } = (
+    await app.inject({ url: "/api/change-sets", cookies })
+  ).json<{ token: string }>();
+  const details = await app.inject({
+    method: "PUT",
+    url: path + "/details",
+    cookies,
+    headers: { origin },
+    payload: { token, description: "Member writes", ticket: "" },
+  });
+  expect(details.statusCode, details.body).toBe(204);
+  return app.inject({
+    method: "POST",
+    url: path + "/decision",
+    cookies,
+    headers: { origin },
+    payload: { decision: "submit", revision: draft.revision },
+  });
+}
+const finding = (resourceId: string, effect: string) => ({
+  resourceId,
+  assignmentId: "local-test",
+  displayName: "Member policy",
+  effect,
+  ruleName: null,
+  reason: "Local policy",
+});
+
+it("pre-checks the second member step of a network interface as its final membership", async () => {
+  await publishedMove();
+  const checked: Parameters<CheckPlannedPolicies>[0][] = [];
+  const committed: PrecheckResource[][] = [];
+  await restartServer("app", {
+    checkPlannedPolicies: (planned) => {
+      checked.push(planned);
+      return Promise.resolve({ blocked: false, findings: [] });
+    },
+    commitPrecheck: (resources) => {
+      committed.push(resources);
+      return Promise.resolve(null);
+    },
+  });
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const { draft, artifact } = await draftWithPreview(owner);
+  expect(artifact.plan.writes.map((w) => w.id)).toEqual(moveWrites);
+  const policy = await policyCheck(owner, draft);
+  expect(policy.statusCode, policy.body).toBe(200);
+  const nic = nicId("vm-web2");
+  const managed = [asgId("admins"), asgId("batch")];
+  expect(
+    nicWrites(checked).map((w) => [
+      w.kind,
+      w.resourceId.toLowerCase(),
+      w.target,
+    ]),
+  ).toEqual([
+    ["updateNic", nic, { kind: "nic", asgs: [], managed: [asgId("batch")] }],
+    ["updateNic", nic, { kind: "nic", asgs: [asgId("admins")], managed }],
+  ]);
+  const commit = await post(app, owner, draft);
+  expect(commit.statusCode, commit.body).toBe(201);
+  expect(nicWrites(committed).map((w) => [w.target, w.previous])).toEqual([
+    [
+      { kind: "nic", asgs: [], managed: [asgId("batch")] },
+      { kind: "nic", asgs: [asgId("batch")], managed: [asgId("batch")] },
+    ],
+    [
+      { kind: "nic", asgs: [asgId("admins")], managed },
+      { kind: "nic", asgs: [asgId("batch")], managed },
+    ],
+  ]);
+}, 60000);
+
+it("blocks the Preview, the submit and the Commit on a Deny of a network interface write", async () => {
+  await published();
+  const nic = nicId("vm-web1");
+  const deny = (planned: readonly { resourceId: string }[]) => {
+    const findings = planned
+      .filter((w) => w.resourceId.toLowerCase() === nic)
+      .map((w) => finding(w.resourceId, "Deny"));
+    return Promise.resolve({ blocked: findings.length > 0, findings });
+  };
+  await restartServer("app", {
+    checkPlannedPolicies: deny,
+    commitPrecheck: policyGate(deny),
+  });
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const { draft } = await draftWithPreview(owner);
+  const policy = await policyCheck(owner, draft);
+  expect(policy.statusCode, policy.body).toBe(200);
+  expect(policy.json()).toMatchObject({
+    blocked: true,
+    findings: [{ resourceId: nic, effect: "Deny" }],
+  });
+  const commit = await post(app, owner, draft);
+  expect(commit.statusCode, commit.body).toBe(409);
+  expect(commit.json()).toEqual({
+    reason: "precheckFailed",
+    detail: "Azure Policy denies a planned write.",
+  });
+  const submitted = await submit(owner, draft);
+  expect(submitted.statusCode, submitted.body).toBe(409);
+  expect(submitted.json()).toEqual({ reason: "policyDenied" });
+}, 60000);
+
+it("blocks the Commit on drift of a network interface membership", async () => {
+  await publishedMove();
+  const nic = nicId("vm-web2");
+  let live: string[] = [];
+  await restartServer("app", {
+    commitPrecheck: deploymentPrecheck({
+      get: (id) =>
+        Promise.resolve(
+          id.toLowerCase() === nic
+            ? {
+                location: "eastus",
+                properties: {
+                  ipConfigurations: [
+                    {
+                      name: "ipconfig1",
+                      properties: {
+                        privateIPAddress: ips["vm-web2"],
+                        privateIPAddressVersion: "IPv4",
+                        applicationSecurityGroups: live.map((id) => ({ id })),
+                      },
+                    },
+                  ],
+                },
+              }
+            : null,
+        ),
+      nsgUsage: () => Promise.resolve({ currentValue: 0, limit: 100 }),
+    }),
+  });
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const { draft, artifact } = await draftWithPreview(owner);
+  expect(artifact.plan.writes.map((w) => w.id)).toEqual(moveWrites);
+  // Someone removed vm-web2 from batch in Azure.
+  const drifted = await post(app, owner, draft);
+  expect(drifted.statusCode, drifted.body).toBe(409);
+  const body = drifted.json<{ reason: string; detail: string }>();
+  expect([body.reason, body.detail.toLowerCase()]).toEqual([
+    "precheckFailed",
+    "drift: " + nic,
+  ]);
+  // With the membership in place, the first drift is the NSG this reader
+  // does not return.
+  live = [asgId("batch")];
+  const next = await post(app, owner, draft);
+  expect(next.json<{ detail: string }>().detail.toLowerCase()).toBe(
+    "drift: " + data.managedNsgId.toLowerCase(),
+  );
+}, 60000);
+
+it("keeps the emergency write key of member writes from the Preview to the Commit", async () => {
+  await publishedMove();
+  const checked: Parameters<CheckPlannedPolicies>[0][] = [];
+  await restartServer("app", {
+    checkPlannedPolicies: (planned) => {
+      checked.push(planned);
+      return Promise.resolve({ blocked: false, findings: [] });
+    },
+    commitPrecheck: () => Promise.resolve("Stage 1 does not run"),
+  });
+  const admin = await session(randomUUID());
+  const { draft } = await draftWithPreview(admin);
+  const preview = await policyCheck(admin, draft, "emergency");
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(nicWrites(checked)).toHaveLength(2);
+  const { reviewKey } = preview.json<{ reviewKey: string }>();
+  const commit = await app.inject({
+    url: "/api/versions/emergency",
+    method: "POST",
+    headers: { origin },
+    cookies: admin,
+    payload: {
+      ...draft,
+      emergency: { reason: "Restore access", reviewKey, waivers: {} },
+    },
+  });
+  expect(commit.statusCode, commit.body).toBe(201);
+}, 60000);
+
+it("shows a scoped approver the Policy evidence of the member writes they can read", async () => {
+  // admins loses its last member and is deleted after vm-web1 leaves it.
+  const retired: TranslationSnapshot = {
+    ...v1,
+    base: { ...v1.base, addresses: [object("batch", ["vm-web2"])] },
+    nsgs: policies([rule("sql", 102, asgId("batch"), 1433)]),
+  };
+  await published(retired, versionWriteState(retired));
+  await deployMembers({ admins: ["vm-web1"], batch: ["vm-web2"] });
+  await restartServer("app", {
+    checkPlannedPolicies: (planned) =>
+      Promise.resolve({
+        blocked: false,
+        findings: planned.map((w) => finding(w.resourceId, "Audit")),
+      }),
+  });
+  const owner = await session(randomUUID());
+  const { draft, artifact } = await draftWithPreview(owner);
+  expect(writes(artifact)).toEqual([
+    ["updateNic", nicId("vm-web1")],
+    ["updateNsg", data.managedNsgId.toLowerCase()],
+    ["deleteAsg", asgId("admins")],
+  ]);
+  const submitted = await submit(owner, draft);
+  expect(submitted.statusCode, submitted.body).toBe(204);
+  const approverId = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${approverId},'approver','test')`.execute(
+    db,
+  );
+  const approver = await session(approverId, false);
+  const reviews = (
+    await app.inject({ url: "/api/change-sets/reviews", cookies: approver })
+  ).json<
+    {
+      id: string;
+      policy?: {
+        findings: { resourceId: string; effect: string }[];
+        unverifiedDeletes: string[];
+      };
+    }[]
+  >();
+  const review = reviews.find((r) => r.id === draft.setId);
+  expect(
+    review?.policy?.findings.map((f) => [f.resourceId.toLowerCase(), f.effect]),
+  ).toEqual([
+    [nicId("vm-web1"), "Audit"],
+    [asgId("admins"), "Audit"],
+  ]);
+  expect(
+    review?.policy?.unverifiedDeletes.map((id) => id.toLowerCase()),
+  ).toEqual([asgId("admins")]);
 }, 60000);

@@ -7,6 +7,8 @@ import {
   type DeploymentPrecheck,
   type openDatabase,
 } from "@nsgfw/db";
+import { boundedMap } from "./bounded-map.js";
+import { precheckConcurrency } from "./policy-precheck.js";
 
 type Reader = Pick<ReturnType<typeof deploymentArm>, "get" | "nsgUsage">;
 
@@ -23,22 +25,33 @@ export function deploymentPrecheck(
       { subscription: string; region: string; creates: number }
     >();
     try {
-      for (const item of resources) {
-        if (item.related) {
-          const related = item.related;
-          const subscription = item.resourceId.split("/")[2]?.toLowerCase();
-          if (
-            !subscription ||
-            related.resourceId.split("/")[2]?.toLowerCase() !== subscription
-          )
-            return "Import source outside verified subscription.";
-          if (
-            !related.previous ||
-            !armMatches(await arm.get(related.resourceId), related.previous)
-          )
-            failure ??= "Drift: " + related.resourceId;
-        }
-        const live = await arm.get(item.resourceId);
+      for (const { resourceId, related } of resources) {
+        const subscription = resourceId.split("/")[2]?.toLowerCase();
+        if (
+          related &&
+          (!subscription ||
+            related.resourceId.split("/")[2]?.toLowerCase() !== subscription)
+        )
+          return "Import source outside verified subscription.";
+      }
+      const reads = await boundedMap(
+        resources,
+        precheckConcurrency,
+        async (item) => ({
+          item,
+          related: item.related?.previous
+            ? await arm.get(item.related.resourceId)
+            : null,
+          live: await arm.get(item.resourceId),
+        }),
+      );
+      for (const { item, live, related } of reads) {
+        if (
+          item.related &&
+          (!item.related.previous ||
+            !armMatches(related, item.related.previous))
+        )
+          failure ??= "Drift: " + item.related.resourceId;
         if (
           !(
             armMatches(live, item.previous) ||
