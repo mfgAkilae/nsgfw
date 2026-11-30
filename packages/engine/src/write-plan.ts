@@ -1,3 +1,4 @@
+import type { PlacementInventory } from "./types.js";
 import { isDeepStrictEqual } from "node:util";
 import { vnetSpaces } from "./evaluate.js";
 import { required } from "./coverage.js";
@@ -83,6 +84,25 @@ export function versionWriteState(
     }),
   };
 }
+/** ASG membership can change outside the Tool. For one plan, compare both
+ * policies against the same pinned membership so a live join is not treated
+ * as a change caused by an NSG write. */
+export function pinnedAsgMembers(inventory: PlacementInventory) {
+  const result = new Map<string, string[]>();
+  for (const asg of inventory.externalAsgs ?? []) {
+    if (!("members" in asg)) continue;
+    result.set(
+      asg.id.toLowerCase(),
+      asg.members.flatMap((member) =>
+        member.addresses.flatMap(({ address }) =>
+          address.includes(":") ? [] : [address],
+        ),
+      ),
+    );
+  }
+  return result;
+}
+
 export interface WriteFacts {
   pinnedVnets?: readonly InventoryVnet[];
   observedVnets?: readonly InventoryVnet[];
@@ -282,8 +302,10 @@ export function closesOnlyNsgWrites(
       if (
         [...before[direction], ...policy[direction]].some(
           (rule) =>
-            rule.sourcePartition?.[0] === "asg" ||
-            rule.destinationPartition?.[0] === "asg",
+            (rule.sourcePartition?.[0] === "asg" &&
+              rule.source.some((id) => !facts.asgMembers?.has(key(id)))) ||
+            (rule.destinationPartition?.[0] === "asg" &&
+              rule.destination.some((id) => !facts.asgMembers?.has(key(id)))),
         )
       )
         return false;
@@ -299,7 +321,11 @@ export function closesOnlyNsgWrites(
           policy,
           direction,
           ["0.0.0.0/0", "::/0"],
-          { local, includeLoadBalancer: true },
+          {
+            local,
+            includeLoadBalancer: true,
+            ...(facts.asgMembers && { asgs: facts.asgMembers }),
+          },
           [],
         );
         if (deltas.some((delta) => delta.access === "allow")) return false;

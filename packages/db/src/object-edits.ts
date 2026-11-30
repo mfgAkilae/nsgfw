@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateRuleBase, type RuleBase } from "@nsgfw/model";
+import type { ObservedExternalAsg } from "@nsgfw/model/inventory";
 import type { ColumnType, JSONColumnType } from "kysely";
 
 export type Collection = "addresses" | "services" | "serviceGroups";
@@ -14,6 +15,11 @@ export interface ObjectTables {
     set_id: string;
     revision: number;
     object_id: string;
+    asg_pin: ColumnType<
+      ObservedExternalAsg | null,
+      string | null | undefined,
+      never
+    >;
     author_tenant: string;
     author_id: string;
     kind: Collection;

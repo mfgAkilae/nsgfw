@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createTranslationSnapshot,
+  closesOnlyNsgWrites,
   evaluateFlow,
   versionWriteState,
   planWrites,
@@ -10,6 +11,7 @@ import {
   type PlanPolicy,
   type PlanSubnet,
   type WriteState,
+  type WriteFacts,
 } from "../src/index.js";
 import { estate, inventory, rule, zone } from "./evaluation-estate.js";
 import type { InventoryVnet } from "../src/types.js";
@@ -372,6 +374,40 @@ describe("Deployment write order", () => {
       ).edges,
     ).toEqual([]);
     expect(() => planWrites(before, state(current))).toThrow(/ASG membership/);
+  });
+  it("proves Terraform close-only from pinned ASGs or IP fallback and batches unresolved selectors", () => {
+    const host = "10.0.2.231";
+    const group = row("members", {
+      source: ["ASG"],
+      sourcePartition: ["asg", 0],
+    });
+    const literal = row("members-ip", { source: [host] });
+    const before = nsg("web", [group]);
+    const closed = nsg("web");
+    const fallback = nsg("web", [literal]);
+    const facts = { asgMembers: new Map([["asg", [host]]]) };
+    const closes = (old: PlanPolicy, next: PlanPolicy, pins: WriteFacts = {}) =>
+      closesOnlyNsgWrites(
+        state([old], [web]),
+        [{ resourceId: "web", kind: "updateNsg", policy: next }],
+        pins,
+      );
+    expect(closes(before, closed, facts)).toBe(true);
+    expect(closes(closed, before, facts)).toBe(false);
+    expect(closes(before, fallback, facts)).toBe(false); // equivalent selectors
+    expect(closes(before, closed)).toBe(false);
+    expect(closes(before, closed, { asgMembers: new Map([["asg", []]]) })).toBe(
+      false,
+    );
+    expect(closes(fallback, closed)).toBe(true);
+    // An unresolved, unchanged destination could mask an opening elsewhere.
+    const unknown = row("unknown", {
+      destination: ["other"],
+      destinationPartition: ["asg", 0],
+    });
+    expect(
+      closes(nsg("web", [group], [unknown]), nsg("web", [], [unknown]), facts),
+    ).toBe(false);
   });
   it("requires observed association content and keeps inert creations first and deletions last", () => {
     const before = state([nsg("old"), nsg("web"), nsg("api")]);
