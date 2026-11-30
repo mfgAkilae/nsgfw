@@ -91,6 +91,7 @@ jobs:
             docs/runbooks/backup-recovery-exit.md docs/runbooks/nightly-azure.md \
             .github/workflows/azure-nightly.yml .github/workflows/contract-nightly.yml \
             packages/contract/test/nightly/README.md \
+            docs/performance/worker-sizing.md docs/performance/worker-sizing-windows-full.json \
             docs/version-export.md docs/adr | tar -x -C "$RUNNER_TEMP/installation"
           jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
           printf 'NSGFW_IMAGE=%s\n' "$repo_digest" >> "$RUNNER_TEMP/installation/infra/compose/.env.example"

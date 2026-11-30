@@ -10,6 +10,11 @@ archive's `.env.example` into the Compose directory.
 The example uses the published nsgfw image, PostgreSQL 17 and Caddy. Only the
 HTTPS proxy publishes a host port. By default it listens on loopback.
 
+Compose limits the separate Deployment Worker to 2 vCPU and 4 GiB of RAM.
+The full-estate sizing run confirmed 201 NSG writes at these limits. Allow
+additional host capacity for the API (including Preview), PostgreSQL and the
+proxy. [Worker sizing and measurement](../../docs/performance/worker-sizing.md)
+
 ## Register the Tool identity
 
 Create one single-tenant Microsoft Entra app registration and use its service
