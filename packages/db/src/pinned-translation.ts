@@ -110,14 +110,20 @@ export function previewTranslationReader() {
       clear();
       return readView(db, version);
     }
+    if (!db.isTransaction) {
+      clear();
+      return readFacts(db, version);
+    }
+    // Referencing the fact table locks it for this transaction. LIMIT 0 keeps
+    // the permission probe independent of the number of published facts.
     const {
       rows: [access],
-    } = await sql<{ instance: boolean }>`select
+    } = await sql<{ retain: boolean }>`select
       has_column_privilege('nsgfw_instance','id','SELECT') and
-      has_table_privilege('instance_recovery','SELECT') as instance`.execute(
-      db,
-    );
-    if (!db.isTransaction || !access?.instance) {
+      has_table_privilege('instance_recovery','SELECT') and
+      not pg_catalog.row_security_active('version_fact'::regclass) as retain
+      where not exists (select 1 from version_fact limit 0)`.execute(db);
+    if (!access?.retain) {
       clear();
       return readFacts(db, version);
     }
