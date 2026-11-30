@@ -32,6 +32,7 @@ export function rebaseRules(
     ours: FolderLayout;
     head: FolderLayout;
     localMoves?: ReadonlySet<string>;
+    memberPlacements?: ReadonlyMap<string, AuthoredOperation> | undefined;
   },
 ) {
   const ours = replayRules(base, operations);
@@ -43,6 +44,11 @@ export function rebaseRules(
     if (op.verb !== "move") contents.set(op.value.id, op);
     if (op.verb === "create" || op.verb === "move")
       placements.set(op.value.id, op);
+  }
+  // Folder-only placement can change membership without creating a Rule move.
+  // Apply it to the merged order, after replaying the actual draft operations.
+  for (const [id, placement] of layout?.memberPlacements ?? []) {
+    if (!placements.has(id)) placements.set(id, placement);
   }
   const retained = new Map(headById);
   for (const id of contents.keys()) {
@@ -107,7 +113,8 @@ export function rebaseRules(
     if (!placed.has(rule.id)) {
       anchor = rule.id;
       const folder = layout?.head.membership[rule.id];
-      if (folder) ownAnchor.set(folder, rule.id);
+      if (folder && layout.ours.membership[rule.id] === folder)
+        ownAnchor.set(folder, rule.id);
       continue;
     }
     const folder = layout?.ours.membership[rule.id];

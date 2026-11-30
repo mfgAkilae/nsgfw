@@ -1,6 +1,9 @@
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { engineVersion } from "@nsgfw/engine";
-import { pinnedWorkspaceFacts } from "../src/pinned-translation.js";
+import {
+  pinnedWorkspaceFacts,
+  previewTranslationReader,
+} from "../src/pinned-translation.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -163,6 +166,12 @@ beforeAll(async () => {
   for (const [kind, id, value] of facts)
     await sql`insert into version_fact(kind,id,value,first_version,end_version)
       values(${kind},${id},${JSON.stringify(value)}::jsonb,1,2)`.execute(db);
+  const through038 = await historical.migrateTo("038-engine-retranslation");
+  if (through038.error)
+    throw new Error("Migration through 038 failed", {
+      cause: through038.error,
+    });
+  expect(await pinnedTranslation(db, 1)).toStrictEqual(await view(1));
   await migrate(db);
 });
 afterAll(async () => {
@@ -188,6 +197,10 @@ it("matches the compatibility view for genesis, ordered historical facts, an emp
 
 it("keeps readers of the compatibility view working under their original grants", async () => {
   const expected = await view(1);
+  const read = previewTranslationReader();
+  const cached = await db
+    .transaction()
+    .execute((trx) => read(trx, "tenant", 1));
   await db.transaction().execute(async (trx) => {
     await sql`create role ${sql.id(role)}`.execute(trx);
     await sql`grant ${sql.id(role)} to current_user`.execute(trx);
@@ -199,6 +212,26 @@ it("keeps readers of the compatibility view working under their original grants"
     );
     await sql`set local role ${sql.id(role)}`.execute(trx);
     expect(await pinnedTranslation(trx, 1)).toStrictEqual(expected);
+    const fallback = await read(trx, "tenant", 1);
+    expect(fallback).toStrictEqual(expected);
+    expect(fallback).not.toBe(cached);
+    await sql`reset role`.execute(trx);
+    await sql`grant select on version_fact,legacy_version_translation,instance_recovery to ${sql.id(role)}`.execute(
+      trx,
+    );
+    await sql`grant select(id) on nsgfw_instance to ${sql.id(role)}`.execute(
+      trx,
+    );
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const direct = await read(trx, "tenant", 1);
+    expect(direct).toStrictEqual(expected);
+    expect(await read(trx, "tenant", 1)).toBe(direct);
+    await sql`reset role`.execute(trx);
+    await sql`revoke select on version_fact from ${sql.id(role)}`.execute(trx);
+    await sql`set local role ${sql.id(role)}`.execute(trx);
+    const afterRevoke = await read(trx, "tenant", 1);
+    expect(afterRevoke).toStrictEqual(expected);
+    expect(afterRevoke).not.toBe(direct);
     await sql`reset role`.execute(trx);
     await sql`revoke select on version_commit,version_translation from ${sql.id(role)}`.execute(
       trx,
@@ -225,6 +258,9 @@ it("publishes the engine stamp and its setting together to independent readers",
     "Engine transition requires a Re-translation aware publisher",
   );
   expect(await pinnedTranslation(db, 3)).toBeUndefined();
+  const read = previewTranslationReader();
+  const fresh = () => db.transaction().execute((trx) => read(trx, "tenant", 1));
+  const earlier = await fresh();
   await db.transaction().execute(async (trx) => {
     await commit(trx, 3, engineVersion);
     await sql`insert into version_fact(kind,id,value,first_version) values('setting','internalAddressSpace','["10.0.0.0/8"]',3)`.execute(
@@ -237,4 +273,117 @@ it("publishes the engine stamp and its setting together to independent readers",
   });
   expect(await pinnedTranslation(db, 3)).toStrictEqual(await view(3));
   expect(await pinnedTranslation(db, 1)).toStrictEqual(await view(1));
+  expect(await fresh()).toBe(earlier);
+});
+
+it("retains only one direct pinned translation under its current database identity", async () => {
+  const read = previewTranslationReader();
+  await db
+    .transaction()
+    .setIsolationLevel("repeatable read")
+    .execute(async (trx) => {
+      const first = await read(trx, "tenant", 1);
+      expect(first).toStrictEqual(await view(1));
+      const inbound = first?.stored.nsgs.find(
+        (nsg) => nsg.managedNsgId === "ä",
+      )?.inbound;
+      const rule = inbound?.[0];
+      if (!rule) throw new Error("Missing cached inbound rule");
+      expect(Reflect.set(rule, "name", "changed by caller")).toBe(false);
+      expect(Reflect.deleteProperty(inbound, "0")).toBe(false);
+      expect(await read(trx, "tenant", 1)).toBe(first);
+      expect(await read(trx, "tenant", 1)).toStrictEqual(await view(1));
+
+      const otherTenant = await read(trx, "another-tenant", 1);
+      expect(otherTenant).toStrictEqual(first);
+      expect(otherTenant).not.toBe(first);
+      expect(await read(trx, "another-tenant", 1)).toBe(otherTenant);
+
+      const newer = await read(trx, "another-tenant", 2);
+      expect(newer).toStrictEqual(await view(2));
+      const historical = await read(trx, "another-tenant", 1);
+      expect(historical).toStrictEqual(first);
+      expect(historical).not.toBe(otherTenant);
+
+      const firstSchema = schema + "_empty";
+      await sql`create schema ${sql.id(firstSchema)}`.execute(trx);
+      await sql`set local search_path to ${sql.id(firstSchema)}, ${sql.id(schema)}`.execute(
+        trx,
+      );
+      const afterSchemaChange = await read(trx, "another-tenant", 1);
+      expect(afterSchemaChange).toStrictEqual(historical);
+      expect(afterSchemaChange).not.toBe(historical);
+      await sql`drop schema ${sql.id(firstSchema)}`.execute(trx);
+      const originalSchema = await read(trx, "another-tenant", 1);
+      expect(originalSchema).toStrictEqual(historical);
+      expect(originalSchema).not.toBe(afterSchemaChange);
+
+      await sql`update nsgfw_instance set id=gen_random_uuid()`.execute(trx);
+      const afterInstanceChange = await read(trx, "another-tenant", 1);
+      expect(afterInstanceChange).toStrictEqual(first);
+      expect(afterInstanceChange).not.toBe(originalSchema);
+
+      await sql`update instance_recovery set check_pending=true`.execute(trx);
+      const fenced = await read(trx, "another-tenant", 1);
+      expect(fenced).toStrictEqual(first);
+      expect(fenced).not.toBe(afterInstanceChange);
+      expect(await read(trx, "another-tenant", 1)).not.toBe(fenced);
+
+      const genesis = await read(trx, "tenant", 0);
+      expect(genesis).toStrictEqual(await view(0));
+      expect(await read(trx, "tenant", 0)).not.toBe(genesis);
+      await sql`update instance_recovery set check_pending=false`.execute(trx);
+    });
+});
+
+it("reloads after the fact table is physically replaced", async () => {
+  const read = previewTranslationReader();
+  const fresh = () => db.transaction().execute((trx) => read(trx, "tenant", 1));
+  const before = await fresh();
+  expect(await fresh()).toBe(before);
+  // A restored table can have the same commit IDs and a new storage identity.
+  await sql`vacuum full version_fact`.execute(db);
+  const after = await fresh();
+  expect(after).toStrictEqual(before);
+  expect(after).not.toBe(before);
+});
+
+it("keeps pending Versions unstamped through the view, direct reader and worker cache", async () => {
+  const version = 2;
+  const cached = previewTranslationReader();
+  await db.transaction().execute(async (trx) => {
+    const before = await cached(trx, "tenant", version);
+    expect(before?.stored.engineVersion).toBeTruthy();
+    expect(await cached(trx, "tenant", version)).toBe(before);
+    await sql`update version_commit set translation_pending=true where number=${version}`.execute(
+      trx,
+    );
+    expect(
+      (await pinnedTranslation(trx, version))?.stored.engineVersion,
+    ).toBeNull();
+    expect(
+      (await cached(trx, "tenant", version))?.stored.engineVersion,
+    ).toBeNull();
+    const reader = sql.id(schema + "_pending_view");
+    await sql`create role ${reader}`.execute(trx);
+    await sql`grant usage on schema ${sql.id(schema)} to ${reader}`.execute(
+      trx,
+    );
+    await sql`grant select on version_translation,version_commit to ${reader}`.execute(
+      trx,
+    );
+    await sql`set local role ${reader}`.execute(trx);
+    expect(
+      (await pinnedTranslation(trx, version))?.stored.engineVersion,
+    ).toBeNull();
+    expect(
+      (await cached(trx, "tenant", version))?.stored.engineVersion,
+    ).toBeNull();
+    await sql`reset role`.execute(trx);
+    await sql`drop owned by ${reader}`.execute(trx);
+    await sql`drop role ${reader}`.execute(trx);
+    await sql`update version_commit set translation_pending=false where number=${version}`.execute(
+      trx,
+    );
+  });
 });

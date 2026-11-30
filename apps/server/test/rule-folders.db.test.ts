@@ -929,3 +929,159 @@ it("resolves concurrent placements of the same Rule into different Folders", asy
   expect(resolved.statusCode, resolved.body).toBe(204);
   expect((await workspace(other)).ruleFolders).toEqual({ A: remote.id });
 }, 40_000);
+
+it.each([
+  "without rename",
+  "after another Folder rename",
+  "after a co-editor rename",
+] as const)(
+  "rebases a layout-only Rule placement into a moved Folder %s",
+  async (scenario) => {
+    const owner = await session(randomUUID());
+    const peerId = randomUUID();
+    const peer = await session(peerId);
+    expect(
+      (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+        .statusCode,
+    ).toBe(204);
+    for (const id of ["A", "B", "X"])
+      await edit(owner, id, id, "create", { enabled: false }, false);
+    const created = await action(owner, {
+      action: "create",
+      name: "Moving",
+      before: { kind: "rule", id: "A" },
+    });
+    const folder = created.folders?.[0];
+    assert(folder);
+    const extra =
+      scenario !== "without rename"
+        ? (
+            await action(owner, { action: "create", name: "Secondary" })
+          ).folders?.find(({ name }) => name === "Secondary")
+        : undefined;
+    const publish = async (state: RuleWorkspace) => {
+      await readyPreview(owner);
+      const response = await post(app, owner, commitRequest(state));
+      expect(response.statusCode, response.body).toBe(201);
+    };
+    await publish(
+      await action(owner, { action: "place", ids: ["A"], folderId: folder.id }),
+    );
+    const parked = await action(peer, {
+      action: "place",
+      ids: ["B"],
+      folderId: folder.id,
+    });
+    expect(parked.rules.map(({ id }) => id)).toEqual(["A", "B", "X"]);
+    expect(parked.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+    const set = parked.changeSet?.id;
+    assert(set);
+    if (scenario === "after another Folder rename") {
+      assert(extra);
+      await action(peer, {
+        action: "rename",
+        id: extra.id,
+        name: "Peer rename",
+      });
+    }
+    if (scenario === "after a co-editor rename") {
+      await sql`update instance_commit_policy set sharing_enabled=true`.execute(
+        db,
+      );
+      const coEditorId = randomUUID(),
+        coEditor = await session(coEditorId);
+      const manage = async (cookies: Cookies, suffix: string) => {
+        const list = await request(cookies, "/api/change-sets");
+        expect(list.statusCode).toBe(200);
+        const result = await request(
+          cookies,
+          "/api/change-sets/" + set + suffix,
+          { token: list.json<{ token: string }>().token },
+          "PUT",
+        );
+        expect(result.statusCode, result.body).toBe(204);
+      };
+      await manage(peer, "/co-editors/" + coEditorId);
+      await manage(coEditor, "/current");
+      await action(coEditor, {
+        action: "rename",
+        id: folder.id,
+        name: "Co-editor rename",
+      });
+    }
+    const placer = async () =>
+      (
+        await db
+          .selectFrom("rule_operation")
+          .select("author_id")
+          .where("set_id", "=", set)
+          .where("rule_id", "=", "B")
+          .where("verb", "=", "move")
+          .executeTakeFirst()
+      )?.author_id;
+    expect(await placer()).toBeUndefined();
+    await publish(await action(owner, { action: "move", id: folder.id }));
+    let rebased = await workspace(peer);
+    expect(rebased.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+    expect(rebased.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+    expect(await placer()).toBe(peerId);
+    const path = "/api/change-sets/current/conflicts";
+    const response = await request(peer, path);
+    expect(response.statusCode).toBe(200);
+    const report = response.json<{
+      token: string;
+      revision: number;
+      conflicts: { id: string; kind: string; ours: unknown; theirs: unknown }[];
+    }>();
+    if (scenario === "after a co-editor rename") {
+      expect(report.conflicts).toMatchObject([
+        {
+          kind: "folder",
+          ours: { name: "Co-editor rename" },
+          theirs: { name: "Moving", moved: true },
+        },
+      ]);
+      const conflict = report.conflicts[0];
+      assert(conflict);
+      const resolved = await request(peer, path + "/" + conflict.id, {
+        choice: "theirs",
+        revision: report.revision,
+        token: report.token,
+      });
+      expect(resolved.statusCode, resolved.body).toBe(204);
+      expect((await request(peer, path)).json()).toMatchObject({
+        conflicts: [],
+      });
+      assert(extra);
+      await publish(
+        await action(owner, {
+          action: "rename",
+          id: extra.id,
+          name: "Owner rename",
+        }),
+      );
+      rebased = await workspace(peer);
+      expect(rebased.changeSet?.baseVersion).toBe(3);
+      expect(rebased.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+      expect(rebased.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+      expect(await placer()).toBe(peerId);
+    } else {
+      expect(report.conflicts).toEqual([]);
+    }
+    await readyPreview(peer);
+    const result = await post(app, peer, commitRequest(rebased));
+    expect(result.statusCode, result.body).toBe(201);
+    const version = await db
+      .selectFrom("rule_base_version")
+      .select("number")
+      .orderBy("number", "desc")
+      .executeTakeFirstOrThrow();
+    expect(version.number).toBe(
+      scenario === "after a co-editor rename" ? 4 : 3,
+    );
+    const persisted = await workspace(peer);
+    expect(persisted.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+    expect(persisted.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+  },
+  30_000,
+);

@@ -98,6 +98,7 @@ export async function validInventoryProposal(
     await sql`select from change_set s join inventory_poll p on p.current_adopt=s.id
     join environment e on e.id=p.environment_id and e.revision=p.revision and e.inventory='verified'
     where s.id=${id} and s.tenant_id=${tenant} and e.tenant_id=s.tenant_id and p.available
+    and not (s.inventory_adopt ? 'validationFindings')
     and not exists(select from inventory_zone_flag f where f.tenant_id=s.tenant_id and (s.inventory_adopt->'zones') ? f.zone)
     and not exists(select from jsonb_array_elements(s.inventory_adopt->'facts') f where not exists(
       select from environment_member m where m.environment_id=e.id and m.resource='/subscriptions/'||split_part(f->>'id','/',3)))`.execute(
