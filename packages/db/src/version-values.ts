@@ -1,7 +1,7 @@
 import type { Rule, RuleBase } from "@nsgfw/model";
 import type { TranslationSnapshot, PlacementInventory } from "@nsgfw/engine";
 
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 
 type RuleBaseValue = { id: string } & (
@@ -23,6 +23,57 @@ export function versionEntities(db: Kysely<Database>, number: number) {
       eb.or([eb("end_version", "is", null), eb("end_version", ">", number)]),
     )
     .$castTo<RuleBaseValue>();
+}
+
+export async function baseline(
+  db: Kysely<Database>,
+  version: number,
+  keys?: { ids: string[]; ruleOrder: boolean; kinds?: string[] },
+) {
+  let query = versionEntities(db, version);
+  if (keys) {
+    const kinds = [
+      ...(keys.kinds ?? []),
+      ...(keys.ruleOrder ? ["rule", "placement"] : []),
+    ];
+    query = query.where(
+      sql<boolean>`(id=any(${keys.ids}::text[]) or kind=any(${kinds}::text[]))`,
+    );
+  }
+  const rows = await query.orderBy("kind").orderBy("id").execute();
+  const rules: Rule[] = [],
+    zones: RuleBase["zones"] = [],
+    addresses: RuleBase["addresses"] = [],
+    services: RuleBase["services"] = [],
+    serviceGroups: RuleBase["serviceGroups"] = [];
+  const positions = new Map<string, number>();
+  for (const row of rows) {
+    switch (row.kind) {
+      case "rule":
+        rules.push(row.value);
+        break;
+      case "placement":
+        positions.set(row.id, row.value.position);
+        break;
+      case "zone":
+        zones.push(row.value);
+        break;
+      case "address":
+        addresses.push(row.value);
+        break;
+      case "service":
+        services.push(row.value);
+        break;
+      case "serviceGroup":
+        serviceGroups.push(row.value);
+        break;
+    }
+  }
+  rules.sort(
+    (a, b) =>
+      (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
+  );
+  return { rules, zones, addresses, services, serviceGroups };
 }
 
 export interface VersionValue {

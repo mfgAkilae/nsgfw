@@ -1,0 +1,106 @@
+2026-11-29 21:40:48.981405+00|idle|Client|ClientRead|1
+2026-11-29 21:40:49.446559+00|idle|Client|ClientRead|1
+2026-11-29 21:40:49.927701+00|idle|Client|ClientRead|1
+2026-11-29 21:40:50.420154+00|idle|Client|ClientRead|1
+2026-11-29 21:40:50.912322+00|idle|Client|ClientRead|3
+2026-11-29 21:40:51.399189+00|active|||1
+2026-11-29 21:40:51.399201+00|idle|Client|ClientRead|2
+2026-11-29 21:40:51.881493+00|active|||1
+2026-11-29 21:40:51.881502+00|idle|Client|ClientRead|2
+2026-11-29 21:40:52.352018+00|idle|Client|ClientRead|3
+2026-11-29 21:40:52.822895+00|idle|Client|ClientRead|3
+2026-11-29 21:40:53.263049+00|idle|Client|ClientRead|3
+2026-11-29 21:40:53.720154+00|active|||1
+2026-11-29 21:40:53.720162+00|idle|Client|ClientRead|2
+2026-11-29 21:40:54.219257+00|active|Client|ClientWrite|1
+2026-11-29 21:40:54.219286+00|idle|Client|ClientRead|2
+2026-11-29 21:40:54.699204+00|idle|Client|ClientRead|2
+2026-11-29 21:40:54.699212+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:40:55.150624+00|idle|Client|ClientRead|2
+2026-11-29 21:40:55.150631+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:40:55.632068+00|active|Client|ClientWrite|1
+2026-11-29 21:40:55.632075+00|idle|Client|ClientRead|2
+2026-11-29 21:40:56.126141+00|active|||9
+2026-11-29 21:40:56.126149+00|active|IO|BuffileWrite|1
+2026-11-29 21:40:56.12615+00|idle|Client|ClientRead|1
+2026-11-29 21:40:56.614472+00|active|||1
+2026-11-29 21:40:56.61448+00|active|Client|ClientWrite|8
+2026-11-29 21:40:56.614481+00|idle|Client|ClientRead|1
+2026-11-29 21:40:56.614482+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:40:57.065379+00|idle|Client|ClientRead|1
+2026-11-29 21:40:57.065389+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:57.547845+00|idle|Client|ClientRead|1
+2026-11-29 21:40:57.547853+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:58.019813+00|idle|Client|ClientRead|1
+2026-11-29 21:40:58.019823+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:58.455501+00|idle|Client|ClientRead|1
+2026-11-29 21:40:58.455514+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:58.92711+00|idle|Client|ClientRead|1
+2026-11-29 21:40:58.927119+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:59.384568+00|idle|Client|ClientRead|1
+2026-11-29 21:40:59.384577+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:40:59.84443+00|idle|Client|ClientRead|1
+2026-11-29 21:40:59.844438+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:41:00.340402+00|idle|Client|ClientRead|1
+2026-11-29 21:41:00.340412+00|idle in transaction|Client|ClientRead|10
+2026-11-29 21:41:00.813155+00|active|Lock|advisory|6
+2026-11-29 21:41:00.813164+00|active|Lock|transactionid|1
+2026-11-29 21:41:00.813165+00|idle|Client|ClientRead|1
+2026-11-29 21:41:00.813166+00|idle in transaction|Client|ClientRead|3
+2026-11-29 21:41:01.310077+00|active|||1
+2026-11-29 21:41:01.310085+00|idle|Client|ClientRead|10
+2026-11-29 21:41:01.310086+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:41:01.908643+00|active|||10
+2026-11-29 21:41:01.908652+00|active|IO|BuffileRead|1
+2026-11-29 21:41:01.908653+00|idle|Client|ClientRead|1
+2026-11-29 21:41:01.908653+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:41:02.38857+00|active|||6
+2026-11-29 21:41:02.388575+00|idle|Client|ClientRead|4
+2026-11-29 21:41:02.388576+00|idle in transaction|Client|ClientRead|3
+2026-11-29 21:41:02.878112+00|active|||3
+2026-11-29 21:41:02.87812+00|idle|Client|ClientRead|8
+2026-11-29 21:41:02.878121+00|idle in transaction|Client|ClientRead|2
+2026-11-29 21:41:03.34173+00|idle|Client|ClientRead|13
+2026-11-29 21:41:03.822002+00|idle|Client|ClientRead|13
+2026-11-29 21:41:04.298857+00|active|||2
+2026-11-29 21:41:04.298872+00|idle|Client|ClientRead|11
+2026-11-29 21:41:04.773948+00|active|||1
+2026-11-29 21:41:04.773959+00|active|Client|ClientWrite|1
+2026-11-29 21:41:04.77396+00|idle|Client|ClientRead|11
+2026-11-29 21:41:05.226459+00|active|||2
+2026-11-29 21:41:05.226466+00|idle|Client|ClientRead|11
+2026-11-29 21:41:05.695214+00|active|||5
+2026-11-29 21:41:05.695219+00|idle|Client|ClientRead|7
+2026-11-29 21:41:05.69522+00|idle in transaction|||1
+2026-11-29 21:41:06.15731+00|idle|Client|ClientRead|12
+2026-11-29 21:41:06.633191+00|idle|Client|ClientRead|12
+2026-11-29 21:41:07.111672+00|active|||2
+2026-11-29 21:41:07.111681+00|idle|Client|ClientRead|10
+2026-11-29 21:41:07.581112+00|active|||1
+2026-11-29 21:41:07.581119+00|active|Client|ClientWrite|1
+2026-11-29 21:41:07.581121+00|idle|Client|ClientRead|10
+2026-11-29 21:41:08.052984+00|idle|Client|ClientRead|12
+2026-11-29 21:41:08.517471+00|idle|Client|ClientRead|12
+2026-11-29 21:41:08.985786+00|idle|Client|ClientRead|12
+2026-11-29 21:41:09.461839+00|active|||1
+2026-11-29 21:41:09.461848+00|idle|Client|ClientRead|10
+2026-11-29 21:41:09.461849+00|idle in transaction|Client|ClientRead|1
+2026-11-29 21:41:09.938488+00|active|||1
+2026-11-29 21:41:09.938496+00|idle|Client|ClientRead|11
+2026-11-29 21:41:10.393012+00|idle|Client|ClientRead|12
+2026-11-29 21:41:10.885114+00|active|||4
+2026-11-29 21:41:10.885121+00|idle|Client|ClientRead|8
+2026-11-29 21:41:11.318977+00|idle|Client|ClientRead|11
+2026-11-29 21:41:11.785081+00|active|||1
+2026-11-29 21:41:11.785089+00|active|Client|ClientWrite|1
+2026-11-29 21:41:11.785091+00|idle|Client|ClientRead|10
+2026-11-29 21:41:12.264715+00|active|Client|ClientWrite|1
+2026-11-29 21:41:12.264724+00|idle|Client|ClientRead|11
+2026-11-29 21:41:12.745515+00|idle|Client|ClientRead|12
+2026-11-29 21:41:13.221159+00|idle|Client|ClientRead|12
+2026-11-29 21:41:13.689718+00|active|||1
+2026-11-29 21:41:13.689726+00|idle|Client|ClientRead|11
+2026-11-29 21:41:14.176853+00|active|||1
+2026-11-29 21:41:14.176861+00|idle|Client|ClientRead|11
+2026-11-29 21:41:14.629528+00|idle|Client|ClientRead|10
+2026-11-29 21:41:15.097584+00|idle|Client|ClientRead|10

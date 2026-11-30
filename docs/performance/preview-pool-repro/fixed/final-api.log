@@ -1,0 +1,15 @@
+2574622720
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+usage_usec 62821979
+user_usec 57663587
+system_usec 5158391
+nr_periods 392
+nr_throttled 247
+throttled_usec 33598300
+nr_bursts 0
+burst_usec 0
