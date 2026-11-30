@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { anyAddress, type Rule, type RuleBase } from "@nsgfw/model";
 import { required, resolveCoverage, type Member } from "./coverage.js";
 import { entirelyInside } from "./egress.js";
-import { addressUnion, firstOverlap, rangeReader } from "./prefixes.js";
+import { addressUnion, firstOverlap } from "./prefixes.js";
 import { targetInventory } from "./translation-result.js";
 import type { PlacementInventory } from "./types.js";
 
@@ -13,9 +13,9 @@ function byId<T extends { id: string }>(items: readonly T[]) {
 export function versionContext(
   base: RuleBase,
   inventory: PlacementInventory,
-  read = rangeReader(),
+  coverage = resolveCoverage(base, inventory),
 ) {
-  const coverage = resolveCoverage(base, inventory, read);
+  const { read } = coverage;
   const zones = byId(coverage.zones);
   const localFacts = targetInventory(inventory);
   function destinationProof(members: readonly Member[]) {
@@ -211,69 +211,74 @@ export function dependencies(
   const targets = new Set<string>();
   const changedSelectors = new Set<string>();
   const candidateRuleIds = new Set<string>();
-  const internalChanged = !equal(
-    before.base.internalAddressSpace,
-    after.base.internalAddressSpace,
-  );
-  const geometry = new Set<string>();
-  const changedVnets = new Set<string>();
   const inspect = new Set<string>();
-  let zoneSubnetsChanged = false;
-  for (const id of new Set([...before.zones.keys(), ...after.zones.keys()])) {
-    const old = before.zones.get(id);
-    const next = after.zones.get(id);
-    if (!equal(old, next)) {
-      affected.add(id);
-      targets.add(id);
-    }
-    if (
-      !equal(old?.prefixes, next?.prefixes) ||
-      !equal(old?.settings.extraPrefixes, next?.settings.extraPrefixes)
-    )
-      changedSelectors.add(id);
-    if (old && next) {
-      const oldFacts = before.localFacts(old);
-      const newFacts = after.localFacts(next);
-      if (!equal(oldFacts, newFacts)) targets.add(id);
-      if (oldFacts.gateway !== newFacts.gateway) affected.add(id);
-    }
-    if (!old || !next) inspect.add(anyAddress.id);
-    const vnetChanged =
-      old?.vnetId.toLowerCase() !== next?.vnetId.toLowerCase();
-    if (vnetChanged) {
-      if (old) changedVnets.add(old.vnetId.toLowerCase());
-      if (next) changedVnets.add(next.vnetId.toLowerCase());
-    }
-    const oldPrefixes = before.coverage.zonePrefixes.get(id);
-    const newPrefixes = after.coverage.zonePrefixes.get(id);
-    if (vnetChanged || !equal(oldPrefixes, newPrefixes)) {
-      for (const p of oldPrefixes ?? []) geometry.add(p);
-      for (const p of newPrefixes ?? []) geometry.add(p);
-    }
-    if (
-      old?.subnetId.toLowerCase() !== next?.subnetId.toLowerCase() ||
-      !equal(old?.prefixes, next?.prefixes)
-    )
-      zoneSubnetsChanged = true;
-    if (
-      internalChanged &&
-      [old, next].some(
-        (z) => z?.settings.egressPosture === "destination-enforced",
+  let proof: Set<string>;
+  if (before.coverage === after.coverage) {
+    proof = new Set();
+  } else {
+    const internalChanged = !equal(
+      before.base.internalAddressSpace,
+      after.base.internalAddressSpace,
+    );
+    const geometry = new Set<string>();
+    const changedVnets = new Set<string>();
+    let zoneSubnetsChanged = false;
+    for (const id of new Set([...before.zones.keys(), ...after.zones.keys()])) {
+      const old = before.zones.get(id);
+      const next = after.zones.get(id);
+      if (!equal(old, next)) {
+        affected.add(id);
+        targets.add(id);
+      }
+      if (
+        !equal(old?.prefixes, next?.prefixes) ||
+        !equal(old?.settings.extraPrefixes, next?.settings.extraPrefixes)
       )
-    ) {
-      affected.add(id);
-      targets.add(id);
+        changedSelectors.add(id);
+      if (old && next) {
+        const oldFacts = before.localFacts(old);
+        const newFacts = after.localFacts(next);
+        if (!equal(oldFacts, newFacts)) targets.add(id);
+        if (oldFacts.gateway !== newFacts.gateway) affected.add(id);
+      }
+      if (!old || !next) inspect.add(anyAddress.id);
+      const vnetChanged =
+        old?.vnetId.toLowerCase() !== next?.vnetId.toLowerCase();
+      if (vnetChanged) {
+        if (old) changedVnets.add(old.vnetId.toLowerCase());
+        if (next) changedVnets.add(next.vnetId.toLowerCase());
+      }
+      const oldPrefixes = before.coverage.zonePrefixes.get(id);
+      const newPrefixes = after.coverage.zonePrefixes.get(id);
+      if (vnetChanged || !equal(oldPrefixes, newPrefixes)) {
+        for (const p of oldPrefixes ?? []) geometry.add(p);
+        for (const p of newPrefixes ?? []) geometry.add(p);
+      }
+      if (
+        old?.subnetId.toLowerCase() !== next?.subnetId.toLowerCase() ||
+        !equal(old?.prefixes, next?.prefixes)
+      )
+        zoneSubnetsChanged = true;
+      if (
+        internalChanged &&
+        [old, next].some(
+          (z) => z?.settings.egressPosture === "destination-enforced",
+        )
+      ) {
+        affected.add(id);
+        targets.add(id);
+      }
     }
+    proof = inventorySelectors(
+      before,
+      after,
+      geometry,
+      changedVnets,
+      inspect,
+      zoneSubnetsChanged,
+    );
+    objectChanges(before.base, after.base, changedSelectors, inspect, proof);
   }
-  const proof = inventorySelectors(
-    before,
-    after,
-    geometry,
-    changedVnets,
-    inspect,
-    zoneSubnetsChanged,
-  );
-  objectChanges(before.base, after.base, changedSelectors, inspect, proof);
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);
   const moved = movedRules(

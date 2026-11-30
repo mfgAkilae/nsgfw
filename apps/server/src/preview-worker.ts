@@ -8,7 +8,11 @@ import {
   renewPreview,
   type PreviewClaim,
 } from "@nsgfw/db";
-import { computeDraftPreview, type DraftPreview } from "@nsgfw/engine";
+import {
+  computeDraftPreview,
+  createPreviewTranslator,
+  type DraftPreview,
+} from "@nsgfw/engine";
 
 const config = workerData as {
   url: string;
@@ -18,6 +22,7 @@ if (!parentPort) throw new Error("Missing Preview worker configuration.");
 const db = openDatabase(config.url);
 const port = parentPort;
 const loadPreview = createPreviewLoader(db, config.paths);
+const translate = createPreviewTranslator();
 async function compute(job: PreviewClaim) {
   try {
     const input = await loadPreview(job);
@@ -27,7 +32,7 @@ async function compute(job: PreviewClaim) {
     try {
       const draft = materializePreview(input);
       edits = draft.edits;
-      artifact = computeDraftPreview(draft);
+      artifact = computeDraftPreview(draft, translate);
     } catch {
       artifact = { status: "blocked", reason: "invalidInputs", edits };
     }

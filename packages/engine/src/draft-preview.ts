@@ -4,6 +4,7 @@ import {
   snapshotPolicy,
   type ReviewedImport,
 } from "./import/snapshot.js";
+import { resolveCoverage } from "./coverage.js";
 import { evaluateToolPaths } from "./expiry-paths.js";
 import type { Flow } from "./evaluate.js";
 import type { RuleBase } from "@nsgfw/model";
@@ -227,7 +228,43 @@ export function translateDraft(input: DraftTranslationInput): ReturnType<
   };
 }
 
-function translateCandidate(input: DraftTranslationInput) {
+/** Worker-local geometry for the deeply frozen values returned by the published
+ * Rule Base and pinned translation readers. Both reader identities must survive a
+ * job boundary. Draft selectors and their coverage sets remain job-local. */
+export function createPreviewTranslator() {
+  type Stored = NonNullable<DraftInput["stored"]>;
+  type Coverage = ReturnType<typeof resolveCoverage>;
+  const retained = new WeakMap<RuleBase, WeakMap<Stored, Coverage>>();
+  return (input: DraftTranslationInput): ReturnType<typeof translateDraft> => {
+    const { baseline, stored } = input;
+    if (
+      stored?.engineVersion !== engineVersion ||
+      !Object.isFrozen(baseline) ||
+      !Object.isFrozen(stored)
+    )
+      return translateDraft(input);
+    return translateCandidate(input, () => {
+      let versions = retained.get(baseline);
+      if (!versions) {
+        versions = new WeakMap();
+        retained.set(baseline, versions);
+      }
+      let coverage = versions.get(stored);
+      if (!coverage) {
+        coverage = resolveCoverage(baseline, stored.inventory, undefined, {
+          retainAddressMembers: false,
+        });
+        versions.set(stored, coverage);
+      }
+      return coverage;
+    });
+  };
+}
+
+function translateCandidate(
+  input: DraftTranslationInput,
+  publishedCoverage?: () => ReturnType<typeof resolveCoverage>,
+) {
   const { baseline, candidate, edits } = input;
   // Installations predating persisted translations contain the genesis Version.
   const previous = input.stored
@@ -243,6 +280,7 @@ function translateCandidate(input: DraftTranslationInput) {
     input.candidateInventory ?? previous.inventory,
     moved.flatMap((edit) => (edit.layoutOnly ? [] : [edit.id])),
     moved.flatMap((edit) => (edit.layoutOnly ? [edit.id] : [])),
+    publishedCoverage,
   );
   if (input.inventoryAdopt) {
     const changed = new Set(
@@ -347,7 +385,8 @@ export function isLayoutOnlyDraft(
 
 export function computeDraftPreview(
   input: DraftInput,
-  translated?: ReturnType<typeof translateDraft>,
+  translated:
+    ReturnType<typeof translateDraft> | typeof translateDraft = translateDraft,
 ) {
   const { edits, deployed, observedVnets } = input;
   const details = input.imports?.map((entry) => ({
@@ -356,7 +395,8 @@ export function computeDraftPreview(
   }));
   const imported = details ? { imports: details } : {};
   try {
-    const translation = translated ?? translateDraft(input);
+    const translation =
+      typeof translated === "function" ? translated(input) : translated;
     const { snapshot, previous } = translation;
     const preview = { ...translation.preview };
     if (isLayoutOnlyDraft(edits, preview)) {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeDraftPreview,
+  createPreviewTranslator,
+  type DraftInput,
   createTranslationSnapshot,
   evaluateFlow,
   versionWriteState,
@@ -159,6 +162,112 @@ describe("Deployment write order", () => {
         30,
       ),
     ).toEqual(new Map([["nsg:nsg-api", 11000]]));
+  });
+  it("computes complete artifacts with warm published geometry and fresh deployment facts", () => {
+    // Match the Preview worker's deep-frozen JSON and distinct readers.
+    function freeze<T>(value: T): T {
+      if (value && typeof value === "object" && !Object.isFrozen(value)) {
+        for (const child of Object.values(value)) freeze(child);
+        Object.freeze(value);
+      }
+      return value;
+    }
+    const baseline = freeze(
+      estate(
+        [rule("old", { destination: ["vnet"], service: ["sql"] })],
+        [zone("web", "10.1.1.0/24"), zone("api", "10.2.1.0/24", "spoke2")].map(
+          (z) => ({
+            ...z,
+            settings: { ...z.settings, egressPosture: "strict" as const },
+          }),
+        ),
+      ),
+    );
+    function pinned({
+      engineVersion,
+      inventory,
+      nsgs,
+      usage,
+      placements,
+    }: ReturnType<typeof createTranslationSnapshot>) {
+      return freeze({ engineVersion, inventory, nsgs, usage, placements });
+    }
+    const snapshot = createTranslationSnapshot(
+      baseline,
+      structuredClone(inventory),
+    );
+    const stored = pinned(snapshot);
+    const deployed = versionWriteState(snapshot);
+    const rules = [
+      rule("new", { source: ["vnet"], destination: ["api"], service: ["sql"] }),
+    ];
+    const input: DraftInput = {
+      baseline,
+      stored,
+      candidate: { ...baseline, rules },
+      deployed,
+      observedVnets: inventory.vnets ?? [],
+      edits: [],
+      toolPaths: { reviewKey: "crossing", paths: [] },
+    };
+    const translate = createPreviewTranslator();
+    function compare(draft: DraftInput) {
+      const artifact = computeDraftPreview(draft, translate);
+      expect(artifact).toStrictEqual(
+        computeDraftPreview({
+          ...draft,
+          candidate: structuredClone(draft.candidate),
+        }),
+      );
+      if (artifact.status !== "ready")
+        throw new Error("Expected a ready Preview");
+      return artifact;
+    }
+    const cold = compare(input);
+    expect(cold.plan.steps).toEqual([["nsg:nsg-web"], ["nsg:nsg-api"]]);
+    const warm = compare({
+      ...input,
+      candidate: {
+        ...baseline,
+        rules: rules.map((r) => ({ ...r, id: "second-editor" })),
+      },
+      deployed: { ...deployed, nsgs: [...deployed.nsgs, nsg("unrelated")] },
+    });
+    expect(warm.plan.writes).toContainEqual({
+      id: "nsg:unrelated",
+      kind: "deleteNsg",
+      resourceId: "unrelated",
+    });
+    // Either reader can replace its value independently of the other.
+    const nextBase = freeze({
+      ...baseline,
+      services: baseline.services.map((s) => ({
+        ...s,
+        ports: { from: 22, to: 22 },
+      })),
+    });
+    expect(
+      compare({
+        ...input,
+        baseline: nextBase,
+        candidate: { ...nextBase, rules },
+      }).preview,
+    ).not.toEqual(cold.preview);
+    const nextInventory = {
+      ...stored.inventory,
+      subnets: baseline.zones.map((z) => ({
+        id: z.subnetId,
+        vnetId: z.vnetId,
+        prefixes: z.id === "api" ? ["10.2.8.0/24"] : z.prefixes,
+      })),
+    };
+    expect(
+      compare({
+        ...input,
+        stored: pinned(createTranslationSnapshot(baseline, nextInventory)),
+      }).preview,
+    ).not.toEqual(cold.preview);
+    compare({ ...input, candidateInventory: nextInventory });
   });
   it("orders Example 11's exact SSH Crossing flow and reports its per-NSG tag assumptions", () => {
     const before = state([nsg("web", [], [sshOut]), nsg("api")]);
