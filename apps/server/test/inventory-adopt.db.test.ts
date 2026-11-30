@@ -1752,13 +1752,53 @@ it("dismisses a rejected inventory Adopt once and does not regenerate the same c
   const all = async () =>
     (
       await app.inject({ url: "/api/change-sets?all=true", cookies: owner })
-    ).json<{ token: string; all: unknown[] }>();
-  const { token, all: rows } = await all();
-  expect(rows).toContainEqual(
+    ).json<{ token: string; all: { id: string; current: boolean }[] }>();
+  const newDraft = async (token: string) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/change-sets",
+      headers: { origin },
+      cookies: owner,
+      payload: { token },
+    });
+    expect(response.statusCode, response.body).toBe(204);
+    const updated = await all();
+    const current = updated.all.find((row) => row.current);
+    if (!current) throw new Error("Created draft was not selected");
+    return { token: updated.token, id: current.id };
+  };
+  const landscape = await all();
+  expect(landscape.all).toContainEqual(
     expect.objectContaining({
       id: proposal.id,
       state: "rejected",
       takeOver: "managed",
+      canDismiss: true,
+    }),
+  );
+  const firstTab = await newDraft(landscape.token);
+  const secondTab = await newDraft(firstTab.token);
+  expect(secondTab.id).not.toBe(firstTab.id);
+  for (const [action, payload] of [
+    ["take-over", { token: firstTab.token }],
+    ["dismiss", { token: firstTab.token, reason: "Older tab" }],
+  ] as const) {
+    const stale = await app.inject({
+      method: "POST",
+      url: path + "/" + action,
+      headers: { origin },
+      cookies: owner,
+      payload,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+  }
+  const afterStale = await all();
+  expect(afterStale.token).toBe(secondTab.token);
+  expect(afterStale.all.find((entry) => entry.current)?.id).toBe(secondTab.id);
+  expect(afterStale.all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "rejected",
       canDismiss: true,
     }),
   );
@@ -1767,7 +1807,10 @@ it("dismisses a rejected inventory Adopt once and does not regenerate the same c
     url: path + "/dismiss",
     cookies: owner,
     headers: { origin },
-    payload: { token, reason: "Retain the currently enforced prefixes" },
+    payload: {
+      token: secondTab.token,
+      reason: "Retain the currently enforced prefixes",
+    },
   });
   expect(dismiss.statusCode, dismiss.body).toBe(204);
   expect((await inbox(owner)).every((entry) => entry.id !== proposal.id)).toBe(
@@ -1787,5 +1830,16 @@ it("dismisses a rejected inventory Adopt once and does not regenerate the same c
   await poll(network);
   const regenerated = (await proposals()).rows;
   expect(regenerated).toHaveLength(1);
-  expect(regenerated[0]?.id).not.toBe(proposal.id);
+  const next = regenerated[0];
+  if (!next) throw new Error("Missing regenerated inventory proposal");
+  expect(next.id).not.toBe(proposal.id);
+  const takeOver = await app.inject({
+    method: "POST",
+    url: "/api/change-sets/" + next.id + "/take-over",
+    headers: { origin },
+    cookies: owner,
+    payload: { token: (await all()).token },
+  });
+  expect(takeOver.statusCode, takeOver.body).toBe(204);
+  expect((await all()).all.find((entry) => entry.current)?.id).toBe(next.id);
 }, 30000);

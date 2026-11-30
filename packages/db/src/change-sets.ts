@@ -78,15 +78,21 @@ export async function isChangeSetAuthor(
 export async function lockSelection(
   db: Db,
   person: Person,
-  options: { target?: string; discard?: boolean } = {},
+  options: { target?: string; discard?: boolean; toolTarget?: string } = {},
 ) {
   const selected = options.discard
     ? open
     : sql`(s.id=${options.target ?? null}::uuid or s.id=(select set_id from current_change_set
       where tenant_id=${person.tenant} and owner_id=${person.id}))`;
+  // A tool proposal can be taken over before the editor is a participant.
+  // Lock it alongside the current draft in the same order as ordinary switches.
+  const toolTarget = options.toolTarget
+    ? sql`or (s.tenant_id=${person.tenant} and s.id=${options.toolTarget} and ${open}
+      and (s.owner_id=${inventoryActor} or ${toolRevert}))`
+    : sql``;
   const locked = await sql<{
     id: string;
-  }>`select s.id from change_set s where ${participant(person)} and ${selected}
+  }>`select s.id from change_set s where (${participant(person)} and ${selected}) ${toolTarget}
     order by s.id for no key update of s`.execute(db);
   return locked.rows;
 }
@@ -406,12 +412,14 @@ export async function escalatedToolSets(
 async function manageToolSet(
   trx: Db,
   author: Author,
+  token: string,
   id: string,
   dismiss: string | undefined,
   record: Parameters<Parameters<typeof withCoverage>[2]>[2],
 ) {
   if (dismiss !== undefined && !dismiss.trim()) return 422;
   if ((await recoveryStatus(trx)).mode !== "normal") return 409;
+  await lockSelection(trx, author, { toolTarget: id });
   const target = (
     await sql<{ revision: number; inventory: boolean; escalated: boolean }>`
     select s.revision, s.owner_id=${inventoryActor} as inventory,
@@ -435,6 +443,7 @@ async function manageToolSet(
     hasRole(scope, "viewer", ["instance"]) ||
     affected.some((r) => hasRole(scope, "viewer", r.path));
   if (target.escalated ? !administers(scope, affected) : !visible) return 404;
+  if ((await selection(trx, author)).token !== token) return 409;
   if (dismiss !== undefined) {
     if (!target.escalated) return 409;
     await trx
@@ -506,6 +515,7 @@ export function manageChangeSets(
         return manageToolSet(
           trx,
           author,
+          token,
           change.id,
           change.kind === "dismiss" ? change.reason : undefined,
           record,
