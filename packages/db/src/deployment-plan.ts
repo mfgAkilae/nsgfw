@@ -29,6 +29,7 @@ import {
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
+import { recordDeletedMembers } from "./member-adopt.js";
 import {
   managedAsgWriteDependencies,
   memberStepsRequired,
@@ -453,6 +454,7 @@ export async function prepareDeployment(
     }
     const version = job.version;
     const planVersion = job.latest;
+    await recordDeletedMembers(trx, env, planVersion);
     const {
       stored,
       nsgs,

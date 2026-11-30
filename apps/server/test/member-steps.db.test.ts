@@ -1099,3 +1099,56 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
     }
   },
 );
+
+it("records the leave of a deleted network interface without writing it", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  fake.history.length = 0;
+  // Azure deleted vm-web2, and an Adopt took it out of batch.
+  fake.resources.delete(nicId("vm-web2"));
+  const adopted = version(
+    [object("admins", ["vm-web1"]), object("batch", [])],
+    [rule("rdp", 101, asgId("admins"), 3389)],
+  );
+  await publish(2, {
+    ...adopted,
+    inventory: {
+      ...adopted.inventory,
+      subscriptions: [
+        { id: "/subscriptions/" + subscriptionId, environmentId: envId },
+      ],
+      networkInterfaces: ["vm-web1", "vm-app1"].map((name) => ({
+        id: nicId(name),
+        name,
+        ipForwarding: false,
+        privateEndpointId: null,
+        ipConfigurations: [
+          { subnetId: zone.subnetId, address: ips[name] ?? "" },
+        ],
+      })),
+    },
+  });
+  await deploy(jobs, 2);
+  expect(methods(fake)).toEqual([
+    "PUT " + data.managedNsgId.toLowerCase(),
+    "DELETE " + asgId("batch"),
+  ]);
+  expect(
+    (
+      await sql`select kind,lower(resource_id) id,value->'asgs' asgs,arm_state->'asgs' armed from deployed_member order by kind,resource_id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "asg", id: asgId("admins"), asgs: null, armed: null },
+    {
+      kind: "nic",
+      id: nicId("vm-web1"),
+      asgs: [asgId("admins")],
+      armed: [asgId("admins")],
+    },
+    { kind: "nic", id: nicId("vm-web2"), asgs: [], armed: [] },
+  ]);
+}, 60000);

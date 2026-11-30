@@ -67,6 +67,8 @@ export interface NetworkObservation {
   workloadCatalogComplete?: true;
   /** Absent when the reader did not enumerate ASG resources. */
   externalAsgs?: ObservedExternalAsg[];
+  /** By ASG, the members whose IPv6 IP configuration is in it too. */
+  dualStackAsgMembers?: Record<string, string[]>;
   nsgs?: ObservedNsg[];
   managedNsgs?: { owner: string; snapshot: ObservedNsg }[];
   /** Absent in observations made before Zone onboarding was introduced. */

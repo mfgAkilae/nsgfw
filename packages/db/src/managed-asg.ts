@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { RuleBase, Workload, Zone } from "@nsgfw/model";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type {
+  NetworkObservation,
+  ObservedExternalAsg,
+} from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import type { CoverageAccess } from "./coverage-access.js";
 
@@ -67,14 +70,25 @@ export async function workloadCatalog(
   );
   const candidates = new Map<string, Candidate>();
   const occupied = new Set<string>();
+  const asgs = new Map<
+    string,
+    ObservedExternalAsg & { dualStackMemberIds: string[] }
+  >();
   for (const row of rows) {
     const network = row.snapshot;
-    for (const asg of network.externalAsgs ?? []) occupied.add(key(asg.id));
+    const subscriptions = new Set(row.subscriptions);
+    for (const asg of network.externalAsgs ?? []) {
+      occupied.add(key(asg.id));
+      if (subscriptions.has(scope(asg.id)))
+        asgs.set(key(asg.id), {
+          ...asg,
+          dualStackMemberIds: network.dualStackAsgMembers?.[asg.id] ?? [],
+        });
+    }
     const memberCounts = new Map<string, number>();
     for (const group of network.externalAsgs ?? [])
       for (const m of group.members)
         memberCounts.set(key(m.id), (memberCounts.get(key(m.id)) ?? 0) + 1);
-    const subscriptions = new Set(row.subscriptions);
     const nics = new Map(network.networkInterfaces.map((n) => [key(n.id), n]));
     const endpointNics = new Set(
       network.privateEndpoints.flatMap((e) => e.networkInterfaceIds.map(key)),
@@ -165,7 +179,7 @@ export async function workloadCatalog(
         );
     }
   }
-  return { candidates, occupied };
+  return { candidates, occupied, asgs };
 }
 
 // Resolve only identifiers from the request. Retained members keep their reviewed pins.
@@ -242,9 +256,51 @@ export async function bindWorkloads(
   );
   let catalog: Awaited<ReturnType<typeof workloadCatalog>> | undefined;
   const selected = new Map<string, Workload>();
+  const { adoptAsgId, ...value } = input as typeof input & {
+    adoptAsgId?: unknown;
+  };
+  if (adoptAsgId !== undefined) {
+    const refused = (code: string) =>
+      ({
+        status: 422,
+        body: { errors: [{ code, params: { path: ["adoptAsgId"] } }] },
+      }) as const;
+    if (typeof adoptAsgId !== "string") return refused("invalidField");
+    const asgId = key(adoptAsgId);
+    catalog ??= await workloadCatalog(db, tenant, base.zones);
+    const asg = catalog.asgs.get(asgId);
+    if (!asg) return refused("unknownReference");
+    // ADR 0006: the tool could never take a private endpoint or an IPv6 IP
+    // configuration out again. A tagged ASG needs a Handover first.
+    if (asg.owner !== undefined) return refused("asgTagged");
+    if (asg.members.some((m) => m.privateEndpoint))
+      return refused("asgPrivateEndpoint");
+    if (asg.ipv6OnlyMemberIds.length || asg.dualStackMemberIds.length)
+      return refused("asgIpv6Configuration");
+    if (!asg.members.length) return refused("asgWithoutMembers");
+    if (used.has(asgId)) return invalid;
+    for (const member of asg.members) {
+      const candidate = catalog.candidates.get(key(member.id));
+      if (candidate?.workload.kind !== "nic")
+        return refused("asgMemberUnsupported");
+      const { existingIpv4Asgs, ...w } = candidate.workload;
+      if (groups.has(w.vnetId) && groups.get(w.vnetId) !== asgId)
+        return invalid;
+      groups.set(w.vnetId, asgId);
+      // The ASG being adopted is one of the ASGs the interface already holds.
+      const others = (existingIpv4Asgs ?? 1) - 1;
+      selected.set(w.id, {
+        ...w,
+        ...(others > 0 && { existingIpv4Asgs: others }),
+        managedAsgId: asgId,
+      });
+    }
+  }
+  const adopted = new Set(selected.keys());
   for (const item of input.workloads) {
     const memberId =
       typeof item === "string" ? item : (item as { id?: unknown } | null)?.id;
+    if (typeof memberId === "string" && adopted.has(key(memberId))) continue;
     if (typeof memberId !== "string" || selected.has(key(memberId)))
       return invalid;
     const pinned = retained.get(key(memberId));
@@ -292,7 +348,7 @@ export async function bindWorkloads(
   }
   return {
     value: {
-      ...input,
+      ...value,
       workloads: [...selected.values()].sort((a, b) =>
         a.id.localeCompare(b.id),
       ),

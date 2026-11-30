@@ -79,6 +79,31 @@ export function versionContext(
 
 type Version = ReturnType<typeof versionContext>;
 
+/** ADR 0006: switching automatic adoption affects the Zones that hold the
+ * Object's members, because its Approval covers their future changes. */
+function adoptionSwitches({ base, inventory }: Version) {
+  const asgs = new Map(
+    inventory.externalAsgs?.map((a) => [a.id.toLowerCase(), a]),
+  );
+  const switches = new Map<string, { on: boolean; subnets: string[] }>();
+  for (const o of base.addresses) {
+    if (o.kind !== "managedAsg" && o.kind !== "externalAsg") continue;
+    const asg =
+      o.kind === "externalAsg" ? asgs.get(o.asgId.toLowerCase()) : undefined;
+    const addresses =
+      o.kind === "managedAsg"
+        ? o.workloads.flatMap((w) => w.addresses)
+        : asg && "members" in asg
+          ? asg.members.flatMap((m) => m.addresses)
+          : [];
+    switches.set(o.id, {
+      on: !!o.adoptMemberChanges,
+      subnets: addresses.map((c) => c.subnetId.toLowerCase()),
+    });
+  }
+  return switches;
+}
+
 function objectChanges(
   before: RuleBase,
   after: RuleBase,
@@ -320,6 +345,21 @@ export function dependencies(
         if (zone) affected.add(zone);
       }
     }
+  }
+  const oldSwitches = adoptionSwitches(before);
+  const newSwitches = adoptionSwitches(after);
+  for (const id of new Set([...oldSwitches.keys(), ...newSwitches.keys()])) {
+    const a = oldSwitches.get(id),
+      b = newSwitches.get(id);
+    if (a?.on === b?.on) continue;
+    for (const [entry, version] of [
+      [a, before],
+      [b, after],
+    ] as const)
+      for (const subnetId of entry?.subnets ?? []) {
+        const zone = version.coverage.zonesBySubnet.get(subnetId);
+        if (zone) affected.add(zone);
+      }
   }
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);

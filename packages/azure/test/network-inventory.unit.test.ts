@@ -477,3 +477,46 @@ it("rejects an omitted in-scope ASG referenced only by an NSG rule", async () =>
   const complete = await readNetworkInventory(read, [sub], []);
   expect(complete.nsgs?.[0]?.asgMembers).toEqual({ [asgId.toLowerCase()]: [] });
 });
+
+it("records the IPv4 members whose IPv6 IP configuration is in the same ASG", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const [group] = sample.vnet.split("/providers/");
+  if (!group) throw new Error("Missing fixture resource group");
+  const asgId =
+    group + "/providers/microsoft.network/applicationsecuritygroups/legacy";
+  const config = (privateIPAddress: string, isMember: boolean) => ({
+    properties: {
+      privateIPAddress,
+      subnet: { id: sample.workload },
+      applicationSecurityGroups: isMember ? [{ id: asgId }] : [],
+    },
+  });
+  const nic = (name: string, ipConfigurations: unknown[]) => ({
+    id: group + "/providers/microsoft.network/networkinterfaces/" + name,
+    name,
+    type: "microsoft.network/networkinterfaces",
+    properties: { enableIPForwarding: false, ipConfigurations },
+  });
+  sample.rows.push(
+    { id: asgId, type: "microsoft.network/applicationsecuritygroups" },
+    nic("dual", [config("10.42.1.20", true), config("fd42::20", true)]),
+    nic("ipv4", [config("10.42.1.21", true), config("fd42::21", false)]),
+  );
+  const snapshot = await readNetworkInventory(
+    azureRead(
+      fakeCredential,
+      budget,
+      inventoryTransport(randomUUID(), () => sample.rows),
+    ),
+    [sub],
+    [],
+  );
+  expect(snapshot.externalAsgs?.[0]?.members.map((m) => m.id)).toEqual([
+    nic("dual", []).id.toLowerCase(),
+    nic("ipv4", []).id.toLowerCase(),
+  ]);
+  expect(snapshot.dualStackAsgMembers).toEqual({
+    [asgId.toLowerCase()]: [nic("dual", []).id.toLowerCase()],
+  });
+});

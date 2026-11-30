@@ -11,6 +11,11 @@ import {
 import type { Database } from "./index.js";
 import { inventoryActor } from "./inventory-delta.js";
 import { validInventoryProposal } from "./inventory-flags.js";
+import {
+  applyMemberFacts,
+  automaticExternalAsgs,
+  memberFacts,
+} from "./member-adopt.js";
 import { baseline } from "./rule-edits.js";
 import {
   pinnedTranslation,
@@ -106,7 +111,7 @@ export async function reconcileInventory(
   const translate = (facts: Fact[]) =>
     translateDraft({
       baseline: base,
-      candidate: base,
+      candidate: applyMemberFacts(base, facts),
       stored,
       inventoryAdopt: true,
       engineReview: "ordinary",
@@ -133,35 +138,72 @@ export async function reconcileInventory(
       };
     }
   }
-  let proposal: InventoryProposal | undefined;
-  let eligible: Fact[] = [];
-  let reviewed: ReturnType<typeof review> | undefined;
   // A missing selector must not hold up independent Zones in the same poll.
-  function include(group: Fact[]) {
-    if (!group.length) return;
-    const facts = eligible.concat(group);
-    try {
-      const next = review(facts);
-      if (!next.zones.some((id) => held.has(id))) {
-        eligible = facts;
-        reviewed = next;
-        return;
+  function select(group: Fact[]) {
+    let eligible: Fact[] = [];
+    let reviewed: ReturnType<typeof review> | undefined;
+    function include(group: Fact[]) {
+      if (!group.length) return;
+      const facts = eligible.concat(group);
+      try {
+        const next = review(facts);
+        if (!next.zones.some((id) => held.has(id))) {
+          eligible = facts;
+          reviewed = next;
+          return;
+        }
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
       }
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
+      if (group.length > 1) {
+        const middle = Math.floor(group.length / 2);
+        include(group.slice(0, middle));
+        include(group.slice(middle));
+      }
     }
-    if (group.length > 1) {
-      const middle = Math.floor(group.length / 2);
-      include(group.slice(0, middle));
-      include(group.slice(middle));
-    }
+    include(group);
+    return { eligible, reviewed };
   }
-  include(changes);
+  // The automatic Adopt cases go first and leave an Adopt that waits for
+  // Approval open, so a deleted member never waits for an approver.
+  const members = memberFacts(base.addresses, environment, poll);
+  const external = automaticExternalAsgs(base.addresses);
+  const followed = changes.filter(
+    (f) => f.kind === "externalAsg" && external.has(f.id),
+  );
+  const automatic = select([
+    ...members,
+    ...(followed.length
+      ? classifyFacts({ baseline: base, stored }, followed).impactful
+      : []),
+  ]);
+  let proposal: InventoryProposal | undefined =
+    automatic.reviewed &&
+    !automatic.reviewed.findings &&
+    automatic.eligible.length
+      ? {
+          automatic: true,
+          environment,
+          facts: automatic.eligible,
+          zones: automatic.reviewed.zones,
+        }
+      : undefined;
+  const { eligible, reviewed } = proposal
+    ? { eligible: [], reviewed: undefined }
+    : select([...changes, ...members]);
   if (
     reviewed &&
-    (reviewed.findings || reviewed.translation.preview.nsgs.length)
+    (reviewed.findings ||
+      reviewed.translation.preview.nsgs.length ||
+      eligible.some((f) => f.kind === "member"))
   ) {
-    const { impactful } = classifyFacts({ baseline: base, stored }, eligible);
+    const impactful = [
+      ...classifyFacts(
+        { baseline: base, stored },
+        eligible.filter((f) => f.kind !== "member"),
+      ).impactful,
+      ...eligible.filter((f) => f.kind === "member"),
+    ];
     let facts = eligible;
     try {
       const isolated = review(impactful);
@@ -204,7 +246,10 @@ export async function reconcileInventory(
       isDeepStrictEqual(proposal, row.inventory_adopt)
     )
       matching = row.id;
-    else if (row.owner_id === inventoryActor)
+    else if (
+      row.owner_id === inventoryActor &&
+      !(proposal?.automatic && !row.inventory_adopt.automatic)
+    )
       await sql`update change_set set discarded=true where id=${row.id}`.execute(
         db,
       );
@@ -251,7 +296,9 @@ export async function reconcileInventory(
     result: "success",
     reason: proposal.validationFindings
       ? "Observed inventory changes blocked NSG translation"
-      : "Observed inventory changes translated NSGs",
+      : proposal.automatic
+        ? "Observed ASG member changes adopted without Approval"
+        : "Observed inventory changes translated NSGs",
     scopes: proposal.zones.map((id) => "zone:" + id),
   });
 }

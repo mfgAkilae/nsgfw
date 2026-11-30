@@ -11,10 +11,11 @@ import type {
   NetworkObservation,
   ObservedExternalAsg,
 } from "@nsgfw/model/inventory";
-import type { Zone } from "@nsgfw/model";
+import type { Workload, Zone } from "@nsgfw/model";
 
 export const inventoryActor = "tool:inventory-adopt";
 
+type MemberAddresses = Workload["addresses"];
 export type Fact =
   | { kind: "externalAsg"; id: string; value: ObservedExternalAsg | null }
   | { kind: "vnet"; id: string; value: InventoryVnet | null }
@@ -24,9 +25,17 @@ export type Fact =
       value: InventorySubnet | null;
       gateway: boolean;
       endpoint: boolean;
+    }
+  /** An ASG object member as Azure holds it now; null when it was deleted. */
+  | {
+      kind: "member";
+      id: string;
+      value: { addresses: MemberAddresses } | null;
     };
 export type InventoryProposal = {
   closesOnly?: true;
+  /** Only automatic Adopt cases of ADR 0006, committed without Approval. */
+  automatic?: true;
   validationFindings?: readonly Finding[];
   environment: string;
   facts: Fact[];
@@ -35,6 +44,7 @@ export type InventoryProposal = {
 export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
+  workloadCatalogComplete?: true;
   asgCatalogComplete?: true;
   // Pre-catalog publishers consume Import prefix evidence from this array.
   externalAsgs: { id: string; addresses: string[] }[];
@@ -164,6 +174,7 @@ export function pollFacts(
   return {
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
+    ...(network.workloadCatalogComplete && { workloadCatalogComplete: true }),
     externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
       id,
       addresses,
@@ -181,8 +192,9 @@ export function pollFacts(
 export function applyFacts(
   inventory: PlacementInventory,
   zones: readonly Zone[],
-  facts: readonly Fact[],
+  all: readonly Fact[],
 ): PlacementInventory {
+  const facts = all.filter((f) => f.kind !== "member");
   if (!facts.length) return inventory;
   const subnets = new Map(
     (

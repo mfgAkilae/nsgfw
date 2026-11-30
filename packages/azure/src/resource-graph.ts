@@ -584,6 +584,11 @@ export async function readNetworkInventory(
     asg.ipv6OnlyMemberIds = [...(ipv6Membership.get(asg.id) ?? [])]
       .filter((id) => !included.has(id))
       .sort();
+    const dualStack = [...(ipv6Membership.get(asg.id) ?? [])]
+      .filter((id) => included.has(id))
+      .sort();
+    if (dualStack.length)
+      (result.dualStackAsgMembers ??= {})[asg.id] = dualStack;
   }
   return result;
 }

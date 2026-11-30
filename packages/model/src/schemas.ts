@@ -81,10 +81,13 @@ export const workloadSchema = z.strictObject({
   existingIpv4Asgs: z.int().nonnegative().optional(),
 });
 export type Workload = z.infer<typeof workloadSchema>;
+// Absent means off, so Objects stored before the switch keep their value.
+const adoptMemberChanges = z.literal(true).optional();
 const managedAsg = z.strictObject({
   ...named,
   kind: z.literal("managedAsg"),
   workloads: z.array(workloadSchema),
+  adoptMemberChanges,
 });
 const externalAsg = z.strictObject({
   ...named,
@@ -92,6 +95,7 @@ const externalAsg = z.strictObject({
   asgId: label.regex(
     /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/applicationSecurityGroups\/[^/]+$/i,
   ),
+  adoptMemberChanges,
 });
 const vnet = z.strictObject({
   ...named,
