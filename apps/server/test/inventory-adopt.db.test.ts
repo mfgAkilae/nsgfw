@@ -43,6 +43,7 @@ import {
   allowCommit,
   approvalKey,
   readyPreview,
+  checkPersistedPreview,
   expireWhileBlocked,
   post,
   edit,
@@ -204,6 +205,7 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
     destination: [zone.id],
     action: "allow",
   });
+  await checkPersistedPreview(draft.setId, draft.revision);
   const committed = await post(app, admin, draft);
   expect(committed.statusCode, committed.body).toBe(201);
   const translation = (version: number) =>
@@ -274,6 +276,8 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
       cookies: admin,
     })
   ).json<{ revision: number; token: string }>();
+  await readyPreview(admin);
+  await checkPersistedPreview(adopt.id, current.revision);
   const adopted = await post(app, admin, {
     revision: current.revision,
     token: current.token,
@@ -389,6 +393,14 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
   expect(JSON.stringify(rules)).toContain(
     JSON.stringify(selector).slice(1, -1),
   );
+  const changed = await edit(admin, "access", "Edited ASG access", "edit", {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "deny",
+  });
+  const verified = await checkPersistedPreview(changed.setId, changed.revision);
+  if (verified.status !== "ready") throw Error("Missing ready ASG Preview");
+  expect(JSON.stringify(verified.preview.nsgs)).toContain(externalAsgId);
   const evidence = process.env.NSGFW_120_EVIDENCE;
   if (evidence)
     await writeFile(

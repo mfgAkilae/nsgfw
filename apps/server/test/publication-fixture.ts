@@ -7,6 +7,8 @@ import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
 import {
+  loadPreview,
+  materializePreview,
   openDatabase,
   migrate,
   replaceSession,
@@ -19,7 +21,13 @@ import {
   anyService,
   type Rule,
 } from "@nsgfw/model";
-import { createTranslationSnapshot, versionWriteState } from "@nsgfw/engine";
+import {
+  computeDraftPreview,
+  createTranslationSnapshot,
+  engineVersion,
+  previewSummary,
+  versionWriteState,
+} from "@nsgfw/engine";
 import { buildAppServer } from "../src/http.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 
@@ -376,6 +384,39 @@ export async function approvalKey(
     ? read.json<{ approvalKey?: string }>().approvalKey
     : undefined;
 }
+/** Compare the worker's stored result with fresh reads and independently parsed
+ * catalogs, forcing the complete placement/dependency comparison. */
+export async function checkPersistedPreview(setId: string, revision: number) {
+  const source = await loadPreview(
+    db,
+    { set_id: setId, revision },
+    options.paths,
+  );
+  if (!source) throw Error("Missing Preview source");
+  const draft = materializePreview(source);
+  const full = computeDraftPreview({
+    ...draft,
+    candidate: ruleBaseSchema.parse(draft.candidate),
+  });
+  const {
+    rows: [row],
+  } = await sql<{ result: unknown; summary: unknown }>`
+    select result, summary from change_set_preview where set_id=${setId} and revision=${revision}
+  `.execute(db);
+  if (!row) throw Error("Missing persisted Preview");
+  expect(row.result).toStrictEqual(JSON.parse(JSON.stringify(full)));
+  expect(row.summary).toStrictEqual(
+    JSON.parse(
+      JSON.stringify({
+        ...previewSummary(full),
+        readBaseVersion: source.baseVersion,
+        reviewEngine: engineVersion,
+      }),
+    ),
+  );
+  return full;
+}
+
 async function readyPreview(cookies: Cookies) {
   await expect
     .poll(

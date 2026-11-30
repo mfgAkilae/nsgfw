@@ -69,7 +69,19 @@ export function translateIncremental(
 ) {
   const read = rangeReader();
   const before = versionContext(previous.base, previous.inventory, read);
-  const after = versionContext(base, inventory, read);
+  const sameEngine = previous.engineVersion === engineVersion;
+  // Rules consume the placement context. Only the catalog and pinned inventory build it.
+  const shareContext =
+    sameEngine &&
+    inventory === previous.inventory &&
+    base.zones === previous.base.zones &&
+    base.addresses === previous.base.addresses &&
+    base.services === previous.base.services &&
+    base.serviceGroups === previous.base.serviceGroups &&
+    base.internalAddressSpace === previous.base.internalAddressSpace;
+  const after = shareContext
+    ? { ...before, base }
+    : versionContext(base, inventory, read);
   const {
     affected,
     targets: editTargets,
@@ -77,7 +89,6 @@ export function translateIncremental(
   } = dependencies(before, after, movedRuleIds, layoutMoveIds);
   // Neither the placement index nor the retained rows prove what a different
   // engine would emit. Rebuild every active target from the pinned inputs.
-  const sameEngine = previous.engineVersion === engineVersion;
   const targets = sameEngine ? editTargets : new Set(after.zones.keys());
   const byZone = new Map(previous.nsgs.map((n) => [n.zoneId, n]));
   const byNsg = new Map(

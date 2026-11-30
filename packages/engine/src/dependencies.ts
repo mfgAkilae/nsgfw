@@ -219,23 +219,22 @@ function zoneIds(members: readonly Member[]) {
   return new Set(members.flatMap((m) => [...m.zones]));
 }
 
-export function dependencies(
+function catalogChanges(
   before: Version,
   after: Version,
-  movedRuleIds: readonly string[],
-  layoutMoveIds: readonly string[] = [],
+  affected: Set<string>,
+  targets: Set<string>,
 ) {
-  const affected = new Set<string>();
-  const targets = new Set<string>();
   const changedSelectors = new Set<string>();
-  const candidateRuleIds = new Set<string>();
+  const inspect = new Set<string>();
+  if (before.coverage === after.coverage)
+    return { changedSelectors, inspect, proof: new Set<string>() };
   const internalChanged = !equal(
     before.base.internalAddressSpace,
     after.base.internalAddressSpace,
   );
   const geometry = new Set<string>();
   const changedVnets = new Set<string>();
-  const inspect = new Set<string>();
   let zoneSubnetsChanged = false;
   for (const id of new Set([...before.zones.keys(), ...after.zones.keys()])) {
     const old = before.zones.get(id);
@@ -292,6 +291,24 @@ export function dependencies(
     zoneSubnetsChanged,
   );
   objectChanges(before.base, after.base, changedSelectors, inspect, proof);
+  return { changedSelectors, inspect, proof };
+}
+
+export function dependencies(
+  before: Version,
+  after: Version,
+  movedRuleIds: readonly string[],
+  layoutMoveIds: readonly string[] = [],
+) {
+  const affected = new Set<string>();
+  const targets = new Set<string>();
+  const candidateRuleIds = new Set<string>();
+  const { changedSelectors, inspect, proof } = catalogChanges(
+    before,
+    after,
+    affected,
+    targets,
+  );
   const oldRules = byId(before.base.rules);
   const newRules = byId(after.base.rules);
   const moved = movedRules(
@@ -304,26 +321,27 @@ export function dependencies(
   for (const id of new Set([...oldRules.keys(), ...newRules.keys()])) {
     const old = oldRules.get(id);
     const next = newRules.get(id);
-    const usesChangedObject = [old, next].some(
-      (r) =>
-        r &&
-        [...r.source, ...r.destination, ...r.service].some((ref) =>
-          changedSelectors.has(ref),
-        ),
-    );
+    const usesChangedObject =
+      changedSelectors.size > 0 &&
+      [old, next].some(
+        (r) =>
+          r &&
+          [...r.source, ...r.destination, ...r.service].some((ref) =>
+            changedSelectors.has(ref),
+          ),
+      );
     const edited = !equal(old, next) || moved.has(id) || usesChangedObject;
     const layoutMoved = layoutMoves.has(id);
-    if (
-      !edited &&
-      !layoutMoved &&
-      ![old, next].some(
+    if (!edited && !layoutMoved) {
+      if (!inspect.size && !proof.size) continue;
+      const inspectRule = [old, next].some(
         (r) =>
           r &&
           (r.source.some((ref) => inspect.has(ref)) ||
             r.destination.some((ref) => inspect.has(ref) || proof.has(ref))),
-      )
-    )
-      continue;
+      );
+      if (!inspectRule) continue;
+    }
     const previous = old && before.ruleScope(old);
     const current = next && after.ruleScope(next);
     const selectorsChanged =

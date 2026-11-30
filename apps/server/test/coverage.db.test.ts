@@ -22,6 +22,7 @@ import {
   session,
   post,
   readyPreview,
+  checkPersistedPreview,
   type Cookies,
 } from "./publication-fixture.js";
 
@@ -721,6 +722,10 @@ it("filters Rebase position neighbourhoods and overlap warnings with the current
   // Publish a concurrent move onto an adjacent hidden row.
   const concurrent = await move(publisher, ["local-b"], "pivot", "before");
   await readyPreview(publisher);
+  await checkPersistedPreview(
+    currentDraft(concurrent).id,
+    currentDraft(concurrent).revision,
+  );
   expect(
     (
       await post(replica, publisher, {

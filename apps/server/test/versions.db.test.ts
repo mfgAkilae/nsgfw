@@ -106,6 +106,7 @@ import {
   vnetId,
   subscriptionId,
   readyPreview,
+  checkPersistedPreview,
   addSecondZone,
   workspace,
   allowCommit,
@@ -7086,6 +7087,64 @@ it("blocks a cyclic Change set at validation and reports each causal flow throug
   expect(
     await deployments.selectFrom("arm_deployment").selectAll().execute(),
   ).toEqual([]);
+}, 20000);
+
+it("persists the full Crossing and unrelated delete on a Rule-only revision", async () => {
+  const { owner, request } = await crossingDeployment();
+  // V1 is current-engine and still waiting to deploy its two ordered writes.
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  const extra = { managedNsgId: "orphan", inbound: [], outbound: [] };
+  await db
+    .insertInto("deployed_state")
+    .values({
+      kind: "nsg",
+      environment_id: envId,
+      resource_id: extra.managedNsgId,
+      value: JSON.stringify(extra),
+    })
+    .execute();
+  const draft = await edit(owner, "note", "Disabled Rule", "create", {
+    source: ["web"],
+    destination: ["api"],
+    enabled: false,
+  });
+  const full = await checkPersistedPreview(draft.setId, draft.revision);
+  if (full.status !== "ready") throw Error("Missing ready Preview");
+  expect(
+    full.plan.edges.flatMap((e) =>
+      e.crossings.map((c) => c.witness.destinationPort),
+    ),
+  ).toContain(22);
+  expect(full.plan.writes).toContainEqual({
+    id: "nsg:orphan",
+    kind: "deleteNsg",
+    resourceId: "orphan",
+  });
+
+  const service = await app.inject({
+    method: "PUT",
+    url: "/api/objects/services/ssh",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      token: draft.token,
+      verb: "edit",
+      object: {
+        kind: "service",
+        id: "ssh",
+        name: "SSH",
+        protocol: "tcp",
+        ports: { from: 2222, to: 2222 },
+      },
+    },
+  });
+  expect(service.statusCode, service.body).toBe(200);
+  const next = service.json<RuleWorkspace>().changeSet;
+  if (!next) throw Error("Missing service edit");
+  await readyPreview(owner);
+  const updated = await checkPersistedPreview(next.id, next.revision);
+  if (updated.status !== "ready") throw Error("Missing catalog Preview");
+  expect(updated.preview.affectedZoneIds).toContain("api");
 }, 20000);
 
 it("holds the opening write behind a failed closer with its error and Crossing flow", async () => {

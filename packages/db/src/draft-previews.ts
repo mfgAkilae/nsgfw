@@ -353,16 +353,21 @@ export type PreviewSource = NonNullable<
 export function materializePreview(source: PreviewSource): DraftInput {
   const { base, rules, objects, stored, resources, observedVnets } = source;
   const baseline = previewRuleBase(base, source.internalAddressSpace);
-  const candidate = {
-    ...baseline,
-    zones: replayZones(baseline.zones, source.zones),
-    internalAddressSpace:
-      source.spaceEdits.at(-1)?.prefixes ?? baseline.internalAddressSpace,
-    addresses: [...baseline.addresses],
-    services: [...baseline.services],
-    serviceGroups: [...baseline.serviceGroups],
-    rules: replayRules(baseline.rules, rules),
-  };
+  const sameCatalog =
+    !source.zones.length && !objects.length && !source.spaceEdits.length;
+  const rulesInOrder = replayRules(baseline.rules, rules);
+  const candidate = sameCatalog
+    ? { ...baseline, rules: rulesInOrder }
+    : {
+        ...baseline,
+        zones: replayZones(baseline.zones, source.zones),
+        internalAddressSpace:
+          source.spaceEdits.at(-1)?.prefixes ?? baseline.internalAddressSpace,
+        addresses: [...baseline.addresses],
+        services: [...baseline.services],
+        serviceGroups: [...baseline.serviceGroups],
+        rules: rulesInOrder,
+      };
   const edits: PreviewEdit[] = rules.map((r) => ({
     revision: r.revision,
     kind: "rule",
@@ -504,13 +509,12 @@ export function materializePreview(source: PreviewSource): DraftInput {
           ),
         }
       : {}),
-    candidate:
-      !source.zones.length && !objects.length && !source.spaceEdits.length
-        ? {
-            ...candidate,
-            rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
-          }
-        : ruleBaseSchema.parse(candidate),
+    candidate: sameCatalog
+      ? {
+          ...candidate,
+          rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
+        }
+      : ruleBaseSchema.parse(candidate),
     stored,
     deployed,
     observedVnets,
