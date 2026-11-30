@@ -38,6 +38,7 @@ import {
 } from "../packages/model/dist/index.js";
 import { createTranslationSnapshot } from "../packages/engine/dist/index.js";
 import {
+  addHubWorkload,
   addWorkloads,
   importFixture,
   vnetId,
@@ -667,6 +668,7 @@ if (!adminSetup) {
       })
       .execute();
     const snapshot = importFixture();
+    addHubWorkload(snapshot);
     addWorkloads(
       snapshot,
       zone.vnetId + "/subnets/blue",

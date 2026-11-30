@@ -185,3 +185,35 @@ export function addWorkloads(
   if (!snapshot.privateEndpointSubnetIds.includes(endpointSubnet))
     snapshot.privateEndpointSubnetIds.push(endpointSubnet);
 }
+
+export function addHubWorkload(snapshot: NetworkObservation) {
+  const network = group.toLowerCase() + "/providers/microsoft.network";
+  const hub = network + "/virtualnetworks/hub";
+  const subnetId = hub + "/subnets/payments";
+  snapshot.vnets.push({
+    id: hub,
+    name: "Hub",
+    region: "eastus",
+    addressSpaces: ["10.27.0.0/16"],
+    peerings: [],
+    dnsServers: [],
+  });
+  snapshot.subnets.push({
+    id: subnetId,
+    name: "payments",
+    vnetId: hub,
+    region: "eastus",
+    prefixes: ["10.27.1.0/24"],
+    privateEndpointNetworkPolicies: "Enabled",
+    privateEndpointIps: [],
+    reasons: [],
+    nsgId: null,
+  });
+  snapshot.networkInterfaces.push({
+    id: network + "/networkinterfaces/payments-worker",
+    name: "payments-worker",
+    ipForwarding: false,
+    privateEndpointId: null,
+    ipConfigurations: [{ subnetId, address: "10.27.1.10" }],
+  });
+}
