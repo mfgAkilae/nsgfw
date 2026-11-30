@@ -587,14 +587,23 @@ it.each(["protected", "mixed", "rejected"] as const)(
       ).toBe(204);
       expect(await inbox(editor)).toEqual([]);
       expect(await inbox(owner)).toEqual([
-        { id: row.id, kind: "expiryEscalated", canTakeOver: true },
+        {
+          id: row.id,
+          kind: "expiryEscalated",
+          canTakeOver: true,
+          canDismiss: true,
+        },
       ]);
       return;
     }
     await expect.poll(async () => (await approve()).statusCode).toBe(204);
-    expect(await inbox(owner)).toEqual(
-      mixed ? [{ id: row.id, kind: "expiryCommit", canTakeOver: true }] : [],
-    );
+    const commitRow = {
+      id: row.id,
+      kind: "expiryCommit",
+      canTakeOver: true,
+      canDismiss: false,
+    };
+    expect(await inbox(owner)).toEqual(mixed ? [commitRow] : []);
     const notice =
       await sql`select from rule_expiry_notice where tenant_id=${tenantId} and reason='policyDenied' and audience='instanceAdmins'`.execute(
         db,
@@ -691,9 +700,7 @@ it.each(["protected", "mixed", "rejected"] as const)(
       ).toBe(204);
       expect(await inbox(editor)).toEqual([]);
       await session(editorId, false, [editorGroup]);
-      expect(await inbox(editor)).toEqual([
-        { id: row.id, kind: "expiryCommit", canTakeOver: true },
-      ]);
+      expect(await inbox(editor)).toEqual([commitRow]);
       const takeOver = () =>
         app.inject({
           url: "/api/instance/rule-expiry/" + row.id + "/claim",
@@ -726,9 +733,7 @@ it.each(["protected", "mixed", "rejected"] as const)(
         "own-second-edit",
       ]);
       expect((await role("viewer")).statusCode).toBe(204);
-      expect(await inbox(editor)).toEqual([
-        { id: row.id, kind: "expiryCommit", canTakeOver: true },
-      ]);
+      expect(await inbox(editor)).toEqual([commitRow]);
       const claim = await takeOver();
       expect(claim.statusCode, claim.body).toBe(200);
       expect((await takeOver()).statusCode).toBe(200);
