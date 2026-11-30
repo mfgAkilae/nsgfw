@@ -79,6 +79,7 @@ import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as memberSteps from "./migrations/042-asg-member-steps.js";
 import * as terraformDrift from "./migrations/044-terraform-drift.js";
+import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -183,6 +184,7 @@ export interface Database
     singleton: boolean;
     sharing_enabled: Generated<boolean>;
     azure_devops_enabled: Generated<boolean>;
+    asg_auto_adopt_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
@@ -260,6 +262,7 @@ const migrations = {
   "043-precheck-waivers": precheckWaivers,
   "044-terraform-drift": terraformDrift,
   "045-terraform-azure-devops": terraformAzureDevOps,
+  "046-asg-auto-adopt": asgAutoAdopt,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

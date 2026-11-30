@@ -268,3 +268,30 @@ it("writes Managed ASG membership on the IPv4 IP configurations only and sends I
     properties: {},
   });
 });
+
+it("expects an ASG adopted in place untagged when its baseline holds a null marker", () => {
+  const asg = (tags: Record<string, string>) => ({
+    id: "/subscriptions/00221100-0000-4000-8000-00000000f001/resourceGroups/review/providers/Microsoft.Network/applicationSecurityGroups/legacy",
+    location: "eastus",
+    tags,
+    properties: { provisioningState: "Succeeded" },
+  });
+  const baseline = {
+    kind: "asg" as const,
+    location: "eastus",
+    tags: { "nsgfw-managed-by": null },
+  };
+  expect(armMatches(asg({ team: "legacy" }), baseline)).toBe(true);
+  expect(
+    armMatches(
+      asg({ team: "legacy", "nsgfw-managed-by": "another-instance" }),
+      baseline,
+    ),
+  ).toBe(false);
+  expect(
+    armMatches(asg({ "nsgfw-managed-by": "instance" }), {
+      ...baseline,
+      tags: { "nsgfw-managed-by": "instance" },
+    }),
+  ).toBe(true);
+});

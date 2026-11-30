@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import type { AzureReadBudget } from "@nsgfw/model/inventory";
 import { azureRead } from "../src/read.js";
 import { readNetworkInventory } from "../src/resource-graph.js";
+import { armMemberEvidence } from "../src/deleted-resources.js";
+import { armStatusFixture } from "./arm-status-fixture.js";
 import {
   estate,
   fakeCredential,
@@ -476,4 +478,142 @@ it("rejects an omitted in-scope ASG referenced only by an NSG rule", async () =>
   );
   const complete = await readNetworkInventory(read, [sub], []);
   expect(complete.nsgs?.[0]?.asgMembers).toEqual({ [asgId.toLowerCase()]: [] });
+});
+
+it("records the IPv4 members whose IPv6 IP configuration is in the same ASG", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const [group] = sample.vnet.split("/providers/");
+  if (!group) throw new Error("Missing fixture resource group");
+  const asgId =
+    group + "/providers/microsoft.network/applicationsecuritygroups/legacy";
+  const config = (privateIPAddress: string, isMember: boolean) => ({
+    properties: {
+      privateIPAddress,
+      subnet: { id: sample.workload },
+      applicationSecurityGroups: isMember ? [{ id: asgId }] : [],
+    },
+  });
+  const nic = (name: string, ipConfigurations: unknown[]) => ({
+    id: group + "/providers/microsoft.network/networkinterfaces/" + name,
+    name,
+    type: "microsoft.network/networkinterfaces",
+    properties: { enableIPForwarding: false, ipConfigurations },
+  });
+  sample.rows.push(
+    { id: asgId, type: "microsoft.network/applicationsecuritygroups" },
+    nic("dual", [config("10.42.1.20", true), config("fd42::20", true)]),
+    nic("ipv4", [config("10.42.1.21", true), config("fd42::21", false)]),
+  );
+  const snapshot = await readNetworkInventory(
+    azureRead(
+      fakeCredential,
+      budget,
+      inventoryTransport(randomUUID(), () => sample.rows),
+    ),
+    [sub],
+    [],
+  );
+  expect(snapshot.externalAsgs?.[0]?.members.map((m) => m.id)).toEqual([
+    nic("dual", []).id.toLowerCase(),
+    nic("ipv4", []).id.toLowerCase(),
+  ]);
+  expect(snapshot.dualStackAsgMembers).toEqual({
+    [asgId.toLowerCase()]: [nic("dual", []).id.toLowerCase()],
+  });
+});
+
+it("records an empty dual-stack map when no ASG member is dual-stack", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const snapshot = await readNetworkInventory(
+    azureRead(
+      fakeCredential,
+      budget,
+      inventoryTransport(randomUUID(), () => sample.rows),
+    ),
+    [sub],
+    [],
+  );
+  expect(snapshot.externalAsgs).toBeDefined();
+  expect(snapshot.dualStackAsgMembers).toEqual({});
+});
+
+it("counts a member as deleted only when its ARM GET answers ResourceNotFound or ResourceGroupNotFound", async () => {
+  const group =
+    "/subscriptions/" +
+    randomUUID() +
+    "/resourcegroups/rg/providers/microsoft.network/";
+  const nic = (name: string) => group + "networkinterfaces/" + name;
+  const endpoint = group + "privateendpoints/db";
+  const arm = armStatusFixture({
+    [nic("gone")]: 404,
+    [nic("forbidden")]: 403,
+    [nic("failing")]: 500,
+    [nic("other-subscription")]: { status: 404, code: "SubscriptionNotFound" },
+    [nic("no-code")]: { status: 404, code: undefined },
+    [nic("group-gone")]: { status: 404, code: "ResourceGroupNotFound" },
+    [endpoint]: 404,
+  });
+  const { deleted } = await armMemberEvidence(
+    azureRead(fakeCredential, budget, arm.transport),
+    [
+      nic("present"),
+      nic("gone"),
+      nic("forbidden"),
+      nic("failing"),
+      nic("other-subscription"),
+      nic("no-code"),
+      nic("group-gone"),
+      endpoint,
+      group + "networksecuritygroups/nsg",
+      nic("../../networksecuritygroups/nsg"),
+    ],
+  );
+  expect(deleted).toEqual([nic("gone"), nic("group-gone"), endpoint]);
+  expect(arm.gets).toEqual([
+    nic("present"),
+    nic("gone"),
+    nic("forbidden"),
+    nic("failing"),
+    nic("other-subscription"),
+    nic("no-code"),
+    nic("group-gone"),
+    endpoint,
+  ]);
+});
+
+it("proves which ASGs a network interface holds only from its IPv4 IP configurations", async () => {
+  const group =
+    "/subscriptions/" +
+    randomUUID() +
+    "/resourcegroups/rg/providers/microsoft.network/";
+  const nic = (name: string) => group + "networkinterfaces/" + name;
+  const asg = (name: string) => group + "applicationsecuritygroups/" + name;
+  const config = (privateIPAddress: string, asgs: string[]) => ({
+    properties: {
+      privateIPAddress,
+      ...(asgs.length && {
+        applicationSecurityGroups: asgs.map((id) => ({ id: id.toUpperCase() })),
+      }),
+    },
+  });
+  const body = (...ipConfigurations: unknown[]) => ({
+    body: { properties: { ipConfigurations } },
+  });
+  const arm = armStatusFixture({
+    [nic("left")]: body(config("10.0.0.4", []), config("fd00::4", [asg("a")])),
+    [nic("kept")]: body(config("10.0.0.5", [asg("a"), asg("b")])),
+    [nic("unreadable")]: body(config("not-an-ip", [])),
+    [nic("bare")]: 200,
+    [asg("gone")]: 404,
+  });
+  const evidence = await armMemberEvidence(
+    azureRead(fakeCredential, budget, arm.transport),
+    [nic("left"), nic("kept"), nic("unreadable"), nic("bare"), asg("gone")],
+  );
+  expect(evidence).toEqual({
+    deleted: [asg("gone")],
+    ipv4Asgs: { [nic("left")]: [], [nic("kept")]: [asg("a"), asg("b")] },
+  });
 });
