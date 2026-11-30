@@ -310,7 +310,7 @@ it("holds local and cross-VNet decision changes through Leave, supersession and 
   expect(modern.sent).toHaveLength(2);
   expect(
     (
-      await sql`select value->'members' as members from version_fact where kind='managedAsgHold' and id=${envId} and end_version is null`.execute(
+      await sql`select value->'members' as members from managed_asg_hold where id=${envId} and end_version is null`.execute(
         db,
       )
     ).rows,

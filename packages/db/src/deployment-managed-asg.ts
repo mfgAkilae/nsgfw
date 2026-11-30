@@ -21,22 +21,33 @@ export const memberStepsRequired = "Managed ASG member steps required.";
 // leave. Keep its old IPv4 pins across subsequent commits and supersession.
 export async function pendingManagedAsgMembers(
   db: Kysely<Database>,
+  tenant: string,
   addresses: RuleBase["addresses"],
 ) {
+  const access = await sql<{
+    allowed: boolean;
+  }>`select may_read_managed_asg_holds() as allowed`.execute(db);
+  if (!access.rows[0]?.allowed) return managedAsgBoundaryMembers([], addresses);
   const prior =
-    await sql<ManagedAsgBoundaryMember>`select m.* from version_fact f,
+    await sql<ManagedAsgBoundaryMember>`select m.* from managed_asg_hold f join environment e on e.id::text=f.id,
     lateral jsonb_to_recordset(f.value->'members') m(nic text,asg text,vnet text,owner text,ips jsonb,desired boolean)
-    where f.kind='managedAsgHold' and f.end_version is null`.execute(db);
+    where e.tenant_id=${tenant} and f.end_version is null`.execute(db);
   return managedAsgBoundaryMembers(prior.rows, addresses);
 }
 
-export async function managedAsgExecutionFacts(
+export async function storeManagedAsgHolds(
   db: Kysely<Database>,
   snapshot: TranslationSnapshot,
   tenant: string,
+  version: number,
 ) {
-  const members = await pendingManagedAsgMembers(db, snapshot.base.addresses);
-  if (!members.length) return [];
+  const members = await pendingManagedAsgMembers(
+    db,
+    tenant,
+    snapshot.base.addresses,
+  );
+  // Unconfirmed Leaves remain in members. An empty set has no prior holds to close.
+  if (!members.length) return;
   const rows = await db
     .selectFrom("deployed_state as d")
     .innerJoin("environment as e", "e.id", "d.environment_id")
@@ -78,9 +89,19 @@ export async function managedAsgExecutionFacts(
     const env = owners.get(id);
     if (env) hold(env).resources.push(id);
   }
-  return Array.from(holds, ([id, value]) => ({
-    kind: "managedAsgHold",
+  const values = Array.from(holds, ([id, value]) => ({
     id,
     value: { ...value, resources: value.resources.sort() },
   }));
+  const wanted = sql`select * from jsonb_to_recordset(${JSON.stringify(values)}::jsonb) as pins(id text,value jsonb)`;
+  await sql`with wanted as (${wanted}) update managed_asg_hold h set end_version=${version}
+    where h.end_version is null and exists(select from environment e where e.id::text=h.id and e.tenant_id=${tenant})
+    and not exists(select from wanted w where w.id=h.id and w.value=h.value)`.execute(
+    db,
+  );
+  await sql`with wanted as (${wanted}) insert into managed_asg_hold(id,first_version,value)
+    select w.id,${version},w.value from wanted w where not exists(
+      select from managed_asg_hold h where h.id=w.id and h.end_version is null)`.execute(
+    db,
+  );
 }

@@ -7,6 +7,7 @@ import {
   versionWriteState,
   translateIncremental,
   pinnedAsgMembers,
+  managedAsgBoundaryMembers,
 } from "../src/index.js";
 import { membershipLimitFindings } from "../src/managed-asg.js";
 import { compact, present, rule, zone } from "./preview-fixture.js";
@@ -226,15 +227,25 @@ it("requires the pending NIC writer for a Prefix decision change and admits a di
       },
     ],
   });
-  const stored = createTranslationSnapshot(held, inventory);
   const compute = (
     source: string,
     destination: string,
     writers: string[] = [],
-  ) =>
-    computeDraftPreview({
-      baseline: held,
-      candidate: { ...held, rules: [rule("access", source, destination)] },
+    leaveOnly = false,
+  ) => {
+    const baseline = leaveOnly
+      ? {
+          ...held,
+          addresses: held.addresses.filter((a) => a.kind !== "managedAsg"),
+        }
+      : held;
+    const stored = createTranslationSnapshot(baseline, inventory);
+    return computeDraftPreview({
+      baseline,
+      candidate: { ...baseline, rules: [rule("access", source, destination)] },
+      ...(leaveOnly && {
+        pendingMembers: managedAsgBoundaryMembers([], held.addresses),
+      }),
       stored,
       writerScopes: writers,
       deployed: versionWriteState(stored),
@@ -250,6 +261,7 @@ it("requires the pending NIC writer for a Prefix decision change and admits a di
       ],
       toolPaths: { reviewKey: "test", paths: [] },
     });
+  };
   expect(compute("prefix", b.id)).toMatchObject({
     status: "blocked",
     reason: "managedAsgWriterRequired",
@@ -263,4 +275,9 @@ it("requires the pending NIC writer for a Prefix decision change and admits a di
     status: "ready",
   });
   expect(compute("outside", c.id)).toMatchObject({ status: "ready" });
+  expect(compute("prefix", b.id, [], true)).toMatchObject({
+    status: "blocked",
+    reason: "managedAsgWriterRequired",
+    resources: [],
+  });
 });

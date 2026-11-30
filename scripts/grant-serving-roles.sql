@@ -60,6 +60,7 @@ grant select on legacy_version_translation, version_fact, version_commit, rule_b
 grant insert on version_commit, rule_base_version, version_fact, rule_base_value,
   instance_approval_event to :"api_role", :"worker_role";
 grant update (end_version) on version_fact, rule_base_value to :"api_role", :"worker_role";
+grant select, insert(id,first_version,value), update(end_version) on managed_asg_hold to :"api_role", :"worker_role";
 grant update (approval_level) on instance_commit_policy to :"api_role", :"worker_role";
 grant select, insert on rule_expiry_action, rule_expiry_notice to :"worker_role";
 grant select, insert, update on admin_tool_paths to :"worker_role", :"api_role";

@@ -440,7 +440,13 @@ export function computeDraftPreview(
         ...imported,
         status: "blocked",
         reason: "managedAsgWriterRequired",
-        resources: [...missingWriters].sort(),
+        resources: [...missingWriters]
+          .filter(
+            (id) =>
+              changedGroups.some((group) => group.id === id) ||
+              members.some((member) => member.desired && member.asg === id),
+          )
+          .sort(),
         edits,
         preview,
       } as const;

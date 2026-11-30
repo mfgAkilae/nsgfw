@@ -56,6 +56,7 @@ export async function up(db: Kysely<unknown>) {
         case when entry.grantee=0 then 'public' else quote_ident(pg_get_userbyid(entry.grantee)) end); end loop;
     end $$`.execute(db);
   }
+  await (await import("./managed-asg-holds.js")).installManagedAsgHolds(db);
   // A legacy worker finishing after a capable reader cannot remove VM or VMSS evidence.
   await sql`create function protect_workload_catalog() returns trigger language plpgsql as $$
     begin
@@ -77,18 +78,18 @@ export async function up(db: Kysely<unknown>) {
         or exists(select from (select distinct on (object_id) value from object_operation
           where set_id=s.id and kind='addresses' and revision<=new.revision order by object_id,revision desc) latest
           where latest.value->>'kind'='managedAsg')
-        or exists(select from version_fact f join environment e on e.id::text=f.id
-          where f.kind='managedAsgHold' and e.tenant_id=s.tenant_id and f.first_version<=s.base_version
+        or exists(select from managed_asg_hold f join environment e on e.id::text=f.id
+          where e.tenant_id=s.tenant_id and f.first_version<=s.base_version
             and (f.end_version is null or f.end_version>s.base_version))
       )) then raise exception 'Managed ASG requires a capable Preview worker and publisher'; end if;
       return new;
     end $$`.execute(db);
   await sql`create trigger require_managed_asg_reader before insert on change_set_preview for each row
-    when (not new.read_managed_asgs or ${missingPins}) execute function require_managed_asg_reader()`.execute(
+    when (not new.read_managed_asgs or not may_read_managed_asg_holds()) execute function require_managed_asg_reader()`.execute(
     db,
   );
   await sql`create trigger require_managed_asg_reader before insert on version_commit for each row
-    when (current_setting('nsgfw.managed_asg_publication',true) is distinct from new.set_id::text or ${missingPins})
+    when (current_setting('nsgfw.managed_asg_publication',true) is distinct from new.set_id::text or not may_read_managed_asg_holds())
     execute function require_managed_asg_reader()`.execute(db);
   // 039b serves the same endpoints but cannot project individual immutable
   // members. Keep its existing grants and unrelated objects available. These
@@ -121,8 +122,12 @@ export async function up(db: Kysely<unknown>) {
       ))`.execute(db);
     }
     await sql`alter table ${relation} enable row level security`.execute(db);
+    const reader =
+      table === "change_set_preview" || table === "approved_preview"
+        ? sql`(${capable} and may_read_managed_asg_holds())`
+        : capable;
     await sql`create policy managed_asg_payload on ${relation} as restrictive for select
-      using (${capable} or (${payload}) is not true)`.execute(db);
+      using (${reader} or (${payload}) is not true)`.execute(db);
   }
   // A 039b editor can no longer see this object. A create under the same
   // key, an edit or a delete must never replace the retained evidence.
