@@ -1,5 +1,6 @@
 import { lockSelection } from "../../../packages/db/src/change-sets.js";
 import { seedCoverage } from "../../../e2e/coverage-fixture.js";
+import { graphDirectory } from "../src/directory.js";
 import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it } from "vitest";
 import { sql } from "kysely";
@@ -633,17 +634,41 @@ it("hands over a parked Change set, keeps the former owner as co-editor and list
     identityProvider: {
       ...options.identityProvider,
       directory: {
+        ...graphDirectory(
+          () => Promise.resolve("local-fixture"),
+          async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (
+              init?.method !== "POST" ||
+              !url.pathname.endsWith("/getMemberGroups")
+            )
+              return new Response(null, { status: 403 });
+            const request = new Request(input, init);
+            expect(await request.json()).toEqual({ securityEnabledOnly: true });
+            if (
+              url.pathname ===
+              "/v1.0/users/" + unavailableId + "/getMemberGroups"
+            )
+              return new Response(null, { status: 503 });
+            return url.pathname ===
+              "/v1.0/users/" + recipientId + "/getMemberGroups"
+              ? Response.json({ value: [] })
+              : new Response(null, { status: 404 });
+          },
+        ),
         groups: () => Promise.resolve([]),
-        search: () => Promise.resolve([]),
-        userExists(id) {
-          return id === unavailableId
-            ? Promise.reject(new Error("Directory unavailable"))
-            : Promise.resolve(id === recipientId);
-        },
       },
     },
   });
   const owner = await session(ownerId);
+  const people = await app.inject({
+    url: "/api/change-sets/people?q=" + recipientId,
+    cookies: owner,
+  });
+  expect(people.statusCode).toBe(200);
+  expect(people.json()).toEqual([
+    { id: recipientId, name: recipientId, kind: "user" },
+  ]);
   const draft = await edit(
     owner,
     "handover",

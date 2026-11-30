@@ -43,6 +43,39 @@ export function graphDirectory(
       count: result["@odata.count"],
     };
   }
+  async function userExists(id: string) {
+    if (!uuid.test(id)) return false;
+    // This typed Graph operation supports the installer's app-only basic-user and group-member grants.
+    const url = new URL("/v1.0/users/" + id + "/getMemberGroups", graph);
+    const response = await transport(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + (await token()),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ securityEnabledOnly: true }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 404) return false;
+    if (response.status === 400) {
+      // Graph resolved this user but cannot return more than 11,000 memberships.
+      const failure = (await response.json()) as { error?: { code?: unknown } };
+      if (failure.error?.code === "Directory_ResultSizeLimitExceeded")
+        return true;
+    }
+    if (response.status !== 200)
+      throw new Error("Directory lookup unavailable");
+    const result = (await response.json()) as { value?: unknown };
+    if (
+      !Array.isArray(result.value) ||
+      !result.value.every(
+        (group: unknown) => typeof group === "string" && uuid.test(group),
+      )
+    )
+      throw new Error("Invalid directory membership response");
+    return true;
+  }
   return {
     async groups(userId, kind = "user") {
       if (!uuid.test(userId)) throw new Error("Invalid Entra user ID");
@@ -106,26 +139,13 @@ export function graphDirectory(
       }
       throw new Error("Incomplete directory membership");
     },
-    async userExists(id) {
-      if (!uuid.test(id)) return false;
-      const url = new URL("/v1.0/users/" + id, graph);
-      url.searchParams.set("$select", "id");
-      const response = await transport(url, {
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-        headers: { Authorization: "Bearer " + (await token()) },
-      });
-      if (response.status === 404) return false;
-      if (!response.ok) throw new Error("Directory lookup unavailable");
-      const user = (await response.json()) as { id?: unknown };
-      if (
-        typeof user.id !== "string" ||
-        user.id.toLowerCase() !== id.toLowerCase()
-      )
-        throw new Error("Invalid directory user");
-      return true;
-    },
+    userExists,
     async search(kind, query) {
+      if (kind === "user" && uuid.test(query)) {
+        return (await userExists(query))
+          ? [{ id: query, name: query, kind }]
+          : [];
+      }
       const url = new URL(
         "/v1.0/" +
           {
