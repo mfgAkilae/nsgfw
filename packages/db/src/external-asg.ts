@@ -21,7 +21,7 @@ export async function observedExternalAsg(
     cross join lateral (select f->'value' as a) external
     where e.tenant_id=${tenant} and e.inventory='verified' and p.available
       and p.facts->>'asgCatalogComplete'='true' and f->>'kind'='externalAsg' and f->>'id'=${id}
-      and coalesce(a->>'owner','') <> (select lower(id::text) from nsgfw_instance)
+      and lower(coalesce(a->>'owner','')) <> (select lower(id::text) from nsgfw_instance)
   `.execute(db);
   return rows.length === 1 ? rows[0] : undefined;
 }

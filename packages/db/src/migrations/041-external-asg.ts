@@ -19,7 +19,7 @@ export async function up(db: Kysely<unknown>) {
     for each row execute function protect_external_asg_inventory()`.execute(db);
   await sql`create trigger protect_external_asg_inventory before update of snapshot on network_observation
     for each row execute function protect_external_asg_inventory()`.execute(db);
-  await sql`create function protect_external_asg_publication() returns trigger language plpgsql as $$
+  await sql`create function protect_external_asg_publication() returns trigger language plpgsql security definer as $$
     begin
       if current_setting('nsgfw.external_asg_publication',true) is distinct from new.set_id::text and (
         exists(select from rule_base_value where kind='address' and end_version is null and value->>'kind'='externalAsg')
@@ -31,6 +31,9 @@ export async function up(db: Kysely<unknown>) {
       end if;
       return new;
     end $$`.execute(db);
+  await sql`do $$ begin
+    execute format('alter function protect_external_asg_publication() set search_path to pg_catalog, %I, pg_temp',current_schema());
+  end $$`.execute(db);
   await sql`create trigger protect_external_asg_publication before insert on version_commit
     for each row execute function protect_external_asg_publication()`.execute(
     db,

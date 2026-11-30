@@ -1,5 +1,3 @@
-import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
@@ -26,6 +24,8 @@ import {
   app,
   db,
   previous036Module,
+  previous040dModule,
+  attemptIncompleteOnboarding,
   schema,
   tenantId,
   envId,
@@ -146,6 +146,19 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
   const admin = await session(randomUUID());
   await allowCommit(admin);
   const network = externalAsgNetwork();
+  const external = network.externalAsgs?.[0];
+  if (!external) throw new Error("Missing External ASG fixture");
+  const instance = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  external.owner = randomUUID().toUpperCase();
+  const managedAsgId = externalAsgId + "-our-own";
+  network.externalAsgs?.push({
+    ...external,
+    id: managedAsgId,
+    owner: instance.id.toUpperCase(),
+  });
   await poll(network);
   const put = async (asgId: string) =>
     app.inject({
@@ -160,6 +173,7 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
       },
     });
   expect((await put(externalAsgId + "-unknown")).statusCode).toBe(422);
+  expect((await put(managedAsgId)).statusCode).toBe(422);
   const created = await put(externalAsgId.toUpperCase());
   expect(created.statusCode, created.body).toBe(200);
   const draft = await edit(admin, "access", "AKS access", "create", {
@@ -255,23 +269,35 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
 }, 30000);
 
 it.runIf(!!process.env.NSGFW_040D_ROOT)(
-  "fences the compiled 040d reader from replacing an ASG-capable observation",
+  "fences the compiled 040d reader and publisher after ASG-capable data appears",
+  { timeout: 30000, meta: { from040d: true } },
   async () => {
     const network = externalAsgNetwork();
-    const root = process.env.NSGFW_040D_ROOT;
-    if (!root) throw new Error("Missing compiled 040d checkout");
     const legacy = (await import(
-      pathToFileURL(resolve(root, "packages/db/dist/index.js")).href
+      previous040dModule("packages/db/dist/index.js")
     )) as typeof import("@nsgfw/db");
-    const connection = legacy.openDatabase(address);
+    const { commitVersion: legacyCommit } = (await import(
+      previous040dModule("packages/db/dist/versions.js")
+    )) as typeof import("../../../packages/db/src/versions.js");
+    const connection = legacy.openDatabase(address.href);
     try {
+      const adminId = randomUUID();
+      const admin = await session(adminId);
+      await allowCommit(admin);
       const { revision } = await db
         .selectFrom("environment")
         .select("revision")
         .where("id", "=", envId)
         .executeTakeFirstOrThrow();
-      // An older reader can still serve an estate that has no catalog.
       await legacy.saveNetworkRead(connection, envId, revision, observed());
+      const previous = await edit(admin, "legacy", "Legacy draft", "create", {
+        enabled: false,
+      });
+      const published = await post(app, admin, previous);
+      expect(published.statusCode, published.body).toBe(201);
+
+      await migrate(db);
+      await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
       await expect(
         legacy.saveNetworkRead(connection, envId, revision, observed()),
@@ -282,11 +308,54 @@ it.runIf(!!process.env.NSGFW_040D_ROOT)(
         .where("environment_id", "=", envId)
         .executeTakeFirstOrThrow();
       expect(stored.snapshot?.externalAsgs).toEqual(network.externalAsgs);
+
+      const withCatalog = await edit(
+        admin,
+        "catalog",
+        "Publish catalog",
+        "create",
+        { enabled: false },
+      );
+      const currentPublished = await post(app, admin, withCatalog);
+      expect(currentPublished.statusCode, currentPublished.body).toBe(201);
+      const pending = await edit(admin, "pending", "Pending draft", "create", {
+        enabled: false,
+      });
+      const previousRequest = legacyCommit(
+        connection,
+        {
+          id: adminId,
+          name: "040d publisher",
+          sessionHash: createHash("sha256")
+            .update(admin["__Host-nsgfw-session"])
+            .digest("base64url"),
+        },
+        { ...options, publicOrigin: origin },
+        pending,
+        options.commitPrecheck,
+      );
+      // A previous binary can reject the new Preview before reaching the publication trigger.
+      const previousResult = await Promise.allSettled([previousRequest]);
+      expect(
+        previousResult[0]?.status === "rejected" ||
+          previousResult[0]?.value.status !== 201,
+      ).toBe(true);
+      await expect(
+        attemptIncompleteOnboarding(pending, 3, undefined, true),
+      ).rejects.toThrow(/ASG-capable publisher/);
+      const versions = await db
+        .selectFrom("version_translation")
+        .select(["version", "inventory"])
+        .where("version", ">=", 2)
+        .execute();
+      expect(versions).toHaveLength(1);
+      expect(versions[0]?.inventory.externalAsgs).toMatchObject(
+        network.externalAsgs ?? [],
+      );
     } finally {
       await connection.destroy();
     }
   },
-  30000,
 );
 
 it("keeps an impactful inventory delta in Review across restarts and commits independent neutral facts", async () => {

@@ -29,7 +29,13 @@ declare module "vitest" {
     from032?: boolean;
     from034?: boolean;
     from036?: boolean;
+    from040d?: boolean;
   }
+}
+export function previous040dModule(relative: string) {
+  const root = process.env.NSGFW_040D_ROOT;
+  if (!root) throw Error("Missing built 040d checkout");
+  return pathToFileURL(resolve(root, relative)).href;
 }
 export function previous036Module(relative: string) {
   const root = process.env.NSGFW_036_ROOT;
@@ -219,15 +225,17 @@ export async function addOnboardingMembership() {
 
 beforeEach(async ({ task }) => {
   await root.schema.createSchema(schema).execute();
-  const previousModule = task.meta.from036
-    ? previous036Module
-    : task.meta.from034
-      ? previous034Module
-      : task.meta.from032
-        ? previous032Module
-        : task.meta.from031
-          ? previous031Module
-          : undefined;
+  const previousModule = task.meta.from040d
+    ? previous040dModule
+    : task.meta.from036
+      ? previous036Module
+      : task.meta.from034
+        ? previous034Module
+        : task.meta.from032
+          ? previous032Module
+          : task.meta.from031
+            ? previous031Module
+            : undefined;
   if (previousModule) {
     const previous = (await import(
       previousModule("packages/db/dist/index.js")

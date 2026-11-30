@@ -102,3 +102,27 @@ it("recompiles impacted NSGs after a pinned membership-only edit", () => {
     local.managedNsgId,
   );
 });
+
+it("rejects a Change set that references more than 100 ASGs on one NSG", () => {
+  const source = present(inventory.externalAsgs[0]);
+  const externalAsgs = Array.from({ length: 101 }, (_, index) => ({
+    ...source,
+    id: `${asgId}-${index}`,
+  }));
+  const addresses = externalAsgs.map(({ id }, index) => ({
+    kind: "externalAsg" as const,
+    id: `asg-${index}`,
+    name: id,
+    asgId: id,
+  }));
+  const ruleBase = {
+    ...base,
+    addresses,
+    rules: [
+      { ...rule("large", "aks", local.id), source: addresses.map((a) => a.id) },
+    ],
+  };
+  expect(() =>
+    createTranslationSnapshot(ruleBase, { ...inventory, externalAsgs }),
+  ).toThrow(/asgsPerNsg/);
+});

@@ -249,3 +249,79 @@ it("verifies a gateway SKU through the subnet reference and retains evidence if 
     reasons: [],
   });
 });
+
+it("reads stable External ASG IDs from IPv4 membership on scale-set and AKS interfaces", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const group = sample.vnet.split("/providers/")[0];
+  const asgId =
+    group + "/providers/microsoft.network/applicationsecuritygroups/workers";
+  const scaleSetNic =
+    group +
+    "/providers/microsoft.compute/virtualmachinescalesets/nodepool/virtualmachines/0/networkinterfaces/node";
+  const aksNic = group + "/providers/microsoft.network/networkinterfaces/aks";
+  const ipv6Only = aksNic + "-ipv6";
+  const config = (privateIPAddress: string, isMember: boolean) => ({
+    properties: {
+      privateIPAddress,
+      subnet: { id: sample.workload },
+      applicationSecurityGroups: isMember ? [{ id: asgId.toUpperCase() }] : [],
+    },
+  });
+  const nic = (id: string, type: string, ipConfigurations: unknown[]) => ({
+    id,
+    name: "node",
+    type,
+    properties: { enableIPForwarding: false, ipConfigurations },
+  });
+  sample.rows.push(
+    {
+      id: asgId,
+      type: "microsoft.network/applicationsecuritygroups",
+      tags: { "nsgfw-managed-by": "other-instance" },
+    },
+    nic(
+      scaleSetNic,
+      "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces",
+      [config("10.42.1.14", true), config("fd42::14", false)],
+    ),
+    nic(aksNic, "microsoft.network/networkinterfaces", [
+      config("10.42.1.15", true),
+    ]),
+    nic(ipv6Only, "microsoft.network/networkinterfaces", [
+      config("10.42.1.16", false),
+      config("fd42::16", true),
+    ]),
+  );
+  const snapshot = await readNetworkInventory(
+    azureRead(
+      fakeCredential,
+      budget,
+      inventoryTransport(randomUUID(), () => sample.rows),
+    ),
+    [sub],
+    [],
+  );
+  expect(snapshot.externalAsgs).toEqual([
+    {
+      id: asgId.toLowerCase(),
+      owner: "other-instance",
+      members: [
+        {
+          id: scaleSetNic.toLowerCase(),
+          addresses: [
+            { subnetId: sample.workload.toLowerCase(), address: "10.42.1.14" },
+            { subnetId: sample.workload.toLowerCase(), address: "fd42::14" },
+          ],
+        },
+        {
+          id: aksNic.toLowerCase(),
+          addresses: [
+            { subnetId: sample.workload.toLowerCase(), address: "10.42.1.15" },
+          ],
+        },
+      ],
+      ipv6OnlyMemberIds: [ipv6Only.toLowerCase()],
+    },
+  ]);
+});
