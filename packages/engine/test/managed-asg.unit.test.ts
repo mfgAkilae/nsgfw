@@ -1,10 +1,13 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ruleBaseSchema, type Workload } from "@nsgfw/model";
 import {
   armSecurityRules,
+  computeDraftPreview,
   createTranslationSnapshot,
+  equalPolicyRules,
   translateIncremental,
   pinnedAsgMembers,
+  versionWriteState,
 } from "../src/index.js";
 import { membershipLimitFindings } from "../src/managed-asg.js";
 import { compact, present, rule, zone } from "./preview-fixture.js";
@@ -108,6 +111,40 @@ it("selects each VNet's own Managed ASG on both Rule sides, and uses only IPs in
     ["asg-east", ["10.1.0.6"]],
   ]);
 });
+it("plans a deployed NSG repair with its pinned Managed ASG while comparing the other policies", () => {
+  const stored = createTranslationSnapshot(base, inventory);
+  const deployed = structuredClone(versionWriteState(stored));
+  const input = {
+    baseline: base,
+    candidate: base,
+    stored,
+    deployed: {
+      ...deployed,
+      nsgs: deployed.nsgs.map((nsg) =>
+        nsg.managedNsgId === west.managedNsgId ? { ...nsg, inbound: [] } : nsg,
+      ),
+    },
+    observedVnets: [],
+    edits: [],
+    toolPaths: { reviewKey: "restore-west-policy", paths: [] },
+  };
+  const compare = vi.fn(equalPolicyRules);
+  const result = computeDraftPreview(input, undefined, compare);
+  expect(result).toStrictEqual(computeDraftPreview(input));
+  expect(result.status).toBe("ready");
+  if (result.status !== "ready") throw new Error(result.reason);
+  expect(result.plan.writes).toEqual([
+    {
+      id: "nsg:" + west.managedNsgId,
+      resourceId: west.managedNsgId,
+      kind: "updateNsg",
+    },
+  ]);
+  expect(compare.mock.calls.map(([policy]) => policy.managedNsgId)).toContain(
+    east.managedNsgId,
+  );
+});
+
 it("includes member Zones and immutable NIC identities on an object-only membership edit", () => {
   const old = createTranslationSnapshot(
     { ...base, rules: [], addresses: [] },
