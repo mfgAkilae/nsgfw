@@ -2,6 +2,7 @@
 // The PUT and the Preview polls run and parse here, so 20 Editors do not
 // share one JavaScript thread for parsing their ~12 MB workspace responses.
 // The clock starts at the shared go signal, after the thread has started.
+/* global fetch, AbortSignal -- Node 24 provides both as globals. */
 import assert from "node:assert/strict";
 import { parentPort, workerData } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
