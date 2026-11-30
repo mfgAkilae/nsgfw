@@ -91,6 +91,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       );
       // The installer applies these two psql drivers after the historical
       // table grants. Run their own role-safety checks for both serving roles.
+      const sslMode = address.searchParams.get("sslmode");
       for (const [role, worker] of [
         [apiRole, false],
         [workerRole, true],
@@ -137,9 +138,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
                 PGPASSWORD: decodeURIComponent(address.password),
               }),
               PGOPTIONS: "-c search_path=" + schema,
-              ...(address.searchParams.get("sslmode") && {
-                PGSSLMODE: address.searchParams.get("sslmode"),
-              }),
+              ...(sslMode && { PGSSLMODE: sslMode }),
             },
           },
         );
