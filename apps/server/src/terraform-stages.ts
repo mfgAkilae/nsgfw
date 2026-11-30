@@ -32,6 +32,7 @@ interface PlannedWrite {
     version?: number;
   }[];
   ready: boolean;
+  kind?: string;
 }
 interface Stage {
   version: number;
@@ -39,6 +40,7 @@ interface Stage {
   write_ids: string[];
   files: Record<string, string>;
   pull: PullRequest | null;
+  expired?: boolean;
   status: "publishing" | "open" | "merged";
 }
 
@@ -53,12 +55,12 @@ async function stageFiles(
     .selectFrom("nsgfw_instance")
     .select("id")
     .executeTakeFirstOrThrow();
-  const resources = new Map<string, { value: Value; arm: ArmTarget }>();
   const deployed = await db
     .selectFrom("deployed_state")
     .selectAll()
     .where("environment_id", "=", env)
     .execute();
+  const resources = new Map<string, { value: Value; arm: ArmTarget }>();
   for (const { resource_id, arm_state, value } of deployed) {
     const arm =
       arm_state ??
@@ -133,6 +135,160 @@ async function stageFiles(
     revision: "v" + String(stage.version) + "-step" + String(stage.position),
     roots: [...roots.values()],
   });
+}
+
+async function observeStage(
+  trx: Db,
+  env: string,
+  settings: TerraformSettings,
+  stage: Stage,
+  git: Pick<RepositoryWriter, "readFile" | "pullRequest">,
+  arm: ArmReader,
+  latestVersion: number,
+) {
+  const { rows: writes } = await sql<PlannedWrite>`
+    select id,kind,resource_id,target,engine_value from arm_resource_write
+    where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])
+  `.execute(trx);
+  const targets = new Map(
+    writes.map((write) => [write.resource_id.toLowerCase(), write.target]),
+  );
+  let matched = false;
+  const mergeSha =
+    stage.pull?.mergeSha ??
+    (stage.pull && !stage.expired
+      ? await git
+          .pullRequest(settings, stage.pull.number)
+          .then((pull) => (pull.state === "merged" ? pull.mergeSha : undefined))
+          .catch(() => undefined)
+      : undefined);
+  if (!stage.expired && mergeSha && writes.length === stage.write_ids.length) {
+    try {
+      // The published bytes bind the engine metadata to the contract. Read
+      // the merge commit itself: the current branch may already have moved.
+      matched = true;
+      for (const [path, bytes] of Object.entries(stage.files)) {
+        const merged = await git.readFile(
+          { ...settings, baseBranch: mergeSha },
+          path,
+        );
+        if (merged !== bytes) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        const expected = await stageFiles(trx, env, settings, stage, writes);
+        matched =
+          Object.keys(expected).length === Object.keys(stage.files).length &&
+          Object.entries(expected).every(
+            ([path, bytes]) => stage.files[path] === bytes,
+          );
+      }
+      if (matched) {
+        for (const bytes of Object.values(stage.files)) {
+          // These bytes have just been verified at the immutable merge SHA
+          // and against the renderer used for this stage's engine metadata.
+          const contract = JSON.parse(bytes) as {
+            nsgs: Record<
+              string,
+              {
+                location: string;
+                flushConnection: boolean;
+                tags: Record<string, string>;
+                securityRules: Extract<ArmTarget, { kind: "nsg" }>["rules"];
+              }
+            >;
+            subnetAssociations: Record<string, { nsgKey: string }>;
+          };
+          for (const [id, nsg] of Object.entries(contract.nsgs))
+            targets.set(id, {
+              kind: "nsg",
+              location: nsg.location,
+              flushConnection: nsg.flushConnection,
+              tags: nsg.tags,
+              rules: nsg.securityRules,
+            });
+          for (const [id, association] of Object.entries(
+            contract.subnetAssociations,
+          ))
+            targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
+        }
+        for (const [id, target] of targets) {
+          const live = await arm.get(id);
+          const props = live?.properties as
+            | { provisioningState?: unknown; securityRules?: unknown }
+            | undefined;
+          const state = props?.provisioningState;
+          if (
+            (live && (!props || typeof props !== "object")) ||
+            (target?.kind === "nsg" && !Array.isArray(props?.securityRules)) ||
+            (state !== undefined &&
+              (typeof state !== "string" ||
+                state.toLowerCase() !== "succeeded")) ||
+            !armMatches(live, target)
+          ) {
+            matched = false;
+            break;
+          }
+        }
+      }
+    } catch {
+      // An incomplete provider read cannot advance the checkpoint.
+      matched = false;
+    }
+  }
+  const {
+    rows: [deadline],
+  } = await sql<{ expired: boolean }>`
+    select merged_at + ${settings.applyTimeoutMinutes} * interval '1 minute' <= clock_timestamp() as expired
+    from terraform_stage where environment_id=${env} and version=${stage.version} and position=${stage.position}
+  `.execute(trx);
+  if (!matched && !deadline?.expired) return;
+  const observed = matched && !deadline?.expired;
+  const failure =
+    "Terraform pull request merged, but Azure did not show the contract before the apply timeout.";
+  if (observed) {
+    for (const [id, target] of targets) {
+      if (!target) continue;
+      await sql`update deployed_state set arm_state=${JSON.stringify(target)}::jsonb
+        where environment_id=${env} and kind=${target.kind}
+        and lower(resource_id)=${id} and arm_state is distinct from ${JSON.stringify(target)}::jsonb`.execute(
+        trx,
+      );
+    }
+    for (const write of writes) {
+      const kind = write.kind === "associateSubnet" ? "subnet" : "nsg";
+      const target = targets.get(write.resource_id.toLowerCase());
+      if (target && write.engine_value)
+        await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+          values(${env},${kind},coalesce((select resource_id from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})),${write.resource_id}),${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(target)}::jsonb,statement_timestamp())
+          on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
+          trx,
+        );
+      else
+        await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})`.execute(
+          trx,
+        );
+    }
+  }
+  await sql`update arm_resource_write set status=${observed ? "confirmed" : "failed"},
+    confirmed_at=case when ${observed} then statement_timestamp() end,
+    succeeded_at=case when ${observed} then statement_timestamp() end,
+    error=${observed ? null : failure}
+    where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])`.execute(
+    trx,
+  );
+  await sql`update terraform_stage set status=${observed ? "observed" : "applyTimeout"}
+    where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
+    trx,
+  );
+  await sql`update arm_deployment set
+    status=case when not ${observed} then 'failed'
+      when not exists(select from arm_resource_write w where w.environment_id=${env} and w.version=${stage.version} and w.status<>'confirmed') then 'deployed'
+      when ${stage.version < latestVersion} then 'superseded' else status end,
+    error=${observed ? null : failure}
+    where environment_id=${env} and version=${stage.version}`.execute(trx);
 }
 
 class TerraformDrift extends Error {}
@@ -226,11 +382,15 @@ export async function terraformStep(
   if (!job) return;
   let active = (
     await sql<Stage>`
-    select version,position,write_ids,files,pull,status from terraform_stage
+    select version,position,write_ids,files,pull,status,
+      merged_at + ${settings.applyTimeoutMinutes} * interval '1 minute' <= clock_timestamp() as expired from terraform_stage
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
   ).rows[0];
-  if (active?.status === "merged") return; // #111 owns observation and confirmation.
+  if (active?.status === "merged") {
+    await observeStage(trx, env, settings, active, git, armReader, job.version);
+    return;
+  }
   const batchExempt =
     job.automatic &&
     !(active?.version === job.version && active.pull) &&
@@ -402,7 +562,7 @@ export async function terraformStep(
   const chargeWindow =
     !active.pull && !(active.version === job.version && batchExempt);
   await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
+    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );

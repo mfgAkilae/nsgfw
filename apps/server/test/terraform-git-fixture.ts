@@ -3,10 +3,13 @@ import { vi } from "vitest";
 
 export function terraformGitFixture() {
   const pulls = new Map<number, PullRequest>();
+  const revisions = new Map<string, ReadonlyMap<string, string>>();
   const branches = new Map<string, number>();
   const git = {
     allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
-    readFile: vi.fn(() => Promise.resolve(null)),
+    readFile: vi.fn<RepositoryWriter["readFile"]>((repo, path) =>
+      Promise.resolve(revisions.get(repo.baseBranch)?.get(path) ?? null),
+    ),
     listFiles: vi.fn(() => Promise.resolve([])),
     publish: vi.fn<RepositoryWriter["publish"]>(async (_repo, change) => {
       const existing = branches.get(change.branch);
@@ -20,7 +23,9 @@ export function terraformGitFixture() {
         url: "https://github.com/test/terraform/pull/" + String(number),
         headSha: "head-" + String(number),
         state: "open",
+        mergeSha: "merge-" + String(number),
       };
+      revisions.set("merge-" + String(number), new Map(change.files));
       pulls.set(number, pull);
       branches.set(change.branch, number);
       return { ...pull };
@@ -38,5 +43,5 @@ export function terraformGitFixture() {
     }),
     mergeWhenAllowed: vi.fn(() => Promise.resolve()), // Branch protection is pending.
   } satisfies RepositoryWriter;
-  return { git, pulls };
+  return { git, pulls, revisions };
 }
