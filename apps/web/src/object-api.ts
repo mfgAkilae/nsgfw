@@ -30,6 +30,8 @@ export function objectDetail(object: LibraryObject) {
       return object.address;
     case "cidr":
       return object.prefix;
+    case "externalAsg":
+      return object.asgId;
     case "vnet":
       return object.vnetId;
     case "subnet":

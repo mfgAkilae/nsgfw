@@ -13,7 +13,11 @@ import {
 } from "@nsgfw/db";
 import { anyAddress, anyService, type Rule } from "@nsgfw/model";
 import type { ZoneProposal } from "@nsgfw/model/inventory";
-import { onboardingFixture, vnetId } from "../../../e2e/onboarding-fixture.js";
+import {
+  importFixture,
+  onboardingFixture,
+  vnetId,
+} from "../../../e2e/onboarding-fixture.js";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
 import {
   app,
@@ -1178,4 +1182,344 @@ it("reopens a reviewed Change set and clears all Approvals when a Rule conflict 
       )
     ).rows,
   ).toHaveLength(0);
+}, 30000);
+
+const bindingAsgId = zone.managedNsgId.replace(
+  /networksecuritygroups\/[^/]+$/i,
+  "applicationsecuritygroups/verified-binding",
+);
+const bindingObject = (id: string, asgId = bindingAsgId) => ({
+  kind: "externalAsg",
+  id,
+  name: id,
+  asgId,
+});
+async function observeBinding(owner?: string | null, address = "10.0.0.7") {
+  const { revision } = await db
+    .selectFrom("environment")
+    .select("revision")
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await saveNetworkRead(db, envId, revision, {
+    vnets: [],
+    subnets: [
+      {
+        id: zone.subnetId,
+        vnetId: zone.vnetId,
+        name: zone.name,
+        region: "eastus",
+        nsgId: null,
+        prefixes: zone.prefixes,
+        privateEndpointNetworkPolicies: "Enabled",
+        privateEndpointIps: [],
+        reasons: [],
+      },
+    ],
+    networkInterfaces: [],
+    privateEndpoints: [],
+    privateEndpointSubnetIds: [],
+    externalAsgs:
+      owner === null
+        ? []
+        : [
+            {
+              id: bindingAsgId,
+              ...(owner && { owner }),
+              ipv6OnlyMemberIds: [],
+              members: [
+                {
+                  id: bindingAsgId.replace(
+                    "applicationsecuritygroups",
+                    "networkinterfaces",
+                  ),
+                  addresses: [{ subnetId: zone.subnetId, address }],
+                },
+              ],
+            },
+          ],
+  });
+}
+async function bindingEditor(admin: Cookies) {
+  const principalId = randomUUID();
+  const response = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    cookies: admin,
+    headers: { origin },
+    payload: {
+      scope: "zone:" + zone.id,
+      role: "editor",
+      principalId,
+      kind: "user",
+    },
+  });
+  expect(response.statusCode).toBe(204);
+  return session(principalId, false);
+}
+async function putBinding(
+  cookies: Cookies,
+  object: ReturnType<typeof bindingObject>,
+  verb = "create",
+) {
+  return app.inject({
+    method: "PUT",
+    url: "/api/objects/addresses/" + object.id,
+    cookies,
+    headers: { origin },
+    payload: { object, verb, token: (await workspace(cookies)).token },
+  });
+}
+
+it("drafts a verified External ASG as a Zone editor and gates publication by Affected Zones", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  const editor = await bindingEditor(admin);
+  const object = bindingObject("zone-editor-binding");
+  expect((await putBinding(editor, object)).statusCode).toBe(422);
+  await observeBinding(randomUUID()); // A tag from another Instance is allowed.
+  const created = await putBinding(editor, object);
+  expect(created.statusCode, created.body).toBe(200);
+  const unused = await ready(editor);
+  const denied = await post(app, editor, unused);
+  expect(denied.statusCode, denied.body).toBe(403);
+
+  await rule(
+    editor,
+    {
+      ...baseRule("asg-zone-access"),
+      source: [object.id],
+      destination: [zone.id],
+    },
+    "create",
+  );
+  expect(await commit(editor)).toBe(1);
+  const published = await workspace(admin);
+  expect(published.objects).toContainEqual(expect.objectContaining(object));
+}, 30000);
+
+it("rechecks a catalogued External ASG at publication and keeps accepted membership Version-pinned", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  await observeBinding();
+  const first = await putBinding(admin, bindingObject("existing-binding"));
+  expect(first.statusCode, first.body).toBe(200);
+  expect(await commit(admin)).toBe(1);
+  const inventoryFor = async (version: number) =>
+    (
+      await db
+        .selectFrom("version_translation")
+        .select("inventory")
+        .where("version", "=", version)
+        .executeTakeFirstOrThrow()
+    ).inventory.externalAsgs;
+  const pinned = await inventoryFor(1);
+  expect(pinned).toMatchObject([{ id: bindingAsgId }]);
+
+  const alias = await putBinding(
+    admin,
+    bindingObject("new-binding-to-catalogued-asg"),
+  );
+  expect(alias.statusCode, alias.body).toBe(200);
+  const request = await ready(admin);
+  await observeBinding(null);
+  const missing = await post(app, admin, request);
+  expect(missing.statusCode, missing.body).toBe(409);
+  expect(missing.json()).toMatchObject({ reason: "candidateUnavailable" });
+  const instance = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  await observeBinding(instance.id);
+  const taken = await post(app, admin, request);
+  expect(taken.statusCode, taken.body).toBe(409);
+  expect(taken.json()).toMatchObject({ reason: "candidateUnavailable" });
+
+  await observeBinding(undefined, "10.0.0.8");
+  expect(await commit(admin)).toBe(2);
+  expect(await inventoryFor(1)).toEqual(pinned);
+}, 30000);
+
+it("validates and pins the selected External ASG when editing an object conflict", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  const editor = await bindingEditor(admin);
+  const id = "conflict-binding";
+  const original = {
+    kind: "ip",
+    id,
+    name: "Original binding",
+    address: "192.0.2.10",
+  };
+  const put = (cookies: Cookies, object: typeof original, verb: string) =>
+    edit(cookies, "/api/objects/addresses/" + id, { object, verb });
+  await put(admin, original, "create");
+  await commit(admin);
+  await put(editor, { ...original, address: "192.0.2.11" }, "edit");
+  await put(admin, { ...original, address: "192.0.2.12" }, "edit");
+  await commit(admin);
+
+  const pending = await report(editor);
+  const conflict = firstConflict(pending);
+  expect(conflict).toMatchObject({ kind: "object", entity_id: id });
+  const value = bindingObject(id);
+  expect(
+    (await resolve(editor, pending, conflict.id, "edit", value)).statusCode,
+  ).toBe(422);
+  expect(await report(editor)).toEqual(pending);
+  await observeBinding();
+  const resolved = await resolve(editor, pending, conflict.id, "edit", value);
+  expect(resolved.statusCode, resolved.body).toBe(204);
+  expect(await objectOperations(db, pending.setId)).toMatchObject([
+    { value, asg_pin: { id: bindingAsgId } },
+  ]);
+}, 30000);
+
+it("reuses the verified pinned External ASG Address through the Zone Import REST flow", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  await prepareOnboarding();
+  const observed = importFixture();
+  observed.externalAsgs = [
+    {
+      id: bindingAsgId,
+      members: [
+        {
+          id: bindingAsgId.replace(
+            "applicationsecuritygroups",
+            "networkinterfaces",
+          ),
+          addresses: [
+            { subnetId: vnetId + "/subnets/green", address: "10.26.3.7" },
+          ],
+        },
+      ],
+      ipv6OnlyMemberIds: [],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, observed);
+  const object = bindingObject("existing-import-binding");
+  const created = await putBinding(admin, object);
+  expect(created.statusCode, created.body).toBe(200);
+  const version = await commit(admin);
+  const pinned = await db
+    .selectFrom("version_translation")
+    .select("inventory")
+    .where("version", "=", version)
+    .executeTakeFirstOrThrow();
+  expect(pinned.inventory.externalAsgs).toMatchObject(observed.externalAsgs);
+
+  const group = observed.externalAsgs[0];
+  const legacy = observed.nsgs?.[0];
+  const allow = legacy?.rules[0];
+  const deny = legacy?.rules.find((row) => row.name === "Other-Web-Ports");
+  if (!group || !legacy || !allow || !deny)
+    throw new Error("Missing Import fixture");
+  // Make ASG membership decisive for HTTPS before the default AllowVnetInBound.
+  deny.properties.sourceAddressPrefix = "10.26.3.8/32";
+  // The latest poll sees another member before an Inventory Adopt publishes it.
+  group.members.push({
+    id: vnetId.replace(/virtualnetworks\/[^/]+$/i, "networkInterfaces/nic-2"),
+    addresses: [{ subnetId: vnetId + "/subnets/green", address: "10.26.3.8" }],
+  });
+  legacy.asgMembers = { [bindingAsgId]: ["10.26.3.7", "10.26.3.8"] };
+  allow.properties.sourceApplicationSecurityGroups = [
+    { id: bindingAsgId.toUpperCase() },
+  ];
+  await saveNetworkRead(db, envId, 1, observed);
+  const target = { environmentId: envId, subnetId: vnetId + "/subnets/adopt" };
+  const proposal = await app.inject({
+    url: "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+    cookies: admin,
+  });
+  expect(proposal.statusCode, proposal.body).toBe(200);
+  const { proposalKey } = proposal.json<ZoneProposal>();
+  const imported = await edit(
+    admin,
+    "/api/zones/onboarding",
+    {
+      ...target,
+      proposalKey,
+      name: "External ASG Import",
+      egressPosture: "strict",
+      includeDns: false,
+    },
+    "POST",
+  );
+  expect(imported.rules).toContainEqual(
+    expect.objectContaining({
+      name: "Allow-Web",
+      source: [object.id],
+    }),
+  );
+  expect(
+    imported.objects.filter((address) => address.kind === "externalAsg"),
+  ).toEqual([expect.objectContaining(object)]);
+  const { setId, revision } = await ready(admin);
+  const stored = await app.inject({
+    url: "/api/change-sets/" + setId + "/previews/" + String(revision),
+    cookies: admin,
+  });
+  expect(stored.statusCode, stored.body).toBe(200);
+  const { artifact } = stored.json<{ artifact: DraftPreview }>();
+  if (artifact.status !== "ready")
+    throw new Error("Expected a ready Import Preview");
+  expect(artifact.imports?.[0]?.changes).toEqual([]);
+  const usesReference = artifact.preview.nsgs.some((change) =>
+    change.rules.some(
+      (entry) =>
+        "after" in entry &&
+        "sourcePartition" in entry.after.rule &&
+        entry.after.rule.sourcePartition[0] === "asg" &&
+        entry.after.rule.source.includes(bindingAsgId),
+    ),
+  );
+  expect(usesReference).toBe(true);
+}, 30000);
+
+it("keeps mixed Onboarding and ASG pin history intact when publication rejects the binding", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  await prepareOnboarding();
+  const network = onboardingFixture();
+  const asg = { id: bindingAsgId, members: [], ipv6OnlyMemberIds: [] };
+  network.externalAsgs = [asg];
+  const observe = () => saveNetworkRead(db, envId, 1, network);
+  await observe();
+  await onboard(admin, "Mixed ASG onboarding");
+  const response = await putBinding(
+    admin,
+    bindingObject("mixed-onboarding-binding"),
+  );
+  expect(response.statusCode, response.body).toBe(200);
+  const first = await ready(admin);
+  const pins = () =>
+    db
+      .selectFrom("zone_pin_revision")
+      .selectAll()
+      .where("set_id", "=", first.setId)
+      .execute();
+  const original = await pins();
+  const subnet = network.subnets.find((s) => s.id === subnetId);
+  if (!subnet) throw new Error("Missing target subnet");
+  subnet.prefixes = ["10.26.22.0/24"];
+  network.externalAsgs = [];
+  await observe();
+  const rejected = await post(app, admin, first);
+  expect(rejected.statusCode, rejected.body).toBe(409);
+  expect(rejected.json()).toEqual({ reason: "candidateUnavailable" });
+  expect(await pins()).toEqual(original);
+  expect(await ready(admin)).toEqual(first);
+
+  network.externalAsgs = [asg];
+  await observe();
+  const refresh = await post(app, admin, first);
+  expect(refresh.statusCode, refresh.body).toBe(409);
+  expect(refresh.json()).toEqual({ reason: "previewChanged" });
+  const second = await ready(admin);
+  expect(second.revision).toBeGreaterThan(first.revision);
+  expect(await pins()).toMatchObject([
+    ...original,
+    { revision: first.revision + 1 },
+  ]);
+  expect(await commit(admin)).toBe(1);
 }, 30000);

@@ -5,6 +5,7 @@ import { hasRole } from "@nsgfw/model/access";
 import {
   closingAdoptEnvironments,
   translateDraft,
+  TranslationValidationError,
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
@@ -53,6 +54,23 @@ export async function reconcileInventory(
   poll: PollFacts,
   record: (event: AuditEvent) => void,
 ) {
+  if (
+    poll.asgCatalogComplete &&
+    poll.facts.some((f) => f.kind === "externalAsg" && f.value?.owner)
+  ) {
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    poll = {
+      ...poll,
+      facts: poll.facts.filter(
+        (f) =>
+          f.kind !== "externalAsg" ||
+          f.value?.owner?.toLowerCase() !== instance.id.toLowerCase(),
+      ),
+    };
+  }
   await sql`insert into inventory_poll(environment_id,revision,facts) values(${environment},${revision},${JSON.stringify(poll)}::jsonb)
     on conflict(environment_id) do update set revision=excluded.revision,facts=excluded.facts,available=true,current_adopt=null`.execute(
     db,
@@ -93,16 +111,36 @@ export async function reconcileInventory(
       candidateInventory: applyFacts(original, base.zones, facts),
       edits: [],
     });
+  function review(facts: Fact[]) {
+    try {
+      const translation = translate(facts);
+      return { translation, zones: translation.preview.affectedZoneIds };
+    } catch (error) {
+      if (!(error instanceof TranslationValidationError)) throw error;
+      const failed = new Set(
+        error.findings
+          .filter((f) => f.severity === "error")
+          .map((f) => f.managedNsgId.toLowerCase()),
+      );
+      return {
+        findings: error.findings,
+        zones: base.zones
+          .filter((z) => failed.has(z.managedNsgId.toLowerCase()))
+          .map((z) => z.id)
+          .sort(),
+      };
+    }
+  }
   let proposal: InventoryProposal | undefined;
   let eligible: Fact[] = [];
-  let reviewed: ReturnType<typeof translate> | undefined;
+  let reviewed: ReturnType<typeof review> | undefined;
   // A missing selector must not hold up independent Zones in the same poll.
   function include(group: Fact[]) {
     if (!group.length) return;
     const facts = eligible.concat(group);
     try {
-      const next = translate(facts);
-      if (!next.preview.affectedZoneIds.some((id) => held.has(id))) {
+      const next = review(facts);
+      if (!next.zones.some((id) => held.has(id))) {
         eligible = facts;
         reviewed = next;
         return;
@@ -117,12 +155,22 @@ export async function reconcileInventory(
     }
   }
   include(changes);
-  if (reviewed?.preview.nsgs.length) {
+  if (
+    reviewed &&
+    (reviewed.findings || reviewed.translation.preview.nsgs.length)
+  ) {
     const { impactful } = classifyFacts({ baseline: base, stored }, eligible);
     let facts = eligible;
     try {
-      const isolated = translate(impactful);
-      if (isDeepStrictEqual(isolated.snapshot.nsgs, reviewed.snapshot.nsgs))
+      const isolated = review(impactful);
+      if (
+        reviewed.findings
+          ? isDeepStrictEqual(isolated.findings, reviewed.findings)
+          : isDeepStrictEqual(
+              isolated.translation?.snapshot.nsgs,
+              reviewed.translation.snapshot.nsgs,
+            )
+      )
         facts = impactful;
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
@@ -130,8 +178,12 @@ export async function reconcileInventory(
     proposal = {
       environment,
       facts,
-      zones: reviewed.preview.affectedZoneIds,
-      ...(closingAdoptEnvironments(reviewed) && { closesOnly: true as const }),
+      zones: reviewed.zones,
+      ...(reviewed.findings
+        ? { validationFindings: reviewed.findings }
+        : closingAdoptEnvironments(reviewed.translation) && {
+            closesOnly: true as const,
+          }),
     };
   }
   const open = await sql<{
@@ -189,7 +241,9 @@ export async function reconcileInventory(
     setId: set.id,
     subject: set.id,
     result: "success",
-    reason: "Observed inventory changes translated NSGs",
+    reason: proposal.validationFindings
+      ? "Observed inventory changes blocked NSG translation"
+      : "Observed inventory changes translated NSGs",
     scopes: proposal.zones.map((id) => "zone:" + id),
   });
 }
@@ -242,6 +296,7 @@ export async function validInventoryProposal(
     await sql`select from change_set s join inventory_poll p on p.current_adopt=s.id
     join environment e on e.id=p.environment_id and e.revision=p.revision and e.inventory='verified'
     where s.id=${id} and s.tenant_id=${tenant} and e.tenant_id=s.tenant_id and p.available
+    and not (s.inventory_adopt ? 'validationFindings')
     and not exists(select from inventory_zone_flag f where f.tenant_id=s.tenant_id and (s.inventory_adopt->'zones') ? f.zone)
     and not exists(select from jsonb_array_elements(s.inventory_adopt->'facts') f where not exists(
       select from environment_member m where m.environment_id=e.id and m.resource='/subscriptions/'||split_part(f->>'id','/',3)))`.execute(

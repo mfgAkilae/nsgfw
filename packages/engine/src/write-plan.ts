@@ -1,3 +1,4 @@
+import type { PlacementInventory } from "./types.js";
 import { isDeepStrictEqual } from "node:util";
 import { vnetSpaces } from "./evaluate.js";
 import { required } from "./coverage.js";
@@ -83,6 +84,27 @@ export function versionWriteState(
     }),
   };
 }
+/** ASG membership can change outside the Tool. For one plan, compare both
+ * policies against the same pinned membership so a live join is not treated
+ * as a change caused by an NSG write. */
+export function pinnedAsgMembers(
+  inventory: Pick<PlacementInventory, "externalAsgs">,
+) {
+  const result = new Map<string, string[]>();
+  for (const asg of inventory.externalAsgs ?? []) {
+    if (!("members" in asg)) continue;
+    result.set(
+      asg.id.toLowerCase(),
+      asg.members.flatMap((member) =>
+        member.addresses.flatMap(({ address }) =>
+          address.includes(":") ? [] : [address],
+        ),
+      ),
+    );
+  }
+  return result;
+}
+
 export interface WriteFacts {
   pinnedVnets?: readonly InventoryVnet[];
   observedVnets?: readonly InventoryVnet[];
@@ -264,10 +286,25 @@ export function closesOnlyNsgWrites(
     kind: string;
     policy: PlanPolicy | null;
   }[],
-  facts: WriteFacts,
+  facts: Pick<WriteFacts, "pinnedVnets" | "observedVnets"> &
+    Pick<PlacementInventory, "externalAsgs">,
 ) {
   const old = indexed(deployed.nsgs, (policy) => policy.managedNsgId);
   const vnets = pinnedPeerings(facts);
+  // ASG pins list NIC IDs for IPv6-only members and every IP of each IPv4
+  // member. Neither identifies which IPv6 configurations the selector matches.
+  const asgs = pinnedAsgMembers({
+    externalAsgs: (facts.externalAsgs ?? []).filter(
+      (asg) =>
+        "ipv6OnlyMemberIds" in asg &&
+        asg.ipv6OnlyMemberIds.length === 0 &&
+        asg.members.every(
+          (member) =>
+            member.addresses.length > 0 &&
+            member.addresses.every(({ address }) => !address.includes(":")),
+        ),
+    ),
+  });
   let closed = false;
   for (const { kind, resourceId, policy } of writes) {
     const id = key(resourceId);
@@ -282,8 +319,10 @@ export function closesOnlyNsgWrites(
       if (
         [...before[direction], ...policy[direction]].some(
           (rule) =>
-            rule.sourcePartition?.[0] === "asg" ||
-            rule.destinationPartition?.[0] === "asg",
+            (rule.sourcePartition?.[0] === "asg" &&
+              rule.source.some((id) => !asgs.has(key(id)))) ||
+            (rule.destinationPartition?.[0] === "asg" &&
+              rule.destination.some((id) => !asgs.has(key(id)))),
         )
       )
         return false;
@@ -299,7 +338,11 @@ export function closesOnlyNsgWrites(
           policy,
           direction,
           ["0.0.0.0/0", "::/0"],
-          { local, includeLoadBalancer: true },
+          {
+            local,
+            includeLoadBalancer: true,
+            asgs,
+          },
           [],
         );
         if (deltas.some((delta) => delta.access === "allow")) return false;
