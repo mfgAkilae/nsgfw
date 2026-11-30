@@ -83,7 +83,8 @@ export function pollFacts(
           id: key(id),
           vnetId: key(vnetId),
           region,
-          ...(asgUnsupported && { asgUnsupported }),
+          // An older observation did not classify service compatibility.
+          ...(network.externalAsgs && { asgUnsupported: !!asgUnsupported }),
           prefixes: sorted(prefixes),
           privateEndpointIps: sorted(privateEndpointIps),
           privateEndpointNetworkPolicies,

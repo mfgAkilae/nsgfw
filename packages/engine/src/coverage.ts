@@ -347,7 +347,10 @@ export function resolveCoverage(
       if (hasAsg) {
         const zone = required(byId, zoneId, "Zone");
         const facts = localFacts(zone);
-        if (facts.hasPrivateEndpoint === false && !facts.asgUnsupported)
+        if (
+          facts.hasPrivateEndpoint === false &&
+          facts.asgUnsupported === false
+        )
           referenceVnet = zone.vnetId.toLowerCase();
       }
       const ownSource = source.filter((m) => m.zones.has(zoneId));

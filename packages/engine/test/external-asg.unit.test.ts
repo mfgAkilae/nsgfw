@@ -51,7 +51,7 @@ const inventory = {
     id: z.subnetId,
     vnetId: z.vnetId,
     prefixes: [...z.prefixes, `fd00:${String(z.id.length)}::/64`],
-    ...(z === service && { asgUnsupported: true as const }),
+    asgUnsupported: z === service,
   })),
   privateEndpointSubnetIds: [endpoint.subnetId],
 };
@@ -163,4 +163,83 @@ it("does not treat legacy Import prefixes as a verified ASG reference", () => {
   });
   const policy = present(result.nsgs.find((n) => n.zoneId === local.id));
   expect(policy.inbound.every((r) => r.origin.kind === "system")).toBe(true);
+});
+
+it("counts only local member IPs on the own side and keeps all member IPs on the far side", () => {
+  const one = zone("one", "10.1.1.0/24");
+  const two = zone("two", "10.1.2.0/24");
+  const far = zone("far", "10.1.3.0/24", "remote-spoke");
+  for (const z of [one, two]) z.settings.egressPosture = "strict";
+  const targets = [one, two, far];
+  const asg = present(inventory.externalAsgs[0]);
+  const result = createTranslationSnapshot(
+    {
+      ...base,
+      zones: targets,
+      rules: [rule("fallback", "aks", far.id)],
+    },
+    {
+      ...inventory,
+      subnets: targets.map((z) => ({
+        id: z.subnetId,
+        vnetId: z.vnetId,
+        prefixes: z.prefixes,
+        asgUnsupported: true,
+      })),
+      externalAsgs: [
+        {
+          ...asg,
+          members: [
+            {
+              id: "node-one",
+              addresses: [{ subnetId: one.subnetId, address: "10.1.1.5" }],
+            },
+            {
+              id: "node-two",
+              addresses: [{ subnetId: two.subnetId, address: "10.1.2.5" }],
+            },
+          ],
+        },
+      ],
+    },
+  );
+  const sources = (id: string, direction: "inbound" | "outbound") =>
+    present(result.nsgs.find((nsg) => nsg.zoneId === id))
+      [direction].filter((entry) => entry.origin.kind === "rule")
+      .flatMap((entry) => entry.source);
+  expect(sources(one.id, "outbound")).toEqual(["10.1.1.5"]);
+  expect(sources(two.id, "outbound")).toEqual(["10.1.2.5"]);
+  expect(sources(far.id, "inbound")).toEqual(["10.1.1.5", "10.1.2.5"]);
+});
+
+it("uses the verified VNet in an ASG pin before the member subnet enters the Version", () => {
+  const asg = present(inventory.externalAsgs[0]);
+  const result = createTranslationSnapshot(
+    {
+      ...base,
+      zones: [local],
+      rules: [rule("new-selector", "aks", local.id)],
+    },
+    {
+      ...inventory,
+      subnets: inventory.subnets.filter((s) => s.id === local.subnetId),
+      externalAsgs: [
+        {
+          ...asg,
+          members: asg.members.map((member) => ({
+            ...member,
+            addresses: member.addresses.map((config) => ({
+              ...config,
+              vnetId: memberZone.vnetId,
+            })),
+          })),
+        },
+      ],
+    },
+  );
+  expect(
+    armSecurityRules(present(result.nsgs[0])).some((r) =>
+      Object.hasOwn(r.properties, "sourceApplicationSecurityGroups"),
+    ),
+  ).toBe(true);
 });

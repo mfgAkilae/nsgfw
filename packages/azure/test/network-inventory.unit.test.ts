@@ -326,3 +326,106 @@ it("reads stable External ASG IDs from IPv4 membership on scale-set and AKS inte
     },
   ]);
 });
+
+it("collects private endpoint ASG membership from the endpoint across its interfaces", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const [group] = sample.vnet.split("/providers/");
+  if (!group) throw new Error("Missing fixture resource group");
+  const asgId =
+    group + "/providers/microsoft.network/applicationsecuritygroups/endpoints";
+  const endpoint = sample.rows.find((row) => row.id === sample.pe);
+  if (!endpoint?.properties || typeof endpoint.properties !== "object")
+    throw new Error("Missing private endpoint fixture");
+  const additionalNic = sample.nic + "-v6";
+  Object.assign(endpoint.properties, {
+    applicationSecurityGroups: [{ id: asgId }],
+    networkInterfaces: [{ id: sample.nic }, { id: additionalNic }],
+  });
+  sample.rows.push(
+    { id: asgId, type: "microsoft.network/applicationsecuritygroups" },
+    {
+      id: additionalNic,
+      type: "microsoft.network/networkinterfaces",
+      name: "additional-endpoint-nic",
+      properties: {
+        enableIPForwarding: false,
+        ipConfigurations: [
+          {
+            properties: {
+              subnet: { id: sample.workload },
+              privateIPAddress: "fd42::11",
+            },
+          },
+        ],
+      },
+    },
+  );
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    inventoryTransport(randomUUID(), () => sample.rows),
+  );
+  const snapshot = await readNetworkInventory(read, [sub], []);
+  expect(snapshot.externalAsgs).toEqual([
+    {
+      id: asgId.toLowerCase(),
+      members: [
+        {
+          id: sample.nic.toLowerCase(),
+          privateEndpoint: true,
+          addresses: [
+            { subnetId: sample.workload.toLowerCase(), address: "10.42.1.4" },
+            { subnetId: sample.workload.toLowerCase(), address: "10.42.1.5" },
+          ],
+        },
+        {
+          id: additionalNic.toLowerCase(),
+          privateEndpoint: true,
+          addresses: [
+            { subnetId: sample.workload.toLowerCase(), address: "fd42::11" },
+          ],
+        },
+      ],
+      ipv6OnlyMemberIds: [],
+    },
+  ]);
+});
+
+it("rejects partial inventory when a NIC refers to an absent in-scope ASG", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const [group] = sample.vnet.split("/providers/");
+  if (!group) throw new Error("Missing fixture resource group");
+  const missing =
+    group +
+    "/providers/microsoft.network/applicationsecuritygroups/not-returned";
+  sample.rows.push({
+    id: sample.nic + "-workload",
+    type: "microsoft.network/networkinterfaces",
+    name: "workload",
+    properties: {
+      enableIPForwarding: false,
+      ipConfigurations: [
+        {
+          properties: {
+            subnet: { id: sample.workload },
+            privateIPAddress: "10.42.1.16",
+            applicationSecurityGroups: [{ id: missing }],
+          },
+        },
+      ],
+    },
+  });
+  await expect(
+    readNetworkInventory(
+      azureRead(
+        fakeCredential,
+        budget,
+        inventoryTransport(randomUUID(), () => sample.rows),
+      ),
+      [sub],
+      [],
+    ),
+  ).rejects.toThrow("Incomplete network inventory.");
+});

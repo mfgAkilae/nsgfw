@@ -1,3 +1,7 @@
+import {
+  onboardingCandidate,
+  pinnedInventory,
+} from "../../../packages/db/src/zone-onboarding.js";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
@@ -120,14 +124,22 @@ const externalAsgId = zone.managedNsgId.replace(
   /networksecuritygroups\/[^/]+$/i,
   "applicationsecuritygroups/aks",
 );
-function externalAsgNetwork() {
+function externalAsgNetwork(crossVnet = false) {
   const network = observed();
   const [prefix] = zone.prefixes;
   const [subnet, idle] = network.subnets;
   if (!prefix || !subnet || !idle)
     throw new Error("Missing ASG fixture subnet");
   changePrefix(network, prefix);
-  subnet.asgUnsupported = true;
+  if (crossVnet) {
+    const [local] = network.vnets;
+    if (!local) throw new Error("Missing fixture VNet");
+    const remote = { ...local, id: local.id + "-member", name: "members" };
+    const suffix = idle.id.slice(local.id.length);
+    idle.vnetId = remote.id;
+    idle.id = remote.id + suffix;
+    network.vnets.push(remote);
+  }
   network.externalAsgs = [
     {
       id: externalAsgId,
@@ -165,7 +177,7 @@ const putExternalAsg = async (
 it("authors an External ASG through REST and keeps new member IPs out of unrelated Commits until Adopt", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);
-  const network = externalAsgNetwork();
+  const network = externalAsgNetwork(true);
   const external = network.externalAsgs?.[0];
   if (!external) throw new Error("Missing External ASG fixture");
   const instance = await db
@@ -282,10 +294,18 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
   const admin = await session(randomUUID());
   await allowCommit(admin);
   const network = externalAsgNetwork();
-  const [target] = network.subnets;
-  if (!target) throw new Error("Missing target subnet");
-  delete target.asgUnsupported;
   await poll(network);
+  const inventoryBaseline = await edit(
+    admin,
+    "baseline",
+    "Adopt neutral subnet facts",
+    "create",
+    {
+      enabled: false,
+    },
+  );
+  const synchronized = await post(app, admin, inventoryBaseline);
+  expect(synchronized.statusCode, synchronized.body).toBe(201);
   const limited = randomUUID();
   await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
     values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','fixture')`.execute(
@@ -375,6 +395,42 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
     ]),
   );
 }, 30000);
+
+it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding pin", async () => {
+  const network = externalAsgNetwork();
+  const [, candidate] = network.subnets;
+  const [vnet] = network.vnets;
+  const [group] = zone.vnetId.split("/providers/");
+  if (!candidate || !vnet || !group)
+    throw new Error("Missing onboarding subnet");
+  candidate.asgUnsupported = true;
+  vnet.dnsServers = [];
+  network.naming = { subscriptions: {}, resourceGroups: [group], nsgIds: [] };
+  const { revision } = await db
+    .selectFrom("environment")
+    .select("revision")
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await saveNetworkRead(db, envId, revision, network);
+  const inventory = {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  };
+  const next = await onboardingCandidate(
+    db,
+    tenantId,
+    envId,
+    candidate.id,
+    inventory,
+    [],
+  );
+  expect(next?.pins.subnet?.asgUnsupported).toBe(true);
+  if (!next) throw new Error("Missing candidate");
+  const pinned = pinnedInventory(inventory, [zone], [next.pins]);
+  expect(
+    pinned.subnets.find((subnet) => subnet.id === candidate.id),
+  ).toMatchObject({ asgUnsupported: true });
+});
 
 it.runIf(!!process.env.NSGFW_040D_ROOT)(
   "fences the compiled 040d reader and publisher after ASG-capable data appears",

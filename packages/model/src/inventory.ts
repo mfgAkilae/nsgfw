@@ -25,7 +25,7 @@ export interface InventoryReason {
 }
 export interface ObservedSubnet {
   applicationGatewayV2?: boolean;
-  asgUnsupported?: true;
+  asgUnsupported?: boolean;
   applicationGatewayIPConfigurationIds?: string[];
   id: string;
   name: string;

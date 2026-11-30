@@ -18,7 +18,7 @@ export interface InventorySubnet {
   readonly vnetId: string;
   readonly prefixes: readonly string[];
   readonly region?: string;
-  readonly asgUnsupported?: true;
+  readonly asgUnsupported?: boolean;
   readonly privateEndpointIps?: readonly string[];
   readonly privateEndpointNetworkPolicies?:
     | "Enabled"

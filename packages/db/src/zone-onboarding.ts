@@ -368,6 +368,7 @@ export async function onboardingCandidate(
       prefixes,
       privateEndpointNetworkPolicies,
       privateEndpointIps,
+      asgUnsupported,
     } = subnet;
     pins.subnet = {
       id,
@@ -376,6 +377,7 @@ export async function onboardingCandidate(
       prefixes,
       privateEndpointNetworkPolicies,
       privateEndpointIps,
+      ...(asgUnsupported !== undefined && { asgUnsupported }),
     };
   }
   if (!existingVnet?.dnsServers) {
