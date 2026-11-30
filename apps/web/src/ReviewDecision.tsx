@@ -22,6 +22,7 @@ export interface ReviewEntry {
   canClaim: boolean;
   retranslation?: boolean;
   policyPending?: boolean;
+  validationBlocked?: boolean;
   proposalCommit?: { token: string; description: string };
   canReview: boolean;
   policy?: {

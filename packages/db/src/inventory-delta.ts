@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   translateDraft,
   type DraftInput,
+  type Finding,
   type PlacementInventory,
   type InventorySubnet,
   type InventoryVnet,
@@ -24,6 +25,7 @@ export type Fact =
     };
 export type InventoryProposal = {
   closesOnly?: true;
+  validationFindings?: readonly Finding[];
   environment: string;
   facts: Fact[];
   zones: string[];
