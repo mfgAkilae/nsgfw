@@ -1,0 +1,806 @@
+{
+  "arms": {
+    "native": {
+      "path": "E:\\nsgfw-128-normal-put-1da9\\A\\full-46b3fbed",
+      "image": "sha256:d730e8066c4b232cfb70037c9b84d4242962ec9e85fa658d4cd404cbba3974ed",
+      "clientExit": 1,
+      "client": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 24066.250446,
+        "errors": 0,
+        "passed": false
+      },
+      "fieldBytes": {
+        "rules": 2215561,
+        "totalRules": 5,
+        "folders": 2,
+        "ruleFolders": 2,
+        "closedFolders": 2,
+        "ruleHits": 128891,
+        "ruleNumbers": 127785,
+        "throughChangeSet": 2,
+        "scoped": 5,
+        "token": 89,
+        "authorId": 38,
+        "changeSet": 4,
+        "objects": 730905,
+        "zones": 7004379,
+        "zoneNames": 697781,
+        "serviceTags": 2,
+        "addresses": 1065603,
+        "services": 43
+      },
+      "sha256": {
+        "api": "457d837929920892331e97a00dd7f86e6c2dbbf3a00036b3cde8b9495e0e49e8",
+        "client": "3ef5000131939e113de8fc93dd952fbd539e3c22fa99d5d5716d618b4ab68be5",
+        "final-api": "4d383fcd4d14c00541cc35a110564b82a6917c09c706e9d91646fe077b02aefa",
+        "final-db": "42fadf7079d585351836e83883ce75626947ad869934f675312e22e18da774a4"
+      },
+      "summary": {
+        "put": {
+          "p50": 1441.475,
+          "p95": 2733.321
+        },
+        "ready": {
+          "p50": 17274.782,
+          "p95": 24066.25
+        },
+        "receiptToAdmission": {
+          "p50": 271.923,
+          "p95": 273.053
+        },
+        "admission": {
+          "p50": 622.679,
+          "p95": 1908.047
+        },
+        "hold": {
+          "p50": 395.432,
+          "p95": 596.259
+        },
+        "projection": {
+          "p50": 7.449,
+          "p95": 48.056
+        },
+        "serializeToWrite": {
+          "p50": 28.338,
+          "p95": 76.796
+        },
+        "responseWrite": {
+          "p50": 90.388,
+          "p95": 144.777
+        },
+        "serializeToWriteThreadMs": {
+          "p50": 27.128,
+          "p95": 39.211
+        }
+      },
+      "resources": {
+        "api": {
+          "peakBytes": 2065031168,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 46417763,
+          "nr_periods": 330,
+          "nr_throttled": 149,
+          "throttled_usec": 15580785,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0,
+          "nodeMaxRSSKiB": 2008168
+        },
+        "db": {
+          "peakBytes": 926060544,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 128092378,
+          "nr_periods": 1239,
+          "nr_throttled": 122,
+          "throttled_usec": 49912277,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0
+        },
+        "client": {
+          "peakBytes": 316047360,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 7034764,
+          "nr_periods": 295,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "cpuMax": "200000 100000",
+          "memoryMax": 3221225472,
+          "swapMax": 0
+        },
+        "seed": {
+          "peakBytes": 516034560,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 5143019,
+          "nr_periods": 254,
+          "nr_throttled": 4,
+          "throttled_usec": 409652,
+          "cpuMax": "200000 100000",
+          "memoryMax": 6442450944,
+          "swapMax": 0
+        }
+      },
+      "verifiedAuditRows": 41,
+      "editAuditContentSha256": "b4ef348e5b53a1d75e1dcd43840c6b7d4204631ef757498ec7c88a74ea0fe0fe",
+      "harnessSha256": {
+        "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+        "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+        "preview.mjs": "90910c020507e1c145aa0304ea6e93725b5b3513e48dc87605b140a6cab8e639",
+        "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+        "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+        "statements.mjs": "13e5a0a8ffb461db722adacd0b299a9b1c513693d3734aa7855f2ea27f58d83f",
+        "warm-follow-up.mjs": "be43c2fe3a196250c6f1604d58c0083f1ebce0d8a549e720f7f285c8719abe07"
+      },
+      "runnerSha256": "264f009727ad8a42a90c0eeb4f15b611d0733cb5326374d6801da0903dbf83e0",
+      "baseProductCommit": "1da9b876154a27f01db12123e08e5604b0c19fe2",
+      "wireSourceSha256": {
+        "apps/server/src/rule-routes.ts": "7dff89e6a252c8c44c3e43bd7d740dbdee3c01e54fe488076e7d8eff7cf825e5"
+      }
+    },
+    "per-row strings": {
+      "path": "E:\\nsgfw-128-normal-put-1da9\\B\\full-4faead6e",
+      "image": "sha256:d6801f3c754ad20748ea53e4a0b4b659fd76672f2afefc888ec9cefcd019dbd6",
+      "clientExit": 1,
+      "client": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 37551.999503,
+        "errors": 0,
+        "passed": false
+      },
+      "fieldBytes": {
+        "rules": 2215561,
+        "totalRules": 5,
+        "folders": 2,
+        "ruleFolders": 2,
+        "closedFolders": 2,
+        "ruleHits": 128891,
+        "ruleNumbers": 127785,
+        "throughChangeSet": 2,
+        "scoped": 5,
+        "token": 89,
+        "authorId": 38,
+        "changeSet": 4,
+        "objects": 730905,
+        "zones": 7004379,
+        "zoneNames": 697781,
+        "serviceTags": 2,
+        "addresses": 1065603,
+        "services": 43
+      },
+      "sha256": {
+        "api": "dbd3c2c732a0cbfed56dc61128b83da0063a1c0594efe6f96cb38d70c4ee95fd",
+        "client": "1440871c573c4782ab2884250300143a62ee30b86551b921923f277078e83b98",
+        "final-api": "b007d2073ab7d9acf6ce28e2472378c5f095b2b6cd2599fbca9bbfa91dbcec57",
+        "final-db": "148d52531a041d861ac7acd8f212828cac7a60439105381793fb9a1a80b2b0b5"
+      },
+      "summary": {
+        "put": {
+          "p50": 2181.334,
+          "p95": 4361.72
+        },
+        "ready": {
+          "p50": 27736.697,
+          "p95": 37552.0
+        },
+        "receiptToAdmission": {
+          "p50": 333.319,
+          "p95": 335.618
+        },
+        "admission": {
+          "p50": 824.114,
+          "p95": 2648.119
+        },
+        "hold": {
+          "p50": 640.348,
+          "p95": 935.023
+        },
+        "projection": {
+          "p50": 10.181,
+          "p95": 69.129
+        },
+        "serializeToWrite": {
+          "p50": 47.819,
+          "p95": 121.987
+        },
+        "responseWrite": {
+          "p50": 132.251,
+          "p95": 218.474
+        },
+        "serializeToWriteThreadMs": {
+          "p50": 40.563,
+          "p95": 74.699
+        }
+      },
+      "resources": {
+        "api": {
+          "peakBytes": 1814351872,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 68151479,
+          "nr_periods": 492,
+          "nr_throttled": 233,
+          "throttled_usec": 28454954,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0,
+          "nodeMaxRSSKiB": 1771436
+        },
+        "db": {
+          "peakBytes": 818036736,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 163085328,
+          "nr_periods": 1474,
+          "nr_throttled": 246,
+          "throttled_usec": 98798830,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0
+        },
+        "client": {
+          "peakBytes": 360976384,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 9746217,
+          "nr_periods": 444,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "cpuMax": "200000 100000",
+          "memoryMax": 3221225472,
+          "swapMax": 0
+        },
+        "seed": {
+          "peakBytes": 513953792,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 6854627,
+          "nr_periods": 283,
+          "nr_throttled": 6,
+          "throttled_usec": 612967,
+          "cpuMax": "200000 100000",
+          "memoryMax": 6442450944,
+          "swapMax": 0
+        }
+      },
+      "verifiedAuditRows": 41,
+      "editAuditContentSha256": "b4ef348e5b53a1d75e1dcd43840c6b7d4204631ef757498ec7c88a74ea0fe0fe",
+      "harnessSha256": {
+        "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+        "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+        "preview.mjs": "90910c020507e1c145aa0304ea6e93725b5b3513e48dc87605b140a6cab8e639",
+        "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+        "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+        "statements.mjs": "13e5a0a8ffb461db722adacd0b299a9b1c513693d3734aa7855f2ea27f58d83f",
+        "warm-follow-up.mjs": "be43c2fe3a196250c6f1604d58c0083f1ebce0d8a549e720f7f285c8719abe07"
+      },
+      "runnerSha256": "264f009727ad8a42a90c0eeb4f15b611d0733cb5326374d6801da0903dbf83e0",
+      "baseProductCommit": "1da9b876154a27f01db12123e08e5604b0c19fe2",
+      "wireSourceSha256": {
+        "apps/server/src/rule-routes.ts": "0d46f1d43dd1e71a379e8ed067381cde472e9f95f86aef710ccf1bf85ea7928e",
+        "apps/server/src/rule-workspace-json.ts": "5e69a66090e4f91e91183d52a919f91135a42039fe2a9e09c173f996d98895f5"
+      }
+    },
+    "UTF-8 blocks": {
+      "path": "E:\\nsgfw-128-normal-put-1da9\\C\\full-ab797346",
+      "image": "sha256:28239655d2bf2c442d882c19503c36058ea378683eb57ccb6e374a518432d1c3",
+      "clientExit": 1,
+      "client": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 22974.286637999998,
+        "errors": 0,
+        "passed": false
+      },
+      "fieldBytes": {
+        "rules": 2215561,
+        "totalRules": 5,
+        "folders": 2,
+        "ruleFolders": 2,
+        "closedFolders": 2,
+        "ruleHits": 128891,
+        "ruleNumbers": 127785,
+        "throughChangeSet": 2,
+        "scoped": 5,
+        "token": 89,
+        "authorId": 38,
+        "changeSet": 4,
+        "objects": 730905,
+        "zones": 7004379,
+        "zoneNames": 697781,
+        "serviceTags": 2,
+        "addresses": 1065603,
+        "services": 43
+      },
+      "sha256": {
+        "api": "e819455173af2e6d26f037d2ef2cf2da73525c089a9f7ccfda63bff7ec06d033",
+        "client": "9328ef7196fd66b659ad1602941cd36422f885736d9ee67361a1a77ae653ecf4",
+        "final-api": "5a47193de24bb996b17885bbf7881bfda5c55049b7cf5c326e7c7ed23bb151b6",
+        "final-db": "d7c186ff3de4a923fb4b8abacb9ca841c099fe091ec4315dd553398500e289bc"
+      },
+      "summary": {
+        "put": {
+          "p50": 1434.951,
+          "p95": 2352.092
+        },
+        "ready": {
+          "p50": 18459.19,
+          "p95": 22974.287
+        },
+        "receiptToAdmission": {
+          "p50": 273.47,
+          "p95": 275.214
+        },
+        "admission": {
+          "p50": 518.432,
+          "p95": 1385.534
+        },
+        "hold": {
+          "p50": 341.12,
+          "p95": 504.206
+        },
+        "projection": {
+          "p50": 7.131,
+          "p95": 11.293
+        },
+        "serializeToWrite": {
+          "p50": 25.42,
+          "p95": 70.951
+        },
+        "responseWrite": {
+          "p50": 123.435,
+          "p95": 228.876
+        },
+        "serializeToWriteThreadMs": {
+          "p50": 22.125,
+          "p95": 30.257
+        }
+      },
+      "resources": {
+        "api": {
+          "peakBytes": 1824702464,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 43030945,
+          "nr_periods": 330,
+          "nr_throttled": 132,
+          "throttled_usec": 13906827,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0,
+          "nodeMaxRSSKiB": 1782212
+        },
+        "db": {
+          "peakBytes": 820674560,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 125493480,
+          "nr_periods": 1187,
+          "nr_throttled": 150,
+          "throttled_usec": 62654166,
+          "cpuMax": "200000 100000",
+          "memoryMax": 4294967296,
+          "swapMax": 0
+        },
+        "client": {
+          "peakBytes": 390905856,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 7411680,
+          "nr_periods": 295,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "cpuMax": "200000 100000",
+          "memoryMax": 3221225472,
+          "swapMax": 0
+        },
+        "seed": {
+          "peakBytes": 464248832,
+          "oom": 0,
+          "oom_kill": 0,
+          "usage_usec": 5898357,
+          "nr_periods": 246,
+          "nr_throttled": 4,
+          "throttled_usec": 652407,
+          "cpuMax": "200000 100000",
+          "memoryMax": 6442450944,
+          "swapMax": 0
+        }
+      },
+      "verifiedAuditRows": 41,
+      "editAuditContentSha256": "b4ef348e5b53a1d75e1dcd43840c6b7d4204631ef757498ec7c88a74ea0fe0fe",
+      "harnessSha256": {
+        "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+        "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+        "preview.mjs": "90910c020507e1c145aa0304ea6e93725b5b3513e48dc87605b140a6cab8e639",
+        "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+        "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+        "statements.mjs": "13e5a0a8ffb461db722adacd0b299a9b1c513693d3734aa7855f2ea27f58d83f",
+        "warm-follow-up.mjs": "be43c2fe3a196250c6f1604d58c0083f1ebce0d8a549e720f7f285c8719abe07"
+      },
+      "runnerSha256": "264f009727ad8a42a90c0eeb4f15b611d0733cb5326374d6801da0903dbf83e0",
+      "baseProductCommit": "1da9b876154a27f01db12123e08e5604b0c19fe2",
+      "wireSourceSha256": {
+        "apps/server/src/rule-routes.ts": "ab9316cd6fa17e1eeb154ec2938c6121875e5b6bd5fcd848cf87f6e23788ab1d",
+        "apps/server/src/rule-workspace-json.ts": "3c4eb4915df707ecc3ed82536f8d780eb9097f330ccc8b3c2001be32d8b98bc1"
+      }
+    }
+  },
+  "differential": {
+    "verify": {
+      "phase": "workspace differential",
+      "compared": 8,
+      "readAfterWrite": 8,
+      "stale": 8,
+      "chainEntries": 21,
+      "comparisons": [
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "da11f445357612024cd2240ba15a20d4d127155a77058bf16f5d8af008cc4bb8",
+          "blockUs": 69666,
+          "blockMs": 78.85773700000027,
+          "referenceUs": 116557,
+          "candidateUs": 127180,
+          "referenceMs": 118.11197599999969,
+          "candidateMs": 133.93970500000023
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "da11f445357612024cd2240ba15a20d4d127155a77058bf16f5d8af008cc4bb8",
+          "blockUs": 27999,
+          "blockMs": 28.1550000000002,
+          "referenceUs": 119797,
+          "candidateUs": 64028,
+          "referenceMs": 117.95265299999983,
+          "candidateMs": 65.72838100000035
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "18dabe0c1f16381a18311374651ca3a701595652a9fdf00b29d5ed0b3633bc78",
+          "blockUs": 28000,
+          "blockMs": 30.257583000000068,
+          "referenceUs": 99942,
+          "candidateUs": 52365,
+          "referenceMs": 100.34439599999996,
+          "candidateMs": 52.40485800000033
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "18dabe0c1f16381a18311374651ca3a701595652a9fdf00b29d5ed0b3633bc78",
+          "blockUs": 19998,
+          "blockMs": 19.723263000000316,
+          "referenceUs": 75885,
+          "candidateUs": 47999,
+          "referenceMs": 118.08359199999995,
+          "candidateMs": 46.10858700000017
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "bf87b8cc5be4be1ebde96030ba4f0d4514c36cb83eb9f89907e225669b8e061d",
+          "blockUs": 31964,
+          "blockMs": 35.76618099999996,
+          "referenceUs": 58736,
+          "candidateUs": 62421,
+          "referenceMs": 65.48053899999923,
+          "candidateMs": 85.89838500000042
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "bf87b8cc5be4be1ebde96030ba4f0d4514c36cb83eb9f89907e225669b8e061d",
+          "blockUs": 33160,
+          "blockMs": 32.48426699999982,
+          "referenceUs": 76001,
+          "candidateUs": 62883,
+          "referenceMs": 74.31741099999999,
+          "candidateMs": 75.77984200000083
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "3cc17dc27070c475c7b38e0aa59bac1e56a27793b99c24aec890d32c9fbc268e",
+          "blockUs": 35996,
+          "blockMs": 35.41936200000055,
+          "referenceUs": 85723,
+          "candidateUs": 103870,
+          "referenceMs": 107.65631099999973,
+          "candidateMs": 116.56550900000002
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "3cc17dc27070c475c7b38e0aa59bac1e56a27793b99c24aec890d32c9fbc268e",
+          "blockUs": 35989,
+          "blockMs": 35.51174499999979,
+          "referenceUs": 83300,
+          "candidateUs": 71203,
+          "referenceMs": 102.55805700000019,
+          "candidateMs": 69.84029100000043
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "6ac6d411cde20abd97448ca976dce4cc62f95901c0258262cc5b7ba1f5e6537c",
+          "blockUs": 27992,
+          "blockMs": 29.92165600000044,
+          "referenceUs": 73366,
+          "candidateUs": 73244,
+          "referenceMs": 116.82701900000029,
+          "candidateMs": 173.70032700000047
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "6ac6d411cde20abd97448ca976dce4cc62f95901c0258262cc5b7ba1f5e6537c",
+          "blockUs": 31895,
+          "blockMs": 30.360853000000134,
+          "referenceUs": 62585,
+          "candidateUs": 85398,
+          "referenceMs": 182.2552199999991,
+          "candidateMs": 233.1835749999991
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "2375e89345903f9a8ec7f3284ca36bd4c6253db207072ffa49fb1ca5d31f0ca2",
+          "blockUs": 44468,
+          "blockMs": 138.95921799999996,
+          "referenceUs": 149714,
+          "candidateUs": 105019,
+          "referenceMs": 290.7692960000004,
+          "candidateMs": 261.55029300000024
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "2375e89345903f9a8ec7f3284ca36bd4c6253db207072ffa49fb1ca5d31f0ca2",
+          "blockUs": 35218,
+          "blockMs": 70.76513499999965,
+          "referenceUs": 83229,
+          "candidateUs": 83157,
+          "referenceMs": 131.57810900000004,
+          "candidateMs": 124.47545400000126
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "c6fc69ef56b050f8146c23ccc77612eba9557aef0dc13f6378c1e4a3856f580f",
+          "blockUs": 23293,
+          "blockMs": 78.27120600000126,
+          "referenceUs": 62134,
+          "candidateUs": 70455,
+          "referenceMs": 121.10742200000095,
+          "candidateMs": 215.1297109999996
+        },
+        {
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "c6fc69ef56b050f8146c23ccc77612eba9557aef0dc13f6378c1e4a3856f580f",
+          "blockUs": 47186,
+          "blockMs": 71.81146099999933,
+          "referenceUs": 71328,
+          "candidateUs": 50983,
+          "referenceMs": 111.92396899999949,
+          "candidateMs": 93.07363799999985
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "357503fd475e12b1d2f8da26362c8639a19df64a2cad993729c4fdd202721f50",
+          "blockUs": 31991,
+          "blockMs": 30.971222000000125,
+          "referenceUs": 51262,
+          "candidateUs": 51592,
+          "referenceMs": 77.39161000000058,
+          "candidateMs": 105.94195199999922
+        },
+        {
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "357503fd475e12b1d2f8da26362c8639a19df64a2cad993729c4fdd202721f50",
+          "blockUs": 19975,
+          "blockMs": 28.94399700000031,
+          "referenceUs": 51283,
+          "candidateUs": 39996,
+          "referenceMs": 74.08566000000064,
+          "candidateMs": 41.287139999998544
+        }
+      ],
+      "rawLogSha256": "f0562d763512db6e29b1f1dd97d4dc13c6e0c8018c8ab34b37acbad6c87cad90"
+    },
+    "verify-C": {
+      "phase": "workspace differential",
+      "compared": 8,
+      "readAfterWrite": 8,
+      "stale": 8,
+      "chainEntries": 21,
+      "projectedCases": 6,
+      "comparisons": [
+        {
+          "ascii": true,
+          "revision": 1,
+          "bytes": 11971660,
+          "sha256": "4dd5cdf258a7c71e7326f789eda698e0717bef0f0cd23a405b48166f38934bcd",
+          "nativeUs": 34243,
+          "candidateUs": 39995,
+          "nativeMs": 37.94889499999999,
+          "candidateMs": 43.62224600000013
+        },
+        {
+          "ascii": true,
+          "revision": 1,
+          "bytes": 11971660,
+          "sha256": "4dd5cdf258a7c71e7326f789eda698e0717bef0f0cd23a405b48166f38934bcd",
+          "nativeUs": 39986,
+          "candidateUs": 24011,
+          "nativeMs": 37.971275000000105,
+          "candidateMs": 25.87694999999985
+        },
+        {
+          "ascii": true,
+          "revision": 2,
+          "bytes": 11971660,
+          "sha256": "79a2dada6394cac36a8dfc2c32b2112f9afdb0a33f46f5ab00a54379f4044be2",
+          "nativeUs": 31999,
+          "candidateUs": 36235,
+          "nativeMs": 33.50660800000014,
+          "candidateMs": 36.61665099999982
+        },
+        {
+          "ascii": true,
+          "revision": 2,
+          "bytes": 11971660,
+          "sha256": "79a2dada6394cac36a8dfc2c32b2112f9afdb0a33f46f5ab00a54379f4044be2",
+          "nativeUs": 45154,
+          "candidateUs": 15897,
+          "nativeMs": 63.020204000000376,
+          "candidateMs": 15.853819999999814
+        },
+        {
+          "ascii": false,
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "cb4127d5378a4c5430793cfcf3eda30273787e138f16341ff410a26d20dbd410",
+          "nativeUs": 52653,
+          "candidateUs": 31324,
+          "nativeMs": 88.34598400000004,
+          "candidateMs": 30.147460000000137
+        },
+        {
+          "ascii": false,
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "cb4127d5378a4c5430793cfcf3eda30273787e138f16341ff410a26d20dbd410",
+          "nativeUs": 50692,
+          "candidateUs": 44271,
+          "nativeMs": 85.47710600000028,
+          "candidateMs": 84.5006470000003
+        },
+        {
+          "ascii": false,
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "65cb2a85227670d62e19bb436dde37d84b30353bff315cf69a73194a51fa6714",
+          "nativeUs": 101312,
+          "candidateUs": 31777,
+          "nativeMs": 202.87500799999998,
+          "candidateMs": 81.30740300000025
+        },
+        {
+          "ascii": false,
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "65cb2a85227670d62e19bb436dde37d84b30353bff315cf69a73194a51fa6714",
+          "nativeUs": 79365,
+          "candidateUs": 30706,
+          "nativeMs": 198.58506099999977,
+          "candidateMs": 85.66787299999942
+        },
+        {
+          "ascii": true,
+          "revision": 1,
+          "bytes": 11971660,
+          "sha256": "1b5400be3429c9a37408aef15b991a172a7805068c8062cec5cd82217b5464a3",
+          "nativeUs": 24238,
+          "candidateUs": 28015,
+          "nativeMs": 63.77664900000036,
+          "candidateMs": 28.16864699999951
+        },
+        {
+          "ascii": true,
+          "revision": 1,
+          "bytes": 11971660,
+          "sha256": "1b5400be3429c9a37408aef15b991a172a7805068c8062cec5cd82217b5464a3",
+          "nativeUs": 35994,
+          "candidateUs": 20920,
+          "nativeMs": 37.03636000000006,
+          "candidateMs": 72.30069000000003
+        },
+        {
+          "ascii": true,
+          "revision": 2,
+          "bytes": 11971660,
+          "sha256": "835ab93360118f00dd5f5d6db65f719cc8a3f7b3e1da00bb411a7d931774c824",
+          "nativeUs": 47901,
+          "candidateUs": 27155,
+          "nativeMs": 88.47675300000083,
+          "candidateMs": 63.61461800000052
+        },
+        {
+          "ascii": true,
+          "revision": 2,
+          "bytes": 11971660,
+          "sha256": "835ab93360118f00dd5f5d6db65f719cc8a3f7b3e1da00bb411a7d931774c824",
+          "nativeUs": 44013,
+          "candidateUs": 40215,
+          "nativeMs": 93.54401899999993,
+          "candidateMs": 115.10147400000005
+        },
+        {
+          "ascii": false,
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "484123e6c9253b57a025ad86e0092f838d664ee6ffb651bd498c8b8fbebc0163",
+          "nativeUs": 38777,
+          "candidateUs": 22662,
+          "nativeMs": 42.34102499999972,
+          "candidateMs": 34.843243999999686
+        },
+        {
+          "ascii": false,
+          "revision": 1,
+          "bytes": 11971676,
+          "sha256": "484123e6c9253b57a025ad86e0092f838d664ee6ffb651bd498c8b8fbebc0163",
+          "nativeUs": 77498,
+          "candidateUs": 42722,
+          "nativeMs": 106.23614000000089,
+          "candidateMs": 108.57795400000032
+        },
+        {
+          "ascii": false,
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "75c9abdd39c2fa5cc2049fec3d05a96ae0d91b4e1b170b021692d6938d72cf06",
+          "nativeUs": 89357,
+          "candidateUs": 21871,
+          "nativeMs": 182.72691599999962,
+          "candidateMs": 23.511781999999585
+        },
+        {
+          "ascii": false,
+          "revision": 2,
+          "bytes": 11971676,
+          "sha256": "75c9abdd39c2fa5cc2049fec3d05a96ae0d91b4e1b170b021692d6938d72cf06",
+          "nativeUs": 80627,
+          "candidateUs": 22691,
+          "nativeMs": 217.1514530000004,
+          "candidateMs": 61.967837999998665
+        }
+      ],
+      "rawLogSha256": "fa55d1257b94372c2ef6df3ec093b9de9136ba443cdb1ff58733e48e36335bc7"
+    }
+  },
+  "deliveryVerification": {
+    "baseCommit": "1da9b876154a27f01db12123e08e5604b0c19fe2",
+    "productImageMeasured": "nsgfw:128-normal-put-c",
+    "measuredProductImageId": "sha256:b1d72ced5a7cf59070e6568892221f23cbdad8e0a154f174d6def31e1e7b2cbb",
+    "compiledJsAstSha256": {
+      "rule-routes.js": "ee5e802c53287b4e35bfd4ff8cd8a309755b820e71a8ae520c11172c4fc6c184",
+      "rule-workspace-json.js": "c0e305a9ffc300b694f5a7fd9470b6c2245481963bf8daf7a36b8a024e1a72c9"
+    }
+  }
+}

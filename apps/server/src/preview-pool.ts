@@ -6,13 +6,18 @@ import {
   releasePreview,
   renewPreview,
   type openDatabase,
-  type PreviewClaim,
 } from "@nsgfw/db";
+import {
+  previewJob,
+  Publication,
+  type PreviewJob,
+} from "./preview-publication.js";
 
 interface Slot {
   worker?: Worker;
-  job?: PreviewClaim;
+  job?: PreviewJob & { ackDeadline?: number };
 }
+const ackTimeoutMs = 1000;
 export function startPreviewPool(
   db: ReturnType<typeof openDatabase>,
   paths: readonly import("@nsgfw/model").ToolPath[] = [],
@@ -39,7 +44,17 @@ export function startPreviewPool(
     worker.unref();
     slot.worker = worker;
     worker.on("message", (claim: string) => {
-      if (worker === slot.worker && slot.job?.claim === claim) delete slot.job;
+      const job = slot.job;
+      if (worker !== slot.worker || !job || job.claim !== claim) return;
+      // The worker also acknowledges rejected writes. After a missed renew,
+      // only its own successful publication can keep this thread in the pool.
+      if (
+        job.ackDeadline !== undefined &&
+        (performance.now() >= job.ackDeadline ||
+          Atomics.load(job.publication, 0) !== Publication.Committed)
+      )
+        return;
+      delete slot.job;
     });
     worker.on("error", () => {
       /* exit releases this claim */
@@ -59,16 +74,28 @@ export function startPreviewPool(
       if (closing) return;
       if (slot.job) {
         const active = slot.job;
-        if (!(await renewPreview(db, active)) && slot.job === active)
-          await cancel(slot);
+        if (active.ackDeadline !== undefined) {
+          if (
+            performance.now() >= active.ackDeadline ||
+            Atomics.load(active.publication, 0) === Publication.Inactive
+          )
+            await cancel(slot);
+        } else if (!(await renewPreview(db, active)) && slot.job === active) {
+          // A fenced publication can still be returning from PostgreSQL. Keep
+          // the slot occupied until its Ack. A failed finish revokes the wait.
+          if (Atomics.load(active.publication, 0) === Publication.Inactive)
+            await cancel(slot);
+          else active.ackDeadline = performance.now() + ackTimeoutMs;
+        }
         continue;
       }
       if (empty) continue;
-      const job = await claimPreview(db);
-      if (!job) {
+      const claim = await claimPreview(db);
+      if (!claim) {
         empty = true;
         continue;
       }
+      const job = previewJob(claim);
       slot.job = job;
       try {
         workerFor(slot).postMessage(job);
