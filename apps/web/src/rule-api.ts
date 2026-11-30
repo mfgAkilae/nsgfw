@@ -38,6 +38,7 @@ export interface RuleWorkspace {
   objects: LibraryObject[];
   zones: RuleBase["zones"];
   serviceTags: string[];
+  externalAsgWarnings?: string[];
   addresses: Option[];
   services: Option[];
   token: string;

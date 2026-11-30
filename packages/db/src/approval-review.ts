@@ -2,13 +2,14 @@ import { recoveryStatus } from "./instance-recovery.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { type Transaction, type Kysely, sql } from "kysely";
-import { hasRole, type AccessGrant } from "@nsgfw/model/access";
+import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
 import {
   engineVersion,
   armSecurityRules,
   computeDraftPreview,
   versionWriteState,
   TranslationValidationError,
+  type Finding,
   type PreviewEdit,
   translateDraft,
   isLayoutOnlyDraft,
@@ -654,6 +655,29 @@ export async function applyReview(
   return { status: 204 } as const;
 }
 
+// A failed translation has no Approval requirements. Its stored Preview identifies
+// the NSGs whose editors can inspect the failure while Policy is still pending.
+export const inventoryValidationReview = sql<boolean>`s.owner_id='tool:inventory-adopt' and s.inventory_adopt is not null and p.result->>'reason'='validation'`;
+
+export function canReviewInventoryValidation(
+  grants: AccessGrant[],
+  zones: DraftInput["baseline"]["zones"],
+  findings: readonly Finding[],
+) {
+  const editors = coverageFromGrants(
+    grants.filter((g) => atLeast(g.role, "editor")),
+  );
+  if (editors.instance) return true;
+  const failed = new Set(
+    findings
+      .filter((f) => f.severity === "error")
+      .map((f) => f.managedNsgId.toLowerCase()),
+  );
+  return zones.some(
+    (z) => failed.has(z.managedNsgId.toLowerCase()) && editors.canReadZone(z),
+  );
+}
+
 export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
   return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
     const { rows } = await sql<{
@@ -663,6 +687,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       participant: boolean;
       hasPreview: boolean;
       blocked: boolean;
+      validation: Finding[] | null;
       closing_path: boolean;
       policy_review: {
         revision: number;
@@ -678,11 +703,12 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
     }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
       p.set_id is not null as "hasPreview",
       coalesce(p.summary->>'status'='blocked',false) as blocked,
+      case when ${inventoryValidationReview} then p.summary->'limits' end as validation,
       coalesce(p.result#>>'{toolPaths,hold}'='closingToolPath',false) as closing_path,
       (s.owner_id=${actor.id} or exists(select from change_set_coeditor e where e.set_id=s.id and e.editor_id=lower(${actor.id}))) as participant
-      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and (not u.policy_pending or s.retranslation_engine is not null)
+      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
       left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
-      where s.tenant_id=${tenant} and not s.discarded and (s.retranslation_engine is null or s.retranslation_engine=${engineVersion}) and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
+      where (not u.policy_pending or s.retranslation_engine is not null or (${inventoryValidationReview})) and s.tenant_id=${tenant} and not s.discarded and (s.retranslation_engine is null or s.retranslation_engine=${engineVersion}) and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
       trx,
     );
     const result = [];
@@ -692,7 +718,14 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         revision: row.revision,
       });
       if (!source) continue;
-      const compiled = compileReview(source);
+      const reviewValidation =
+        !!row.validation &&
+        canReviewInventoryValidation(
+          access.grants,
+          source.base.zones,
+          row.validation,
+        );
+      const compiled = row.validation ? null : compileReview(source);
       const blocked = row.blocked || !compiled;
       const requirements = compiled
         ? await approvalRequirements(
@@ -726,6 +759,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         requirements.some((r) => hasRole(access.grants, "admin", r.path));
       if (
         !row.participant &&
+        !reviewValidation &&
         !eligible.length &&
         !canClaim &&
         !manualCommit &&
@@ -782,6 +816,7 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         }),
         ...(retranslation && { retranslation: true }),
         ...(row.policyPending && { policyPending: true }),
+        ...(reviewValidation && { validationBlocked: true }),
         ...(manualCommit &&
           row.hasPreview &&
           !blocked &&
@@ -795,7 +830,11 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
         canClaim,
         canReview:
           row.hasPreview &&
-          (row.participant || eligible.length > 0 || manualCommit || admin),
+          (row.participant ||
+            eligible.length > 0 ||
+            manualCommit ||
+            admin ||
+            reviewValidation),
         state:
           blocked || row.policyPending || missing.length
             ? "submitted"
