@@ -68,7 +68,12 @@ it("rechecks version, current database visibility and transactional changes befo
       db.transaction().execute((trx) => read(trx, tenant, version));
     expect(Object.isFrozen(await fresh(0))).toBe(false);
     const ledger = () =>
-      db.selectFrom("kysely_migration").selectAll().orderBy("name").execute();
+      db
+        .selectFrom("kysely_migration")
+        .selectAll()
+        .orderBy("timestamp")
+        .orderBy(sql`name collate "C"`)
+        .execute();
     const beforeUpgrade = await ledger();
     await migrate(db);
     const afterUpgrade = await ledger();
