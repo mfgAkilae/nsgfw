@@ -66,6 +66,8 @@ A published Managed ASG Address occupies one Version interval in `rule_base_valu
 
 The migration preserves the existing row-level security setting on `rule_base_value`. When row-level security is active for the reading role, a restrictive policy hides published Managed ASG Addresses from that role, including on 039c. Its existing policies still govern ordinary Addresses. A 039c reader also omits Managed ASG Addresses when its database role lacks column access to `managed_asg`.
 
+Commit records pending Managed ASG member steps in private `managed_asg_hold` intervals per Environment. An unconfirmed Leave retains the NIC, ASG, VNet and IPv4 pins needed by the Deployment worker after the Address disappears from the Rule base. Instance Version differences and exports read ordinary Version Facts separately. The 039c Preview and Deployment workers can read the private intervals with their standard split grants. Active row-level security on either source relation (`rule_base_value` or `version_fact`), or missing access to its required columns, withholds the pins. A worker with incomplete visibility defers work that depends on a retained hold.
+
 Every editor can search the tenant’s current workload inventory. Commit and Approval use the Affected Zones. A 039b permission check invalidates the optional ASG Writer evidence and schedules a fresh check within one minute. Publication reads the latest evidence and Environment ownership under the same lock as permission updates.
 
 ## 3. What a Version contains

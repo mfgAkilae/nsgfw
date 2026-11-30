@@ -441,7 +441,7 @@ async function replaceValues(
     table === "rule_base_value"
       ? sql``
       : sql`and (
-    prev.kind = any(${[...translationFactKinds, "managedAsgHold", "environmentSetting", "environmentSettingsRecorded"]}::text[])
+    prev.kind = any(${[...translationFactKinds, "environmentSetting", "environmentSettingsRecorded"]}::text[])
     or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
   await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
@@ -553,11 +553,8 @@ export async function publishVersion(
       trx,
     );
   await replaceValues(trx, "rule_base_value", number, baseValues);
-  const { managedAsgExecutionFacts } =
-    await import("./deployment-managed-asg.js");
-  facts.push(
-    ...(await managedAsgExecutionFacts(trx, snapshot, tenant.tenant_id)),
-  );
+  const { storeManagedAsgHolds } = await import("./deployment-managed-asg.js");
+  await storeManagedAsgHolds(trx, snapshot, tenant.tenant_id, number);
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
     trx,
@@ -1257,7 +1254,7 @@ async function publishReviewedVersion(
       : [];
     // saveObservations takes the exclusive access lock for both membership
     // ownership and permission evidence. Re-read under its shared counterpart.
-    const pendingMembers = await pendingManagedAsgMembers(trx, []);
+    const pendingMembers = await pendingManagedAsgMembers(trx, tenantId, []);
     const writerScopes =
       pendingMembers.length ||
       reviewedDraft.candidate.addresses.some((o) => o.kind === "managedAsg") ||

@@ -301,7 +301,7 @@ export async function prepareDeployment(
         .where(sql<boolean>`value->>'kind'='managedAsg'`)
         .execute()
     ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
-    const members = await pendingManagedAsgMembers(trx, addresses);
+    const members = await pendingManagedAsgMembers(trx, tenant, addresses);
     const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
     for (const member of members)
       if (!asgMembers.has(member.asg)) asgMembers.set(member.asg, []);

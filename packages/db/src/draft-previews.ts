@@ -288,7 +288,7 @@ export async function loadPreviewSource(
     };
   }
   const objects = await objectOperations(trx, claim.set_id);
-  const pendingMembers = await pendingManagedAsgMembers(trx, []);
+  const pendingMembers = await pendingManagedAsgMembers(trx, set.tenant_id, []);
   const writerScopes =
     pendingMembers.length ||
     base.addresses.some((o) => o.kind === "managedAsg") ||

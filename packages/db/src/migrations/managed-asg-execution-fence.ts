@@ -11,7 +11,7 @@ export async function installManagedAsgExecutionFence(db: Kysely<unknown>) {
       new.managed_asg_planner := current_setting('nsgfw.managed_asg_planner',true) is not distinct from '039c';
       if not new.managed_asg_planner and new.owner is not null and exists (
         select from environment own join environment peer on peer.tenant_id=own.tenant_id
-        join version_fact f on f.kind='managedAsgHold' and f.end_version is null and f.id=peer.id::text
+        join managed_asg_hold f on f.end_version is null and f.id=peer.id::text
         where own.id=new.environment_id) then return null; end if;
       return new;
     end $$`.execute(db);
@@ -19,7 +19,7 @@ export async function installManagedAsgExecutionFence(db: Kysely<unknown>) {
     for each row execute function managed_asg_claim()`.execute(db);
 
   await sql`create function managed_asg_overwrite_held(env uuid) returns boolean language sql stable security definer as $$
-    select exists(select from version_fact where kind='managedAsgHold' and id=env::text and end_version is null)
+    select exists(select from managed_asg_hold where id=env::text and end_version is null)
       or exists(select from arm_resource_write w where w.environment_id=env
         and w.version=(select max(j.version) from arm_deployment j where j.environment_id=env)
         and w.status='failed' and w.error='Managed ASG member steps required.')
@@ -35,7 +35,7 @@ export async function installManagedAsgExecutionFence(db: Kysely<unknown>) {
     begin
       if new.id like 'overwrite/%' and tg_op='INSERT' and managed_asg_overwrite_held(new.environment_id) then return null; end if;
       if new.status='pending' and ((tg_op='UPDATE' and old.error='Managed ASG member steps required.') or exists(
-        select from version_fact where kind='managedAsgHold' and id=new.environment_id::text and end_version is null
+        select from managed_asg_hold where id=new.environment_id::text and end_version is null
         and (value->'resources') ? lower(new.resource_id))) then
         new.status:='failed'; new.error:='Managed ASG member steps required.';
       end if;
@@ -46,8 +46,7 @@ export async function installManagedAsgExecutionFence(db: Kysely<unknown>) {
 
   await sql`create function hold_managed_asg_job() returns trigger language plpgsql security definer as $$
     begin
-      if new.status='deployed' and exists(select from version_fact where kind='managedAsgHold'
-        and id=new.environment_id::text and end_version is null) then
+      if new.status='deployed' and exists(select from managed_asg_hold where id=new.environment_id::text and end_version is null) then
         new.status:='failed'; new.error:='Managed ASG member steps required.';
       end if;
       return new;
@@ -61,13 +60,13 @@ export async function installManagedAsgExecutionFence(db: Kysely<unknown>) {
   await sql`create function queue_managed_asg_jobs() returns trigger language plpgsql security definer as $$
     declare tenant text;
     begin
-      if not exists(select from version_fact where kind='managedAsgHold' and (first_version=new.number or end_version=new.number)) then return null; end if;
+      if not exists(select from managed_asg_hold where first_version=new.number or end_version=new.number) then return null; end if;
       select tenant_id into strict tenant from change_set where id=new.set_id;
       update arm_environment_lease l set expires_at=clock_timestamp() from environment e where e.id=l.environment_id
         and e.tenant_id=tenant and l.owner is not null and not l.managed_asg_planner and l.expires_at>clock_timestamp();
       insert into arm_deployment(environment_id,version)
         select e.id,new.number from environment e where e.tenant_id=tenant and e.deployment_mode='ARM' and (
-          exists(select from version_fact f where f.kind='managedAsgHold' and f.id=e.id::text and (f.first_version=new.number or f.end_version=new.number))
+          exists(select from managed_asg_hold f where f.id=e.id::text and (f.first_version=new.number or f.end_version=new.number))
           or exists(select from arm_resource_write w where w.environment_id=e.id and w.status in ('pending','inflight','uncertain'))
           or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed))
         on conflict do nothing;

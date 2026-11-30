@@ -11,6 +11,9 @@ import {
   environmentCatalog,
 } from "@nsgfw/db";
 import { refreshDuePermissions } from "../src/environment-service.js";
+import { pendingManagedAsgMembers } from "../../../packages/db/src/deployment-managed-asg.js";
+import { withDeploymentLease } from "../../../packages/db/src/deployment-lease.js";
+import { prepareDeployment } from "../../../packages/db/src/deployment-plan.js";
 import { previousSplitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import {
   address,
@@ -384,13 +387,81 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
       const published = await post(app, admin, next);
       expect(published.statusCode, published.body).toBe(201);
       expect(
-        (
-          await sql`select from version_fact where kind='managedAsgHold'`.execute(
-            db,
-          )
-        ).rows,
+        (await sql`select from managed_asg_hold`.execute(db)).rows,
       ).toEqual([]);
       expect(await receipts()).toEqual(receipt);
+      // A retained NIC Leave has no corresponding desired Object in Version 2.
+      const nic = {
+        nic: zone.managedNsgId.replace(
+          /networksecuritygroups\/.+$/i,
+          "networkinterfaces/historical-nic",
+        ),
+        asg: zone.managedNsgId.replace(
+          /networksecuritygroups\/.+$/i,
+          "applicationsecuritygroups/historical-asg",
+        ),
+        vnet: zone.vnetId + "-historical",
+        owner: envId,
+        ips: ["192.0.2.71"],
+        desired: false,
+      };
+      const hold = { members: [nic], resources: [zone.managedNsgId] };
+      await sql`insert into managed_asg_hold(id,first_version,value) values (${envId},2,${JSON.stringify(hold)}::jsonb)`.execute(
+        current,
+      );
+      expect(
+        await pendingManagedAsgMembers(currentWorker, tenantId, []),
+      ).toEqual([nic]);
+      expect(
+        await pendingManagedAsgMembers(currentWorker, "other-tenant", []),
+      ).toEqual([]);
+      await sql`insert into arm_deployment(environment_id,version) values(${envId},2) on conflict do nothing`.execute(
+        db,
+      );
+      await withDeploymentLease(currentWorker, tenantId, envId, (conn, guard) =>
+        prepareDeployment(
+          conn,
+          tenantId,
+          envId,
+          guard,
+          new Date().toISOString(),
+        ),
+      );
+      expect(
+        (
+          await sql`select plan_version from arm_deployment where environment_id=${envId} and version=2`.execute(
+            currentWorker,
+          )
+        ).rows,
+      ).toEqual([{ plan_version: 2 }]);
+      const privateRows = (connection: typeof current) =>
+        sql`select value from managed_asg_hold`.execute(connection);
+      expect((await privateRows(legacy)).rows).toEqual([]);
+      const checkHoldDtos = async () => {
+        for (const server of [app, replica]) {
+          for (const route of [
+            "/api/versions/compare?from=0&to=2",
+            "/api/versions/compare?from=1&to=2",
+            "/api/versions/2/export",
+            "/api/change-sets/" +
+              initial.setId +
+              "/previews/" +
+              String(initial.revision),
+          ]) {
+            const dto = await read(server, route, admin);
+            expect(dto.statusCode, route + " " + dto.body).toBe(200);
+            for (const pin of [
+              nic.nic,
+              nic.asg,
+              nic.vnet,
+              ...nic.ips,
+              "managedAsgHold",
+            ])
+              expect(dto.body, route).not.toContain(pin);
+          }
+        }
+      };
+      await checkHoldDtos();
       const legacyWorkspace = await checkPublic(replica);
       expect(legacyWorkspace).not.toContain(object.id);
       expect(legacyWorkspace).not.toContain(hidden.id);
@@ -540,6 +611,38 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "Managed Object requires a capable editor",
       );
       expect(await receipts()).toEqual(receipt);
+      await sql`create policy operator_rule_filter on rule_base_value using (id<>'site-hidden')`.execute(
+        db,
+      );
+      await sql`alter table rule_base_value enable row level security`.execute(
+        db,
+      );
+      expect((await privateRows(current)).rows).toEqual([]);
+      let planned = false;
+      await withDeploymentLease(currentWorker, tenantId, envId, () => {
+        planned = true;
+        return Promise.resolve();
+      });
+      expect(planned).toBe(false);
+      await checkHoldDtos();
+      await sql`alter table rule_base_value disable row level security`.execute(
+        db,
+      );
+      await sql`create policy operator_fact_filter on version_fact using(id<>'site-hidden');
+        alter table version_fact enable row level security`.execute(db);
+      expect((await privateRows(current)).rows).toEqual([]);
+      await checkHoldDtos();
+      await sql`alter table version_fact disable row level security`.execute(
+        db,
+      );
+      await sql`revoke select on rule_base_value from ${sql.id(apiRole)}`.execute(
+        db,
+      );
+      await sql`grant select(kind,id,value,first_version,end_version) on rule_base_value to ${sql.id(apiRole)}`.execute(
+        db,
+      );
+      expect((await privateRows(current)).rows).toEqual([]);
+      await checkHoldDtos();
     } finally {
       await Promise.all([app.close(), replica.close()]);
       await Promise.all([

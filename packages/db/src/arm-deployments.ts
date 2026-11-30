@@ -721,8 +721,7 @@ async function runWrites(
     ) select version,
     coalesce((select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
       and w.status in ('failed','uncertain') order by w.position limit 1),
-      (select 'Managed ASG member steps required.' from version_fact f where f.kind='managedAsgHold' and f.id=d.environment_id::text
-        and f.end_version is null and jsonb_array_length(f.value->'members')>0)) failure,
+      (select 'Managed ASG member steps required.' where managed_asg_members_held(d.environment_id))) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
     where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
