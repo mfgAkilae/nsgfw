@@ -14,6 +14,8 @@ import {
   type ImportOptions,
 } from "../src/index.js";
 import { firstMatch } from "./first-match.js";
+import { compareImport, type ReviewedImport } from "../src/import/snapshot.js";
+import type { ManagedNsg } from "../src/types.js";
 
 const inventory = {
   outsideZonePrefixes: ["10.1.4.0/24"],
@@ -118,6 +120,99 @@ function legacy(
     destinationPorts: port === undefined ? "*" : { from: port, to: port },
   };
 }
+it("compares a Managed ASG selector with its candidate members during Import Review", () => {
+  const base = estate();
+  const memberIp = "10.1.1.10";
+  const observedIp = "10.1.1.11";
+  const asgId =
+    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/applicationSecurityGroups/web";
+  base.addresses.push({
+    kind: "managedAsg",
+    id: "web-servers",
+    name: "Web servers",
+    workloads: [
+      {
+        kind: "nic",
+        id: "web-nic",
+        name: "web-nic",
+        environmentId: "prod",
+        vnetId: "spoke1",
+        managedAsgId: asgId,
+        addresses: [{ subnetId: "web-subnet", address: memberIp }],
+      },
+    ],
+  });
+  const entry: ReviewedImport = {
+    zoneId: "billing",
+    nsgId: "nsg-billing",
+    disposition: "adopt",
+    mode: "import",
+    preserveBehaviour: true,
+    provenance: [],
+    notes: [],
+    acknowledgments: [],
+    snapshot: {
+      id: "nsg-billing",
+      name: "Billing",
+      nicIds: [],
+      subnetIds: ["billing-subnet"],
+      rules: [
+        {
+          id: "previous",
+          name: "previous",
+          properties: {
+            direction: "Inbound",
+            access: "Deny",
+            protocol: "Tcp",
+            priority: 100,
+            sourcePortRange: "*",
+            destinationPortRange: "443",
+            sourceAddressPrefix: memberIp,
+            destinationAddressPrefix: "*",
+          },
+        },
+      ],
+    },
+  };
+  const target: ManagedNsg = {
+    zoneId: "billing",
+    managedNsgId: entry.nsgId,
+    outbound: [],
+    inbound: [
+      {
+        name: "translated",
+        description: "",
+        priority: 100,
+        access: "deny",
+        origin: { kind: "rule", ruleId: "1" },
+        protocol: "Tcp",
+        sourcePorts: "*",
+        destinationPorts: { from: 443, to: 443 },
+        sourcePartition: ["asg", 0],
+        source: [asgId],
+        destinationPartition: ["any"],
+        destination: ["*"],
+      },
+    ],
+  };
+  expect(compareImport(entry, target, base, inventory)).toEqual([]);
+
+  // The deployed policy still matches the member seen with the imported NSG.
+  entry.snapshot.asgMembers = { [asgId.toLowerCase()]: [observedIp] };
+  const [legacyRow] = entry.snapshot.rules;
+  if (!legacyRow) throw new Error("Missing observed rule");
+  legacyRow.properties.sourceApplicationSecurityGroups = [{ id: asgId }];
+  delete legacyRow.properties.sourceAddressPrefix;
+  const changes = compareImport(entry, target, base, inventory);
+  expect(changes).toHaveLength(2);
+  expect(changes.find((c) => c.access === "deny")?.witness.source).toBe(
+    memberIp,
+  );
+  expect(changes.find((c) => c.access === "allow")?.witness.source).toBe(
+    observedIp,
+  );
+});
+
 const billing = [
   legacy("allow-web-https", "inbound", 100, "allow", "10.1.1.0/24", "*", 443),
   legacy("deny-spoke1-https", "inbound", 200, "deny", "10.1.0.0/16", "*", 443),
