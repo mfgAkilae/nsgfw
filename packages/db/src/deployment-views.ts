@@ -103,6 +103,28 @@ function visibility(tenant: string, grants: AccessGrant[]) {
 const summaryColumns = sql`j.environment_id as "environmentId",j.name as "environmentName",
   j.version,j.status,j.error,j.actor_name as actor,j.description,j.committed_at as "committedAt",
   counts.total as "totalWrites", counts.confirmed as "confirmedWrites"`;
+
+export async function failedDeploymentsFor(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  actor: string,
+) {
+  const administrators = grants.filter((grant) => grant.role === "admin");
+  return (
+    await sql<{
+      environmentId: string;
+      version: number;
+      environmentName: string;
+    }>`
+    with ${visibility(tenant, grants)}
+    select j.environment_id as "environmentId",j.version,j.name as "environmentName"
+    from jobs j join version_commit v on v.number=j.version join change_set s on s.id=v.set_id
+    where j.status='failed' and (v.actor_id=${actor} or s.owner_id=${actor}
+      or (j.environment_id,j.version) in (with ${visibility(tenant, administrators)} select environment_id,version from jobs))
+    order by j.version desc,j.name,j.environment_id`.execute(db)
+  ).rows;
+}
 const writeCounts = sql`cross join lateral (
   select count(*)::int as total, (count(*) filter(where w.status='confirmed'))::int as confirmed
   from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)

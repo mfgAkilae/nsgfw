@@ -4,6 +4,8 @@ import {
   jobHealth,
   instanceSettings,
   updateInstanceSettings,
+  recentAlerts,
+  queueTestAlert,
   updateEnvironmentSettings,
   environmentCatalog,
   setupStatus,
@@ -58,18 +60,26 @@ export function adminRoutes(
     const patch = instanceSettingsInput.partial().safeParse(req.body);
     if (!patch.success || !Object.keys(patch.data).length)
       return reply.code(400).send();
-    return reply
-      .code(
-        await updateInstanceSettings(
-          db,
-          tenantId,
-          actor(req),
-          accessContact,
-          patch.data,
-        ),
-      )
-      .send();
+    const status = await updateInstanceSettings(
+      db,
+      tenantId,
+      actor(req),
+      accessContact,
+      patch.data,
+    );
+    return status === 409
+      ? reply.code(409).send({ code: "alertDeliveryRunning" })
+      : reply.code(status).send();
   });
+  app.get("/api/instance/alerts", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return (
+      (await recentAlerts(db, tenantId, actor(req))) ?? reply.code(403).send()
+    );
+  });
+  app.post("/api/instance/alerts/test", async (req, reply) =>
+    reply.code(await queueTestAlert(db, tenantId, actor(req))).send(),
+  );
   app.get("/api/health/readiness", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     const { grants } = actor(req);

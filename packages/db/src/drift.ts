@@ -427,6 +427,42 @@ async function checkEnvironment(
     });
 }
 
+const activeDrift = sql`exists(select from deployed_state s where s.environment_id=d.environment_id
+      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})
+      and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
+        and lower(w.resource_id)=d.resource_id and w.status='inflight')`;
+
+export async function driftAlertsFor(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  if (!hasRole(grants, "approver")) return [];
+  const rows = (
+    await sql<{ environmentId: string; resourceId: string }>`
+    select d.environment_id as "environmentId",d.resource_id as "resourceId" from resource_drift d
+    join environment e on e.id=d.environment_id where e.tenant_id=${tenant} and ${activeDrift}
+    order by d.detected_at desc,d.environment_id,d.resource_id`.execute(db)
+  ).rows;
+  if (!rows.length) return [];
+  const nodes = await scopeNodes(db, tenant);
+  const byResource = resourceZones(await zones(db, tenant));
+  return rows.filter(
+    (row) =>
+      hasRole(grants, "approver", [
+        "environment:" + row.environmentId,
+        "instance",
+      ]) ||
+      byResource
+        .get(row.resourceId)
+        ?.some(
+          (z) =>
+            z.environmentId === row.environmentId &&
+            hasRole(grants, "approver", committedZonePath(nodes, z)),
+        ),
+  );
+}
+
 export async function driftReport(
   db: Db,
   tenant: string,
@@ -463,10 +499,7 @@ export async function driftReport(
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
       to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences
     from resource_drift d join environment e on e.id=d.environment_id
-    where e.tenant_id=${tenant} and exists(select from deployed_state s where s.environment_id=d.environment_id
-      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})
-      and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
-        and lower(w.resource_id)=d.resource_id and w.status='inflight')
+    where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id
   `.execute(db)
   ).rows;
