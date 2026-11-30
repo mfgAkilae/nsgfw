@@ -263,6 +263,123 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
     expect(changedType.resources).toEqual(afterDdl.resources);
     expect(changedType.resources).not.toBe(afterDdl.resources);
     expect((await sameSnapshot("two")).resources).toBe(changedType.resources);
+
+    await sql`alter table deployed_state alter column resource_id type varchar collate "C"`.execute(
+      db,
+    );
+    const cSorted = await sameSnapshot("two");
+    const cFile = await file();
+    await sql`alter table deployed_state alter column resource_id type varchar collate "POSIX"`.execute(
+      db,
+    );
+    expect((await file()).rows).toEqual(cFile.rows);
+    expect((await tuple()).rows).toEqual(beforeDdlTuple.rows);
+    const posixSorted = await sameSnapshot("two");
+    expect(posixSorted.resources).toEqual(cSorted.resources);
+    expect(posixSorted.resources).not.toBe(cSorted.resources);
+    expect((await sameSnapshot("two")).resources).toBe(posixSorted.resources);
+
+    await sql`create table inherited_state (like deployed_state including defaults)`.execute(
+      db,
+    );
+    await sql`insert into inherited_state (environment_id,kind,resource_id,arm_state,value)
+      values ('a','nsg','a-child',null,'{"managedNsgId":"a-child"}')`.execute(
+      db,
+    );
+    // Force a miss, then attach the populated child after the old signature.
+    await sql`update deployed_state set value='{"changedBeforeMiss":true}'
+      where resource_id='nsg-a'`.execute(db);
+    let attached = false;
+    const interleaved = db.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        if (!attached && Object.hasOwn(result.rows[0] ?? {}, "signature")) {
+          attached = true;
+          await sql`alter table inherited_state inherit deployed_state`.execute(
+            db,
+          );
+        }
+        return result;
+      },
+    });
+    await interleaved
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .execute(async (trx) => {
+        const loaded = await observedPreviewState(trx, "two", reader);
+        expect(attached).toBe(true);
+        expect(loaded).toEqual(await observedPreviewState(trx, "two"));
+        expect(loaded.resources[0]?.resource_id).toBe("a-child");
+        expect(Object.isFrozen(loaded.resources)).toBe(false);
+      });
+    expect(Object.isFrozen((await sameSnapshot("two")).resources)).toBe(false);
+    await sql`alter table inherited_state no inherit deployed_state`.execute(
+      db,
+    );
+    const rootOnly = await sameSnapshot("two");
+    expect(
+      rootOnly.resources.some((row) => row.resource_id === "a-child"),
+    ).toBe(false);
+    expect((await sameSnapshot("two")).resources).toBe(rootOnly.resources);
+
+    // An environment child can expose a previously excluded parent resource.
+    await sql`create table inherited_environment (like environment)`.execute(
+      db,
+    );
+    await sql`insert into inherited_environment values ('b','two')`.execute(db);
+    await sql`insert into deployed_state (environment_id,kind,resource_id,arm_state,value)
+      values ('b','nsg','only-child-environment',null,'{"managedNsgId":"only-child-environment"}')`.execute(
+      db,
+    );
+    await run.execute(async (trx) => {
+      await sql`select pg_current_snapshot()`.execute(trx);
+      await sql`alter table inherited_environment inherit environment`.execute(
+        db,
+      );
+      const eligibleBeforeAttach = await observedPreviewState(
+        trx,
+        "two",
+        reader,
+      );
+      expect(eligibleBeforeAttach).toEqual(
+        await observedPreviewState(trx, "two"),
+      );
+      expect(
+        eligibleBeforeAttach.resources.some(
+          (row) => row.resource_id === "only-child-environment",
+        ),
+      ).toBe(true);
+      expect(Object.isFrozen(eligibleBeforeAttach.resources)).toBe(false);
+    });
+    await sql`alter table inherited_environment no inherit environment`.execute(
+      db,
+    );
+    const detached = await sameSnapshot("two");
+    expect(detached.resources).toEqual(rootOnly.resources);
+    expect((await sameSnapshot("two")).resources).toBe(detached.resources);
+
+    const {
+      rows: [collations],
+    } = await sql<{ icu: boolean }>`select exists(
+      select from pg_catalog.pg_collation where oid=pg_catalog.to_regcollation('pg_catalog."und-x-icu"')
+    ) as icu`.execute(db);
+    if (collations?.icu) {
+      await sql`insert into deployed_state (environment_id,kind,resource_id,arm_state,value)
+        values ('a','nsg','Z-sort',null,'{}'),('a','nsg','a-sort',null,'{}')`.execute(
+        db,
+      );
+      const binary = await sameSnapshot("two");
+      const ids = (state: typeof binary) =>
+        state.resources
+          .map((row) => row.resource_id)
+          .filter((id) => id.endsWith("-sort"));
+      expect(ids(binary)).toEqual(["Z-sort", "a-sort"]);
+      await sql`alter table deployed_state alter column resource_id type varchar
+        collate pg_catalog."und-x-icu"`.execute(db);
+      const locale = await sameSnapshot("two");
+      expect(ids(locale)).toEqual(["a-sort", "Z-sort"]);
+      expect((await sameSnapshot("two")).resources).toBe(locale.resources);
+    }
   } finally {
     await db.destroy();
     await root.schema.dropSchema(schema).ifExists().cascade().execute();

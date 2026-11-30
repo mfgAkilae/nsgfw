@@ -104,6 +104,8 @@ text = replace_once(
     '      rank < 3 ||',
     '''      rank < 3 ||
       row.query.startsWith("select d.environment_id,d.resource_id,d.arm_state") ||
-      row.query.startsWith("with bounds as ( select pg_catalog.pg_snapshot_xmin(") ||''',
+      row.query.startsWith("select * from (select d.environment_id,d.resource_id,d.arm_state") ||
+      row.query.startsWith("with bounds as ( select pg_catalog.pg_snapshot_xmin(") ||
+      row.query.startsWith("with tuples as ( select") ||''',
 )
 statements.write_text(text, encoding="utf-8")

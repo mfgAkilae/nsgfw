@@ -16,9 +16,12 @@ const load = () =>
     .setIsolationLevel("repeatable read")
     .execute((trx) => observedPreviewState(trx, tenantId, reader));
 
-function calls(before, after, prefix) {
+function calls(before, after, prefixes) {
   return [...after.values()]
-    .filter((row) => row.query.trim().replace(/\s+/g, " ").startsWith(prefix))
+    .filter((row) => {
+      const query = row.query.trim().replace(/\s+/g, " ");
+      return prefixes.some((prefix) => query.startsWith(prefix));
+    })
     .reduce(
       (total, row) =>
         total + Number(row.calls) - Number(before.get(row.queryid)?.calls ?? 0),
@@ -26,8 +29,11 @@ function calls(before, after, prefix) {
     );
 }
 
-const fullRead = "select d.environment_id,d.resource_id,d.arm_state";
-const tupleRead = "with bounds as ( select pg_catalog.pg_snapshot_xmin(";
+const fullRead = [
+  "select d.environment_id,d.resource_id,d.arm_state",
+  "select * from (select d.environment_id,d.resource_id,d.arm_state",
+];
+const tupleRead = ["with tuples as ( select"];
 try {
   const initial = await statementTimes(db);
   const cold = await load();
@@ -51,7 +57,7 @@ try {
   assert.equal(result.sameRetainedResources, true);
   assert.equal(result.coldFullReads, 1);
   assert.equal(result.warmFullReads, 0);
-  assert.equal(result.coldTupleReads, 1);
+  assert.equal(result.coldTupleReads, 0);
   assert.equal(result.warmTupleReads, 1);
 } finally {
   await db.destroy();

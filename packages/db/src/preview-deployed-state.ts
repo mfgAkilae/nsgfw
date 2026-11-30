@@ -1,4 +1,4 @@
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { WriteState } from "@nsgfw/engine";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
@@ -6,30 +6,14 @@ import { freezeJson, withinJsonBudget } from "./retained-json.js";
 
 type Db = Kysely<Database>;
 
-function deployedResourcesQuery(tenantId: string) {
-  return sql<
-    {
-      environment_id: string;
-      resource_id: string;
-      arm_state: ArmTarget | null;
-    } & (
-      | { kind: "nsg"; value: WriteState["nsgs"][number] }
-      | { kind: "subnet"; value: WriteState["subnets"][number] }
-    )
-  >`
-      select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id
-      where e.tenant_id=${tenantId} order by d.kind,d.resource_id`;
-}
-
-export async function deployedResources(trx: Db, tenantId: string) {
-  const result = await deployedResourcesQuery(tenantId).execute(trx);
-  return result.rows;
-}
-
-const maxRows = 64_000;
-// The registered 40k-resource Estate needs about 121 MiB including its tuple key.
-const retentionUnits = 128 * 1024 * 1024;
-const retentionMs = 60_000;
+type DeployedResource = {
+  environment_id: string;
+  resource_id: string;
+  arm_state: ArmTarget | null;
+} & (
+  | { kind: "nsg"; value: WriteState["nsgs"][number] }
+  | { kind: "subnet"; value: WriteState["subnets"][number] }
+);
 
 const queryColumns = {
   deployed_state: [
@@ -41,10 +25,42 @@ const queryColumns = {
   ],
   environment: ["id", "tenant_id"],
 };
+const columns = sql`d.environment_id,d.resource_id,d.arm_state,d.kind,d.value`;
+const sort = sql`kind,resource_id`;
 
-async function projectionKey(trx: Db, tenantId: string) {
-  // Parse the same projection and take its relation locks without evaluating
-  // any row policy. Hold those locks before inspecting the current metadata.
+function fromTenant(tenantId: string, parentOnly = false) {
+  const relation = parentOnly ? sql`only deployed_state` : sql`deployed_state`;
+  return sql`from ${relation} d join environment e on e.id=d.environment_id
+    where e.tenant_id=${tenantId}`;
+}
+
+function deployedResourcesQuery(tenantId: string) {
+  return sql<DeployedResource>`select ${columns}
+    ${fromTenant(tenantId)} order by d.kind,d.resource_id`;
+}
+
+export async function deployedResources(trx: Db, tenantId: string) {
+  return (await deployedResourcesQuery(tenantId).execute(trx)).rows;
+}
+
+const maxRows = 64_000;
+const retentionUnits = 128 * 1024 * 1024;
+const retentionMs = 60_000;
+const xidEpochSize = 2n ** 32n;
+
+function columnExpression(relation: string, name: string) {
+  return sql`(select ${sql.ref(name)} from ${sql.table(relation)} limit 0)`;
+}
+
+function sortCollation(name: string) {
+  const column = columnExpression("deployed_state", name);
+  return sql`case when pg_catalog.pg_typeof(${column}) in ('pg_catalog.text'::regtype,'pg_catalog.varchar'::regtype)
+    then pg_catalog.to_regcollation(pg_catalog.pg_collation_for(${column}))::oid::text
+    end`;
+}
+
+async function projection(trx: Db, tenantId: string) {
+  // Hold the ordinary read's relation locks before checking effective RLS.
   await sql`select 1 from (${deployedResourcesQuery(tenantId)}) resources limit 0`.execute(
     trx,
   );
@@ -55,67 +71,117 @@ async function projectionKey(trx: Db, tenantId: string) {
     where c.oid in (pg_catalog.to_regclass('deployed_state'),pg_catalog.to_regclass('environment'))
       and c.relkind='r' and c.relpersistence='p'
       and c.relam=(select oid from pg_catalog.pg_am where amname='heap')
-      and not c.relhassubclass
       and pg_catalog.current_setting('transaction_isolation') in ('repeatable read','serializable')
       and pg_catalog.pg_current_xact_id_if_assigned() is null
       and pg_catalog.has_table_privilege(c.oid,'SELECT')
       and not pg_catalog.row_security_active(c.oid)`.execute(trx);
   if (!heap?.supported) return;
 
-  // The catalog scan can predate DDL in a repeatable-read transaction. Use
-  // name resolution for the actual attribute number and the parser for its
-  // type, under the same relation locks as the full read.
+  // Resolve the current attributes, types and sort collations through name
+  // resolution and the parser. A catalog SELECT may predate projection DDL.
   const columns = Object.entries(queryColumns).flatMap(([relation, names]) =>
     names.map(
       (name) => sql`(select pg_catalog.json_build_array(
-        a.objid, a.objsubid,
-        pg_catalog.pg_typeof((select ${sql.ref(name)} from ${sql.table(relation)} limit 0))::oid
+        a.objid, a.objsubid, pg_catalog.pg_typeof(${columnExpression(relation, name)})::oid
       ) from pg_catalog.pg_get_object_address(
         'table column', array[${relation},${name}]::text[], array[]::text[]
       ) a)`,
     ),
   );
   const {
-    rows: [projection],
-  } = await sql<{ key: string }>`select
-    pg_catalog.json_build_array(${sql.join(columns)})::text as key`.execute(
+    rows: [binding],
+  } = await sql<{
+    key: string;
+    kind_collation: string | null;
+    resource_collation: string | null;
+    deployed_oid: string;
+    environment_oid: string;
+    oldest: string;
+    newest: string;
+  }>`select pg_catalog.json_build_array(
+    pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(),
+    pg_catalog.pg_relation_filenode('deployed_state'),${sql.join(columns)}
+  )::text as key,
+  ${sortCollation("kind")} as kind_collation,
+  ${sortCollation("resource_id")} as resource_collation,
+  pg_catalog.to_regclass('deployed_state')::oid::text as deployed_oid,
+  pg_catalog.to_regclass('environment')::oid::text as environment_oid,
+  pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text as oldest,
+  pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text as newest`.execute(
     trx,
   );
-  return projection?.key;
+  if (!binding?.kind_collation || !binding.resource_collation) return;
+
+  const oldest = BigInt(binding.oldest);
+  const epoch = oldest / xidEpochSize;
+  if (epoch !== BigInt(binding.newest) / xidEpochSize) return;
+  return {
+    key: JSON.stringify([
+      binding.key,
+      binding.kind_collation,
+      binding.resource_collation,
+      epoch.toString(),
+    ]),
+    deployedOid: binding.deployed_oid,
+    environmentOid: binding.environment_oid,
+    oldest: Number(oldest % xidEpochSize),
+  };
 }
 
-async function tupleSnapshot(trx: Db, tenantId: string) {
-  const projection = await projectionKey(trx, tenantId);
-  if (!projection) return;
-  // A heap row version is identified by its TID and inserting transaction.
-  // Before retaining it, require every raw xmin to precede the oldest active
-  // XID in this epoch. A frozen row can otherwise alias a later heap tuple
-  // whose TID and 32-bit xmin were reused. Skip snapshots spanning an epoch.
+type Projection = NonNullable<Awaited<ReturnType<typeof projection>>>;
+
+function rowsWithIdentity(
+  tenantId: string,
+  binding: Projection,
+  fields: RawBuilder<unknown>,
+) {
+  // Only the heap parent can supply tuple identities. Keep all selected child
+  // rows in the same load without asking a child (which may be foreign) for
+  // heap system columns. A selected child on either side prevents reuse.
+  return sql`select ${fields},
+      d.tableoid::text || '/' || d.ctid::text || '/' || d.xmin::text || '/' || e.tableoid::text as identity,
+      e.tableoid=${binding.environmentOid}::oid and d.xmin::text::bigint<${binding.oldest} as eligible
+    ${fromTenant(tenantId, true)}
+    union all
+    select ${fields},null::text as identity,false as eligible
+    ${fromTenant(tenantId)}
+      and d.tableoid<>${binding.deployedOid}::oid`;
+}
+
+async function tupleSignature(trx: Db, tenantId: string, binding: Projection) {
   const {
     rows: [snapshot],
-  } = await sql<{ key: string }>`with bounds as (
-    select pg_catalog.pg_snapshot_xmin(s)::text::numeric as oldest,
-           pg_catalog.pg_snapshot_xmax(s)::text::numeric as newest
-    from (select pg_catalog.pg_current_snapshot() as s) x
-  ), tuples as (
-    select count(*) as n,
-           coalesce(max(t.xmin::text::bigint),0) as latest_row,
-           coalesce(string_agg(t.ctid::text || '/' || t.xmin::text, ',' order by t.ctid),'') as signature
-    from (
-      select d.ctid,d.xmin from deployed_state d join environment e on e.id=d.environment_id
-      where e.tenant_id=${tenantId} limit ${maxRows + 1}
-    ) t
-  )
-  select pg_catalog.json_build_array(
-    pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(),
-    pg_catalog.to_regclass('deployed_state')::oid,pg_catalog.pg_relation_filenode('deployed_state'),
-    trunc(b.oldest / 4294967296),${projection}::text,t.signature
-  )::text as key
-  from bounds b cross join tuples t
-  where t.n<=${maxRows}
-    and trunc(b.oldest / 4294967296)=trunc(b.newest / 4294967296)
-    and t.latest_row<mod(b.oldest,4294967296)`.execute(trx);
-  return snapshot?.key;
+  } = await sql<{ signature: string }>`
+    with tuples as (
+      ${rowsWithIdentity(tenantId, binding, sql`d.kind,d.resource_id`)}
+      order by ${sort} limit ${maxRows + 1}
+    )
+    select coalesce(string_agg(identity, ',' order by ${sort}),'') as signature
+    from tuples
+    having count(*)<=${maxRows} and coalesce(bool_and(eligible),true)`.execute(
+    trx,
+  );
+  return snapshot?.signature;
+}
+
+async function loadResources(trx: Db, tenantId: string, binding: Projection) {
+  // Bind the identities to the rows of this statement, including their order.
+  // The preceding signature read may have used a different inheritance plan.
+  const { rows } = await sql<
+    DeployedResource & { identity: string | null; eligible: boolean }
+  >`select * from (${rowsWithIdentity(tenantId, binding, columns)}) observed
+    order by ${sort}`.execute(trx);
+  const identities: string[] = [];
+  let compatible = rows.length <= maxRows;
+  const resources = rows.map(({ identity, eligible, ...resource }) => {
+    if (compatible && eligible && identity !== null) identities.push(identity);
+    else compatible = false;
+    return resource;
+  });
+  return {
+    resources,
+    signature: compatible ? identities.join(",") : undefined,
+  };
 }
 
 /** One bounded observation per Preview worker. The caller holds a repeatable-read transaction. */
@@ -123,8 +189,9 @@ export function previewDeployedResourcesReader() {
   let retained:
     | {
         tenant: string;
-        key: string;
-        resources: Awaited<ReturnType<typeof deployedResources>>;
+        projection: string;
+        signature: string;
+        resources: DeployedResource[];
       }
     | undefined;
   let expiry: NodeJS.Timeout | undefined;
@@ -133,17 +200,27 @@ export function previewDeployedResourcesReader() {
     retained = undefined;
   }
   return async (trx: Db, tenant: string) => {
-    const key = trx.isTransaction && (await tupleSnapshot(trx, tenant));
-    if (key && retained?.tenant === tenant && retained.key === key)
-      return retained.resources;
+    const binding = trx.isTransaction && (await projection(trx, tenant));
+    if (!binding) {
+      clear();
+      return deployedResources(trx, tenant);
+    }
+    const cached = retained;
+    if (cached?.tenant === tenant && cached.projection === binding.key) {
+      const signature = await tupleSignature(trx, tenant, binding);
+      if (retained === cached && signature === cached.signature)
+        return cached.resources;
+    }
     clear();
-    const resources = await deployedResources(trx, tenant);
+    const { resources, signature } = await loadResources(trx, tenant, binding);
     if (
-      key &&
-      withinJsonBudget([key, resources], { remaining: retentionUnits })
+      signature !== undefined &&
+      withinJsonBudget([binding.key, signature, resources], {
+        remaining: retentionUnits,
+      })
     ) {
       freezeJson(resources);
-      retained = { tenant, key, resources };
+      retained = { tenant, projection: binding.key, signature, resources };
       expiry = setTimeout(clear, retentionMs).unref();
     }
     return resources;
