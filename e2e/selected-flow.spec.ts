@@ -162,12 +162,32 @@ test("checks observed VNet traffic against Selected Settings and writes a Rule o
     page.getByRole("listitem").filter({ hasText: otherDestination }),
   ).toBeVisible();
   await expect(row).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Im Change set speichern", exact: true })
-    .click();
-  await expect(
-    page.getByText("In deinem Change set", { exact: true }),
-  ).toBeVisible();
+  const switcher = page.getByRole("combobox", {
+    name: "Change set wechseln",
+    exact: true,
+  });
+  await expect(switcher).toHaveValue(current.id);
+  await expect(switcher).toBeEnabled();
+  let releaseRefresh: (() => void) | undefined;
+  const refresh = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  // Hold the token refresh while the settings write becomes visible.
+  await page.route("**/api/change-sets", async (route) => {
+    await refresh;
+    await route.continue();
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Im Change set speichern", exact: true })
+      .click();
+    await expect(
+      page.getByText("In deinem Change set", { exact: true }),
+    ).toBeVisible();
+    await expect(switcher).toBeDisabled();
+  } finally {
+    releaseRefresh?.();
+  }
   const settings = await page.request.get(target + "/settings");
   expect(settings.ok()).toBe(true);
   expect((await settings.json()) as { value: ZoneSettings }).toMatchObject({
@@ -177,11 +197,15 @@ test("checks observed VNet traffic against Selected Settings and writes a Rule o
     },
   });
 
-  const switcher = page.getByRole("combobox", {
-    name: "Change set wechseln",
-    exact: true,
-  });
+  await expect(switcher).toBeEnabled();
+  const selection = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        "/api/change-sets/" + parked.id + "/current" &&
+      response.request().method() === "PUT",
+  );
   await switcher.selectOption(parked.id);
+  expect((await selection).status()).toBe(204);
   await expect
     .poll(async () => (await workspace()).changeSet?.id)
     .toBe(parked.id);
