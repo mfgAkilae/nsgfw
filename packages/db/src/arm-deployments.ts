@@ -371,7 +371,8 @@ async function runWrites(
       if (
         step.overwrite &&
         (
-          await sql`select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id}`.execute(
+          await sql`select where managed_asg_overwrite_held(${env})
+            or exists(select from drift_overwrite replacement where replacement.environment_id=${env} and 'overwrite/'||replacement.replaces=${step.id})`.execute(
             trx,
           )
         ).rows.length
@@ -718,7 +719,10 @@ async function runWrites(
         and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
           where dep.id=b.id and coalesce(dep.version,w.version)=b.version)
     ) select version,
-    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status in ('failed','uncertain') order by w.position limit 1) failure,
+    coalesce((select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status in ('failed','uncertain') order by w.position limit 1),
+      (select 'Managed ASG member steps required.' from version_fact f where f.kind='managedAsgHold' and f.id=d.environment_id::text
+        and f.end_version is null and jsonb_array_length(f.value->'members')>0)) failure,
     verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
     where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
