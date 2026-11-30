@@ -190,6 +190,8 @@ describe("Deployment write order", () => {
       usage,
       placements,
     }: ReturnType<typeof createTranslationSnapshot>) {
+      if (!engineVersion || !placements)
+        throw new Error("Expected a current, indexed fixture translation");
       return freeze({ engineVersion, inventory, nsgs, usage, placements });
     }
     const snapshot = createTranslationSnapshot(
