@@ -7,6 +7,16 @@ import type { Database } from "./index.js";
 
 type Op = Pick<Selectable<Database["object_operation"]>, "value" | "asg_pin">;
 
+export function newExternalAsgBinding(
+  previous: Op["value"] | undefined,
+  value: Op["value"],
+) {
+  if (value?.kind !== "externalAsg") return;
+  const id = value.asgId.toLowerCase();
+  if (previous?.kind !== "externalAsg" || previous.asgId.toLowerCase() !== id)
+    return id;
+}
+
 export async function observedExternalAsg(
   db: Kysely<Database>,
   tenant: string,
@@ -42,7 +52,8 @@ export function externalAsgPins(
     if (current?.kind !== "externalAsg" || current.asgId.toLowerCase() !== id)
       continue;
     const existing = pinned.get(id);
-    if (!existing || !("members" in existing)) pinned.set(id, asg_pin);
+    if (!existing || !("members" in existing) || existing.missing)
+      pinned.set(id, asg_pin);
   }
   return pinned.size
     ? { ...inventory, externalAsgs: [...pinned.values()] }
@@ -55,6 +66,7 @@ export async function refreshExternalAsgPins(
   db: Kysely<Database>,
   tenant: string,
   source: {
+    base: Pick<RuleBase, "addresses">;
     objects: readonly ObjectOperation[];
     stored: { inventory: PlacementInventory } | null;
   },
@@ -62,22 +74,28 @@ export async function refreshExternalAsgPins(
   const current = new Map(source.objects.map((op) => [op.object_id, op]));
   const versionAsgs = new Set(
     source.stored?.inventory.externalAsgs?.flatMap((a) =>
-      "members" in a ? [a.id.toLowerCase()] : [],
+      "members" in a && !a.missing ? [a.id.toLowerCase()] : [],
     ),
   );
   const refreshed: { operation: ObjectOperation; pin: ObservedExternalAsg }[] =
     [];
+  const previous = new Map(source.base.addresses.map((a) => [a.id, a]));
   for (const operation of current.values()) {
-    const { value } = operation;
-    if (value?.kind !== "externalAsg") continue;
-    const id = value.asgId.toLowerCase();
-    if (versionAsgs.has(id)) continue;
-    const original = source.objects.findLast(
-      (op) => op.object_id === operation.object_id && op.asg_pin?.id === id,
-    )?.asg_pin;
-    if (!original) continue;
+    const id = newExternalAsgBinding(
+      previous.get(operation.object_id),
+      operation.value,
+    );
+    if (!id) continue;
     const observed = await observedExternalAsg(db, tenant, id);
     if (!observed) return;
+    // The current observation verifies the binding. A Version's accepted
+    // membership changes only through inventory adoption.
+    if (versionAsgs.has(id)) continue;
+    const original = source.objects.findLast(
+      (op) =>
+        op.object_id === operation.object_id &&
+        op.asg_pin?.id.toLowerCase() === id,
+    )?.asg_pin;
     if (!isDeepStrictEqual(original, observed.asg))
       refreshed.push({ operation, pin: observed.asg });
   }

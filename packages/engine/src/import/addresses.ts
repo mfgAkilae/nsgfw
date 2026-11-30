@@ -165,7 +165,19 @@ export function addressMapper(
     if (!far && contains(prefixes, own)) return [zone.id];
     const ids = new Set<string>();
     for (const value of values) {
-      if (!isPrefix(value)) {
+      if (far && value.startsWith("/")) {
+        const id = value.toLowerCase();
+        const address = base.addresses.find(
+          (object) =>
+            object.kind === "externalAsg" && object.asgId.toLowerCase() === id,
+        );
+        const verified = inventory.externalAsgs?.some(
+          (asg) =>
+            asg.id.toLowerCase() === id && "members" in asg && !asg.missing,
+        );
+        if (!address || !verified) throw new UnsupportedMatch(value);
+        ids.add(address.id);
+      } else if (!isPrefix(value)) {
         if (!far || !/^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*$/.test(value))
           throw new UnsupportedMatch(value);
         const tag =

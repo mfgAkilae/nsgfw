@@ -33,7 +33,11 @@ import {
   archiveOperations,
 } from "./effective-operations.js";
 
-import { externalAsgPins, observedExternalAsg } from "./external-asg.js";
+import {
+  externalAsgPins,
+  newExternalAsgBinding,
+  observedExternalAsg,
+} from "./external-asg.js";
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type {
   ZoneOnboardingInput,
@@ -1324,35 +1328,25 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           (o) => o.id === ruleEdit.id,
         );
         let asgPin;
-        if (
-          result.value?.kind === "externalAsg" &&
-          (previous?.kind !== "externalAsg" ||
-            previous.asgId.toLowerCase() !== result.value.asgId.toLowerCase())
-        ) {
+        const binding = newExternalAsgBinding(previous, result.value);
+        if (binding) {
           const observed = await observedExternalAsg(
             trx,
             author.tenant,
-            result.value.asgId,
+            binding,
           );
-          if (
-            !observed ||
-            (!access.instance &&
-              !hasRole(access.grants, "editor", [
-                "environment:" + observed.environment,
-              ]))
-          ) {
+          if (!observed)
             return {
               status: 422,
               body: {
                 errors: [
                   {
                     code: "unknownReference",
-                    params: { path: ["asgId"], value: result.value.asgId },
+                    params: { path: ["asgId"], value: binding },
                   },
                 ],
               },
             } as const;
-          }
           asgPin = observed.asg;
         }
         const active = await ensureChangeSet();
