@@ -1,0 +1,12 @@
+2026-11-30T08:09:27Z
+4842c72d5a72b19895f1b3fcf217aeb50af2be3d
+Darwin 27.2.0 arm64
+v24.22.2
+pg_ctl (PostgreSQL) 17.11 (Homebrew)
+Filesystem   1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s1   971350180 929803324    178380   100%    /System/Volumes/Data
+   Container Free Space:      182.6 MB (182611968 Bytes) (exactly 356664 512-Byte-Units)
+vm.swapusage: total = 14336.00M  used = 14160.00M  free = 176.00M  (encrypted)
+The system has 38654705664 (2359296 pages with a page size of 16384).
+System-wide memory free percentage: 63%
+lock absent
