@@ -51,7 +51,42 @@ The probe also held one production factory and its active comparator alive while
 
 Use the one-wave fixture from the [native validation setup](../preview-latency/native-validation.md) with `sizes = [1]`. The measured client records the Change set ID with each Editor sample. The SHA-256 of the common client was `199b371d492809b378fa305c7bea545c0c013d175206e10fb888fc56ac671668`, and the common estate module was `d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297`.
 
-For each arm, copy `verify.mjs` into its built `apps/server/dist/bench/` directory and run it against the same disposable database before cleanup. Pass the JSON array of deployment Tool paths as the optional final argument when the API is configured with them. Run the memory probe on the candidate after the wave. It uses the same arguments and requires Node's `--expose-gc` switch.
+The [native client patch](native-client.patch) reproduces the measured client byte for byte from the focused REST client. Run the following from the root of each built arm with the harness (`6c92c41e`, `perf/128-dedicated-runner`) and setup (`d62d5302`, `t3/windows-full-estate-evidence`) commits available locally. Set `EVIDENCE_ROOT` to the absolute path of the checkout containing this patch. Set `DATABASE_URL` to a fresh, private loopback PostgreSQL database with `pg_stat_statements` in `shared_preload_libraries`. The client forks its own loopback API and expects the database to be seeded before startup. Use `profile=full` for the original 20-Editor fixture or `profile=smoke` for a two-Editor correctness check on eight Zones.
+
+```sh
+set -eu
+: "${EVIDENCE_ROOT:?}" "${DATABASE_URL:?}" "${profile:?choose smoke or full}"
+case "$profile" in smoke|full) ;; *) exit 2 ;; esac
+node -e 'const u = new URL(process.env.DATABASE_URL); if (!["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) process.exit(1)'
+report="$EVIDENCE_ROOT/docs/performance/preview-positive-debffec"
+focused="$EVIDENCE_ROOT/docs/performance/preview-pool-repro"
+bench=apps/server/dist/bench
+mkdir -p "$bench"
+patch -s -o "$bench/preview.mjs" "$focused/focused-client.mjs" < "$report/native-client.patch"
+git show 6c92c41e:apps/server/bench/estate.mjs > "$bench/estate.mjs"
+git show 6c92c41e:apps/server/bench/statements.mjs > "$bench/statements.mjs"
+sed 's|../dist/http.js|../http.js|' "$focused/diagnostic-api.mjs" > "$bench/api.mjs"
+cp "$report/verify.mjs" "$report/memory.mjs" "$bench/"
+(cd "$bench" && shasum -a 256 -c <<'HASH'
+199b371d492809b378fa305c7bea545c0c013d175206e10fb888fc56ac671668  preview.mjs
+d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297  estate.mjs
+HASH
+)
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'CREATE EXTENSION pg_stat_statements'
+git show d62d5302:docs/performance/windows-128/setup.mjs > "$bench/setup-source.mjs"
+sed -e '/^assert.equal(process.env.DATABASE_URL,/d' -e '/^requireLimits();/d' \
+      -e 's/"pilot", "full"/"smoke", "full"/' -e 's/20000 : 204/20000 : 8/' "$bench/setup-source.mjs" > "$bench/setup.mjs"
+node "$bench/setup.mjs" "$profile"
+client_status=0
+BENCH_ISOLATED=1 node "$bench/preview.mjs" "$profile" > client.log || client_status=$?
+node "$bench/verify.mjs" client.log
+printf 'Client exit (includes latency target) = %s\n' "$client_status"
+test "$client_status" -eq 0
+```
+
+Keep the database running until verification completes. Each successful sample has `id`, `setId`, `wallStart`, `wallReady`, `ms`, `editMs` and `pending`. The verifier joins by `setId` at revision 1. The client can exit 1 for the latency target even when every persisted artifact matches. This recipe reproduces the client and correctness checks. The stage timings in the table also used diagnostic hooks in emitted worker and API JavaScript.
+
+Pass the JSON array of deployment Tool paths as the verifier’s optional final argument when the API is configured with them. Run the memory probe on the candidate after the wave. It uses the same arguments and requires Node's `--expose-gc` switch.
 
 ```sh
 node apps/server/dist/bench/verify.mjs client.log
