@@ -11,7 +11,15 @@ import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
 import { sharedReadBudget } from "@nsgfw/db";
-import { addSecondZone, subscriptionId } from "./publication-fixture.js";
+import {
+  applyFacts,
+  pollFacts,
+} from "../../../packages/db/src/inventory-delta.js";
+import {
+  addSecondZone,
+  inventory,
+  subscriptionId,
+} from "./publication-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql, type KyselyPlugin } from "kysely";
@@ -420,14 +428,21 @@ it("persists both Rule directions for two Managed ASGs and the IP-only endpoint 
     if (nic.name === "web-primary") config.address = "10.0.0.10";
     if (nic.name === "endpoint-interface") config.address = "10.0.1.4";
   }
-  // Establish a known PE-containing Zone in genesis before any receipt exists.
-  await sql`update legacy_version_translation set inventory=inventory || ${JSON.stringify(
-    {
-      vnets: network.vnets,
-      subnets: network.subnets,
-      privateEndpointSubnetIds: [endpointSubnet],
-    },
-  )}::jsonb where version=0`.execute(db);
+  // Use the same compatibility and PE facts that an Inventory publication pins.
+  const pinned = applyFacts(
+    inventory,
+    [],
+    pollFacts(network, [subscriptionId]).facts,
+  );
+  expect(pinned.subnets?.find((s) => s.id === zone.subnetId)).toMatchObject({
+    vnetId: zone.vnetId,
+    asgUnsupported: false,
+    privateEndpointIps: [],
+  });
+  expect(pinned.privateEndpointSubnetIds).toEqual([endpointSubnet]);
+  await sql`update legacy_version_translation set inventory=${JSON.stringify(pinned)}::jsonb where version=0`.execute(
+    db,
+  );
   await saveNetworkRead(db, envId, 1, network);
   await sql`insert into permission_check(environment_id,scope,role,missing,unverified,asg_writer) values
     (${envId},${"/subscriptions/" + subscriptionId},'Writer','{}','{}','{"missing":[],"unverified":[]}')`.execute(
