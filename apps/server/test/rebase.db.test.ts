@@ -1208,6 +1208,7 @@ async function observeBinding(owner?: string | null, address = "10.0.0.7") {
         vnetId: zone.vnetId,
         name: zone.name,
         region: "eastus",
+        nsgId: null,
         prefixes: zone.prefixes,
         privateEndpointNetworkPolicies: "Enabled",
         privateEndpointIps: [],
