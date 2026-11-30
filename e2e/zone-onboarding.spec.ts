@@ -231,14 +231,39 @@ test("groups inventory workloads in the Managed ASG Object editor and reviews sa
     .getByRole("checkbox", { name: "VM · web-vm", exact: true })
     .check();
   await dialog.getByRole("checkbox", { name: /web-second ·/ }).uncheck();
+  await search.fill("payments-worker");
+  await dialog
+    .getByRole("checkbox", {
+      name: "payments-worker · 10.27.1.10",
+      exact: true,
+    })
+    .check();
   await search.fill("10.26.3.4");
-  await dialog.getByRole("checkbox", { name: /private-db ·/ }).check();
+  await dialog
+    .getByRole("checkbox", { name: "private-db · 10.26.3.4", exact: true })
+    .check();
+  const memberships = [
+    { vnet: "Spoke", nic: "web-primary", ip: "10.26.2.10" },
+    { vnet: "Hub", nic: "payments-worker", ip: "10.27.1.10" },
+  ];
+  for (const { vnet, nic } of memberships) {
+    const selected = dialog.getByRole("group", {
+      name: vnet.toLowerCase() + " · asg-Payments-" + vnet,
+      exact: true,
+    });
+    await expect(selected.getByRole("checkbox")).toHaveCount(1);
+    await expect(
+      selected.getByRole("checkbox", { name: nic, exact: true }),
+    ).toBeChecked();
+  }
+  const endpoints = dialog.getByRole("group", {
+    name: "Private endpoints (by IP)",
+    exact: true,
+  });
+  await expect(endpoints.getByRole("checkbox")).toHaveCount(1);
   await expect(
-    dialog.getByRole("group", { name: "Private endpoints (by IP)" }),
-  ).toContainText("private-db");
-  await expect(
-    dialog.getByRole("group", { name: /asg-Payments-spoke/i }),
-  ).toContainText("web-primary");
+    endpoints.getByRole("checkbox", { name: "private-db", exact: true }),
+  ).toBeChecked();
   await search.fill("scale-set-node");
   await expect(dialog).toContainText("No matching workloads");
   await dialog.getByRole("button", { name: "Save Object" }).click();
@@ -246,10 +271,36 @@ test("groups inventory workloads in the Managed ASG Object editor and reviews sa
   await page.reload();
   await page.getByRole("button", { name: "Review", exact: true }).click();
   await expect(dialog).toContainText("Managed ASGs and memberships");
-  await expect(dialog).toContainText(
-    "applicationsecuritygroups/asg-payments-spoke",
-  );
-  await expect(dialog).toContainText("networkinterfaces/web-primary");
+  const network =
+    "/subscriptions/aaa00000-0000-4000-8000-000000000002/resourcegroups/networks/providers/microsoft.network";
+  for (const { vnet, nic, ip } of memberships) {
+    const asgId =
+      network + "/applicationsecuritygroups/asg-payments-" + vnet.toLowerCase();
+    const group = dialog
+      .getByRole("heading", {
+        level: 4,
+        name: "Create · " + asgId,
+        exact: true,
+      })
+      .locator("..");
+    await expect(group).toContainText(
+      "After · " + network + "/virtualnetworks/" + vnet.toLowerCase(),
+    );
+    await expect(group.getByRole("listitem")).toHaveText([
+      nic + " · " + network + "/networkinterfaces/" + nic + " · " + ip,
+    ]);
+  }
+  const fallback = dialog
+    .getByRole("heading", {
+      level: 3,
+      name: "Private endpoints (by IP)",
+      exact: true,
+    })
+    .locator("..");
+  const pin = fallback.getByRole("listitem");
+  await expect(pin).toHaveCount(1);
+  await expect(pin).toContainText(network + "/privateendpoints/private-db");
+  await expect(pin).toContainText("After · 10.26.3.4");
   await expect(dialog).not.toContainText("networkinterfaces/web-second");
   await expect(dialog).not.toContainText(
     "networkinterfaces/endpoint-interface",
