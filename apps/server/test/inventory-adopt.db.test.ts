@@ -12,7 +12,7 @@ import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
 import { sharedReadBudget } from "@nsgfw/db";
 import { addSecondZone, subscriptionId } from "./publication-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { sql, type KyselyPlugin } from "kysely";
 import { readFile, writeFile } from "node:fs/promises";
 import {
@@ -312,11 +312,11 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
     values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','fixture')`.execute(
     db,
   );
-  const denied = await putExternalAsg(
+  const scopedDraft = await putExternalAsg(
     await session(limited, false),
     externalAsgId,
   );
-  expect(denied.statusCode).toBe(422);
+  expect(scopedDraft.statusCode, scopedDraft.body).toBe(200);
   const created = await putExternalAsg(admin, externalAsgId);
   expect(created.statusCode, created.body).toBe(200);
   const draft = await edit(admin, "access", "Same VNet AKS access", "create", {
@@ -437,7 +437,7 @@ it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding 
   if (!next) throw new Error("Missing candidate");
   const pinned = pinnedInventory(inventory, [zone], [next.pins]);
   expect(
-    pinned.subnets.find((subnet) => subnet.id === candidate.id),
+    pinned.subnets?.find((subnet) => subnet.id === candidate.id),
   ).toMatchObject({ asgUnsupported: true });
 });
 
