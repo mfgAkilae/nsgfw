@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
+  closesOnlyNsgWrites,
   planWrites,
   pinnedAsgMembers,
   remainingSettleDependencies,
@@ -12,6 +13,7 @@ import {
   type WriteState,
   type TranslationSnapshot,
   MemberStepError,
+  memberStepStates,
 } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
@@ -26,12 +28,15 @@ import {
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
-import { memberStepsRequired } from "./deployment-managed-asg.js";
+import {
+  managedAsgWriteDependencies,
+  memberStepsRequired,
+  pendingManagedAsgMembers,
+} from "./deployment-managed-asg.js";
 import {
   deployedMembership,
   memberWrite,
   memberWriteKinds,
-  targetMembership,
 } from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
@@ -64,6 +69,184 @@ export function plannedArmTarget(
     },
     flushConnection,
   };
+}
+
+async function deploymentInputs(
+  trx: Kysely<Database>,
+  tenant: string,
+  planVersion: number,
+) {
+  const stored = await trx
+    .selectFrom("version_translation")
+    .select(["inventory", "nsgs"])
+    .where("version", "=", planVersion)
+    .executeTakeFirstOrThrow();
+  const catalog = await trx
+    .selectFrom("environment")
+    .select(["id", "flush_connection", "deployment_mode"])
+    .where("tenant_id", "=", tenant)
+    .execute();
+  const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
+  const arm = new Set(
+    catalog.flatMap((e) => (e.deployment_mode === "ARM" ? [e.id] : [])),
+  );
+  const zones = (
+    await versionEntities(trx, planVersion).where("kind", "=", "zone").execute()
+  ).flatMap((z) =>
+    z.kind === "zone" && envs.has(z.value.environmentId) ? [z.value] : [],
+  );
+  // Retirement removes the active Zone, while its NSG and subnet remain managed.
+  // Resolve the historical association inside this tenant before planning from it.
+  const history = stored.nsgs.some((n) => n.retiredSubnet)
+    ? await retiredZones(trx, tenant, planVersion)
+    : [];
+  const managed = [...history, ...zones];
+  const byNsg = new Map(managed.map((z) => [z.managedNsgId.toLowerCase(), z]));
+  const bySubnet = new Map(managed.map((z) => [z.subnetId.toLowerCase(), z]));
+  const nsgs = stored.nsgs.filter((n) =>
+    byNsg.has(n.managedNsgId.toLowerCase()),
+  );
+  const resources = await trx
+    .selectFrom("deployed_state")
+    .selectAll()
+    .where("environment_id", "in", [...envs.keys()])
+    .execute();
+  const { rows: observed } = await sql<{
+    vnets: NetworkObservation["vnets"];
+  }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
+    trx,
+  );
+  const addresses = (
+    await versionEntities(trx, planVersion, await ruleBaseIntervals(trx))
+      .where("kind", "=", "address")
+      .where(sql<boolean>`value->>'kind'='managedAsg'`)
+      .execute()
+  ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+  const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
+  const { deployed: confirmedMembers, target: desiredMembers } =
+    memberStepStates(
+      await deployedMembership(trx, tenant),
+      addresses,
+      stored.inventory,
+      arm,
+      asgMembers,
+    );
+  // Only membership that member steps cannot write still holds writes.
+  const stepped = new Set(
+    [...confirmedMembers.asgs, ...desiredMembers.asgs].map((a) =>
+      a.id.toLowerCase(),
+    ),
+  );
+  const members = (
+    await pendingManagedAsgMembers(trx, tenant, addresses)
+  ).filter((m) => !arm.has(m.owner) || !stepped.has(m.asg));
+  const target: WriteState = {
+    ...versionWriteState({
+      base: { zones },
+      inventory: stored.inventory,
+      nsgs,
+    }),
+    asgs: desiredMembers.asgs,
+    members: desiredMembers.members,
+  };
+  const deployed: WriteState = {
+    nsgs: resources.flatMap((r) =>
+      "managedNsgId" in r.value ? [r.value] : [],
+    ),
+    subnets: resources.flatMap((r) => ("subnetId" in r.value ? [r.value] : [])),
+    asgs: confirmedMembers.asgs,
+    members: confirmedMembers.members,
+  };
+  for (const member of members)
+    if (!asgMembers.has(member.asg)) asgMembers.set(member.asg, []);
+  const facts = {
+    pinnedVnets: stored.inventory.vnets ?? [],
+    externalAsgs: stored.inventory.externalAsgs ?? [],
+    asgMembers,
+    observedVnets: observed.flatMap((o) => o.vnets),
+  };
+  return {
+    stored,
+    nsgs,
+    envs,
+    byNsg,
+    bySubnet,
+    target,
+    resources,
+    deployed,
+    confirmedMembers,
+    desiredMembers,
+    members,
+    facts,
+  };
+}
+
+// Called under the publication lock. An open older Terraform PR may still be
+// merged, so only inspect the successor here. The stage lifecycle owns closing
+// the older PR and observation can change the baseline before the next sweep.
+export async function terraformPlanClosesOnly(
+  trx: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+  planVersion: number | null,
+) {
+  const {
+    rows: [head],
+  } = await sql<{ version: number }>`select max(c.number) as version
+    from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}`.execute(
+    trx,
+  );
+  if (!head) return false;
+  const latest = planVersion ?? head.version;
+  try {
+    const { byNsg, bySubnet, target, resources, deployed, facts } =
+      await deploymentInputs(trx, tenant, latest);
+    if (planVersion !== null) {
+      const { rows } = await sql<{
+        resourceId: string;
+        kind: string;
+        value: WriteState["nsgs"][number] | null;
+      }>`
+        select resource_id as "resourceId",kind,engine_value as value from arm_resource_write
+        where environment_id=${env} and version=${version}
+        and status not in ('confirmed','superseded')`.execute(trx);
+      return closesOnlyNsgWrites(
+        deployed,
+        rows.map((row) => ({ ...row, policy: row.value })),
+        facts,
+      );
+    }
+    const owners = new Map(
+      resources.map((row) => [
+        row.resource_id.toLowerCase(),
+        row.environment_id,
+      ]),
+    );
+    const desired = new Map(
+      target.nsgs.map((nsg) => [nsg.managedNsgId.toLowerCase(), nsg]),
+    );
+    const writes = planWrites(deployed, target, facts).writes.filter(
+      (write) => {
+        const id = write.resourceId.toLowerCase();
+        return (
+          ((write.kind === "associateSubnet" ? bySubnet : byNsg).get(id)
+            ?.environmentId ?? owners.get(id)) === env
+        );
+      },
+    );
+    return closesOnlyNsgWrites(
+      deployed,
+      writes.map((write) => ({
+        ...write,
+        policy: desired.get(write.resourceId.toLowerCase()) ?? null,
+      })),
+      facts,
+    );
+  } catch {
+    // Missing or ambiguous policy inputs cannot earn a batching exemption.
+    return false;
+  }
 }
 
 export async function prepareDeployment(
@@ -263,93 +446,20 @@ export async function prepareDeployment(
     }
     const version = job.version;
     const planVersion = job.latest;
-    const stored = await trx
-      .selectFrom("version_translation")
-      .select(["inventory", "nsgs"])
-      .where("version", "=", planVersion)
-      .executeTakeFirstOrThrow();
-    const catalog = await trx
-      .selectFrom("environment")
-      .select(["id", "flush_connection"])
-      .where("tenant_id", "=", tenant)
-      .execute();
-    const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-    const zones = (
-      await versionEntities(trx, planVersion)
-        .where("kind", "=", "zone")
-        .execute()
-    ).flatMap((z) =>
-      z.kind === "zone" && envs.has(z.value.environmentId) ? [z.value] : [],
-    );
-    // Retirement removes the active Zone, while its NSG and subnet remain managed.
-    // Resolve the historical association inside this tenant before planning from it.
-    const history = stored.nsgs.some((n) => n.retiredSubnet)
-      ? await retiredZones(trx, tenant, planVersion)
-      : [];
-    const managed = [...history, ...zones];
-    const byNsg = new Map(
-      managed.map((z) => [z.managedNsgId.toLowerCase(), z]),
-    );
-    const bySubnet = new Map(managed.map((z) => [z.subnetId.toLowerCase(), z]));
-    const nsgs = stored.nsgs.filter((n) =>
-      byNsg.has(n.managedNsgId.toLowerCase()),
-    );
-    const target: {
-      -readonly [K in keyof WriteState]: WriteState[K];
-    } = versionWriteState({
-      base: { zones },
-      inventory: stored.inventory,
+    const {
+      stored,
       nsgs,
-    });
-    const resources = await trx
-      .selectFrom("deployed_state")
-      .selectAll()
-      .where("environment_id", "in", [...envs.keys()])
-      .execute();
-    const deployed: {
-      -readonly [K in keyof WriteState]: WriteState[K];
-    } = {
-      nsgs: resources.flatMap((r) =>
-        "managedNsgId" in r.value ? [r.value] : [],
-      ),
-      subnets: resources.flatMap((r) =>
-        "subnetId" in r.value ? [r.value] : [],
-      ),
-    };
-    const { rows: observed } = await sql<{
-      vnets: NetworkObservation["vnets"];
-    }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
-      trx,
-    );
-    const addresses = (
-      await versionEntities(trx, planVersion, await ruleBaseIntervals(trx))
-        .where("kind", "=", "address")
-        .where(sql<boolean>`value->>'kind'='managedAsg'`)
-        .execute()
-    ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
-    const confirmedMembers = await deployedMembership(trx, tenant);
-    const desiredMembers = targetMembership(addresses, stored.inventory);
-    deployed.asgs = confirmedMembers.asgs;
-    deployed.members = confirmedMembers.members;
-    target.asgs = desiredMembers.asgs;
-    target.members = desiredMembers.members;
-    const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
-    // A Managed ASG that is being deleted is referenced only by Deployed NSGs.
-    for (const asg of confirmedMembers.asgs)
-      if (!asgMembers.has(asg.id.toLowerCase()))
-        asgMembers.set(
-          asg.id.toLowerCase(),
-          confirmedMembers.members.flatMap((m) =>
-            m.asgs.some((g) => g.toLowerCase() === asg.id.toLowerCase())
-              ? m.ips
-              : [],
-          ),
-        );
-    const facts = {
-      pinnedVnets: stored.inventory.vnets ?? [],
-      asgMembers,
-      observedVnets: observed.flatMap((o) => o.vnets),
-    };
+      envs,
+      byNsg,
+      bySubnet,
+      target,
+      resources,
+      deployed,
+      confirmedMembers,
+      desiredMembers,
+      members: heldMembers,
+      facts,
+    } = await deploymentInputs(trx, tenant, planVersion);
     let plan: ReturnType<typeof planWrites>;
     try {
       plan = planWrites(deployed, target, facts);
@@ -541,6 +651,12 @@ export async function prepareDeployment(
           }),
       });
     }
+    const terraformSteps = new Map(
+      plan.steps.flatMap((step, index) =>
+        step.map((id) => [id, index] as const),
+      ),
+    );
+    const splitTerraform = plan.edges.some((edge) => edge.crossings.length > 0);
     const writes = plan.writes.map((write, position) => {
       const member = members.get(write.id);
       if (member)
@@ -560,6 +676,7 @@ export async function prepareDeployment(
           environment_id: member.environmentId,
           id: write.id,
           position,
+          terraform_step: null,
           resource_id: write.resourceId,
           kind: write.kind,
           target: member.target,
@@ -596,6 +713,9 @@ export async function prepareDeployment(
         environment_id: owner,
         id: write.id,
         position,
+        terraform_step: splitTerraform
+          ? (terraformSteps.get(write.id) ?? 0)
+          : 0,
         resource_id: write.resourceId,
         kind: write.kind,
         target: arm,
@@ -683,12 +803,31 @@ export async function prepareDeployment(
     const affected = [...new Set(writes.map((w) => w.environment_id))];
     if (affected.length)
       await sql`insert into arm_deployment(environment_id,version)
-        select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[]) and e.deployment_mode='ARM'
+        select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[])
         and not exists(select from arm_deployment existing where existing.environment_id=e.id and
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
     const local = writes.filter((w) => w.environment_id === env);
+    // Publication can precede an Import baseline or an inflight readback.
+    // Check this actual planning baseline too, including a retained older job.
+    const held = managedAsgWriteDependencies(
+      deployed,
+      target,
+      heldMembers,
+      facts.asgMembers,
+      facts.pinnedVnets,
+    );
+    const heldResources = local
+      .filter((w) => held.has(w.resource_id.toLowerCase()))
+      .map((w) => w.resource_id.toLowerCase());
+    const failHeldWrites = async () => {
+      if (heldResources.length)
+        await sql`update arm_resource_write set status='failed',error=${memberStepsRequired}
+          where environment_id=${env} and version=${version} and status='pending'
+          and lower(resource_id)=any(${heldResources}::text[])`.execute(trx);
+    };
     if (replan && !rematerialize) {
+      await failHeldWrites();
       // The new Commit changes ordering only. Keep this Deployment's local
       // payloads, Version, retry history and original local Settle barriers.
       const updated = local.map(({ id, dependencies }) => ({
@@ -745,19 +884,20 @@ export async function prepareDeployment(
     }
     for (let offset = 0; offset < local.length; offset += 100) {
       // Replanning a held plan replaces its unsent rows in place.
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region,member_baseline)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region,member_baseline
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region,member_baseline,terraform_step)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region,member_baseline,terraform_step
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text,member_baseline jsonb)
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text,member_baseline jsonb,terraform_step int)
         on conflict(version,id) do update set position=excluded.position,resource_id=excluded.resource_id,kind=excluded.kind,
           target=excluded.target,engine_value=excluded.engine_value,dependencies=excluded.dependencies,previous_value=excluded.previous_value,
-          due_at=excluded.due_at,scopes=excluded.scopes,legacy_settle=excluded.legacy_settle,region=excluded.region,member_baseline=excluded.member_baseline,
+          due_at=excluded.due_at,scopes=excluded.scopes,legacy_settle=excluded.legacy_settle,region=excluded.region,member_baseline=excluded.member_baseline,terraform_step=excluded.terraform_step,
           status='pending',error=null,attempts=0,retry_started_at=null,operation=null,accepted=false
         where ${rematerialize} and arm_resource_write.environment_id=excluded.environment_id
           and arm_resource_write.status in ('pending','failed','superseded')`.execute(
         trx,
       );
     }
+    await failHeldWrites();
     if (rematerialize)
       await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version=${version}
         and id not like 'overwrite/%' and not (id=any(${local.map((w) => w.id)}::text[]))

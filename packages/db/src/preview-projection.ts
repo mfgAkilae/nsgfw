@@ -272,6 +272,37 @@ export async function projectPreview(
       cycle: edges(artifact.cycle, (id) => ids.has(id)),
     };
   }
+  if (artifact.reason === "memberSteps") {
+    const hidden = addressUnion(hiddenPrefixes);
+    return {
+      ...artifact,
+      edits,
+      preview,
+      flows: artifact.flows.flatMap((flow) =>
+        flow.nics.every((nic) =>
+          access.canReadZone({
+            id: "",
+            environmentId: nic.environmentId,
+            vnetId: nic.vnetId,
+          }),
+        ) &&
+        (!flow.witness ||
+          [flow.witness.source, flow.witness.destination].every(
+            (address) => !firstOverlap(addressRange(address), hidden),
+          ))
+          ? [
+              {
+                ...flow,
+                witness: flow.witness && {
+                  ...flow.witness,
+                  tags: flow.witness.tags.filter((tag) => resource(tag.nsgId)),
+                },
+              },
+            ]
+          : [],
+      ),
+    };
+  }
   if (!("resources" in artifact)) return { ...artifact, edits, preview };
   return {
     ...artifact,

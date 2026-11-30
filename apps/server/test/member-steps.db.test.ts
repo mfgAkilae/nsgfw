@@ -12,6 +12,7 @@ import {
 } from "@nsgfw/engine";
 import type { AddressObject, Zone } from "@nsgfw/model";
 import type { DeploymentDetail } from "@nsgfw/model/deployments";
+import type { DraftPreview } from "@nsgfw/engine";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
@@ -22,13 +23,19 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { migrate, openDatabase } from "@nsgfw/db";
 import {
+  address,
   app,
   base,
   db,
+  edit,
   envId,
   inventory,
   options,
+  origin,
+  post,
+  previous039cModule,
   session,
   subscriptionId,
   tenantId,
@@ -146,9 +153,19 @@ function version(
   };
 }
 
-async function publish(number: number, snapshot: TranslationSnapshot) {
+interface Publisher {
+  publishVersion: typeof publishVersion;
+  ruleBaseValues: typeof ruleBaseValues;
+  translationValues: typeof translationValues;
+}
+async function publish(
+  number: number,
+  snapshot: TranslationSnapshot,
+  publisher: Publisher = { publishVersion, ruleBaseValues, translationValues },
+  connection: ReturnType<typeof openDatabase> = db,
+) {
   const setId = randomUUID();
-  await db.transaction().execute(async (trx) => {
+  await connection.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
     await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
       trx,
@@ -156,14 +173,14 @@ async function publish(number: number, snapshot: TranslationSnapshot) {
     await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},1)`.execute(
       trx,
     );
-    await publishVersion(
+    await publisher.publishVersion(
       trx,
       number,
       actor,
       { setId, revision: 1, token: "test", description: "Member steps" },
-      ruleBaseValues(snapshot.base),
+      publisher.ruleBaseValues(snapshot.base),
       [
-        ...translationValues(snapshot),
+        ...publisher.translationValues(snapshot),
         { kind: "setting", id: "settleSeconds", value: 1 },
       ],
       "0".repeat(64),
@@ -568,3 +585,256 @@ it("plans member steps for a Deployment that a worker without them held", async 
     "PUT " + nsg,
   ]);
 }, 60000);
+
+it("blocks a Change set in Preview, Submit and Commit when a member step opens a flow in some combination", async () => {
+  await estate();
+  // Leaving x opens ssh under the Deployed NSG of data, so the leave goes
+  // last. Until it lands, the target NSG lets vm-web1 reach data on port 80.
+  const denySsh: NsgRule = {
+    ...rule("deny-ssh", 100, asgId("x"), 22),
+    access: "deny",
+  };
+  const held = versionWriteState({
+    ...first,
+    nsgs: policies([denySsh, rule("web", 200, "10.0.0.0/24", "*", false)]),
+  }).nsgs.find((n) => n.zoneId === data.id);
+  await sql`update deployed_state set value=${JSON.stringify(held)}::jsonb
+    where environment_id=${envId} and kind='nsg' and lower(resource_id)=${data.managedNsgId.toLowerCase()}`.execute(
+    db,
+  );
+  const asg = {
+    id: asgId("x"),
+    environmentId: envId,
+    vnetId: zone.vnetId.toLowerCase(),
+    location: "eastus",
+  };
+  const members = ["vm-web1", "vm-web2"].map((name) => ({
+    nicId: nicId(name),
+    environmentId: envId,
+    vnetId: zone.vnetId.toLowerCase(),
+    ips: [ips[name]],
+    asgs: [asg.id],
+    region: "eastus",
+  }));
+  for (const [kind, resource, value, state] of [
+    ["asg", asg.id, asg, { kind: "asg", location: "eastus", tags: {} }],
+    ...members.map(
+      (m) =>
+        [
+          "nic",
+          m.nicId,
+          m,
+          { kind: "nic", asgs: [asg.id], managed: [asg.id] },
+        ] as const,
+    ),
+  ] as const)
+    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+      values(${envId},${kind},${resource},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+      db,
+    );
+  await publish(
+    1,
+    version([object("x", ["vm-web2"])], [rule("http", 100, asgId("x"), 80)]),
+  );
+  const ownerId = randomUUID();
+  const owner = await session(ownerId);
+  const draft = await edit(
+    owner,
+    "noop",
+    "Unrelated rule",
+    "create",
+    { enabled: false },
+    false,
+  );
+  const preview = async () =>
+    (
+      await app.inject({
+        cookies: owner,
+        url:
+          "/api/change-sets/" +
+          draft.setId +
+          "/previews/" +
+          String(draft.revision),
+      })
+    ).json<{ artifact: DraftPreview | null }>().artifact;
+  await expect
+    .poll(async () => (await preview())?.status, { timeout: 15000 })
+    .toBe("blocked");
+  const artifact = await preview();
+  if (artifact?.status !== "blocked" || artifact.reason !== "memberSteps")
+    throw new Error(
+      "Expected a member-step failure: " + JSON.stringify(artifact),
+    );
+  expect(artifact.limit).toBe(false);
+  expect(artifact.flows).toMatchObject([
+    {
+      step: 2,
+      nics: [
+        {
+          id: nicId("vm-web1"),
+          environmentId: envId,
+          vnetId: zone.vnetId.toLowerCase(),
+        },
+      ],
+      // The flow opens while the leave has not landed yet.
+      atoms: [],
+      witness: { source: "10.0.0.4", destinationPort: 80 },
+    },
+  ]);
+  const summary = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: owner,
+    })
+  ).json<{ summary: { status: string; reason: string } }>().summary;
+  expect(summary).toMatchObject({ status: "blocked", reason: "memberSteps" });
+
+  const submitted = await app.inject({
+    url: "/api/change-sets/" + draft.setId + "/decision",
+    method: "POST",
+    cookies: owner,
+    headers: { origin },
+    payload: { decision: "submit", revision: draft.revision },
+  });
+  expect(submitted.statusCode).toBe(409);
+  const committed = await post(app, owner, draft);
+  expect(committed.statusCode).toBe(409);
+  expect(committed.json()).toEqual({
+    reason: "memberSteps",
+    limit: false,
+    flows: artifact.flows,
+  });
+  // A Zone editor without the network interface's VNet sees no flow.
+  const group = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + data.id},'group',${group},'editor','test')`.execute(
+    db,
+  );
+  await sql`update auth_session set instance_admin=false,group_ids=array[${group}],group_checked_at=clock_timestamp()
+    where tenant_id=${tenantId} and object_id=${ownerId}`.execute(db);
+  const limited = await post(app, owner, draft);
+  expect(limited.statusCode).toBe(409);
+  expect(limited.json()).toEqual({
+    reason: "memberSteps",
+    limit: false,
+    flows: [],
+  });
+  expect(
+    (await sql`select number from version_commit where number>1`.execute(db))
+      .rows,
+  ).toEqual([]);
+}, 60000);
+
+it.runIf(!!process.env.NSGFW_039C_ROOT)(
+  "keeps a compiled 039c worker from writing membership and continues its held plan with member steps after the upgrade",
+  { meta: { from039c: true }, timeout: 90000 },
+  async () => {
+    const oldDb = (await import(
+      previous039cModule("packages/db/dist/index.js")
+    )) as typeof import("@nsgfw/db");
+    const oldVersions = (await import(
+      previous039cModule("packages/db/dist/versions.js")
+    )) as typeof import("../../../packages/db/src/versions.js");
+    const oldValues = (await import(
+      previous039cModule("packages/db/dist/version-values.js")
+    )) as typeof import("../../../packages/db/src/version-values.js");
+    const oldAzure = (await import(
+      previous039cModule("packages/azure/dist/index.js")
+    )) as typeof import("@nsgfw/azure");
+    const oldServer = (await import(
+      previous039cModule("apps/server/dist/arm-deployment.js")
+    )) as typeof import("../src/arm-deployment.js");
+    const legacy = oldDb.openDatabase(address.href);
+    try {
+      const ledger = async () =>
+        (
+          await sql<{
+            name: string;
+          }>`select name from kysely_migration order by name`.execute(db)
+        ).rows.map((r) => r.name);
+      expect((await ledger()).at(-1)).toBe("039c-managed-asg");
+      const fake = await estate();
+      await publish(
+        1,
+        v1,
+        {
+          publishVersion: oldVersions.publishVersion,
+          ruleBaseValues: oldValues.ruleBaseValues,
+          translationValues: oldValues.translationValues,
+        },
+        legacy,
+      );
+      const budget = oldDb.sharedReadBudget(legacy);
+      const old = oldServer.armDeploymentJobs(
+        legacy,
+        tenantId,
+        oldAzure.azureEnvironmentAccess(
+          tenantId,
+          oldAzure.azureRead(
+            fakeCredential,
+            budget,
+            driftFixture(zone.subnetId).transport,
+          ),
+        ),
+        oldAzure.deploymentArm(fakeCredential, budget, fake.transport),
+        options.commitPrecheck,
+      );
+      // 039c holds the NSG write that depends on the memberships.
+      await deploy(old, 1, "failed");
+      expect(await job()).toMatchObject({
+        error: "Managed ASG member steps required.",
+      });
+      expect(methods(fake)).toEqual([]);
+
+      await migrate(db);
+      expect((await ledger()).slice(-5)).toEqual([
+        "040-terraform-github",
+        "040b-terraform-settings",
+        "040c-terraform-bootstrap",
+        "040d-terraform-publication-grants",
+        "042-asg-member-steps",
+      ]);
+      // The replica that is still running cannot claim the Environment.
+      await old.deploy(tenantId, envId);
+      expect(
+        (
+          await sql`select owner from arm_environment_lease where environment_id=${envId} and owner is not null
+            and expires_at>clock_timestamp()`.execute(db)
+        ).rows,
+      ).toEqual([]);
+      expect(methods(fake)).toEqual([]);
+      expect(
+        (await sql`select from deployed_member`.execute(db)).rows,
+      ).toHaveLength(0);
+
+      await deploy(worker(fake), 1);
+      const nsg = data.managedNsgId.toLowerCase();
+      expect(methods(fake)).toEqual([
+        "PUT " + asgId("admins"),
+        "PUT " + asgId("batch"),
+        "PUT " + nicId("vm-web1"),
+        "PUT " + nicId("vm-web2"),
+        "PUT " + nsg,
+      ]);
+      // The held NSG write continues in the same Deployment.
+      expect(
+        (
+          await sql<{
+            kind: string;
+            status: string;
+          }>`select kind,status from arm_resource_write where environment_id=${envId} and version=1 order by kind,id`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual([
+        { kind: "createAsg", status: "confirmed" },
+        { kind: "createAsg", status: "confirmed" },
+        { kind: "updateNic", status: "confirmed" },
+        { kind: "updateNic", status: "confirmed" },
+        { kind: "updateNsg", status: "confirmed" },
+      ]);
+    } finally {
+      await legacy.destroy();
+    }
+  },
+);

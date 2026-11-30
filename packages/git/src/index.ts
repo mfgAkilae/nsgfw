@@ -1,1 +1,517 @@
-export {};
+import { createSign } from "node:crypto";
+
+export interface Repository {
+  owner: string;
+  name: string;
+  baseBranch: string;
+}
+
+export interface RepositoryReader {
+  /** Resolve the configured base branch to an immutable commit. */
+  baseRevision?(repository: Repository): Promise<string>;
+  listFiles(repository: Repository, revision?: string): Promise<string[]>;
+  /** Read a UTF-8 repository file at the base branch or at a resolved commit. */
+  readFile(
+    repository: Repository,
+    path: string,
+    revision?: string,
+  ): Promise<string | null>;
+}
+
+export interface PullRequest {
+  number: number;
+  url: string;
+  headSha: string;
+  mergeSha?: string;
+  mergedAt?: string;
+  state: "open" | "closed" | "merged";
+}
+
+export interface RepositoryWriter extends RepositoryReader {
+  allowsAutoMerge(repository: Repository): Promise<boolean>;
+  publish(
+    repository: Repository,
+    change: {
+      branch: string;
+      title: string;
+      files: ReadonlyMap<string, string>;
+      addOnly?: boolean;
+      beforeCreate?: () => Promise<void>;
+      recoverOnly?: boolean;
+    },
+  ): Promise<PullRequest | null>;
+  pullRequest(repository: Repository, number: number): Promise<PullRequest>;
+  cancelAutoMerge?(repository: Repository, number: number): Promise<void>;
+  close(repository: Repository, number: number): Promise<void>;
+  mergeWhenAllowed(
+    repository: Repository,
+    number: number,
+    expectedHead: string,
+    beforeSend?: () => Promise<void>,
+  ): Promise<void>;
+}
+
+interface GitHubOptions {
+  appId: string;
+  privateKeySecret: string;
+  readSecret: (reference: string) => Promise<string>;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+class GitHubError extends Error {
+  constructor(readonly status: number) {
+    super("GitHub request failed (" + String(status) + ")");
+  }
+}
+
+interface GitHubPull {
+  number: number;
+  html_url: string;
+  node_id: string;
+  state: "open" | "closed";
+  merged?: boolean;
+  merge_commit_sha?: string | null;
+  merged_at?: string | null;
+  head: { sha: string };
+  mergeable_state?: string;
+  auto_merge?: object | null;
+}
+
+function view(pull: GitHubPull): PullRequest {
+  return {
+    number: pull.number,
+    url: pull.html_url,
+    headSha: pull.head.sha,
+    ...(pull.merged &&
+      pull.merge_commit_sha && { mergeSha: pull.merge_commit_sha }),
+    ...(pull.merged && pull.merged_at && { mergedAt: pull.merged_at }),
+    state: pull.merged ? "merged" : pull.state,
+  };
+}
+
+const encode = encodeURIComponent;
+
+export function githubApp(options: GitHubOptions): RepositoryWriter {
+  const http = options.fetch ?? fetch;
+  const now = options.now ?? Date.now;
+  const tokens = new Map<
+    string,
+    Promise<{ token: string; expires_at: string }>
+  >();
+
+  async function request<T>(
+    path: string,
+    token: string,
+    method = "GET",
+    body?: unknown,
+  ): Promise<T> {
+    const response = await http("https://api.github.com/" + path, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        authorization: "Bearer " + token,
+        accept: "application/vnd.github+json",
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "nsgfw",
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) throw new GitHubError(response.status);
+    return response.status === 204
+      ? (undefined as T)
+      : ((await response.json()) as T);
+  }
+
+  async function installationToken(repository: Repository) {
+    const seconds = Math.floor(now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims = Buffer.from(
+      JSON.stringify({
+        iss: options.appId,
+        iat: seconds - 60,
+        exp: seconds + 540,
+      }),
+    );
+    const unsigned =
+      header.toString("base64url") + "." + claims.toString("base64url");
+    const key = await options.readSecret(options.privateKeySecret);
+    const signature = createSign("RSA-SHA256")
+      .update(unsigned)
+      .sign(key, "base64url");
+    const jwt = unsigned + "." + signature;
+    const installation = await request<{ id: number }>(
+      repoPath(repository) + "/installation",
+      jwt,
+    );
+    return request<{ token: string; expires_at: string }>(
+      "app/installations/" + String(installation.id) + "/access_tokens",
+      jwt,
+      "POST",
+      { repositories: [repository.name] },
+    );
+  }
+
+  function repoPath(repository: Repository) {
+    return "repos/" + encode(repository.owner) + "/" + encode(repository.name);
+  }
+
+  async function tokenFor(repository: Repository) {
+    const key = repoPath(repository).toLowerCase();
+    const pending = tokens.get(key);
+    if (pending) {
+      const cached = await pending;
+      if (Date.parse(cached.expires_at) - now() > 60_000) return cached.token;
+    }
+    const latest = tokens.get(key);
+    if (latest !== pending && latest) return (await latest).token;
+    const fresh = installationToken(repository);
+    tokens.set(key, fresh);
+    try {
+      return (await fresh).token;
+    } catch (error) {
+      if (tokens.get(key) === fresh) tokens.delete(key);
+      throw error;
+    }
+  }
+
+  async function call<T>(
+    repository: Repository,
+    path: string,
+    method?: string,
+    body?: unknown,
+    beforeSend?: () => Promise<void>,
+  ) {
+    const token = await tokenFor(repository);
+    await beforeSend?.();
+    return request<T>(
+      repoPath(repository) + (path ? "/" + path : ""),
+      token,
+      method,
+      body,
+    );
+  }
+
+  function pull(repository: Repository, number: number) {
+    return call<GitHubPull>(repository, "pulls/" + String(number));
+  }
+
+  async function find(repository: Repository, branch: string) {
+    const query = new URLSearchParams({
+      state: "all",
+      head: repository.owner + ":" + branch,
+      base: repository.baseBranch,
+    });
+    const matches = await call<GitHubPull[]>(
+      repository,
+      "pulls?" + query.toString(),
+    );
+    return matches[0] ? pull(repository, matches[0].number) : null;
+  }
+
+  async function baseSha(repository: Repository) {
+    const ref = await call<{ object: { sha: string } }>(
+      repository,
+      "git/ref/heads/" + repository.baseBranch.split("/").map(encode).join("/"),
+    );
+    return ref.object.sha;
+  }
+
+  return {
+    async baseRevision(repository) {
+      const sha = await baseSha(repository);
+      if (!/^[a-f0-9]{40}$/.test(sha))
+        throw new Error("Invalid base branch revision");
+      return sha;
+    },
+    async listFiles(repository, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const sha = revision ?? (await baseSha(repository));
+      const commit = await call<{ tree: { sha: string } }>(
+        repository,
+        "git/commits/" + sha,
+      );
+      if (revision && !/^[a-f0-9]{40}$/.test(commit.tree.sha))
+        throw new Error("Invalid repository tree");
+      const listing = await call<{
+        truncated: unknown;
+        tree: { type: string; path: string; mode: string }[];
+      }>(repository, "git/trees/" + commit.tree.sha + "?recursive=1");
+      if (
+        listing.truncated === true ||
+        (revision &&
+          (listing.truncated !== false ||
+            listing.tree.some(
+              (entry) =>
+                (entry.type !== "blob" && entry.type !== "tree") ||
+                typeof entry.path !== "string" ||
+                !entry.path
+                  .split("/")
+                  .every((part) => part && part !== "." && part !== "..") ||
+                (entry.type === "blob" &&
+                  !["100644", "100755", "120000"].includes(entry.mode)) ||
+                (entry.mode === "120000" &&
+                  /\.tf(?:\.json)?$/.test(entry.path)),
+            )))
+      )
+        throw new Error("Repository file listing is incomplete");
+      return listing.tree
+        .filter((entry) => entry.type === "blob" && entry.mode !== "120000")
+        .map((entry) => entry.path)
+        .sort();
+    },
+    async readFile(repository, path, revision) {
+      if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+        throw new Error("Invalid repository revision");
+      const query = new URLSearchParams({
+        ref: revision ?? repository.baseBranch,
+      });
+      try {
+        const file = await call<{
+          encoding: string;
+          content: string;
+          size: number;
+        }>(
+          repository,
+          "contents/" +
+            path.split("/").map(encode).join("/") +
+            "?" +
+            query.toString(),
+        );
+        if (file.encoding !== "base64")
+          throw new Error("Expected a repository file");
+        const bytes = Buffer.from(file.content, "base64");
+        if (revision) {
+          if (
+            bytes.length !== file.size ||
+            bytes.toString("base64") !== file.content.replace(/\s/g, "")
+          )
+            throw new Error("Repository file is incomplete");
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        }
+        return bytes.toString("utf8");
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return null;
+        throw error;
+      }
+    },
+    async allowsAutoMerge(repository) {
+      const info = await call<{ allow_auto_merge?: boolean }>(repository, "");
+      await baseSha(repository);
+      return info.allow_auto_merge ?? false;
+    },
+    async publish(repository, change) {
+      async function applyFiles(parent: string) {
+        const files = new Map(change.files);
+        if (change.addOnly) {
+          const query = new URLSearchParams({ ref: parent });
+          for (const path of files.keys()) {
+            try {
+              await call(
+                repository,
+                "contents/" +
+                  path.split("/").map(encode).join("/") +
+                  "?" +
+                  query.toString(),
+              );
+              files.delete(path);
+            } catch (error) {
+              if (!(error instanceof GitHubError && error.status === 404))
+                throw error;
+            }
+          }
+        }
+        const commit = await call<{ tree: { sha: string } }>(
+          repository,
+          "git/commits/" + parent,
+        );
+        const before = commit.tree.sha;
+        if (!files.size) return { before, after: before };
+        const tree = await call<{ sha: string }>(
+          repository,
+          "git/trees",
+          "POST",
+          {
+            base_tree: before,
+            tree: [...files].map(([path, content]) => ({
+              path,
+              mode: "100644",
+              type: "blob",
+              content,
+            })),
+          },
+        );
+        return { before, after: tree.sha };
+      }
+
+      async function verifyHead(head: string) {
+        const revision = await call<{
+          tree: { sha: string };
+          parents: { sha: string }[];
+          message: string;
+        }>(repository, "git/commits/" + head);
+        const parent = revision.parents[0];
+        if (
+          revision.message !== change.title ||
+          revision.parents.length !== 1 ||
+          !parent ||
+          (await applyFiles(parent.sha)).after !== revision.tree.sha
+        )
+          throw new Error("The deployment branch contains unexpected changes");
+      }
+
+      const existing = await find(repository, change.branch);
+      if (existing) {
+        await verifyHead(existing.head.sha);
+        return view(existing);
+      }
+      if (change.recoverOnly) return null;
+      const branchRef = change.branch.split("/").map(encode).join("/");
+      let head: string | undefined;
+      try {
+        const ref = await call<{ object: { sha: string } }>(
+          repository,
+          "git/ref/heads/" + branchRef,
+        );
+        head = ref.object.sha;
+      } catch (error) {
+        if (!(error instanceof GitHubError && error.status === 404))
+          throw error;
+      }
+      if (head) {
+        await verifyHead(head);
+      } else {
+        const parent = await baseSha(repository);
+        const { before, after } = await applyFiles(parent);
+        if (before === after) return null;
+        const revision = await call<{ sha: string }>(
+          repository,
+          "git/commits",
+          "POST",
+          {
+            message: change.title,
+            tree: after,
+            parents: [parent],
+          },
+        );
+        head = revision.sha;
+        await call(
+          repository,
+          "git/refs",
+          "POST",
+          {
+            ref: "refs/heads/" + change.branch,
+            sha: head,
+          },
+          change.beforeCreate,
+        );
+      }
+      let candidate: GitHubPull;
+      try {
+        candidate = await call<GitHubPull>(
+          repository,
+          "pulls",
+          "POST",
+          {
+            title: change.title,
+            head: change.branch,
+            base: repository.baseBranch,
+          },
+          change.beforeCreate,
+        );
+      } catch (error) {
+        if (!(error instanceof GitHubError && error.status === 422))
+          throw error;
+        const concurrent = await find(repository, change.branch);
+        if (!concurrent) throw error;
+        candidate = concurrent;
+      }
+      if (candidate.head.sha !== head)
+        throw new Error("The deployment branch head changed");
+      return view(candidate);
+    },
+    async pullRequest(repository, number) {
+      return view(await pull(repository, number));
+    },
+    async close(repository, number) {
+      if ((await pull(repository, number)).state === "open")
+        await call(repository, "pulls/" + String(number), "PATCH", {
+          state: "closed",
+        });
+    },
+    async cancelAutoMerge(repository, number) {
+      const current = await pull(repository, number);
+      if (current.state !== "open" || !current.auto_merge) return;
+      const result = await request<{ errors?: unknown[] }>(
+        "graphql",
+        await tokenFor(repository),
+        "POST",
+        {
+          query:
+            "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id } } }",
+          variables: { id: current.node_id },
+        },
+      );
+      if (result.errors?.length)
+        throw new Error("GitHub declined to disable auto-merge");
+    },
+    async mergeWhenAllowed(repository, number, expectedHead, beforeSend) {
+      const current = await pull(repository, number);
+      if (
+        current.state !== "open" ||
+        current.auto_merge ||
+        current.head.sha !== expectedHead
+      )
+        return;
+      if (
+        !["clean", "blocked", "behind", "unstable"].includes(
+          current.mergeable_state ?? "",
+        )
+      )
+        return;
+      const info = await call<{
+        allow_auto_merge: boolean;
+        allow_squash_merge: boolean;
+        allow_merge_commit: boolean;
+        allow_rebase_merge: boolean;
+      }>(repository, "");
+      const method = info.allow_squash_merge
+        ? "SQUASH"
+        : info.allow_merge_commit
+          ? "MERGE"
+          : info.allow_rebase_merge
+            ? "REBASE"
+            : null;
+      if (!method) return;
+      if (current.mergeable_state === "clean") {
+        // GitHub enforces branch protection and rejects a changed head.
+        const result = await call<{ merged: boolean }>(
+          repository,
+          "pulls/" + String(number) + "/merge",
+          "PUT",
+          { sha: expectedHead, merge_method: method.toLowerCase() },
+          beforeSend,
+        );
+        if (!result.merged) throw new Error("GitHub declined the merge");
+        return;
+      }
+      if (!info.allow_auto_merge) return;
+      const token = await tokenFor(repository);
+      await beforeSend?.();
+      const result = await request<{ errors?: unknown[] }>(
+        "graphql",
+        token,
+        "POST",
+        {
+          query:
+            "mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method}) { pullRequest { id } } }",
+          variables: { id: current.node_id, head: expectedHead, method },
+        },
+      );
+      if (result.errors?.length) throw new Error("GitHub declined auto-merge");
+    },
+  };
+}

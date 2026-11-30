@@ -18,6 +18,7 @@ const fields = {
   name: "environmentName",
   scope: "scopeType",
   deploymentMode: "mode",
+  terraform: "terraformRepository",
   asgPattern: "asgPattern",
   nsgPattern: "nsgPattern",
   resourceGroupPattern: "resourceGroupPattern",
@@ -30,6 +31,10 @@ class FormError extends Error {
       | "existingInventory"
       | "overlap"
       | "catalogChanged"
+      | "terraformPathPattern"
+      | "terraformRepositoryInUse"
+      | "gitRepositoryAccess"
+      | "gitUnavailable"
       | "failure",
     readonly check?: PermissionCheck,
     readonly fields: string[] = [],
@@ -108,6 +113,17 @@ export function Environments({
     [rg, setRg] = useState(patternDefaults.resourceGroupPattern);
   const [flushConnection, setFlushConnection] = useState(false);
   const [checked, setChecked] = useState<PermissionCheck>();
+  const [mode, setMode] = useState<EnvironmentInput["deploymentMode"]>("ARM");
+  const [terraform, setTerraform] = useState({
+    owner: "",
+    name: "",
+    baseBranch: "main",
+    pathPattern: "{subscriptionId}",
+    autoMerge: false,
+    applyTimeoutMinutes: 120,
+    contractVersion: 1 as const,
+  });
+  const [allowsAutoMerge, setAllowsAutoMerge] = useState<boolean>();
   const invalidateSession = async (res: Response) => {
     if (res.status === 401 || res.status === 403)
       await client.invalidateQueries({ queryKey: ["session"] });
@@ -149,14 +165,25 @@ export function Environments({
           if (
             data.code === "existingInventory" ||
             data.code === "overlap" ||
-            data.code === "catalogChanged"
+            data.code === "catalogChanged" ||
+            data.code === "terraformPathPattern" ||
+            data.code === "terraformRepositoryInUse" ||
+            data.code === "gitRepositoryAccess" ||
+            data.code === "gitUnavailable"
           )
             throw new FormError(data.code);
         }
         throw new FormError("failure");
       }
       if (preview) {
-        setChecked(permissionCheck.parse(await res.json()));
+        const response: unknown = await res.json();
+        setChecked(permissionCheck.parse(response));
+        setAllowsAutoMerge(
+          !!response &&
+            typeof response === "object" &&
+            "repositoryAllowsAutoMerge" in response &&
+            response.repositoryAllowsAutoMerge === true,
+        );
         setStep("settings");
       } else {
         await client.invalidateQueries({ queryKey: ["environments"] });
@@ -167,6 +194,17 @@ export function Environments({
   function open() {
     mutation.reset();
     setName("");
+    setMode("ARM");
+    setTerraform({
+      owner: "",
+      name: "",
+      baseBranch: "main",
+      pathPattern: "{subscriptionId}",
+      autoMerge: false,
+      applyTimeoutMinutes: 120,
+      contractVersion: 1,
+    });
+    setAllowsAutoMerge(undefined);
     setIds("");
     setGroup("");
     setKind("subscriptions");
@@ -183,7 +221,8 @@ export function Environments({
       preview: step === "scope",
       input: {
         name,
-        deploymentMode: "ARM",
+        deploymentMode: mode,
+        ...(mode === "Terraform" && { terraform }),
         scope:
           kind === "managementGroup"
             ? { kind, groupId: group.trim() }
@@ -229,7 +268,7 @@ export function Environments({
           {list.data?.map((env) => (
             <details key={env.id}>
               <summary>
-                <strong>{env.name}</strong> · ARM ·{" "}
+                <strong>{env.name}</strong> · {env.deploymentMode} ·{" "}
                 {t(
                   env.check.inventory === "verified" &&
                     env.check.roles.every(
@@ -259,6 +298,26 @@ export function Environments({
                 {t("resourceGroupPattern")} ·{" "}
                 <code>{env.resourceGroupPattern}</code>
               </p>
+              {env.terraform && (
+                <p>
+                  {t("terraformRepository")} ·{" "}
+                  <code>
+                    {env.terraform.owner}/{env.terraform.name} ·{" "}
+                    {env.terraform.baseBranch}
+                  </code>
+                  {env.terraformBootstrap && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <a href={env.terraformBootstrap.url}>
+                        {t("bootstrapPullRequest")} #
+                        {env.terraformBootstrap.number}
+                      </a>{" "}
+                      · {env.terraformBootstrap.state}
+                    </>
+                  )}
+                </p>
+              )}
               <Report check={env.check} />
               <EnvironmentForm env={env} />
             </details>
@@ -317,9 +376,55 @@ export function Environments({
                     />
                   </label>
                 )}
-                <p>
-                  {t("mode")} · {t("fixedMode")}
-                </p>
+                <label>
+                  {t("mode")}
+                  <select
+                    value={mode}
+                    onChange={(event) => {
+                      setMode(
+                        event.target.value === "Terraform"
+                          ? "Terraform"
+                          : "ARM",
+                      );
+                    }}
+                  >
+                    <option value="ARM">ARM</option>
+                    <option value="Terraform">Terraform</option>
+                  </select>
+                  <small>{t("fixedMode")}</small>
+                </label>
+                {mode === "Terraform" && (
+                  <>
+                    {(
+                      ["owner", "name", "baseBranch", "pathPattern"] as const
+                    ).map((field) => (
+                      <label key={field}>
+                        {t(
+                          {
+                            owner: "githubOwner",
+                            name: "terraformRepository",
+                            baseBranch: "baseBranch",
+                            pathPattern: "terraformPathPatternLabel",
+                          }[field] as
+                            | "githubOwner"
+                            | "terraformRepository"
+                            | "baseBranch"
+                            | "terraformPathPatternLabel",
+                        )}
+                        <input
+                          required
+                          value={terraform[field]}
+                          onChange={(event) => {
+                            setTerraform({
+                              ...terraform,
+                              [field]: event.target.value,
+                            });
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </>
+                )}
               </>
             ) : (
               <>
@@ -334,6 +439,42 @@ export function Environments({
                   </>
                 )}
                 <h3>{t("reviewSettings")}</h3>
+                {mode === "Terraform" && (
+                  <>
+                    {allowsAutoMerge === false && (
+                      <p>{t("githubAutoMergeUnavailable")}</p>
+                    )}
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={terraform.autoMerge}
+                        onChange={(event) => {
+                          setTerraform({
+                            ...terraform,
+                            autoMerge: event.target.checked,
+                          });
+                        }}
+                      />
+                      {t("githubAutoMerge")}
+                    </label>
+                    <label>
+                      {t("terraformApplyTimeout")}
+                      <input
+                        required
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={terraform.applyTimeoutMinutes}
+                        onChange={(event) => {
+                          setTerraform({
+                            ...terraform,
+                            applyTimeoutMinutes: Number(event.target.value),
+                          });
+                        }}
+                      />
+                    </label>
+                  </>
+                )}
                 <label>
                   <input
                     type="checkbox"

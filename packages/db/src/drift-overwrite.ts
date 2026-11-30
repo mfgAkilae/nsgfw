@@ -93,7 +93,7 @@ export async function requestOverwrite(
       join deployed_state s on s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
       cross join lateral(select version,status from arm_deployment where environment_id=e.id order by version desc limit 1) j
       left join drift_overwrite pending on pending.environment_id=e.id and pending.resource_id=d.resource_id and (not pending.consumed or (pending.automatic and exists(select from arm_resource_write waiting where waiting.environment_id=e.id and waiting.id='overwrite/'||pending.id and waiting.status='pending' and waiting.attempts=0)))
-      where (pending.id is null or (pending.automatic and ${!!actor && selection.recoveryConfirmed === true})) and e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and not c.unavailable
+      where (pending.id is null or (pending.automatic and ${!!actor && selection.recoveryConfirmed === true})) and e.id=${env} and e.tenant_id=${tenant} and e.inventory='verified' and e.deployment_mode='ARM' and not c.unavailable
       and not exists(select from recovery_handover h where h.environment_id=e.id and h.confirmed_at is null)
       and j.status in ('deployed','failed','waiting') and d.resource_id=${id} and d.checked_at=${checkedAt}::timestamptz
       and ${deployedArmCheckpoint}=d.baseline and d.baseline->>'kind' in ('subnet','nsg')
@@ -206,7 +206,7 @@ export async function dueRecoveryOverwrites(db: Db, tenant: string) {
       tenant_id: string;
     }>`select distinct e.id,e.tenant_id from drift_overwrite q join environment e on e.id=q.environment_id
  left join arm_resource_write w on w.environment_id=e.id and w.id='overwrite/'||q.id
- where e.tenant_id=${tenant} and q.recovery_confirmed and (not q.consumed or (w.status in ('pending','inflight') and w.due_at<=now()))`.execute(
+ where e.tenant_id=${tenant} and e.deployment_mode='ARM' and q.recovery_confirmed and (not q.consumed or (w.status in ('pending','inflight') and w.due_at<=now()))`.execute(
       db,
     )
   ).rows;

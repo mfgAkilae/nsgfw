@@ -1,78 +1,29 @@
 import { sql, type Kysely } from "kysely";
-import type {
-  ManagedAsgState,
-  NicMembership,
-  ResourceWrite,
-  TranslationSnapshot,
-} from "@nsgfw/engine";
-import { managedAsgs } from "@nsgfw/engine";
-import type { RuleBase } from "@nsgfw/model";
+import type { ManagedAsgState, MemberNic, ResourceWrite } from "@nsgfw/engine";
 import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 
 export const memberWriteKinds = ["createAsg", "deleteAsg", "updateNic"];
 const key = (id: string) => id.toLowerCase();
-export type DeployedNic = NicMembership & { region?: string | null };
+export type DeployedNic = MemberNic;
+
+export type DeployedMemberRow =
+  { kind: "asg"; value: ManagedAsgState } | { kind: "nic"; value: DeployedNic };
 
 /** The Managed ASGs and IPv4 memberships the tool has confirmed (ADR 0024). */
-export async function deployedMembership(db: Kysely<Database>, tenant: string) {
-  const { rows } = await sql<{
-    kind: "asg" | "nic";
-    value: ManagedAsgState | DeployedNic;
-  }>`select d.kind,d.value from deployed_member d join environment e on e.id=d.environment_id
-    where e.tenant_id=${tenant} order by d.kind,d.resource_id`.execute(db);
+export function confirmedMembership(rows: readonly DeployedMemberRow[]) {
   return {
-    asgs: rows.flatMap((r) =>
-      r.kind === "asg" ? [r.value as ManagedAsgState] : [],
-    ),
-    members: rows.flatMap((r) =>
-      r.kind === "nic" ? [r.value as DeployedNic] : [],
-    ),
+    asgs: rows.flatMap((r) => (r.kind === "asg" ? [r.value] : [])),
+    members: rows.flatMap((r) => (r.kind === "nic" ? [r.value] : [])),
   };
 }
 
-/** Managed ASGs and memberships of a Version. Private endpoints never join. */
-export function targetMembership(
-  addresses: RuleBase["addresses"],
-  inventory: TranslationSnapshot["inventory"],
-) {
-  const regions = new Map(
-    inventory.subnets?.map((s) => [key(s.id), s.region]) ?? [],
-  );
-  const asgs: ManagedAsgState[] = [];
-  const nics = new Map<string, DeployedNic>();
-  for (const group of managedAsgs(addresses).values()) {
-    let location: string | null = null;
-    for (const member of group.members) {
-      const region =
-        member.addresses
-          .map((a) => regions.get(key(a.subnetId)))
-          .find((r) => r !== undefined) ?? null;
-      location ??= region;
-      const id = key(member.id);
-      const nic = nics.get(id) ?? {
-        nicId: id,
-        environmentId: member.environmentId,
-        vnetId: key(member.vnetId),
-        ips: member.addresses
-          .map((a) => a.address)
-          .filter((ip) => !ip.includes(":")),
-        asgs: [],
-        region,
-      };
-      nics.set(id, { ...nic, asgs: [...nic.asgs, group.id].sort() });
-    }
-    asgs.push({
-      id: group.id,
-      environmentId: group.environmentId,
-      vnetId: key(group.vnetId),
-      location,
-    });
-  }
-  return {
-    asgs: asgs.sort((a, b) => a.id.localeCompare(b.id)),
-    members: [...nics.values()].sort((a, b) => a.nicId.localeCompare(b.nicId)),
-  };
+export async function deployedMembership(db: Kysely<Database>, tenant: string) {
+  const { rows } =
+    await sql<DeployedMemberRow>`select d.kind,d.value from deployed_member d
+    join environment e on e.id=d.environment_id
+    where e.tenant_id=${tenant} order by d.kind,d.resource_id`.execute(db);
+  return confirmedMembership(rows);
 }
 
 /** Target, Deployed value and dispatch baseline of one membership write. */

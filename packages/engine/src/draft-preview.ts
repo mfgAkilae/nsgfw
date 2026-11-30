@@ -30,8 +30,11 @@ import {
   versionWriteState,
   WriteOrderError,
   type ComparePolicyRules,
+  type ResourceWrite,
   type WriteState,
 } from "./write-plan.js";
+import { MemberStepError } from "./member-steps.js";
+import { memberStepStates, type MemberState } from "./member-state.js";
 import type {
   FrameRule,
   InventoryVnet,
@@ -109,6 +112,8 @@ export interface PreviewEdit {
 export interface DraftInput {
   writerScopes?: readonly string[];
   pendingMembers?: readonly ManagedAsgBoundaryMember[];
+  /** Confirmed membership and the Environments that run member steps. */
+  memberSteps?: { environments: readonly string[]; deployed: MemberState };
   releaseZoneIds?: readonly string[];
   inventoryAdopt?: boolean;
   engineReview?: "ordinary" | "proposal" | "carry";
@@ -409,6 +414,16 @@ export function computeDraftPreview(
       snapshot.base.addresses,
     );
     const asgs = pinnedAsgMembers(snapshot.inventory, snapshot.base.addresses);
+    // Validate the member steps a Deployment will run (ADR 0024).
+    const steps =
+      input.memberSteps &&
+      memberStepStates(
+        input.memberSteps.deployed,
+        snapshot.base.addresses,
+        snapshot.inventory,
+        new Set(input.memberSteps.environments),
+        asgs,
+      );
     for (const m of members) if (!asgs.has(m.asg)) asgs.set(m.asg, []);
     if (
       members.length &&
@@ -581,15 +596,17 @@ export function computeDraftPreview(
         preview,
       } as const;
     try {
-      const plan = planWrites(
-        deployed,
-        target,
-        {
-          pinnedVnets: snapshot.inventory.vnets ?? [],
-          asgMembers: asgs,
-          observedVnets,
-        },
-        comparePolicyRules,
+      const plan = nsgPlan(
+        planWrites(
+          steps ? { ...deployed, ...steps.deployed } : deployed,
+          steps ? { ...target, ...steps.target } : target,
+          {
+            pinnedVnets: snapshot.inventory.vnets ?? [],
+            asgMembers: asgs,
+            observedVnets,
+          },
+          comparePolicyRules,
+        ),
       );
       const toolPaths = {
         reviewKey: input.toolPaths.reviewKey,
@@ -620,6 +637,30 @@ export function computeDraftPreview(
           edits,
           preview,
         } as const;
+      if (e instanceof MemberStepError) {
+        const nics = new Map(
+          [
+            ...(steps?.deployed.members ?? []),
+            ...(steps?.target.members ?? []),
+          ].map((m) => [m.nicId.toLowerCase(), m]),
+        );
+        return {
+          ...imported,
+          status: "blocked",
+          reason: "memberSteps",
+          limit: e.reason === "memberCombinationLimit",
+          flows: e.flows.map((flow) => ({
+            ...flow,
+            nics: flow.nics.map((id) => ({
+              id,
+              environmentId: nics.get(id.toLowerCase())?.environmentId ?? "",
+              vnetId: nics.get(id.toLowerCase())?.vnetId ?? "",
+            })),
+          })),
+          edits,
+          preview,
+        } as const;
+      }
       throw e;
     }
   } catch (e) {
@@ -633,6 +674,26 @@ export function computeDraftPreview(
       } as const;
     throw e;
   }
+}
+const memberWrites = new Set<ResourceWrite["kind"]>([
+  "createAsg",
+  "deleteAsg",
+  "updateNic",
+]);
+/** A Preview reviews NSG and subnet writes. The Deployment plans the member
+ * steps again from its own Deployed state. */
+function nsgPlan(plan: ReturnType<typeof planWrites>) {
+  const ids = new Set(
+    plan.writes.flatMap((w) => (memberWrites.has(w.kind) ? [] : [w.id])),
+  );
+  if (ids.size === plan.writes.length) return plan;
+  return {
+    writes: plan.writes.filter((w) => ids.has(w.id)),
+    edges: plan.edges.filter((e) => ids.has(e.before) && ids.has(e.after)),
+    steps: plan.steps
+      .map((step) => step.filter((id) => ids.has(id)))
+      .filter((step) => step.length),
+  };
 }
 type ReadyPreview = Extract<
   ReturnType<typeof computeDraftPreview>,

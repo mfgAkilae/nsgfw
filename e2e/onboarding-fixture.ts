@@ -102,20 +102,6 @@ export function importFixture() {
   return observation;
 }
 
-export const repositoryWriterFixture: import("../packages/model/dist/index.js").ReadRepositoryWriters =
-  (target) =>
-    Promise.resolve({
-      source: "repository",
-      status: "complete",
-      findings: [
-        {
-          resourceId: target.nsgId ?? target.subnetId,
-          value: "network/legacy.tf",
-          operation: "terraform configuration",
-        },
-      ],
-    });
-
 export function writerFixture(
   version: number,
 ): import("../packages/model/dist/index.js").ReadWriterEvidence {

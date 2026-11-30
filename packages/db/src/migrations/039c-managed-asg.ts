@@ -1,6 +1,10 @@
 import { sql, type Kysely } from "kysely";
 
 export async function up(db: Kysely<unknown>) {
+  // The Rule Base update below fires the 039a trigger, which only tries the
+  // database-wide Publication Lock. Wait for it before any table lock, as
+  // publication does, so a concurrent publication cannot fail this migration.
+  await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(db);
   await sql`alter table environment add column asg_pattern text not null default 'asg-{object}-{vnet}'`.execute(
     db,
   );

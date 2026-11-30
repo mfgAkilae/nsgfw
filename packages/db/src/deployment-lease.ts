@@ -18,6 +18,7 @@ export async function withDeploymentLease(
   env: string,
   run: (conn: Db, guard: LeaseGuard) => Promise<void>,
   leaseMs = 45000,
+  mode: "ARM" | "Terraform" = "ARM",
 ) {
   const owner = randomUUID();
   const deadline = sql`clock_timestamp()+${leaseMs}::float8*interval '1 millisecond'`;
@@ -25,7 +26,7 @@ export async function withDeploymentLease(
   return db.connection().execute(async (conn) => {
     const { rows } = await sql<{
       locked: boolean;
-    }>`select pg_try_advisory_lock_shared(69,hashtext(id::text)) locked from environment where id=${env} and tenant_id=${tenant}`.execute(
+    }>`select pg_try_advisory_lock_shared(69,hashtext(id::text)) locked from environment where id=${env} and tenant_id=${tenant} and deployment_mode=${mode}`.execute(
       conn,
     );
     if (!rows[0]?.locked) return;
@@ -40,6 +41,10 @@ export async function withDeploymentLease(
         await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
           trx,
         );
+        if (mode === "Terraform")
+          await sql`select set_config('nsgfw.terraform_worker','040c',true)`.execute(
+            trx,
+          );
         const existing = await sql<{
           owner: string | null;
         }>`select owner from arm_environment_lease where environment_id=${env} for update`.execute(

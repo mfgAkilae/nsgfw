@@ -35,13 +35,14 @@ export async function withDriftRoles(
       change_set,user_preferences,audit_entry,audit_stdout,bearer_membership to ${role}`.execute(
         db,
       );
-      if (!beforePeerUpgrade)
+      if (!beforePeerUpgrade) {
         await sql`grant select on peer_write_confirmation to ${role}`.execute(
           db,
         );
-      await sql`grant select on inventory_poll,inventory_zone_flag to ${role}`.execute(
-        db,
-      );
+        await sql`grant select on inventory_poll,inventory_zone_flag to ${role}`.execute(
+          db,
+        );
+      }
       await sql`grant update(idle_until) on auth_session to ${role}`.execute(
         db,
       );
@@ -67,9 +68,17 @@ export async function withDriftRoles(
     await sql`grant select,update,insert(environment_id,version) on arm_deployment to ${worker}`.execute(
       db,
     );
-    await sql`grant update(available) on inventory_poll to ${worker}`.execute(
-      db,
-    );
+    if (beforePeerUpgrade) {
+      // Migration 037 derives the poll writer grant from the old worker role.
+      await sql`grant insert on network_observation to ${worker}`.execute(db);
+    } else {
+      await sql`grant update(available) on inventory_poll to ${worker}`.execute(
+        db,
+      );
+      await sql`grant select(environment_id,version,position,pull,status) on terraform_stage to ${api}`.execute(
+        db,
+      );
+    }
     await sql`grant select on nsgfw_instance to ${worker}`.execute(db);
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(
       db,

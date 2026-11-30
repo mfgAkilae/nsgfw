@@ -330,6 +330,28 @@ function Detail({
             {job.canRetry && <Retry job={job} />}
             {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>
+          {job.terraformPullRequests?.map((pull) => (
+            <section className="dep-panel" key={pull.position}>
+              <a href={pull.url}>
+                {t("depPullRequest", { number: pull.number })}
+              </a>
+              <p>
+                {t(
+                  pull.status === "open"
+                    ? pull.autoMerge
+                      ? "depPullAutoMerge"
+                      : "depPullManualMerge"
+                    : pull.status === "merged"
+                      ? "depPullAwaitAzure"
+                      : pull.status === "observed"
+                        ? "depPullObserved"
+                        : pull.status === "applyTimeout"
+                          ? "depPullApplyTimeout"
+                          : "depPullClosed",
+                )}
+              </p>
+            </section>
+          ))}
           <WritePlan job={job} />
         </>
       )}

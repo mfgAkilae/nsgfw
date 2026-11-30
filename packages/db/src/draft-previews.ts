@@ -29,9 +29,12 @@ import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
 import { publishedRuleBaseReader } from "./published-rule-base.js";
 import {
+  deployedMembers,
   deployedResources,
+  previewDeployedMembersReader,
   previewDeployedResourcesReader,
 } from "./preview-deployed-state.js";
+import { confirmedMembership } from "./deployment-members.js";
 import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
@@ -213,6 +216,7 @@ export function loadPreview(
   readTranslation?: ReturnType<typeof previewTranslationReader>,
   readBase?: ReturnType<typeof publishedRuleBaseReader>,
   readDeployed?: ReturnType<typeof previewDeployedResourcesReader>,
+  readMembers?: ReturnType<typeof previewDeployedMembersReader>,
 ) {
   return db
     .transaction()
@@ -225,6 +229,7 @@ export function loadPreview(
         readTranslation,
         readBase,
         readDeployed,
+        readMembers,
       ),
     );
 }
@@ -233,8 +238,17 @@ export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
   const read = previewTranslationReader();
   const readBase = publishedRuleBaseReader();
   const readDeployed = previewDeployedResourcesReader();
+  const readMembers = previewDeployedMembersReader();
   return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
-    loadPreview(db, claim, deployment, read, readBase, readDeployed);
+    loadPreview(
+      db,
+      claim,
+      deployment,
+      read,
+      readBase,
+      readDeployed,
+      readMembers,
+    );
 }
 export async function loadPreviewSource(
   trx: Db,
@@ -243,6 +257,7 @@ export async function loadPreviewSource(
   readTranslation?: ReturnType<typeof previewTranslationReader>,
   readBase?: ReturnType<typeof publishedRuleBaseReader>,
   readDeployed?: ReturnType<typeof previewDeployedResourcesReader>,
+  readMembers?: ReturnType<typeof previewDeployedMembersReader>,
 ) {
   const set = await trx
     .selectFrom("change_set")
@@ -335,7 +350,12 @@ export async function loadPreviewSource(
     stored: pinned?.stored ?? null,
     spaceEdits,
     internalAddressSpace: pinned?.internalAddressSpace,
-    ...(await observedPreviewState(trx, set.tenant_id, readDeployed)),
+    ...(await observedPreviewState(
+      trx,
+      set.tenant_id,
+      readDeployed,
+      readMembers,
+    )),
   };
 }
 
@@ -343,13 +363,22 @@ export async function observedPreviewState(
   trx: Db,
   tenantId: string,
   readDeployed = deployedResources,
+  readMembers = deployedMembers,
 ) {
   const resources = await readDeployed(trx, tenantId);
+  const members = await readMembers(trx, tenantId);
+  // Member steps run in ARM Environments only (ADR 0024).
+  const steps = await sql<{ id: string }>`select id from environment
+    where tenant_id=${tenantId} and deployment_mode='ARM' order by id`.execute(
+    trx,
+  );
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
       where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);
   return {
     resources,
+    members,
+    memberEnvironments: steps.rows.map((r) => r.id),
     observedVnets: peering.rows.flatMap((r) => r.vnets),
   };
 }
@@ -493,6 +522,10 @@ export function materializePreview(source: PreviewSource): DraftInput {
     ...(source.imports.length && { imports: source.imports }),
     writerScopes: source.writerScopes,
     pendingMembers: source.pendingMembers,
+    memberSteps: {
+      environments: source.memberEnvironments,
+      deployed: confirmedMembership(source.members),
+    },
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

@@ -99,6 +99,23 @@ const write = z.object({
     .optional(),
 });
 export const deploymentDetailSchema = summary.extend({
+  terraformPullRequests: z
+    .array(
+      z.object({
+        position: z.int(),
+        number: z.int(),
+        url: z.url(),
+        status: z.enum([
+          "open",
+          "merged",
+          "closed",
+          "observed",
+          "applyTimeout",
+        ]),
+        autoMerge: z.boolean(),
+      }),
+    )
+    .optional(),
   canRetry: z.boolean(),
   retryQueued: z.boolean(),
   planVersion: z.int().nullish(),

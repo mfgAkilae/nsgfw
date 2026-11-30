@@ -131,7 +131,7 @@ export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await sql<{
     id: string;
     tenant_id: string;
-  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and
+  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
     or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)

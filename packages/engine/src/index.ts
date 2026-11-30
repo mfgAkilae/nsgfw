@@ -80,4 +80,11 @@ export {
   type MemberStepWrite,
   type NicMembership,
 } from "./member-steps.js";
+export {
+  memberStepStates,
+  membershipIn,
+  targetMembership,
+  type MemberNic,
+  type MemberState,
+} from "./member-state.js";
 export { managedAsgs } from "./managed-asg.js";

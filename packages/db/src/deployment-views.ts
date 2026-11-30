@@ -249,7 +249,13 @@ export async function deploymentDetail(
       where z.kind='zone' and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
-    select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry, coalesce((
+    select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry,
+    coalesce((select jsonb_agg(jsonb_build_object('position',s.position,'number',s.pull->'number',
+      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false)) order by s.position)
+      from terraform_stage s join environment e on e.id=s.environment_id
+      join envs permitted on permitted.id=e.id and permitted.whole
+      where s.environment_id=j.environment_id and s.version=j.version and s.pull is not null),'[]'::jsonb) as "terraformPullRequests",
+    coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
             where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'

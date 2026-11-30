@@ -6,6 +6,8 @@ import {
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { terraformGithubJobs } from "../src/terraform-github.js";
+import { terraformGitFixture } from "./terraform-git-fixture.js";
 import { armSecurityRules } from "@nsgfw/engine";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
@@ -706,10 +708,10 @@ it("authors an External ASG through REST and keeps new member IPs out of unrelat
   );
 }, 30000);
 
-it("publishes a same-VNet External ASG through REST and plans only the ARM NSG write", async () => {
+async function publishExternalAsgRule(crossVnet: boolean) {
   const admin = await session(randomUUID());
   await allowCommit(admin);
-  const network = externalAsgNetwork();
+  const network = externalAsgNetwork(crossVnet);
   await poll(network);
   const inventoryBaseline = await edit(
     admin,
@@ -722,16 +724,18 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
   );
   const synchronized = await post(app, admin, inventoryBaseline);
   expect(synchronized.statusCode, synchronized.body).toBe(201);
-  const limited = randomUUID();
-  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+  if (!crossVnet) {
+    const limited = randomUUID();
+    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
     values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','fixture')`.execute(
-    db,
-  );
-  const scopedDraft = await putExternalAsg(
-    await session(limited, false),
-    externalAsgId,
-  );
-  expect(scopedDraft.statusCode, scopedDraft.body).toBe(200);
+      db,
+    );
+    const scopedDraft = await putExternalAsg(
+      await session(limited, false),
+      externalAsgId,
+    );
+    expect(scopedDraft.statusCode, scopedDraft.body).toBe(200);
+  }
   const created = await putExternalAsg(admin, externalAsgId);
   expect(created.statusCode, created.body).toBe(200);
   const draft = await edit(admin, "access", "Same VNet AKS access", "create", {
@@ -751,7 +755,7 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
       preview: { nsgs: [{ managedNsgId: zone.managedNsgId }] },
     },
   });
-  expect(storedPreview.body).toContain(externalAsgId);
+  expect(storedPreview.body).toContain(crossVnet ? "10.0.7.5" : externalAsgId);
   const committed = await post(app, admin, draft);
   expect(committed.statusCode, committed.body).toBe(201);
 
@@ -788,6 +792,11 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
       flushConnection: false,
     },
   });
+  return { fake, storedPreview };
+}
+
+it("publishes a same-VNet External ASG through REST and plans only the ARM NSG write", async () => {
+  const { fake, storedPreview } = await publishExternalAsgRule(false);
   const permissionReader = driftFixture(zone.subnetId);
   const budget = sharedReadBudget(db);
   const read = azureRead(fakeCredential, budget, permissionReader.transport);
@@ -819,6 +828,87 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
       ) + "\n",
     );
 }, 30000);
+
+it.each([false, true])(
+  "publishes the Version-pinned External ASG in the Terraform NSG contract (IP fallback: %s)",
+  async (crossVnet) => {
+    await db
+      .updateTable("environment")
+      .set({
+        deployment_mode: "Terraform",
+        terraform_bootstrapped: true,
+        terraform_bootstrap_state: JSON.stringify({
+          completed: [subscriptionId],
+        }),
+        terraform_settings: JSON.stringify({
+          owner: "test",
+          name: "terraform",
+          baseBranch: "main",
+          pathPattern: ".",
+          autoMerge: false,
+          contractVersion: 1,
+          applyTimeoutMinutes: 120,
+        }),
+      })
+      .where("id", "=", envId)
+      .execute();
+    const { fake } = await publishExternalAsgRule(crossVnet);
+    // The worker's next observation may differ from the published Version.
+    const changed = externalAsgNetwork(crossVnet);
+    changed.externalAsgs = [];
+    const { revision } = await db
+      .selectFrom("environment")
+      .select("revision")
+      .where("id", "=", envId)
+      .executeTakeFirstOrThrow();
+    await saveNetworkRead(db, envId, revision, changed);
+    expect(
+      (
+        await db
+          .selectFrom("network_observation")
+          .select("snapshot")
+          .where("environment_id", "=", envId)
+          .executeTakeFirstOrThrow()
+      ).snapshot?.externalAsgs,
+    ).toEqual([]);
+    const subnet = fake.resources.get(zone.subnetId);
+    if (!subnet) throw Error("Missing deployed subnet");
+    subnet.properties.networkSecurityGroup = { id: zone.managedNsgId };
+    const { git } = terraformGitFixture();
+    const worker = terraformGithubJobs(db, tenantId, git, {
+      get: (id) => Promise.resolve(fake.resources.get(id) ?? null),
+    });
+    await worker.deploy(tenantId, envId);
+    await worker.deploy(tenantId, envId);
+    expect(git.publish).toHaveBeenCalledTimes(1);
+    const contract = git.publish.mock.calls[0]?.[1].files.get(
+      "nsgfw.contract.json",
+    );
+    if (!contract) throw Error("Missing Terraform Data contract");
+    const result = JSON.parse(contract) as {
+      nsgs: Record<
+        string,
+        { securityRules: { properties: Record<string, unknown> }[] }
+      >;
+      asgs: object;
+      asgMemberships: object;
+    };
+    expect(result.asgs).toEqual({});
+    expect(result.asgMemberships).toEqual({});
+    const rules = result.nsgs[zone.managedNsgId.toLowerCase()]?.securityRules;
+    if (!rules) throw Error("Missing Terraform NSG rules");
+    if (crossVnet) {
+      expect(JSON.stringify(rules)).toContain("10.0.7.5");
+      expect(JSON.stringify(rules)).not.toContain(externalAsgId);
+    } else {
+      expect(
+        rules.map((rule) => rule.properties.sourceApplicationSecurityGroups),
+      ).toContainEqual([{ id: externalAsgId }]);
+    }
+    expect(fake.writes).toEqual([]);
+  },
+  30000,
+);
 
 it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding pin", async () => {
   const network = externalAsgNetwork();
@@ -900,9 +990,14 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
       await migrate(db);
       const upgraded = await ledger();
       expect(upgraded.slice(0, original.length)).toEqual(original);
-      expect(upgraded.slice(original.length).map((r) => r.name)).toEqual([
+      expect(upgraded.slice(original.length).map(({ name }) => name)).toEqual([
         "039b-external-asg",
         "039c-managed-asg",
+        "040-terraform-github",
+        "040b-terraform-settings",
+        "040c-terraform-bootstrap",
+        "040d-terraform-publication-grants",
+        "042-asg-member-steps",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

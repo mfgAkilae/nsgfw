@@ -468,7 +468,7 @@ export function armDeploymentJobs(
       const recovery = await recoveryStatus(db);
       if (!recovery.checkComplete || recovery.identityDecisionRequired) return;
       const [entry] = await environmentCatalog(db, tenant, env);
-      if (!entry) return;
+      if (!entry || entry.environment.deploymentMode !== "ARM") return;
       const { environment } = entry;
       const checked = new Map<string, boolean>();
       // Membership writes need the optional ASG Writer role (ADR 0024).

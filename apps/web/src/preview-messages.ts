@@ -30,6 +30,11 @@ export const previewMessages = {
     previewInvalid: "The saved inputs cannot be translated.",
     previewMissing: "The Deployed state of a resource is missing.",
     previewCycle: "The write order has a cycle.",
+    previewMemberSteps:
+      "A member step fails in some combination of its ASG membership changes. Split the Change set into two Commits.",
+    previewMemberLimit:
+      "A member step has more than 4,096 combinations for one pair of endpoints. Split the Change set into two Commits.",
+    previewMemberStep: "Member step {step}",
     previewLimit: "{id} exceeds {limit} ({count} of {max}).",
     previewMissingPe: "{id} needs private endpoint inventory.",
     previewName: "{id} has an invalid or duplicate NSG rule name ({name}).",
@@ -71,6 +76,11 @@ export const previewMessages = {
     previewInvalid: "Die gespeicherten Inputs lassen sich nicht übersetzen.",
     previewMissing: "Der Deployed State einer Resource fehlt.",
     previewCycle: "Der Write-Plan enthält einen Cycle.",
+    previewMemberSteps:
+      "Ein Member Step scheitert in einer Kombination seiner ASG-Membership-Änderungen. Teile das Change set auf zwei Commits auf.",
+    previewMemberLimit:
+      "Ein Member Step hat mehr als 4.096 Kombinationen für ein Endpoint-Paar. Teile das Change set auf zwei Commits auf.",
+    previewMemberStep: "Member Step {step}",
     previewLimit: "{id} überschreitet {limit} ({count} von {max}).",
     previewMissingPe: "Für {id} fehlt das Private-Endpoint-Inventory.",
     previewName:

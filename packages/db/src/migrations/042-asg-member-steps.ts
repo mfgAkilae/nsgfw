@@ -48,7 +48,7 @@ export async function up(db: Kysely<unknown>) {
   const executor = sql`current_setting('nsgfw.managed_asg_planner',true) is not distinct from '042'`;
   await sql`create or replace function managed_asg_claim() returns trigger language plpgsql security definer as $$
     begin
-      new.managed_asg_planner := current_setting('nsgfw.managed_asg_planner',true) in ('039c','042');
+      new.managed_asg_planner := coalesce(current_setting('nsgfw.managed_asg_planner',true) in ('039c','042'),false);
       if not ${executor} and new.owner is not null and (exists (
         select from environment own join environment peer on peer.tenant_id=own.tenant_id
         join managed_asg_hold f on f.end_version is null and f.id=peer.id::text
