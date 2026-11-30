@@ -25,6 +25,7 @@ export interface InventoryReason {
 }
 export interface ObservedSubnet {
   applicationGatewayV2?: boolean;
+  asgUnsupported?: boolean;
   applicationGatewayIPConfigurationIds?: string[];
   id: string;
   name: string;
@@ -49,9 +50,22 @@ export interface ObservedNsg {
   nicIds: string[];
   /** Membership of ASGs referenced by these rules at capture time. */
   asgMembers?: Record<string, string[]>;
+  ipv6OnlyAsgIds?: string[];
   rules: { id: string; name: string; properties: Record<string, unknown> }[];
 }
+export interface ObservedExternalAsg {
+  id: string;
+  owner?: string;
+  members: {
+    id: string;
+    privateEndpoint?: true;
+    addresses: { subnetId: string; address: string; vnetId?: string }[];
+  }[];
+  ipv6OnlyMemberIds: string[];
+}
 export interface NetworkObservation {
+  /** Absent when the reader did not enumerate ASG resources. */
+  externalAsgs?: ObservedExternalAsg[];
   nsgs?: ObservedNsg[];
   managedNsgs?: { owner: string; snapshot: ObservedNsg }[];
   /** Absent in observations made before Zone onboarding was introduced. */

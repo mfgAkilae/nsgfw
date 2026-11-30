@@ -4,6 +4,7 @@ import {
   armSecurityRules,
   closesOnlyNsgWrites,
   planWrites,
+  pinnedAsgMembers,
   remainingSettleDependencies,
   type WriteEdge,
   type RecentWrite,
@@ -113,6 +114,8 @@ async function deploymentInputs(
   );
   const facts = {
     pinnedVnets: stored.inventory.vnets ?? [],
+    externalAsgs: stored.inventory.externalAsgs ?? [],
+    asgMembers: pinnedAsgMembers(stored.inventory),
     observedVnets: observed.flatMap((o) => o.vnets),
   };
   return {

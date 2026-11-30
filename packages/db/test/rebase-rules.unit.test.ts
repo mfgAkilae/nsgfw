@@ -258,3 +258,41 @@ it("carries an independently added member when rebasing a Folder move", () => {
     placement_folder_id: "1",
   });
 });
+
+it.each(["moved", "moved away", "deleted"] as const)(
+  "anchors a membership-only placement when the nearest Folder neighbor is %s",
+  (change) => {
+    const a = make("a");
+    const neighbor = make("neighbor");
+    const member = make("member");
+    const other = make("other");
+    const folder = { id: "1", name: "Network", position: 0 };
+    const base = [a, neighbor, member, other];
+    const head =
+      change === "moved"
+        ? [member, other, a, neighbor]
+        : change === "moved away"
+          ? [neighbor, member, other, a]
+          : [member, other, a];
+    const result = rebaseRules(base, head, [], {
+      ours: {
+        folders: [folder],
+        membership: { a: "1", neighbor: "1", member: "1" },
+      },
+      head: {
+        folders: [{ ...folder, position: change === "moved away" ? 3 : 2 }],
+        membership: change === "moved" ? { a: "1", neighbor: "1" } : { a: "1" },
+      },
+      memberPlacements: new Map([["member", op("move", member, null)]]),
+    });
+    expect(result.ours).toEqual(base);
+    expect(result.rules).toEqual(
+      change === "moved"
+        ? [other, a, neighbor, member]
+        : change === "moved away"
+          ? [neighbor, other, a, member]
+          : [other, a, member],
+    );
+    expect(replayRules(head, result.normalized)).toEqual(result.rules);
+  },
+);

@@ -1,3 +1,4 @@
+import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import {
   pinnedTranslation,
@@ -7,7 +8,7 @@ export { pinnedTranslation } from "./pinned-translation.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
-import { ruleBaseSchema } from "@nsgfw/model";
+import { ruleBaseSchema, rulesAgainstCatalog } from "@nsgfw/model";
 import type {
   DraftInput,
   Flow,
@@ -29,6 +30,7 @@ import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
+import { externalAsgPins } from "./external-asg.js";
 import { applyObject } from "./object-edits.js";
 import {
   zoneOperations,
@@ -112,7 +114,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,result,summary) select set_id,revision,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -343,10 +345,7 @@ export type PreviewSource = NonNullable<
  * Preview replay the same stable-ID operations in their stored order. */
 export function materializePreview(source: PreviewSource): DraftInput {
   const { base, rules, objects, stored, resources, observedVnets } = source;
-  const baseline = ruleBaseSchema.parse({
-    ...base,
-    internalAddressSpace: source.internalAddressSpace ?? undefined,
-  });
+  const baseline = previewRuleBase(base, source.internalAddressSpace);
   const candidate = {
     ...baseline,
     zones: replayZones(baseline.zones, source.zones),
@@ -480,18 +479,31 @@ export function materializePreview(source: PreviewSource): DraftInput {
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
-    ...(adoptedInventory && {
-      candidateInventory: adoptedInventory,
-      inventoryAdopt: true,
-    }),
-    ...(source.zones.some((op) => op.verb === "onboard") && {
-      candidateInventory: pinnedInventory(
-        adoptedInventory ?? stored?.inventory,
-        baseline.zones,
-        source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
-      ),
-    }),
-    candidate: ruleBaseSchema.parse(candidate),
+    ...(adoptedInventory && { inventoryAdopt: true }),
+    ...(adoptedInventory ||
+    source.zones.some((op) => op.verb === "onboard") ||
+    objects.some((op) => op.asg_pin)
+      ? {
+          candidateInventory: externalAsgPins(
+            pinnedInventory(
+              adoptedInventory ?? stored?.inventory,
+              baseline.zones,
+              source.zones
+                .filter((z) => z.verb === "onboard")
+                .map((z) => z.pins),
+            ),
+            candidate.addresses,
+            objects,
+          ),
+        }
+      : {}),
+    candidate:
+      !source.zones.length && !objects.length && !source.spaceEdits.length
+        ? {
+            ...candidate,
+            rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
+          }
+        : ruleBaseSchema.parse(candidate),
     stored,
     deployed,
     observedVnets,

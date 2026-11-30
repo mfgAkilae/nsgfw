@@ -37,7 +37,10 @@ export function versionContext(
               addressUnion(
                 members
                   .filter((m) => m.zones.has(id))
-                  .flatMap((m) => m.prefixes ?? []),
+                  .flatMap(
+                    (m) =>
+                      m.externalAsg?.prefixesByZone.get(id) ?? m.prefixes ?? [],
+                  ),
                 read,
               ),
             );
@@ -142,6 +145,21 @@ function inventorySelectors(
         const b = after.coverage.vnets.get(id)?.addressSpaces;
         if (changedVnets.has(id) || !equal(a, b)) inspect.add(object.id);
         prefixes = coverage.vnets.get(id)?.addressSpaces;
+      } else if (object.kind === "externalAsg") {
+        const id = object.asgId.toLowerCase();
+        if (
+          !equal(
+            before.coverage.externalAsgs.get(id),
+            after.coverage.externalAsgs.get(id),
+          ) ||
+          before.inventory.subnets !== after.inventory.subnets
+        )
+          inspect.add(object.id);
+        const asg = coverage.externalAsgs.get(id);
+        if (asg && "members" in asg)
+          prefixes = asg.members.flatMap((member) =>
+            member.addresses.map((c) => c.address),
+          );
       } else if (object.kind === "subnet") {
         const id = object.subnetId.toLowerCase();
         if (

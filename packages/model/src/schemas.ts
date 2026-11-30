@@ -62,6 +62,13 @@ const subnet = z.strictObject({
   kind: z.literal("subnet"),
   subnetId: label,
 });
+const externalAsg = z.strictObject({
+  ...named,
+  kind: z.literal("externalAsg"),
+  asgId: label.regex(
+    /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/applicationSecurityGroups\/[^/]+$/i,
+  ),
+});
 const vnet = z.strictObject({
   ...named,
   kind: z.literal("vnet"),
@@ -76,6 +83,7 @@ const storedAddressSchema = z.discriminatedUnion("kind", [
   ip,
   cidr,
   serviceTag,
+  externalAsg,
   subnet,
   vnet,
   addressGroupSchema,

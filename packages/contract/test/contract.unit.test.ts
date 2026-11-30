@@ -66,6 +66,23 @@ const target: ContractTarget = {
   roots: [root],
 };
 describe("Data contract v1", () => {
+  it("renders an External ASG NSG selector without Terraform ownership or membership resources", () => {
+    const files = renderDataContracts({
+      ...target,
+      roots: [{ ...root, asgs: [], asgMemberships: [] }],
+    });
+    const content = files[root.root + "/nsgfw.contract.json"];
+    if (!content) throw new Error("Missing expected file");
+    expect(JSON.parse(content) as unknown).toMatchObject({
+      asgs: {},
+      asgMemberships: {},
+      nsgs: {
+        [nsgId.toLowerCase()]: {
+          securityRules: armSecurityRules(policy),
+        },
+      },
+    });
+  });
   it("uses the same ARM rule properties for all providers and stable ordered UTF-8 bytes", () => {
     const file = "workloads/test/nsgfw.contract.json",
       files = renderDataContracts(target);

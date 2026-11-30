@@ -69,6 +69,7 @@ import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstra
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
+import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
@@ -226,6 +227,7 @@ const migrations = {
   "038-engine-retranslation": retranslation,
   "039-folder-history": folderHistory,
   "039a-rule-base-generation": ruleBaseGeneration,
+  "039b-external-asg": externalAsg,
   "040-terraform-github": terraformGithub,
   "040b-terraform-settings": terraformSettingsUpgrade,
   "040c-terraform-bootstrap": terraformBootstrapUpgrade,

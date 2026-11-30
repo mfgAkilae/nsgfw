@@ -6,6 +6,7 @@ export const vnetId =
   group.toLowerCase() + "/providers/microsoft.network/virtualnetworks/spoke";
 export function onboardingFixture(): NetworkObservation {
   return {
+    externalAsgs: [],
     naming: {
       subscriptions: {
         [group.split("/").slice(0, 3).join("/")]: "Development",

@@ -37,6 +37,8 @@ export const zoneMessages = {
     importDefaults: "Inherited defaults",
     importResult: "Import result",
     importNotes: "Import notes",
+    note_externalAsgIpv6Only:
+      "An IPv6-only interface is excluded from IP fallback and may still match an ASG reference.",
     noImportNotes: "No Import notes",
     resolveImport: "Accept omission of this legacy rule",
     ackImport: "Acknowledge note",
@@ -221,6 +223,8 @@ export const zoneMessages = {
     importDefaults: "Inherited defaults",
     importResult: "Import-Ergebnis",
     importNotes: "Import-Hinweise",
+    note_externalAsgIpv6Only:
+      "Ein IPv6-only Interface fehlt im IP-Fallback und kann weiterhin auf eine ASG Reference passen.",
     noImportNotes: "Keine Import-Hinweise",
     resolveImport: "Auslassen dieser Legacy Rule bestätigen",
     ackImport: "Hinweis bestätigen",

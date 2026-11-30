@@ -3,7 +3,7 @@ import type { Database } from "./index.js";
 import { baseline } from "./version-values.js";
 
 type Db = Kysely<Database>;
-type Base = Awaited<ReturnType<typeof baseline>>;
+export type PublishedRuleBase = Awaited<ReturnType<typeof baseline>>;
 
 async function identity(db: Db, tenant: string, version: number) {
   if (!db.isTransaction) return;
@@ -62,22 +62,32 @@ function withinBudget(value: unknown, budget: { remaining: number }): boolean {
   return true;
 }
 
-function freeze(value: unknown): void {
+export function freezeRuleBaseValue(value: unknown): void {
   if (value === null || typeof value !== "object") return;
-  for (const child of Object.values(value)) freeze(child);
+  for (const child of Object.values(value)) freezeRuleBaseValue(child);
   Object.freeze(value);
+}
+
+const retainedBases = new WeakSet<PublishedRuleBase>();
+
+export function isRetainedRuleBase(base: PublishedRuleBase) {
+  return retainedBases.has(base);
 }
 
 /** Retain one published base. Every caller checks its own transaction identity. */
 export function publishedRuleBaseReader() {
-  let retained: { key: string; base: Base } | undefined;
+  let retained: { key: string; base: PublishedRuleBase } | undefined;
   let expiry: NodeJS.Timeout | undefined;
   function clear() {
     clearTimeout(expiry);
     expiry = undefined;
     retained = undefined;
   }
-  return async (db: Db, tenant: string, version: number): Promise<Base> => {
+  return async (
+    db: Db,
+    tenant: string,
+    version: number,
+  ): Promise<PublishedRuleBase> => {
     const key = await identity(db, tenant, version);
     if (key && retained?.key === key) return retained.base;
     const base = await baseline(db, version);
@@ -88,7 +98,8 @@ export function publishedRuleBaseReader() {
       // Canonical values are JSON. The bound includes their strings and entries.
       // A value exceeding the limit is returned unmodified and never retained.
       if (withinBudget(base, { remaining: 64 * 1024 * 1024 })) {
-        freeze(base);
+        freezeRuleBaseValue(base);
+        retainedBases.add(base);
         clear();
         retained = { key, base };
         expiry = setTimeout(clear, 60_000).unref();

@@ -602,6 +602,21 @@ if (!adminSetup) {
       })
       .execute();
     const snapshot = importFixture();
+    snapshot.externalAsgs = [
+      {
+        id: zone.managedNsgId.replace(
+          /networksecuritygroups\/[^/]+$/i,
+          "applicationSecurityGroups/aks",
+        ),
+        members: [],
+        ipv6OnlyMemberIds: [
+          zone.managedNsgId.replace(
+            /networksecuritygroups\/[^/]+$/i,
+            "networkInterfaces/ipv6-only",
+          ),
+        ],
+      },
+    ];
     for (const subnet of snapshot.subnets) {
       if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
       if (subnet.name === "green") {
