@@ -2528,11 +2528,13 @@ it("discovers and claims an expired deny using every currently affected Zone", a
     .where("object_id", "=", partialId)
     .execute();
   expect(await proposals(partial)).toMatchObject([{ setId }]);
-  await db
-    .updateTable("auth_session")
-    .set({ group_checked_at: new Date(Date.now() - 16 * 60_000) })
-    .where("object_id", "=", partialId)
-    .execute();
+  // The original Session still has the Group. Claim and discovery use the
+  // latest tenant-wide Membership evidence, which expires independently.
+  const expired = await sql`update bearer_membership
+    set checked_at=clock_timestamp()-interval '16 minutes'
+    where tenant_id=${tenantId} and object_id=${partialId}::uuid
+    returning object_id`.execute(db);
+  expect(expired.rows).toHaveLength(1);
   expect((await claim(partial)).status).toBe(404);
   expect(await proposals(partial)).toEqual([]);
   await assign("environment:" + envId, editorId, "viewer");
@@ -5740,8 +5742,9 @@ const deployments = db.$extendTables<{
     precheck_denied: boolean;
   };
 }>();
+const verificationId = randomUUID();
 async function armSession() {
-  const owner = await session("verification");
+  const owner = await session(verificationId);
   await app.inject({
     url: "/api/instance/approval",
     method: "PUT",
@@ -6148,7 +6151,7 @@ it.each(["environment", "session"])(
           await db
             .deleteFrom("auth_session")
             .where("tenant_id", "=", tenantId)
-            .where("object_id", "=", "verification")
+            .where("object_id", "=", verificationId)
             .execute();
         else
           await db
@@ -7094,7 +7097,7 @@ it("blocks a cyclic Change set at validation and reports each causal flow throug
     ).statusCode,
   ).toBe(204);
   await sql`update auth_session set instance_admin=false,group_ids=array[${group}],group_checked_at=clock_timestamp()
-    where tenant_id=${tenantId} and object_id='verification'`.execute(db);
+    where tenant_id=${tenantId} and object_id=${verificationId}`.execute(db);
   const limited = await post(app, owner, request);
   expect(limited.statusCode).toBe(409);
   expect(limited.json()).toEqual({ reason: "notOrderable", cycle: [] });
