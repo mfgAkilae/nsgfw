@@ -1,5 +1,6 @@
 import { lockSelection } from "../../../packages/db/src/change-sets.js";
 import { seedCoverage } from "../../../e2e/coverage-fixture.js";
+import { graphDirectory } from "../src/directory.js";
 import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it } from "vitest";
 import { sql } from "kysely";
@@ -15,6 +16,8 @@ import {
   edit,
   post,
   readyPreview,
+  restartServer,
+  options,
   addSecondZone,
   type Cookies,
 } from "./publication-fixture.js";
@@ -622,3 +625,161 @@ it("projects shared Zone settings per editor and authorizes publication against 
   });
   expect(committed.statusCode, committed.body).toBe(201);
 }, 30000);
+
+it("hands over a parked Change set, keeps the former owner as co-editor and lists its audited metadata", async () => {
+  const ownerId = randomUUID(),
+    recipientId = randomUUID();
+  const unavailableId = randomUUID();
+  await restartServer("app", {
+    identityProvider: {
+      ...options.identityProvider,
+      directory: {
+        ...graphDirectory(
+          () => Promise.resolve("local-fixture"),
+          async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (
+              init?.method !== "POST" ||
+              !url.pathname.endsWith("/getMemberGroups")
+            )
+              return new Response(null, { status: 403 });
+            const request = new Request(input, init);
+            expect(await request.json()).toEqual({ securityEnabledOnly: true });
+            if (
+              url.pathname ===
+              "/v1.0/users/" + unavailableId + "/getMemberGroups"
+            )
+              return new Response(null, { status: 503 });
+            return url.pathname ===
+              "/v1.0/users/" + recipientId + "/getMemberGroups"
+              ? Response.json({ value: [] })
+              : new Response(null, { status: 404 });
+          },
+        ),
+        groups: () => Promise.resolve([]),
+      },
+    },
+  });
+  const owner = await session(ownerId);
+  const people = await app.inject({
+    url: "/api/change-sets/people?q=" + recipientId,
+    cookies: owner,
+  });
+  expect(people.statusCode).toBe(200);
+  expect(people.json()).toEqual([
+    { id: recipientId, name: recipientId, kind: "user" },
+  ]);
+  const draft = await edit(
+    owner,
+    "handover",
+    "Handover Rule",
+    "create",
+    {},
+    false,
+  );
+  await manage(owner, "", "POST");
+  const token = (await list(owner)).token;
+  const path = "/" + draft.setId;
+  const unknownId = randomUUID();
+  for (const [editor, status] of [
+    [unknownId, 422],
+    [unavailableId, 503],
+  ] as const) {
+    expect(
+      (
+        await mutate(owner, path + "/owner", "PUT", token, {
+          editor,
+          expectedOwner: ownerId,
+        })
+      ).statusCode,
+    ).toBe(status);
+    expect((await list(owner)).sets).toContainEqual(
+      expect.objectContaining({
+        id: draft.setId,
+        ownerId,
+        coeditors: [],
+      }),
+    );
+    expect(
+      (
+        await sql`select from user_preferences where tenant_id=${tenantId} and object_id=${editor}`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(0);
+  }
+  expect(
+    (
+      await mutate(owner, path + "/owner", "PUT", token, {
+        editor: recipientId,
+        expectedOwner: ownerId,
+      })
+    ).statusCode,
+  ).toBe(204);
+  const recipient = await session(recipientId);
+  const inbox = async () =>
+    (await app.inject({ url: "/api/me/inbox", cookies: recipient })).json<
+      { id: string; kind: string }[]
+    >();
+  expect(await inbox()).toContainEqual({ id: draft.setId, kind: "handover" });
+  expect(
+    (
+      await mutate(owner, path + "/owner", "PUT", token, {
+        editor: recipientId,
+        expectedOwner: ownerId,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await mutate(owner, path + "/owner", "PUT", token, {
+        editor: randomUUID(),
+        expectedOwner: ownerId,
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await list(recipient)).sets).toContainEqual(
+    expect.objectContaining({
+      id: draft.setId,
+      ownerId: recipientId,
+      coeditors: [ownerId],
+      current: false,
+    }),
+  );
+  expect(
+    (
+      await mutate(owner, path + "/details", "PUT", token, {
+        description: "Changed by the former owner",
+        ticket: "OPS-129",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const response = await replica.inject({
+    url: "/api/change-sets?all=true",
+    cookies: recipient,
+  });
+  expect(response.statusCode).toBe(200);
+  expect(response.json<{ all: unknown[] }>().all).toContainEqual(
+    expect.objectContaining({
+      id: draft.setId,
+      yours: true,
+      state: "draft",
+      ticket: "OPS-129",
+    }),
+  );
+  const audit = await sql<{
+    action: string;
+  }>`select action from audit_entry where "setId"=${draft.setId}
+    and action in ('handOverChangeSet','updateChangeSet') order by id`.execute(
+    db,
+  );
+  expect(audit.rows.map((row) => row.action)).toEqual([
+    "handOverChangeSet",
+    "updateChangeSet",
+  ]);
+  await manage(recipient, path + "/current", "PUT");
+  expect(await inbox()).not.toContainEqual({
+    id: draft.setId,
+    kind: "handover",
+  });
+});

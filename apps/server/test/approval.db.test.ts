@@ -378,6 +378,64 @@ it("submits a Deny prepared by a pre-029 worker once and respects rejection", as
       db,
     );
   expect(open.rows).toHaveLength(0);
+  const selection = () =>
+    app.inject({ url: "/api/change-sets", cookies: owner });
+  const { token } = (await selection()).json<{ token: string }>();
+  const otherTab = await app.inject({
+    method: "POST",
+    url: "/api/change-sets",
+    cookies: owner,
+    headers: { origin },
+    payload: { token },
+  });
+  expect(otherTab.statusCode, otherTab.body).toBe(204);
+  const currentToken = (await selection()).json<{ token: string }>().token;
+  expect(currentToken).not.toBe(token);
+  for (const [action, payload] of [
+    ["take-over-expiry", { token }],
+    ["dismiss-expiry", { token, reason: "Older tab" }],
+  ] as const) {
+    const stale = await app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + proposal.id + "/" + action,
+      cookies: owner,
+      headers: { origin },
+      payload,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+  }
+  expect((await selection()).json<{ token: string }>().token).toBe(
+    currentToken,
+  );
+  const dismissal = (reason: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/change-sets/" + proposal.id + "/dismiss-expiry",
+      cookies: owner,
+      headers: { origin },
+      payload: { reason },
+    });
+  expect((await dismissal("   ")).statusCode).toBe(422);
+  expect((await dismissal("Keep the existing Deny")).statusCode).toBe(204);
+  await sweep();
+  const history = await app.inject({
+    url: "/api/change-sets?all=true",
+    cookies: owner,
+  });
+  expect(history.statusCode, history.body).toBe(200);
+  expect(history.json<{ all: unknown[] }>().all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "discarded",
+      takeOver: null,
+      canDismiss: false,
+    }),
+  );
+  const receipts = await sql<{
+    reason: string;
+  }>`select reason from audit_entry where "setId"=${proposal.id}
+    and action='dismissExpiredDeny' and result='success'`.execute(db);
+  expect(receipts.rows).toEqual([{ reason: "Keep the existing Deny" }]);
 }, 30000);
 
 it.each(["protected", "mixed", "rejected"] as const)(
@@ -558,14 +616,60 @@ it.each(["protected", "mixed", "rejected"] as const)(
       ).toBe(204);
       expect(await inbox(editor)).toEqual([]);
       expect(await inbox(owner)).toEqual([
-        { id: row.id, kind: "expiryEscalated", canTakeOver: true },
+        {
+          id: row.id,
+          kind: "expiryEscalated",
+          canTakeOver: true,
+          canDismiss: true,
+        },
       ]);
+      const selectedToken = async () =>
+        (await app.inject({ url: "/api/change-sets", cookies: owner })).json<{
+          token: string;
+        }>().token;
+      const action = (
+        path: string,
+        payload: { token: string; reason?: string },
+      ) =>
+        app.inject({
+          method: "POST",
+          url: path,
+          cookies: owner,
+          headers: { origin },
+          payload,
+        });
+      const path = "/api/change-sets/" + row.id;
+      const claim = await action(path + "/take-over-expiry", {
+        token: await selectedToken(),
+      });
+      expect(claim.statusCode, claim.body).toBe(204);
+      const token = await selectedToken();
+      const sameDraft = "/api/change-sets/" + row.id.toUpperCase();
+      const retry = await action(sameDraft + "/take-over-expiry", { token });
+      expect(retry.statusCode, retry.body).toBe(204);
+      expect(await selectedToken()).toBe(token);
+      const dismiss = await action(sameDraft + "/dismiss-expiry", {
+        token,
+        reason: "Already claimed",
+      });
+      expect(dismiss.statusCode, dismiss.body).toBe(409);
+      const receipts = await sql<{
+        action: string;
+      }>`select action from audit_entry where "setId"=${row.id}
+        and action in ('claimExpiredDeny','dismissExpiredDeny') and result='success'`.execute(
+        db,
+      );
+      expect(receipts.rows).toEqual([{ action: "claimExpiredDeny" }]);
       return;
     }
     await expect.poll(async () => (await approve()).statusCode).toBe(204);
-    expect(await inbox(owner)).toEqual(
-      mixed ? [{ id: row.id, kind: "expiryCommit", canTakeOver: true }] : [],
-    );
+    const commitRow = {
+      id: row.id,
+      kind: "expiryCommit",
+      canTakeOver: true,
+      canDismiss: false,
+    };
+    expect(await inbox(owner)).toEqual(mixed ? [commitRow] : []);
     const notice =
       await sql`select from rule_expiry_notice where tenant_id=${tenantId} and reason='policyDenied' and audience='instanceAdmins'`.execute(
         db,
@@ -662,9 +766,7 @@ it.each(["protected", "mixed", "rejected"] as const)(
       ).toBe(204);
       expect(await inbox(editor)).toEqual([]);
       await session(editorId, false, [editorGroup]);
-      expect(await inbox(editor)).toEqual([
-        { id: row.id, kind: "expiryCommit", canTakeOver: true },
-      ]);
+      expect(await inbox(editor)).toEqual([commitRow]);
       const takeOver = () =>
         app.inject({
           url: "/api/instance/rule-expiry/" + row.id + "/claim",
@@ -697,12 +799,23 @@ it.each(["protected", "mixed", "rejected"] as const)(
         "own-second-edit",
       ]);
       expect((await role("viewer")).statusCode).toBe(204);
-      expect(await inbox(editor)).toEqual([
-        { id: row.id, kind: "expiryCommit", canTakeOver: true },
-      ]);
+      expect(await inbox(editor)).toEqual([commitRow]);
       const claim = await takeOver();
       expect(claim.statusCode, claim.body).toBe(200);
       expect((await takeOver()).statusCode).toBe(200);
+      // The other editor's old Inbox must not wait for a draft already claimed by this editor.
+      await db.transaction().execute(async (holder) => {
+        await sql`select id from change_set where id=${row.id} for no key update`.execute(
+          holder,
+        );
+        const olderInbox = await app.inject({
+          url: "/api/instance/rule-expiry/" + row.id + "/claim",
+          method: "POST",
+          headers: { origin },
+          cookies: owner,
+        });
+        expect(olderInbox.statusCode, olderInbox.body).toBe(404);
+      });
       const list = async () =>
         (await app.inject({ url: "/api/change-sets", cookies: editor })).json<{
           sets: { id: string; ownerId: string; current: boolean }[];
@@ -711,6 +824,28 @@ it.each(["protected", "mixed", "rejected"] as const)(
         { id: row.id, ownerId: editorId, current: true },
         { id: ownDraft.setId, ownerId: editorId, current: false },
       ]);
+      const readOnly = await session(editorId, false, []);
+      const response = await app.inject({
+        url: "/api/change-sets?all=true",
+        cookies: readOnly,
+      });
+      expect(response.statusCode).toBe(200);
+      const parked = response.json<{
+        token: string;
+        sets: { id: string; selectable: boolean }[];
+      }>();
+      expect(parked.sets).toContainEqual(
+        expect.objectContaining({ id: ownDraft.setId, selectable: false }),
+      );
+      const switchDraft = await app.inject({
+        method: "PUT",
+        url: "/api/change-sets/" + ownDraft.setId + "/current",
+        cookies: readOnly,
+        headers: { origin },
+        payload: { token: parked.token },
+      });
+      expect(switchDraft.statusCode).toBe(403);
+      await session(editorId, false, [editorGroup]);
       expect(await savedOps()).toEqual(beforePark);
       expect(await inbox(owner)).toEqual([]);
       await readyPreview(editor);

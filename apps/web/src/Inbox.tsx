@@ -13,15 +13,25 @@ type InboxRow =
       kind: "approval" | "commit" | "proposalCommit";
       revision: number;
     }
+  | { id: string; kind: "handover" }
+  | {
+      id: string;
+      kind: "toolEscalated";
+      producer: "inventoryAdopt" | "emergencyRevert";
+    }
   | { id: string; kind: "postCommit"; review: PostCommitReview }
   | { id: string; kind: "rejection"; revision: number; reason: string }
   | {
       id: string;
-      kind: "expiryCommit" | "expiryEscalated" | "inventoryAdopt";
+      kind: "expiryCommit" | "expiryEscalated";
       canTakeOver: boolean;
-    };
+      canDismiss: boolean;
+    }
+  | { id: string; kind: "inventoryAdopt"; canTakeOver: boolean };
 
 const labels = {
+  handover: "inboxHandedOver",
+  toolEscalated: "inboxToolEscalated",
   inventoryAdopt: "claimInventoryReview",
   proposalCommit: "retranslation",
   postCommit: "approveAfterwards",
@@ -75,12 +85,23 @@ function claimLabel(row: ClaimRow) {
     ? "claimInventoryReview"
     : "claimExpiryReview";
 }
-function Takeover({ row, close }: { row: ClaimRow; close: () => void }) {
+function Takeover({
+  row,
+  management,
+  close,
+}: {
+  row: ClaimRow;
+  management: DraftManagement;
+  close: () => void;
+}) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  useEffect(() => dialog.current?.showModal(), []);
+  const [dismissing, setDismissing] = useState(false);
+  const canDismiss = row.kind === "expiryEscalated" && row.canDismiss;
+  const showDismiss = canDismiss && dismissing;
+  useEffect(() => dialog.current?.showModal(), [showDismiss]);
   async function takeOver() {
     setBusy(true);
     try {
@@ -97,14 +118,37 @@ function Takeover({ row, close }: { row: ClaimRow; close: () => void }) {
       window.dispatchEvent(new Event(draftChanged));
     }
   }
+  if (showDismiss) {
+    return (
+      <ToolDismiss
+        id={row.id}
+        action="dismiss-expiry"
+        management={management}
+        close={close}
+      />
+    );
+  }
   return (
     <dialog ref={dialog} aria-labelledby="takeover-title" onCancel={close}>
-      <h2 id="takeover-title">{t(claimLabel(row))}</h2>
+      <h2 id="takeover-title">
+        {t(canDismiss ? "inboxExpiryEscalated" : claimLabel(row))}
+      </h2>
       <p>{t("inboxTakeoverDetails")}</p>
       {error && <p role="alert">{t("inboxClaimFailed")}</p>}
       <button className="basic-button" onClick={close}>
         {t("closeReview")}
       </button>{" "}
+      {canDismiss && (
+        <button
+          className="basic-button"
+          disabled={busy}
+          onClick={() => {
+            setDismissing(true);
+          }}
+        >
+          {t("dismissToolSet")}
+        </button>
+      )}
       <button
         className="primary-button"
         disabled={busy}
@@ -112,6 +156,61 @@ function Takeover({ row, close }: { row: ClaimRow; close: () => void }) {
       >
         {t(claimLabel(row))}
       </button>
+    </dialog>
+  );
+}
+
+function ToolDismiss({
+  id,
+  action,
+  management,
+  close,
+}: {
+  id: string;
+  action: "dismiss" | "dismiss-expiry";
+  management: DraftManagement;
+  close: () => void;
+}) {
+  const t = useText();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState("");
+  useEffect(() => dialog.current?.showModal(), []);
+  return (
+    <dialog ref={dialog} aria-labelledby="inbox-dismiss-title" onCancel={close}>
+      <h2 id="inbox-dismiss-title">{t("dismissToolSet")}</h2>
+      <p>{t("dismissSetDetails")}</p>
+      {management.error && <p role="alert">{t("workspaceFailure")}</p>}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void management
+            .change("/" + id + "/" + action, "POST", { reason })
+            .then((ok) => {
+              if (ok) close();
+            });
+        }}
+      >
+        <label>
+          {t("dismissSetReason")}
+          <input
+            required
+            maxLength={2000}
+            value={reason}
+            onChange={(event) => {
+              setReason(event.target.value);
+            }}
+          />
+        </label>
+        <button type="button" className="basic-button" onClick={close}>
+          {t("closeReview")}
+        </button>
+        <button
+          className="primary-button"
+          disabled={!reason.trim() || management.busy || !management.list}
+        >
+          {t("dismissToolSet")}
+        </button>
+      </form>
     </dialog>
   );
 }
@@ -132,6 +231,10 @@ export function Inbox({
     setOpened(undefined);
   }
   async function open(row: InboxRow) {
+    if (row.kind === "handover") {
+      await management.select(row.id);
+      return;
+    }
     if (
       (row.kind === "commit" || row.kind === "rejection") &&
       !management.list?.sets.some((set) => set.id === row.id && set.current)
@@ -188,19 +291,38 @@ export function Inbox({
             {shown
               .filter((row) => row.kind !== "postCommit")
               .map((row) => (
-                <li key={row.id} className="set-row">
+                <li key={row.kind + "/" + row.id} className="set-row">
                   <span>
-                    {t(labels[row.kind])} · {row.id.slice(0, 8)}
+                    {t(
+                      row.kind === "toolEscalated"
+                        ? row.producer === "inventoryAdopt"
+                          ? "inboxEscalatedAdopt"
+                          : "inboxEscalatedRevert"
+                        : labels[row.kind],
+                    )}{" "}
+                    · {row.id.slice(0, 8)}
                   </span>{" "}
                   <button
                     className="basic-button"
                     disabled={
-                      (row.kind === "commit" || row.kind === "rejection") &&
+                      (row.kind === "commit" ||
+                        row.kind === "rejection" ||
+                        row.kind === "handover") &&
                       management.busy
                     }
                     onClick={() => void open(row)}
                   >
-                    {t("canTakeOver" in row ? claimLabel(row) : "reviewDraft")}
+                    {t(
+                      row.kind === "toolEscalated"
+                        ? "dismissToolSet"
+                        : "canTakeOver" in row
+                          ? row.kind === "expiryEscalated" && row.canDismiss
+                            ? "reviewDraft"
+                            : claimLabel(row)
+                          : row.kind === "handover"
+                            ? "makeCurrent"
+                            : "reviewDraft",
+                    )}
                   </button>
                   {row.kind === "rejection" && <p>{row.reason}</p>}
                 </li>
@@ -213,8 +335,18 @@ export function Inbox({
           />
         </>
       )}
+      {opened?.kind === "toolEscalated" && (
+        <ToolDismiss
+          id={opened.id}
+          action="dismiss"
+          management={management}
+          close={close}
+        />
+      )}
       {current &&
+        current.kind !== "toolEscalated" &&
         current.kind !== "postCommit" &&
+        current.kind !== "handover" &&
         ("revision" in current ? (
           <Review
             key={current.id + "/" + String(current.revision)}
@@ -233,7 +365,12 @@ export function Inbox({
             close={close}
           />
         ) : (
-          <Takeover row={current} close={close} />
+          <Takeover
+            key={current.id}
+            row={current}
+            management={management}
+            close={close}
+          />
         ))}
     </section>
   );

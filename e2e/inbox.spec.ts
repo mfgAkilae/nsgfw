@@ -49,6 +49,9 @@ proposalsTest(proposalsTitle, async ({ page }) => {
   await expect(confirmation).toContainText(
     "Your current Change set stays available",
   );
+  await expect(
+    confirmation.getByRole("button", { name: "Dismiss", exact: true }),
+  ).toHaveCount(0);
   await confirmation.getByRole("button", { name: "Close Review" }).click();
 
   await page.getByRole("button", { name: "Deutsch" }).click();
@@ -407,3 +410,137 @@ reviewTest(reviewTitle, async ({ page, browser }) => {
     await context.close();
   }
 });
+
+proposalsTest(
+  "filters All Change sets and takes over a tool row in German",
+  async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("link", { name: "Test administrator" }).click();
+    await page.goto("/#/changes");
+    await expect(
+      page.getByRole("heading", { name: "All Change sets" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /By the tool/ }).click();
+    const row = page
+      .locator("article.set-row")
+      .filter({ hasText: "tool:rule-expiry" });
+    await expect(row).toBeVisible();
+    await page.getByRole("button", { name: "Deutsch" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Alle Änderungspakete" }),
+    ).toBeVisible();
+    await row.getByRole("button", { name: "Übernehmen", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Übernehmen" })
+      .getByRole("button", { name: "Übernehmen", exact: true })
+      .click();
+    await expect(row).toHaveCount(0);
+  },
+);
+
+for (const producer of ["expired deny", "inventory Adopt"] as const) {
+  proposalsTest(
+    `dismisses an escalated ${producer} from the personal Inbox`,
+    async ({ page }) => {
+      await page.goto("/");
+      await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+      await page.getByRole("link", { name: "Test administrator" }).click();
+      await expect(page.getByRole("link", { name: /Inbox/ })).toBeVisible();
+      const initial = await page.request.get("/api/me/inbox");
+      expect(initial.status()).toBe(200);
+      const entries = (await initial.json()) as { id: string; kind: string }[];
+      const expiry = entries.find((entry) => entry.kind === "expiryCommit");
+      if (producer === "expired deny") expect(expiry).toBeDefined();
+      await page.goto("/#/admin/instance");
+      await page
+        .getByLabel("Instance Approval level")
+        .selectOption("four-eyes");
+      await page.getByRole("button", { name: "Save Approval level" }).click();
+      await expect(
+        page.getByText("Approval level saved.", { exact: true }),
+      ).toBeVisible();
+      if (producer === "inventory Adopt") {
+        expect((await page.request.post("/fixture/inventory-adopt")).ok()).toBe(
+          true,
+        );
+      }
+      const origin = new URL(page.url()).origin;
+      await expect
+        .poll(
+          async () => {
+            expect(
+              (await page.request.post("/fixture/inventory-adopt-worker")).ok(),
+            ).toBe(true);
+            const entries = (await (
+              await page.request.get("/api/change-sets/reviews")
+            ).json()) as { id: string; revision: number; claimKind?: string }[];
+            const proposal = entries.find((entry) =>
+              producer === "inventory Adopt"
+                ? entry.claimKind === "inventoryAdopt"
+                : entry.id === expiry?.id,
+            );
+            if (!proposal) return undefined;
+            return (
+              await page.request.post(
+                "/api/change-sets/" + proposal.id + "/decision",
+                {
+                  headers: { origin },
+                  data: {
+                    decision: "reject",
+                    revision: proposal.revision,
+                    comment: "Keep the current policy",
+                  },
+                },
+              )
+            ).status();
+          },
+          { timeout: 20000 },
+        )
+        .toBe(204);
+      await page.goto("/#/inbox");
+      const row = page.getByRole("listitem").filter({
+        hasText:
+          producer === "inventory Adopt"
+            ? "Inventory Adopt needs an administrator"
+            : "Expired deny Rule · needs an administrator",
+      });
+      if (producer === "expired deny") {
+        await row.getByRole("button", { name: "Review", exact: true }).click();
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Dismiss", exact: true })
+          .click();
+      } else {
+        await row.getByRole("button", { name: "Dismiss", exact: true }).click();
+      }
+      const dialog = page.getByRole("dialog", { name: "Dismiss" });
+      await expect(
+        dialog.getByRole("button", { name: "Dismiss", exact: true }),
+      ).toBeDisabled();
+      if (producer === "inventory Adopt") {
+        expect(
+          (
+            await page.request.post("/fixture/inventory-adopt-unavailable")
+          ).ok(),
+        ).toBe(true);
+      }
+      await dialog
+        .getByLabel("Reason for dismissal")
+        .fill("Keep the current policy");
+      const action =
+        producer === "expired deny" ? "/dismiss-expiry" : "/dismiss";
+      const [dismissed] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            response.url().endsWith(action),
+        ),
+        dialog.getByRole("button", { name: "Dismiss", exact: true }).click(),
+      ]);
+      expect(dismissed.status()).toBe(204);
+      await expect(dialog).toHaveCount(0);
+      await expect(row).toHaveCount(0);
+    },
+  );
+}

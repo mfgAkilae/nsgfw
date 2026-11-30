@@ -3,6 +3,7 @@ import type { DirectoryPrincipal, PrincipalKind } from "@nsgfw/model/access";
 export interface Directory {
   groups: (id: string, kind?: "user" | "servicePrincipal") => Promise<string[]>;
   search(kind: PrincipalKind, query: string): Promise<DirectoryPrincipal[]>;
+  userExists?(id: string): Promise<boolean>;
 }
 const graph = "https://graph.microsoft.com";
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -41,6 +42,39 @@ export function graphDirectory(
       next: result["@odata.nextLink"],
       count: result["@odata.count"],
     };
+  }
+  async function userExists(id: string) {
+    if (!uuid.test(id)) return false;
+    // This typed Graph operation supports the installer's app-only basic-user and group-member grants.
+    const url = new URL("/v1.0/users/" + id + "/getMemberGroups", graph);
+    const response = await transport(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + (await token()),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ securityEnabledOnly: true }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 404) return false;
+    if (response.status === 400) {
+      // Graph resolved this user but cannot return more than 11,000 memberships.
+      const failure = (await response.json()) as { error?: { code?: unknown } };
+      if (failure.error?.code === "Directory_ResultSizeLimitExceeded")
+        return true;
+    }
+    if (response.status !== 200)
+      throw new Error("Directory lookup unavailable");
+    const result = (await response.json()) as { value?: unknown };
+    if (
+      !Array.isArray(result.value) ||
+      !result.value.every(
+        (group: unknown) => typeof group === "string" && uuid.test(group),
+      )
+    )
+      throw new Error("Invalid directory membership response");
+    return true;
   }
   return {
     async groups(userId, kind = "user") {
@@ -105,7 +139,13 @@ export function graphDirectory(
       }
       throw new Error("Incomplete directory membership");
     },
+    userExists,
     async search(kind, query) {
+      if (kind === "user" && uuid.test(query)) {
+        return (await userExists(query))
+          ? [{ id: query, name: query, kind }]
+          : [];
+      }
       const url = new URL(
         "/v1.0/" +
           {

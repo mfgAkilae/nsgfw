@@ -262,6 +262,42 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
   const other = await scoped("zone:peer");
   expect(await reviews(other)).toEqual([]);
   expect((await preview(other)).statusCode).toBe(404);
+  const allSets = async (cookies: Cookies) => {
+    const response = await app.inject({
+      url: "/api/change-sets?all=true",
+      cookies,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ token: string; all: { id: string }[] }>();
+  };
+  const managed = await allSets(admin);
+  const blockedRow = {
+    id: blocked.id,
+    state: "submitted",
+    takeOver: null,
+    canDismiss: false,
+  };
+  expect(managed.all).toContainEqual(expect.objectContaining(blockedRow));
+  expect((await allSets(editor)).all).toContainEqual(
+    expect.objectContaining(blockedRow),
+  );
+  expect((await allSets(other)).all.map((row) => row.id)).not.toContain(
+    blocked.id,
+  );
+  for (const [action, payload, expected] of [
+    ["take-over", { token: managed.token }, 409],
+    ["dismiss", { token: managed.token, reason: "No escalation" }, 409],
+    ["dismiss-expiry", { reason: "Wrong producer" }, 404],
+  ] as const) {
+    const denied = await app.inject({
+      method: "POST",
+      url: path + "/" + action,
+      headers: { origin },
+      cookies: admin,
+      payload,
+    });
+    expect(denied.statusCode, action + " " + denied.body).toBe(expected);
+  }
   await restartServer("app", {});
   await poll();
   expect(await proposals()).toEqual([blocked]);

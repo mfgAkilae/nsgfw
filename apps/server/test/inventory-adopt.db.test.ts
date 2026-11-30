@@ -734,6 +734,97 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
   ).toEqual(["10.0.4.0/24"]);
 }, 30000);
 
+it.each(["management", "inbox"] as const)(
+  "locks the selected draft before a lower-ID Inventory proposal on %s takeover",
+  async (route) => {
+    const person = randomUUID();
+    const editor = await session(person);
+    await allowCommit(editor);
+    await poll(observed());
+    const [proposal] = (await proposals()).rows;
+    if (!proposal) throw new Error("Missing Inventory proposal");
+    await expect
+      .poll(
+        async () => {
+          await submitPreparedExpiries(
+            db,
+            tenantId,
+            options.checkPlannedPolicies,
+            options.paths,
+          );
+          const response = await app.inject({
+            url: "/api/me/inbox",
+            cookies: editor,
+          });
+          return response
+            .json<{ id: string }[]>()
+            .some((entry) => entry.id === proposal.id);
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true);
+
+    // A fixed UUID keeps the selected draft after every generated proposal in PostgreSQL order.
+    const draft = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version)
+      select ${draft},${tenantId},${person},max(number) from rule_base_version`.execute(
+      db,
+    );
+    await sql`insert into current_change_set(tenant_id,owner_id,set_id) values(${tenantId},${person},${draft})
+      on conflict (tenant_id,owner_id) do update set set_id=excluded.set_id, token=excluded.token`.execute(
+      db,
+    );
+    const current = await app.inject({
+      url: "/api/change-sets",
+      cookies: editor,
+    });
+    const { token } = current.json<{ token: string }>();
+    const takeOver = async () =>
+      (
+        await app.inject({
+          url:
+            route === "management"
+              ? "/api/change-sets/" + proposal.id + "/take-over"
+              : "/api/instance/inventory-adopt/" + proposal.id + "/claim",
+          method: "POST",
+          cookies: editor,
+          headers: { origin },
+          ...(route === "management" && { payload: { token } }),
+        })
+      ).statusCode;
+    let pending: Promise<number> | undefined;
+    try {
+      await db.transaction().execute(async (holder) => {
+        const pid = (
+          await sql<{
+            pid: number;
+          }>`select pg_backend_pid() as pid from change_set
+          where id=${draft} for no key update`.execute(holder)
+        ).rows[0]?.pid;
+        if (!pid) throw new Error("Missing locked draft");
+        pending = takeOver();
+        await expect
+          .poll(
+            async () =>
+              (
+                await sql<{ waiting: boolean }>`select exists(
+          select from pg_stat_activity where ${pid}::int=any(pg_blocking_pids(pid))
+        ) as waiting`.execute(db)
+              ).rows[0]?.waiting,
+          )
+          .toBe(true);
+        await sql`select id from change_set where id=${proposal.id} for update nowait`.execute(
+          holder,
+        );
+      });
+    } finally {
+      await pending;
+    }
+    expect(await pending).toBe(route === "management" ? 204 : 200);
+  },
+  30000,
+);
+
 it.each(["session", "membership"] as const)(
   "leaves Adopt ownership and selection unchanged when %s expires during Claim",
   async (expiry) => {
@@ -1670,3 +1761,176 @@ it.runIf(!!process.env.NSGFW_036_ROOT)(
     }
   },
 );
+
+it("dismisses a rejected inventory Adopt once and does not regenerate the same cause", async () => {
+  const owner = await session(randomUUID());
+  const network = observed();
+  await poll(network);
+  const [proposal] = (await proposals()).rows;
+  if (!proposal) throw Error("Missing inventory proposal");
+  const path = "/api/change-sets/" + proposal.id;
+  await expect
+    .poll(
+      async () => {
+        await submitPreparedExpiries(
+          db,
+          tenantId,
+          options.checkPlannedPolicies,
+          options.paths,
+        );
+        return (
+          await app.inject({
+            method: "POST",
+            url: path + "/decision",
+            headers: { origin },
+            cookies: owner,
+            payload: {
+              decision: "reject",
+              revision: proposal.revision,
+              comment: "Keep current inventory",
+            },
+          })
+        ).statusCode;
+      },
+      { timeout: 10000 },
+    )
+    .toBe(204);
+  const scopedId = randomUUID();
+  const assign = (role: string) =>
+    app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      cookies: owner,
+      headers: { origin },
+      payload: {
+        scope: "zone:" + zone.id,
+        principalId: scopedId,
+        kind: "user",
+        role,
+      },
+    });
+  expect((await assign("admin")).statusCode).toBe(204);
+  const scoped = await session(scopedId, false);
+  const inbox = async (cookies = scoped) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ id: string; kind: string; producer?: string }[]>();
+  };
+  const row = {
+    id: proposal.id,
+    kind: "toolEscalated",
+    producer: "inventoryAdopt",
+  };
+  expect((await inbox()).filter((entry) => entry.id === proposal.id)).toEqual([
+    row,
+  ]);
+  const scopedToken = (
+    await app.inject({ url: "/api/change-sets", cookies: scoped })
+  ).json<{ token: string }>().token;
+  expect((await assign("editor")).statusCode).toBe(204);
+  expect(await inbox()).not.toContainEqual(row);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: path + "/dismiss",
+        cookies: scoped,
+        headers: { origin },
+        payload: { token: scopedToken, reason: "Stale authorization" },
+      })
+    ).statusCode,
+  ).toBe(404);
+  const all = async () =>
+    (
+      await app.inject({ url: "/api/change-sets?all=true", cookies: owner })
+    ).json<{ token: string; all: { id: string; current: boolean }[] }>();
+  const newDraft = async (token: string) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/change-sets",
+      headers: { origin },
+      cookies: owner,
+      payload: { token },
+    });
+    expect(response.statusCode, response.body).toBe(204);
+    const updated = await all();
+    const current = updated.all.find((row) => row.current);
+    if (!current) throw new Error("Created draft was not selected");
+    return { token: updated.token, id: current.id };
+  };
+  const landscape = await all();
+  expect(landscape.all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "rejected",
+      takeOver: "managed",
+      canDismiss: true,
+    }),
+  );
+  const firstTab = await newDraft(landscape.token);
+  const secondTab = await newDraft(firstTab.token);
+  expect(secondTab.id).not.toBe(firstTab.id);
+  for (const [action, payload] of [
+    ["take-over", { token: firstTab.token }],
+    ["dismiss", { token: firstTab.token, reason: "Older tab" }],
+  ] as const) {
+    const stale = await app.inject({
+      method: "POST",
+      url: path + "/" + action,
+      headers: { origin },
+      cookies: owner,
+      payload,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+  }
+  const afterStale = await all();
+  expect(afterStale.token).toBe(secondTab.token);
+  expect(afterStale.all.find((entry) => entry.current)?.id).toBe(secondTab.id);
+  expect(afterStale.all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "rejected",
+      canDismiss: true,
+    }),
+  );
+  const dismiss = await app.inject({
+    method: "POST",
+    url: path + "/dismiss",
+    cookies: owner,
+    headers: { origin },
+    payload: {
+      token: secondTab.token,
+      reason: "Retain the currently enforced prefixes",
+    },
+  });
+  expect(dismiss.statusCode, dismiss.body).toBe(204);
+  expect((await inbox(owner)).every((entry) => entry.id !== proposal.id)).toBe(
+    true,
+  );
+  await poll(network);
+  expect((await proposals()).rows).toEqual([]);
+  expect((await all()).all).toContainEqual(
+    expect.objectContaining({
+      id: proposal.id,
+      state: "discarded",
+      takeOver: null,
+      canDismiss: false,
+    }),
+  );
+  changePrefix(network, "10.0.9.0/24");
+  await poll(network);
+  const regenerated = (await proposals()).rows;
+  expect(regenerated).toHaveLength(1);
+  const next = regenerated[0];
+  if (!next) throw new Error("Missing regenerated inventory proposal");
+  expect(next.id).not.toBe(proposal.id);
+  const takeOver = await app.inject({
+    method: "POST",
+    url: "/api/change-sets/" + next.id + "/take-over",
+    headers: { origin },
+    cookies: owner,
+    payload: { token: (await all()).token },
+  });
+  expect(takeOver.statusCode, takeOver.body).toBe(204);
+  expect((await all()).all.find((entry) => entry.current)?.id).toBe(next.id);
+}, 30000);

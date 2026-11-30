@@ -1,10 +1,12 @@
+import { escalatedToolSets } from "./change-sets.js";
 import { pendingEmergencyReviews } from "./emergency-reviews.js";
 import { submittedReviews } from "./approval-review.js";
 import { visibleRejections } from "./review-rejections.js";
 import type { AccessActor } from "./access.js";
+import { hasRole } from "@nsgfw/model/access";
 import { scopedRead } from "./coverage-access.js";
 import type { Database } from "./index.js";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { waitingExpiryProposals } from "./rule-expiry.js";
 
 export function personalInbox(
@@ -31,7 +33,15 @@ export function personalInbox(
         access.grants,
         ready,
       );
-      const actionable = new Set(expiry.map((row) => row.id));
+      const escalated =
+        "sessionHash" in actor
+          ? await escalatedToolSets(trx, tenant, access.grants)
+          : [];
+      const moderated = new Set(escalated.map((row) => row.id));
+      const actionable = new Set([
+        ...expiry.map((row) => row.id),
+        ...moderated,
+      ]);
       const rejections = await visibleRejections(
         trx,
         { tenant, id: actor.id },
@@ -43,13 +53,39 @@ export function personalInbox(
         actor,
         access.grants,
       );
+      const handovers = hasRole(access.grants, "editor")
+        ? (
+            await sql<{ id: string }>`
+        select s.id from change_set s cross join lateral (
+          select id from audit_entry where "setId"=s.id and "tenantId"=s.tenant_id
+            and action='handOverChangeSet' and result='success' order by id desc limit 1
+        ) handover
+        where s.tenant_id=${tenant} and s.owner_id=${actor.id} and not s.discarded
+          and not exists(select from version_commit v where v.set_id=s.id)
+          and not exists(select from current_change_set c where c.tenant_id=s.tenant_id
+            and c.owner_id=s.owner_id and c.set_id=s.id)
+          and not exists(select from audit_entry where "setId"=s.id and "actorId"=s.owner_id
+            and action='selectChangeSet' and result='success' and id>handover.id)
+        order by handover.id desc`.execute(trx)
+          ).rows
+        : [];
       return [
-        ...expiry,
-        ...inventory.map(({ id }) => ({
+        ...escalated.map(({ id, producer }) => ({
           id,
-          kind: "inventoryAdopt" as const,
-          canTakeOver: true,
+          producer,
+          kind: "toolEscalated" as const,
         })),
+        ...handovers
+          .filter(({ id }) => !moderated.has(id))
+          .map(({ id }) => ({ id, kind: "handover" as const })),
+        ...expiry,
+        ...inventory
+          .filter(({ id }) => !moderated.has(id))
+          .map(({ id }) => ({
+            id,
+            kind: "inventoryAdopt" as const,
+            canTakeOver: true,
+          })),
         ...afterwards
           .filter(
             ({ review }) =>
@@ -61,16 +97,19 @@ export function personalInbox(
             kind: "postCommit" as const,
             review,
           })),
-        ...rejections.map(({ id, revision, reason }) => ({
-          id,
-          revision,
-          kind: "rejection" as const,
-          reason,
-        })),
+        ...rejections
+          .filter(({ id }) => !moderated.has(id))
+          .map(({ id, revision, reason }) => ({
+            id,
+            revision,
+            kind: "rejection" as const,
+            reason,
+          })),
         ...reviews
           .filter(
             (row) =>
               !actionable.has(row.id) &&
+              !handovers.some((handover) => handover.id === row.id) &&
               (row.waitingForApproval ||
                 row.waitingForCommit ||
                 row.proposalCommit),
