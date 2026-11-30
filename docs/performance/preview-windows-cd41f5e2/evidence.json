@@ -1,0 +1,2442 @@
+[
+  {
+    "variant": "one",
+    "rawPath": "E:/nsgfw-128-api-cd41f5e2-20261130T014346Z/full-5ff93223",
+    "warmFollowUp": null,
+    "gates": {
+      "availableMiB": 164619,
+      "commitFreeBytes": 114463145984,
+      "cFreeBytes": 38599081984,
+      "eFreeBytes": 1190553448448,
+      "vmAvailableKiB": 122470816,
+      "imageId": "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d",
+      "sourceTree": "c76a96d420ccfb2ccfb7f0c9046cacc18b724676"
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d amd64 [\"nsgfw@sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "cgroups": {
+      "api": {
+        "memoryPeakBytes": 2616897536,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 133420511,
+        "user_usec": 118207351,
+        "system_usec": 15213160,
+        "nr_periods": 916,
+        "nr_throttled": 473,
+        "throttled_usec": 54711564,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "nodeMaxRssKiB": 2532704
+      },
+      "db": {
+        "memoryPeakBytes": 931659776,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 208864391,
+        "user_usec": 166645761,
+        "system_usec": 42218630,
+        "nr_periods": 1811,
+        "nr_throttled": 414,
+        "throttled_usec": 131321628,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0
+      },
+      "seed": {
+        "memoryPeakBytes": 464207872,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 6615237,
+        "user_usec": 5823159,
+        "system_usec": 792077,
+        "nr_periods": 263,
+        "nr_throttled": 3,
+        "throttled_usec": 249335,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0
+      },
+      "client": {
+        "memoryPeakBytes": 400941056,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 19936515,
+        "user_usec": 18599699,
+        "system_usec": 1336815,
+        "nr_periods": 878,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 3221225472,
+        "swapMaxBytes": 0
+      }
+    },
+    "aggregateApiCpuUsageSeconds": 133.420511,
+    "apiPeakSumUpperBoundBytes": 2616897536,
+    "postgresWaitPeakBackendsByStateAndEvent": {
+      "active//": 9,
+      "active/Client/ClientRead": 1,
+      "active/Client/ClientWrite": 1,
+      "active/IO/BuffileRead": 1,
+      "idle in transaction//": 1,
+      "idle in transaction/Client/ClientRead": 5,
+      "idle//": 1,
+      "idle/Client/ClientRead": 12
+    },
+    "postgresWaitSampleCount": 13,
+    "cases": {
+      "1": {
+        "summary": {
+          "size": 1,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 25441.835494,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T01:47:14.912411696Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1662.387,
+          "p95": 2797.996,
+          "max": 2982.038
+        },
+        "editThroughReadyMs": {
+          "p50": 17651.652,
+          "p95": 25441.835,
+          "max": 25628.43
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 15989.265,
+          "p95": 22459.797,
+          "max": 22938.395
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 9691
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 7,
+            "ms": 5494
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 7,
+            "ms": 1464
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 2
+          }
+        ],
+        "samples": [
+          {
+            "size": 1,
+            "id": "e-1-0-0",
+            "ms": 5314.208087,
+            "editMs": 728.8370669999995,
+            "pending": 19,
+            "logUtc": "2026-11-30T01:47:13.940830877Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-1",
+            "ms": 12402.46977,
+            "editMs": 1159.9347049999997,
+            "pending": 65,
+            "logUtc": "2026-11-30T01:47:13.994649994Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-2",
+            "ms": 8387.915846,
+            "editMs": 1067.9623339999998,
+            "pending": 37,
+            "logUtc": "2026-11-30T01:47:14.050605816Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-3",
+            "ms": 14580.174807,
+            "editMs": 1304.6706320000003,
+            "pending": 81,
+            "logUtc": "2026-11-30T01:47:14.098607929Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-4",
+            "ms": 10602.093498000002,
+            "editMs": 1246.879433,
+            "pending": 50,
+            "logUtc": "2026-11-30T01:47:14.166200039Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-5",
+            "ms": 17651.651945999998,
+            "editMs": 1662.3873999999996,
+            "pending": 109,
+            "logUtc": "2026-11-30T01:47:14.225296089Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-6",
+            "ms": 18951.687679,
+            "editMs": 1821.974409,
+            "pending": 123,
+            "logUtc": "2026-11-30T01:47:14.273113193Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-7",
+            "ms": 16181.147575,
+            "editMs": 1504.5187460000002,
+            "pending": 93,
+            "logUtc": "2026-11-30T01:47:14.325377393Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-8",
+            "ms": 18453.205177,
+            "editMs": 1735.1329860000005,
+            "pending": 116,
+            "logUtc": "2026-11-30T01:47:14.374060486Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-9",
+            "ms": 17057.815101,
+            "editMs": 1393.5345629999997,
+            "pending": 105,
+            "logUtc": "2026-11-30T01:47:14.425797102Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-10",
+            "ms": 5888.141495,
+            "editMs": 939.9275439999997,
+            "pending": 21,
+            "logUtc": "2026-11-30T01:47:14.474771948Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-11",
+            "ms": 19783.246619999998,
+            "editMs": 2089.313362,
+            "pending": 130,
+            "logUtc": "2026-11-30T01:47:14.520209889Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-12",
+            "ms": 7447.860377,
+            "editMs": 847.4875459999994,
+            "pending": 31,
+            "logUtc": "2026-11-30T01:47:14.571753257Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-13",
+            "ms": 22044.302724,
+            "editMs": 2413.305979,
+            "pending": 146,
+            "logUtc": "2026-11-30T01:47:14.623004782Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-14",
+            "ms": 22134.456543,
+            "editMs": 2199.191067,
+            "pending": 151,
+            "logUtc": "2026-11-30T01:47:14.670210401Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-15",
+            "ms": 23029.413479000003,
+            "editMs": 2559.741525,
+            "pending": 158,
+            "logUtc": "2026-11-30T01:47:14.721810621Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-16",
+            "ms": 20941.181039,
+            "editMs": 2307.2312960000004,
+            "pending": 139,
+            "logUtc": "2026-11-30T01:47:14.770054784Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-17",
+            "ms": 25441.835494,
+            "editMs": 2982.038394,
+            "pending": 182,
+            "logUtc": "2026-11-30T01:47:14.818430283Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-18",
+            "ms": 25628.430479000002,
+            "editMs": 2690.035771,
+            "pending": 186,
+            "logUtc": "2026-11-30T01:47:14.864783204Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-19",
+            "ms": 24045.36836,
+            "editMs": 2797.9963159999998,
+            "pending": 170,
+            "logUtc": "2026-11-30T01:47:14.912114367Z"
+          }
+        ]
+      },
+      "200": {
+        "summary": {
+          "size": 200,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 24213.441712,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T01:47:44.732936711Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1218.453,
+          "p95": 2605.419,
+          "max": 2699.642
+        },
+        "editThroughReadyMs": {
+          "p50": 17133.307,
+          "p95": 24213.442,
+          "max": 24494.013
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 15914.855,
+          "p95": 21608.023,
+          "max": 21794.371
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 10426
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 5,
+            "ms": 5045
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 5,
+            "ms": 1374
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 200,
+            "id": "e-200-0-0",
+            "ms": 5886.259651,
+            "editMs": 453.6726950000011,
+            "pending": 21,
+            "logUtc": "2026-11-30T01:47:42.098547844Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-1",
+            "ms": 5675.608141999997,
+            "editMs": 533.9076759999953,
+            "pending": 21,
+            "logUtc": "2026-11-30T01:47:42.235545044Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-2",
+            "ms": 2886.226711999996,
+            "editMs": 344.5498829999997,
+            "pending": 5,
+            "logUtc": "2026-11-30T01:47:42.361397643Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-3",
+            "ms": 15375.528135,
+            "editMs": 617.9722859999965,
+            "pending": 93,
+            "logUtc": "2026-11-30T01:47:42.491832576Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-4",
+            "ms": 2799.8042980000027,
+            "editMs": 273.0047360000026,
+            "pending": 5,
+            "logUtc": "2026-11-30T01:47:42.628373651Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-5",
+            "ms": 12990.723585,
+            "editMs": 941.1820799999987,
+            "pending": 73,
+            "logUtc": "2026-11-30T01:47:42.774785751Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-6",
+            "ms": 10917.744134999994,
+            "editMs": 758.3611739999978,
+            "pending": 59,
+            "logUtc": "2026-11-30T01:47:42.934282868Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-7",
+            "ms": 11187.890646,
+            "editMs": 852.8784630000009,
+            "pending": 60,
+            "logUtc": "2026-11-30T01:47:43.088950908Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-8",
+            "ms": 23521.401768999996,
+            "editMs": 2517.102687999999,
+            "pending": 169,
+            "logUtc": "2026-11-30T01:47:43.250521759Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-9",
+            "ms": 24494.012618999994,
+            "editMs": 2699.6420999999973,
+            "pending": 179,
+            "logUtc": "2026-11-30T01:47:43.399374182Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-10",
+            "ms": 17133.307475,
+            "editMs": 1218.4526299999998,
+            "pending": 108,
+            "logUtc": "2026-11-30T01:47:43.534291384Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-11",
+            "ms": 18585.579182,
+            "editMs": 1420.8069749999995,
+            "pending": 117,
+            "logUtc": "2026-11-30T01:47:43.669885844Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-12",
+            "ms": 16835.380433000006,
+            "editMs": 1090.1015470000057,
+            "pending": 105,
+            "logUtc": "2026-11-30T01:47:43.798460121Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-13",
+            "ms": 18337.159595999998,
+            "editMs": 1305.2869509999946,
+            "pending": 119,
+            "logUtc": "2026-11-30T01:47:43.936733087Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-14",
+            "ms": 20016.046565000004,
+            "editMs": 1804.352512000005,
+            "pending": 134,
+            "logUtc": "2026-11-30T01:47:44.064579133Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-15",
+            "ms": 23129.577524,
+            "editMs": 1907.4797210000033,
+            "pending": 165,
+            "logUtc": "2026-11-30T01:47:44.192357956Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-16",
+            "ms": 21338.830992999996,
+            "editMs": 2086.1713549999986,
+            "pending": 145,
+            "logUtc": "2026-11-30T01:47:44.325498042Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-17",
+            "ms": 19827.402074999998,
+            "editMs": 1714.6837470000028,
+            "pending": 132,
+            "logUtc": "2026-11-30T01:47:44.453963875Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-18",
+            "ms": 24213.441712,
+            "editMs": 2605.4190439999948,
+            "pending": 172,
+            "logUtc": "2026-11-30T01:47:44.592966267Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-19",
+            "ms": 22528.119819,
+            "editMs": 2400.373470999999,
+            "pending": 159,
+            "logUtc": "2026-11-30T01:47:44.732883289Z"
+          }
+        ]
+      },
+      "201": {
+        "summary": {
+          "size": 201,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 21695.936108,
+          "errors": 0,
+          "passed": true,
+          "logUtc": "2026-11-30T01:48:13.213500911Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1746.559,
+          "p95": 2869.291,
+          "max": 2978.206
+        },
+        "editThroughReadyMs": {
+          "p50": 14244.068,
+          "p95": 21695.936,
+          "max": 21787.242
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 12864.619,
+          "p95": 18809.035,
+          "max": 18826.645
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 9619
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 4,
+            "ms": 2771
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 4,
+            "ms": 633
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 201,
+            "id": "e-201-0-0",
+            "ms": 3156.6402439999947,
+            "editMs": 590.7990859999991,
+            "pending": 5,
+            "logUtc": "2026-11-30T01:48:10.060746806Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-1",
+            "ms": 3142.565367000003,
+            "editMs": 704.1552499999962,
+            "pending": 4,
+            "logUtc": "2026-11-30T01:48:10.232443205Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-2",
+            "ms": 5036.967861000005,
+            "editMs": 899.4294660000014,
+            "pending": 18,
+            "logUtc": "2026-11-30T01:48:10.394908904Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-3",
+            "ms": 9057.360590999997,
+            "editMs": 1213.102945999999,
+            "pending": 48,
+            "logUtc": "2026-11-30T01:48:10.568789327Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-4",
+            "ms": 4850.921404999994,
+            "editMs": 816.2416679999951,
+            "pending": 17,
+            "logUtc": "2026-11-30T01:48:10.732768230Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-5",
+            "ms": 10945.230440000007,
+            "editMs": 1446.3871199999994,
+            "pending": 61,
+            "logUtc": "2026-11-30T01:48:10.894039907Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-6",
+            "ms": 6442.566046,
+            "editMs": 1140.6593120000034,
+            "pending": 28,
+            "logUtc": "2026-11-30T01:48:11.070339152Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-7",
+            "ms": 21695.936108,
+            "editMs": 2869.2914660000024,
+            "pending": 165,
+            "logUtc": "2026-11-30T01:48:11.241414691Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-8",
+            "ms": 20486.350344,
+            "editMs": 2675.051501999995,
+            "pending": 151,
+            "logUtc": "2026-11-30T01:48:11.407363407Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-9",
+            "ms": 21787.241584000003,
+            "editMs": 2978.206481000001,
+            "pending": 166,
+            "logUtc": "2026-11-30T01:48:11.582622699Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-10",
+            "ms": 12801.208199999994,
+            "editMs": 1659.855767000001,
+            "pending": 80,
+            "logUtc": "2026-11-30T01:48:11.747009146Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-11",
+            "ms": 13904.963743,
+            "editMs": 1040.344981999995,
+            "pending": 87,
+            "logUtc": "2026-11-30T01:48:11.903897521Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-12",
+            "ms": 14244.068332000003,
+            "editMs": 1746.5585070000016,
+            "pending": 92,
+            "logUtc": "2026-11-30T01:48:12.064060395Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-13",
+            "ms": 17895.213286,
+            "editMs": 1946.4736740000008,
+            "pending": 128,
+            "logUtc": "2026-11-30T01:48:12.229666229Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-14",
+            "ms": 16598.976295,
+            "editMs": 2045.0245030000005,
+            "pending": 115,
+            "logUtc": "2026-11-30T01:48:12.388864727Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-15",
+            "ms": 15233.727438000002,
+            "editMs": 1865.973199,
+            "pending": 103,
+            "logUtc": "2026-11-30T01:48:12.560327745Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-16",
+            "ms": 19299.505935,
+            "editMs": 2296.6614710000067,
+            "pending": 143,
+            "logUtc": "2026-11-30T01:48:12.715378893Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-17",
+            "ms": 17895.942520999997,
+            "editMs": 2201.5899890000073,
+            "pending": 126,
+            "logUtc": "2026-11-30T01:48:12.877309551Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-18",
+            "ms": 19298.399182,
+            "editMs": 2424.7787009999956,
+            "pending": 140,
+            "logUtc": "2026-11-30T01:48:13.042694136Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-19",
+            "ms": 20485.764567000006,
+            "editMs": 2807.592413999999,
+            "pending": 154,
+            "logUtc": "2026-11-30T01:48:13.213443338Z"
+          }
+        ]
+      }
+    },
+    "cleanupRemaining": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "rawLogSha256": {
+      "api.log": "289fbaed04a20800e99c68c2aeed9d6bcc9f767e0e36e7ab1373e292fbc40f99",
+      "cleanup.log": "7148cec895afc13d02e85cec6b4955e77fe28eac6a99ec577a59e4a5e83ee701",
+      "client.log": "29fd5d39fc16bf644a9b9c1ea9a57cbf345eccde83eb7f0611778f6545014acf",
+      "db.log": "bdc0a09e63ddbe93bb54b7a952a6a81ab6ba484a44af4519cb8467c584855003",
+      "final-api.log": "317ed6325ed52197c97431ce52da964c127d390f6a7f81a2dfe414f8c3688306",
+      "final-db.log": "6a8df0e211b41874cfd3843f6afbf08eefebdc1923a8657cd4cc7068486a549a",
+      "headroom.log": "bf7b002ae3c02da2a988574e4b31721632c6ecea2ff578786252e599059515f3",
+      "launch-api.log": "ccf38533c8c1b4da9fcc7311caf0101a275ea57943ef8fdea58395339a76fb8b",
+      "launch-client.log": "b87f361896e684ecaecf1fd878a14f44cc715616bfb4897efa341266fc3c7c68",
+      "launch-db.log": "e2ab67ef4fb21bf9f8d7e905c9fb45bfa4fc2e76fa1c770cdbad2657deb24528",
+      "launch-seed.log": "f17ab9e959a7c26ea16e7d6be2f81d1935216d61f0b0d5c44c7bcdc62b868810",
+      "metrics-nsgfw-128-full-5ff93223-api.log": "882ba42271b99515c82797aff0ad06838eab068a70014b7381427b2c596e0801",
+      "metrics-nsgfw-128-full-5ff93223-client.log": "367b8041c89620a48d1fc60fe959f48414a7f077a1e176e574f654c801d3a2e8",
+      "metrics-nsgfw-128-full-5ff93223-db.log": "e64c2174269d397490150412989a1e4cd2413aadc2654baae9ad1f1f10cf625c",
+      "metrics-nsgfw-128-full-5ff93223-seed.log": "7d4d6addd1722347037359645911c60f60bf7ec5c88d9c8e4a546d00d5e81e2b",
+      "network.log": "cd6057d420bda186b8422ac0d649e69d7bc3b85ee9edff73f29f89c5ab22ec20",
+      "pg-waits.log": "32a9e849b89a7ca6e7e1b7b9ff26b2cb4931d12c565526815ab110b19b7bbba4",
+      "preflight.log": "b77afc92d60b0694d909d778c57a54c4228b627afb994be56522b92aaafa9c09",
+      "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "8e1574191cff9c511b7d0978a1339f095ffb5b9f033f9f40161423b2fd47b764",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-api.log": "72f3a41769ea3c40d1b7ab7b95e40f559a16f25b5f2f76e37cea7d90d817ed5e",
+      "state-client.log": "a824b80d0429cafa62b8a261b03503048d6fcd4b936d7a793b3a86334decf558",
+      "state-db.log": "08ce0c8e1d82377774c4b5ac9f24a3bd29a7cef3ca652463ddbb7943592d4028",
+      "state-seed.log": "9e6aedaebb692f8fc85d3e04f76811e0229479a53405d2dbc55f73e461e4394c"
+    },
+    "cleanupLog": [
+      "nsgfw-128-full-5ff93223-client",
+      "nsgfw-128-full-5ff93223-api",
+      "nsgfw-128-full-5ff93223-api",
+      "nsgfw-128-full-5ff93223-seed",
+      "nsgfw-128-full-5ff93223-db",
+      "nsgfw-128-full-5ff93223"
+    ]
+  },
+  {
+    "variant": "two",
+    "rawPath": "E:/nsgfw-128-api-cd41f5e2-20261130T014346Z/full-c1755168",
+    "warmFollowUp": null,
+    "gates": {
+      "availableMiB": 145309,
+      "commitFreeBytes": 101492441088,
+      "cFreeBytes": 38464708608,
+      "eFreeBytes": 1190531518464,
+      "vmAvailableKiB": 122508180,
+      "imageId": "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d"
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d amd64 [\"nsgfw@sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "cgroups": {
+      "api": {
+        "memoryPeakBytes": 1853935616,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 87372149,
+        "user_usec": 78767558,
+        "system_usec": 8604590,
+        "nr_periods": 887,
+        "nr_throttled": 221,
+        "throttled_usec": 20958220,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "nodeMaxRssKiB": 1800536
+      },
+      "api2": {
+        "memoryPeakBytes": 1822658560,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 86090905,
+        "user_usec": 77374555,
+        "system_usec": 8716350,
+        "nr_periods": 852,
+        "nr_throttled": 207,
+        "throttled_usec": 23147185,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "nodeMaxRssKiB": 1779956
+      },
+      "db": {
+        "memoryPeakBytes": 989274112,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 201535455,
+        "user_usec": 160391952,
+        "system_usec": 41143502,
+        "nr_periods": 1720,
+        "nr_throttled": 500,
+        "throttled_usec": 380648634,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0
+      },
+      "seed": {
+        "memoryPeakBytes": 457715712,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 5722264,
+        "user_usec": 5162299,
+        "system_usec": 559964,
+        "nr_periods": 243,
+        "nr_throttled": 4,
+        "throttled_usec": 310667,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0
+      },
+      "client": {
+        "memoryPeakBytes": 488726528,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 20770858,
+        "user_usec": 19164428,
+        "system_usec": 1606430,
+        "nr_periods": 808,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 3221225472,
+        "swapMaxBytes": 0
+      }
+    },
+    "aggregateApiCpuUsageSeconds": 173.463054,
+    "apiPeakSumUpperBoundBytes": 3676594176,
+    "postgresWaitPeakBackendsByStateAndEvent": {
+      "active//": 13,
+      "active/Client/ClientRead": 2,
+      "active/Client/ClientWrite": 1,
+      "active/Timeout/VacuumDelay": 1,
+      "idle in transaction//": 2,
+      "idle in transaction/Client/ClientRead": 13,
+      "idle//": 1,
+      "idle/Client/ClientRead": 24
+    },
+    "postgresWaitSampleCount": 11,
+    "cases": {
+      "1": {
+        "summary": {
+          "size": 1,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 22380.66848,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T01:51:09.287829904Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 2073.564,
+          "p95": 3072.62,
+          "max": 3135.888
+        },
+        "editThroughReadyMs": {
+          "p50": 17043.932,
+          "p95": 22380.668,
+          "max": 22384.506
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 14970.367,
+          "p95": 21129.598,
+          "max": 21330.946
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 19146
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 10,
+            "ms": 17678
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 10,
+            "ms": 3667
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 22,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 1,
+            "id": "e-1-0-0",
+            "ms": 22384.505543,
+            "editMs": 1254.9079689999999,
+            "pending": 134,
+            "logUtc": "2026-11-30T01:51:08.174308081Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-1",
+            "ms": 7829.866892,
+            "editMs": 928.6359350000002,
+            "pending": 25,
+            "logUtc": "2026-11-30T01:51:08.234807457Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-2",
+            "ms": 9123.507808,
+            "editMs": 1524.8713440000001,
+            "pending": 30,
+            "logUtc": "2026-11-30T01:51:08.288232071Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-3",
+            "ms": 22380.66848,
+            "editMs": 1049.7228850000001,
+            "pending": 130,
+            "logUtc": "2026-11-30T01:51:08.349337303Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-4",
+            "ms": 20917.55874,
+            "editMs": 2550.8078719999994,
+            "pending": 119,
+            "logUtc": "2026-11-30T01:51:08.402203878Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-5",
+            "ms": 16916.711463,
+            "editMs": 1982.737201,
+            "pending": 74,
+            "logUtc": "2026-11-30T01:51:08.463423589Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-6",
+            "ms": 19296.058897,
+            "editMs": 2452.5384299999996,
+            "pending": 106,
+            "logUtc": "2026-11-30T01:51:08.513980581Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-7",
+            "ms": 20046.339775,
+            "editMs": 2665.4347290000005,
+            "pending": 104,
+            "logUtc": "2026-11-30T01:51:08.564527273Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-8",
+            "ms": 14818.691401999999,
+            "editMs": 2306.5163869999997,
+            "pending": 64,
+            "logUtc": "2026-11-30T01:51:08.619374108Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-9",
+            "ms": 21331.759234,
+            "editMs": 2874.6970200000005,
+            "pending": 116,
+            "logUtc": "2026-11-30T01:51:08.683176644Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-10",
+            "ms": 21228.168643999998,
+            "editMs": 3135.888054000001,
+            "pending": 118,
+            "logUtc": "2026-11-30T01:51:08.740042824Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-11",
+            "ms": 17043.931527,
+            "editMs": 2073.5643099999998,
+            "pending": 74,
+            "logUtc": "2026-11-30T01:51:08.795447553Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-12",
+            "ms": 16629.604569,
+            "editMs": 2193.7512150000002,
+            "pending": 77,
+            "logUtc": "2026-11-30T01:51:08.851930948Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-13",
+            "ms": 18324.870865999997,
+            "editMs": 2743.5410489999995,
+            "pending": 89,
+            "logUtc": "2026-11-30T01:51:08.910695334Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-14",
+            "ms": 12123.766393999998,
+            "editMs": 1750.0372230000003,
+            "pending": 46,
+            "logUtc": "2026-11-30T01:51:08.968812133Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-15",
+            "ms": 20745.737383,
+            "editMs": 2971.311315,
+            "pending": 111,
+            "logUtc": "2026-11-30T01:51:09.023505111Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-16",
+            "ms": 21904.881442,
+            "editMs": 3072.6200129999997,
+            "pending": 128,
+            "logUtc": "2026-11-30T01:51:09.086868364Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-17",
+            "ms": 10626.920527,
+            "editMs": 1371.5930309999994,
+            "pending": 37,
+            "logUtc": "2026-11-30T01:51:09.162308680Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-18",
+            "ms": 12123.678779,
+            "editMs": 1622.5047089999998,
+            "pending": 48,
+            "logUtc": "2026-11-30T01:51:09.227466914Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-19",
+            "ms": 15336.957502,
+            "editMs": 1830.9722499999998,
+            "pending": 62,
+            "logUtc": "2026-11-30T01:51:09.287593604Z"
+          }
+        ]
+      },
+      "200": {
+        "summary": {
+          "size": 200,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 23560.314088999996,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T01:51:39.454260174Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1134.37,
+          "p95": 1949.481,
+          "max": 2026.222
+        },
+        "editThroughReadyMs": {
+          "p50": 17566.57,
+          "p95": 23560.314,
+          "max": 24348.15
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 15978.677,
+          "p95": 22520.114,
+          "max": 23406.174
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 16299
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 10,
+            "ms": 15772
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 10,
+            "ms": 4755
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 25,
+            "ms": 2
+          }
+        ],
+        "samples": [
+          {
+            "size": 200,
+            "id": "e-200-0-0",
+            "ms": 22335.926423000004,
+            "editMs": 747.9485450000029,
+            "pending": 138,
+            "logUtc": "2026-11-30T01:51:36.696675701Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-1",
+            "ms": 3063.799856999998,
+            "editMs": 282.9580569999998,
+            "pending": 8,
+            "logUtc": "2026-11-30T01:51:36.845982158Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-2",
+            "ms": 6263.219548000001,
+            "editMs": 481.90290900000036,
+            "pending": 25,
+            "logUtc": "2026-11-30T01:51:36.985499431Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-3",
+            "ms": 15760.215618999999,
+            "editMs": 1356.655437999998,
+            "pending": 72,
+            "logUtc": "2026-11-30T01:51:37.157630314Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-4",
+            "ms": 22559.502394,
+            "editMs": 1034.355378999997,
+            "pending": 141,
+            "logUtc": "2026-11-30T01:51:37.312884992Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-5",
+            "ms": 23375.083470999998,
+            "editMs": 854.9693259999985,
+            "pending": 144,
+            "logUtc": "2026-11-30T01:51:37.458088548Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-6",
+            "ms": 15970.692587999998,
+            "editMs": 1246.88076,
+            "pending": 79,
+            "logUtc": "2026-11-30T01:51:37.615041332Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-7",
+            "ms": 10855.877891,
+            "editMs": 380.01411799999914,
+            "pending": 47,
+            "logUtc": "2026-11-30T01:51:37.770527843Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-8",
+            "ms": 24348.150075999998,
+            "editMs": 941.976542999997,
+            "pending": 161,
+            "logUtc": "2026-11-30T01:51:37.913273902Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-9",
+            "ms": 17566.570282999997,
+            "editMs": 1587.8928009999981,
+            "pending": 89,
+            "logUtc": "2026-11-30T01:51:38.042943214Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-10",
+            "ms": 3057.1675270000014,
+            "editMs": 638.6640180000031,
+            "pending": 7,
+            "logUtc": "2026-11-30T01:51:38.171419885Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-11",
+            "ms": 3063.265353999999,
+            "editMs": 553.7088949999998,
+            "pending": 7,
+            "logUtc": "2026-11-30T01:51:38.305349382Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-12",
+            "ms": 16271.357443,
+            "editMs": 1527.9401450000005,
+            "pending": 80,
+            "logUtc": "2026-11-30T01:51:38.437070704Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-13",
+            "ms": 23560.314088999996,
+            "editMs": 1134.3699119999983,
+            "pending": 142,
+            "logUtc": "2026-11-30T01:51:38.563821130Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-14",
+            "ms": 21161.823897000002,
+            "editMs": 1683.840691999998,
+            "pending": 123,
+            "logUtc": "2026-11-30T01:51:38.718540577Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-15",
+            "ms": 17170.587279000003,
+            "editMs": 1459.0714530000005,
+            "pending": 87,
+            "logUtc": "2026-11-30T01:51:38.883977193Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-16",
+            "ms": 21364.762151,
+            "editMs": 2026.2220779999952,
+            "pending": 122,
+            "logUtc": "2026-11-30T01:51:39.028610928Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-17",
+            "ms": 19965.840838999997,
+            "editMs": 1949.4806039999967,
+            "pending": 102,
+            "logUtc": "2026-11-30T01:51:39.182599923Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-18",
+            "ms": 21669.243040999998,
+            "editMs": 1791.6670330000015,
+            "pending": 127,
+            "logUtc": "2026-11-30T01:51:39.321083419Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-19",
+            "ms": 19378.950843999995,
+            "editMs": 1863.4515890000002,
+            "pending": 98,
+            "logUtc": "2026-11-30T01:51:39.454100166Z"
+          }
+        ]
+      },
+      "201": {
+        "summary": {
+          "size": 201,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 15833.195238,
+          "errors": 0,
+          "passed": true,
+          "logUtc": "2026-11-30T01:52:02.542712331Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1528.435,
+          "p95": 2369.1,
+          "max": 2429.725
+        },
+        "editThroughReadyMs": {
+          "p50": 9948.955,
+          "p95": 15833.195,
+          "max": 16376.039
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 8404.929,
+          "p95": 13464.095,
+          "max": 13946.314
+        },
+        "statementDeltas": [
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 20,
+            "ms": 13759
+          },
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 7,
+            "ms": 8678
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 7,
+            "ms": 1983
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 201,
+            "id": "e-201-0-0",
+            "ms": 3056.8750289999953,
+            "editMs": 958.8075649999955,
+            "pending": 6,
+            "logUtc": "2026-11-30T01:51:59.378544180Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-1",
+            "ms": 3147.7768970000106,
+            "editMs": 710.4398530000035,
+            "pending": 6,
+            "logUtc": "2026-11-30T01:51:59.544266317Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-2",
+            "ms": 6247.618633999991,
+            "editMs": 1094.0470520000017,
+            "pending": 25,
+            "logUtc": "2026-11-30T01:51:59.709700271Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-3",
+            "ms": 3349.914014000009,
+            "editMs": 795.9891110000026,
+            "pending": 7,
+            "logUtc": "2026-11-30T01:51:59.866559103Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-4",
+            "ms": 6248.437289999994,
+            "editMs": 881.815122,
+            "pending": 27,
+            "logUtc": "2026-11-30T01:52:00.025555340Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-5",
+            "ms": 3455.156787,
+            "editMs": 1174.3838830000022,
+            "pending": 7,
+            "logUtc": "2026-11-30T01:52:00.180907996Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-6",
+            "ms": 13350.446434000005,
+            "editMs": 1725.8774489999996,
+            "pending": 83,
+            "logUtc": "2026-11-30T01:52:00.339906150Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-7",
+            "ms": 11447.656441,
+            "editMs": 1422.905267000002,
+            "pending": 54,
+            "logUtc": "2026-11-30T01:52:00.499254231Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-8",
+            "ms": 9060.190968000003,
+            "editMs": 1275.822408,
+            "pending": 46,
+            "logUtc": "2026-11-30T01:52:00.659388364Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-9",
+            "ms": 14186.979461000003,
+            "editMs": 1802.153542,
+            "pending": 84,
+            "logUtc": "2026-11-30T01:52:00.832053012Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-10",
+            "ms": 8160.8850509999975,
+            "editMs": 1528.4348369999934,
+            "pending": 35,
+            "logUtc": "2026-11-30T01:52:01.012886077Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-11",
+            "ms": 9948.954820000006,
+            "editMs": 1665.1038160000026,
+            "pending": 45,
+            "logUtc": "2026-11-30T01:52:01.189002797Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-12",
+            "ms": 14829.627209999991,
+            "editMs": 1900.2867019999976,
+            "pending": 92,
+            "logUtc": "2026-11-30T01:52:01.345907952Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-13",
+            "ms": 15378.004295999992,
+            "editMs": 2062.2618189999994,
+            "pending": 92,
+            "logUtc": "2026-11-30T01:52:01.514058009Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-14",
+            "ms": 14630.010629000004,
+            "editMs": 1995.5269550000012,
+            "pending": 92,
+            "logUtc": "2026-11-30T01:52:01.679819676Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-15",
+            "ms": 15469.433191000004,
+            "editMs": 2157.202970999999,
+            "pending": 96,
+            "logUtc": "2026-11-30T01:52:01.876902740Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-16",
+            "ms": 16376.039028,
+            "editMs": 2429.725262,
+            "pending": 111,
+            "logUtc": "2026-11-30T01:52:02.046671817Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-17",
+            "ms": 9745.896839,
+            "editMs": 1340.9682880000037,
+            "pending": 44,
+            "logUtc": "2026-11-30T01:52:02.214988356Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-18",
+            "ms": 15730.174764999996,
+            "editMs": 2277.449848999997,
+            "pending": 106,
+            "logUtc": "2026-11-30T01:52:02.385769654Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-19",
+            "ms": 15833.195238,
+            "editMs": 2369.100255999998,
+            "pending": 97,
+            "logUtc": "2026-11-30T01:52:02.542628167Z"
+          }
+        ]
+      }
+    },
+    "cleanupRemaining": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "rawLogSha256": {
+      "api.log": "4b125135710e7b39166e41be6defc3a4fcfa3d0f64a1bc5b92ffc440d8f72430",
+      "api2.log": "14025618185477a86b2c691b92393659e5f48fcafb7c2030bec3a6232c08ffc9",
+      "cleanup.log": "42370f754ecff11e5bb5a662b4c78bd27eaa411f90e37dbe9127a13729a28cc5",
+      "client.log": "e4380184d94d78f84e1a189e1f019e42f6fe4a4f10328bd3979ab7a1314e4215",
+      "db.log": "a459742a4ba19447abef8063702ac134cbc18ae2ae642a01b461cec17ab07b65",
+      "final-api.log": "c62cefa9d0dd0ce83fb6fdaebf59e5236053905b1870f98712f19c272b79fe65",
+      "final-api2.log": "9c7247ec7c47c63b7dbcd573f5558949e34d2a363e30a1058aea7e72dae50a7a",
+      "final-db.log": "64176ff686853e0ac07810a062aebd0e8397a8a4981c5831850427dad47e3ae6",
+      "headroom.log": "16269887c003093b07d949cc6f7322e78c4a445d9271fc7b3c6f40ed05468068",
+      "launch-api.log": "e4e21d1f93d14c7977740e2f67663598c20369f3721ce499c0fbe60d57148000",
+      "launch-api2.log": "46c218413803cc658d9dea9885f90934c6e63240bd86a825f28d23a56ad5a367",
+      "launch-client.log": "57db5818b58ca69f363a95a1a26876387b3a6cdfa5ac7b76f36390d810d79749",
+      "launch-db.log": "803c397475e1055ec89a3513c282f592332556a12d9a445d8a2cb9c87b2971e7",
+      "launch-seed.log": "3ef934cbd78b3337991c2071c5fe6277bace30b0711cae04e856ef7c7aec3cd7",
+      "metrics-nsgfw-128-full-c1755168-api.log": "a12329d31996193b1113446854f22d50c5c553a6f2cb8c8492dee77e7e9dd8ba",
+      "metrics-nsgfw-128-full-c1755168-api2.log": "a0015b1138691d3996ad33d871a79bf56c23126c04be44f2369d1e87152a9512",
+      "metrics-nsgfw-128-full-c1755168-client.log": "4094c0bf4fc0e8685d16127c9c9e385e141e7e9f8b54e4a261a7f5ea6137cfcd",
+      "metrics-nsgfw-128-full-c1755168-db.log": "29056396f6045d591d2294822f40fc1f58e71e7d84b15fa8fbc32bd132e249fe",
+      "metrics-nsgfw-128-full-c1755168-seed.log": "afca3072a60a000f834b67641f93500c97323db3f844d31d7555016ffa508e21",
+      "network.log": "f1da1af3395716a969201d24998ff3e055f020432b017d5231147df06612fdb3",
+      "pg-waits.log": "8c29a7b966665a07d47049c3929c54d61783b129f3ff60964edf316ccf4bb227",
+      "preflight.log": "b77afc92d60b0694d909d778c57a54c4228b627afb994be56522b92aaafa9c09",
+      "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-api2.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "dd07ae89a9c5f756973232ec6712f23fcf2ddf6f87d2d16e54cdbe998a0163f3",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-api.log": "1709f7f43c12fbc7b0fd88012b056e2a6a8888305137ce663ee105f980344dfa",
+      "state-api2.log": "d3f9ab08cbd4b14271db9ec204c65a7b97a08f08aa12428d366e7a017973b644",
+      "state-client.log": "08a58cd9d381b360cffabbf3d53473f71edff20e95148fa41bfc21b66e11b4b8",
+      "state-db.log": "2292b0081edb7ed32e4141d594597b0d16f0b14e25d281a81cff98ecf19ba25c",
+      "state-seed.log": "30fa3e10c557e75460a5cefe7bf411a0366f4fcaa25259362f57712c95af340e"
+    },
+    "cleanupLog": [
+      "nsgfw-128-full-c1755168-client",
+      "nsgfw-128-full-c1755168-api2",
+      "nsgfw-128-full-c1755168-api2",
+      "nsgfw-128-full-c1755168-api",
+      "nsgfw-128-full-c1755168-api",
+      "nsgfw-128-full-c1755168-seed",
+      "nsgfw-128-full-c1755168-db",
+      "nsgfw-128-full-c1755168"
+    ]
+  },
+  {
+    "variant": "snapshot",
+    "rawPath": "E:/nsgfw-128-api-cd41f5e2-20261130T014346Z/full-371d5d30",
+    "warmFollowUp": {
+      "phase": "snapshot warm follow-up",
+      "resources": 40000,
+      "sameRetainedResources": true,
+      "coldFullReads": 1,
+      "warmFullReads": 0,
+      "coldTupleReads": 1,
+      "warmTupleReads": 1
+    },
+    "gates": {
+      "availableMiB": 127466,
+      "commitFreeBytes": 84312027136,
+      "cFreeBytes": 39131250688,
+      "eFreeBytes": 1190168117248,
+      "vmAvailableKiB": 117778828,
+      "imageId": "sha256:8ef94ceb07858b190648d918b1207e575a7631bc433ffb90a2036322cee3d13b",
+      "sourceTree": "e74ec1294c2ed230987f9d65ff8a6afe60365b0b"
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:8ef94ceb07858b190648d918b1207e575a7631bc433ffb90a2036322cee3d13b amd64 [\"nsgfw@sha256:8ef94ceb07858b190648d918b1207e575a7631bc433ffb90a2036322cee3d13b\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "cgroups": {
+      "api": {
+        "memoryPeakBytes": 2087505920,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 100653935,
+        "user_usec": 89321373,
+        "system_usec": 11332561,
+        "nr_periods": 721,
+        "nr_throttled": 354,
+        "throttled_usec": 36359970,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "nodeMaxRssKiB": 2033280
+      },
+      "db": {
+        "memoryPeakBytes": 819130368,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 175815822,
+        "user_usec": 145794570,
+        "system_usec": 30021252,
+        "nr_periods": 1708,
+        "nr_throttled": 214,
+        "throttled_usec": 53634669,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0
+      },
+      "seed": {
+        "memoryPeakBytes": 461975552,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 7442768,
+        "user_usec": 6542335,
+        "system_usec": 900433,
+        "nr_periods": 300,
+        "nr_throttled": 6,
+        "throttled_usec": 249322,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0
+      },
+      "client": {
+        "memoryPeakBytes": 387727360,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 18274066,
+        "user_usec": 16991181,
+        "system_usec": 1282884,
+        "nr_periods": 679,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 3221225472,
+        "swapMaxBytes": 0
+      },
+      "probe": {
+        "memoryPeakBytes": 282198016,
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "usage_usec": 1212937,
+        "user_usec": 915648,
+        "system_usec": 297288,
+        "nr_periods": 12,
+        "nr_throttled": 0,
+        "throttled_usec": 0,
+        "nr_bursts": 0,
+        "burst_usec": 0,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0
+      }
+    },
+    "aggregateApiCpuUsageSeconds": 100.653935,
+    "apiPeakSumUpperBoundBytes": 2087505920,
+    "postgresWaitPeakBackendsByStateAndEvent": {
+      "active//": 9,
+      "active/IO/BuffileWrite": 1,
+      "active/Timeout/VacuumDelay": 1,
+      "idle in transaction//": 1,
+      "idle in transaction/Client/ClientRead": 8,
+      "idle/Client/ClientRead": 12
+    },
+    "postgresWaitSampleCount": 10,
+    "cases": {
+      "1": {
+        "summary": {
+          "size": 1,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 22518.805671,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T02:13:27.072218013Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1597.875,
+          "p95": 2763.902,
+          "max": 2863.897
+        },
+        "editThroughReadyMs": {
+          "p50": 15622.576,
+          "p95": 22518.806,
+          "max": 24199.34
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 13931.667,
+          "p95": 19946.669,
+          "max": 21335.442
+        },
+        "statementDeltas": [
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 8,
+            "ms": 5621
+          },
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 8,
+            "ms": 4021
+          },
+          {
+            "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+            "calls": 8,
+            "ms": 1518
+          },
+          {
+            "query": "with bounds as ( select pg_catalog.pg_snapshot_xmin(s)::text::numeric as oldest, pg_catalog.pg_snapshot_xmax(s)::text::numeric as newest from (select pg_catalog",
+            "calls": 20,
+            "ms": 803
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 1,
+            "id": "e-1-0-0",
+            "ms": 5871.689673,
+            "editMs": 637.9014530000004,
+            "pending": 25,
+            "logUtc": "2026-11-30T02:13:26.099760779Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-1",
+            "ms": 11872.746737,
+            "editMs": 888.3342290000005,
+            "pending": 68,
+            "logUtc": "2026-11-30T02:13:26.146728882Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-2",
+            "ms": 13954.297884000001,
+            "editMs": 1417.3369300000004,
+            "pending": 84,
+            "logUtc": "2026-11-30T02:13:26.192976618Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-3",
+            "ms": 6765.255954999999,
+            "editMs": 997.1743879999999,
+            "pending": 28,
+            "logUtc": "2026-11-30T02:13:26.241574358Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-4",
+            "ms": 13071.307638,
+            "editMs": 1277.8474679999995,
+            "pending": 76,
+            "logUtc": "2026-11-30T02:13:26.289425612Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-5",
+            "ms": 14726.134751000001,
+            "editMs": 1597.8750769999997,
+            "pending": 90,
+            "logUtc": "2026-11-30T02:13:26.355569279Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-6",
+            "ms": 11874.132129,
+            "editMs": 1089.446711,
+            "pending": 67,
+            "logUtc": "2026-11-30T02:13:26.403353694Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-7",
+            "ms": 19113.457973,
+            "editMs": 1770.717877,
+            "pending": 136,
+            "logUtc": "2026-11-30T02:13:26.463143998Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-8",
+            "ms": 16863.783116,
+            "editMs": 1498.9084059999996,
+            "pending": 113,
+            "logUtc": "2026-11-30T02:13:26.513744164Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-9",
+            "ms": 15622.575768,
+            "editMs": 1690.9083140000002,
+            "pending": 100,
+            "logUtc": "2026-11-30T02:13:26.564352243Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-10",
+            "ms": 6160.885972,
+            "editMs": 808.920408,
+            "pending": 26,
+            "logUtc": "2026-11-30T02:13:26.613687789Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-11",
+            "ms": 12956.960463,
+            "editMs": 1174.998035,
+            "pending": 75,
+            "logUtc": "2026-11-30T02:13:26.661848708Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-12",
+            "ms": 19217.388128,
+            "editMs": 2167.887839,
+            "pending": 138,
+            "logUtc": "2026-11-30T02:13:26.715173318Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-13",
+            "ms": 18522.619311000002,
+            "editMs": 2084.058213,
+            "pending": 126,
+            "logUtc": "2026-11-30T02:13:26.763610090Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-14",
+            "ms": 17817.460929,
+            "editMs": 1968.9269170000002,
+            "pending": 121,
+            "logUtc": "2026-11-30T02:13:26.816293028Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-15",
+            "ms": 19913.080694,
+            "editMs": 2277.940811,
+            "pending": 142,
+            "logUtc": "2026-11-30T02:13:26.874160799Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-16",
+            "ms": 20518.891926,
+            "editMs": 2692.715166,
+            "pending": 147,
+            "logUtc": "2026-11-30T02:13:26.928189142Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-17",
+            "ms": 22518.805671,
+            "editMs": 2572.1364879999996,
+            "pending": 166,
+            "logUtc": "2026-11-30T02:13:26.977213144Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-18",
+            "ms": 24199.339971,
+            "editMs": 2863.8974860000003,
+            "pending": 185,
+            "logUtc": "2026-11-30T02:13:27.025296069Z"
+          },
+          {
+            "size": 1,
+            "id": "e-1-0-19",
+            "ms": 21312.31284,
+            "editMs": 2763.901859,
+            "pending": 155,
+            "logUtc": "2026-11-30T02:13:27.072048629Z"
+          }
+        ]
+      },
+      "200": {
+        "summary": {
+          "size": 200,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 14798.415400999998,
+          "errors": 0,
+          "passed": false,
+          "logUtc": "2026-11-30T02:13:47.005641655Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1054.869,
+          "p95": 2236.362,
+          "max": 2353.921
+        },
+        "editThroughReadyMs": {
+          "p50": 9345.59,
+          "p95": 14798.415,
+          "max": 14978.187
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 8746.659,
+          "p95": 12444.494,
+          "max": 13013.54
+        },
+        "statementDeltas": [
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 3,
+            "ms": 2054
+          },
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 3,
+            "ms": 1433
+          },
+          {
+            "query": "with bounds as ( select pg_catalog.pg_snapshot_xmin(s)::text::numeric as oldest, pg_catalog.pg_snapshot_xmax(s)::text::numeric as newest from (select pg_catalog",
+            "calls": 20,
+            "ms": 638
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 200,
+            "id": "e-200-0-0",
+            "ms": 3147.106318000002,
+            "editMs": 419.8409639999991,
+            "pending": 11,
+            "logUtc": "2026-11-30T02:13:44.672680837Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-1",
+            "ms": 2239.643834999999,
+            "editMs": 339.1684310000019,
+            "pending": 3,
+            "logUtc": "2026-11-30T02:13:44.791945639Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-2",
+            "ms": 4149.944898000005,
+            "editMs": 686.506314000002,
+            "pending": 19,
+            "logUtc": "2026-11-30T02:13:44.917515788Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-3",
+            "ms": 3167.348833,
+            "editMs": 275.2628130000012,
+            "pending": 12,
+            "logUtc": "2026-11-30T02:13:45.038775204Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-4",
+            "ms": 2239.387853,
+            "editMs": 206.70330100000137,
+            "pending": 4,
+            "logUtc": "2026-11-30T02:13:45.165050560Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-5",
+            "ms": 7596.347975999997,
+            "editMs": 1121.146601999997,
+            "pending": 45,
+            "logUtc": "2026-11-30T02:13:45.290675031Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-6",
+            "ms": 5170.182718999997,
+            "editMs": 754.1939139999995,
+            "pending": 28,
+            "logUtc": "2026-11-30T02:13:45.417436661Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-7",
+            "ms": 9345.589869999996,
+            "editMs": 598.9309639999992,
+            "pending": 62,
+            "logUtc": "2026-11-30T02:13:45.538021891Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-8",
+            "ms": 4048.2476250000036,
+            "editMs": 487.4778140000017,
+            "pending": 18,
+            "logUtc": "2026-11-30T02:13:45.663389793Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-9",
+            "ms": 6351.589728999999,
+            "editMs": 1054.8690110000025,
+            "pending": 35,
+            "logUtc": "2026-11-30T02:13:45.786764033Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-10",
+            "ms": 14001.261396000002,
+            "editMs": 2236.3617250000025,
+            "pending": 106,
+            "logUtc": "2026-11-30T02:13:45.910892660Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-11",
+            "ms": 11203.270186000002,
+            "editMs": 971.5337,
+            "pending": 80,
+            "logUtc": "2026-11-30T02:13:46.030299004Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-12",
+            "ms": 10207.479222000002,
+            "editMs": 1221.7353769999972,
+            "pending": 68,
+            "logUtc": "2026-11-30T02:13:46.153767400Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-13",
+            "ms": 11010.365615000002,
+            "editMs": 1385.7845880000023,
+            "pending": 78,
+            "logUtc": "2026-11-30T02:13:46.273924311Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-14",
+            "ms": 11907.012340000001,
+            "editMs": 1521.2663549999997,
+            "pending": 86,
+            "logUtc": "2026-11-30T02:13:46.395885559Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-15",
+            "ms": 13198.964547000003,
+            "editMs": 2091.9083170000013,
+            "pending": 96,
+            "logUtc": "2026-11-30T02:13:46.525046342Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-16",
+            "ms": 14978.187385999998,
+            "editMs": 1964.6476150000017,
+            "pending": 116,
+            "logUtc": "2026-11-30T02:13:46.641662787Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-17",
+            "ms": 12502.406828999996,
+            "editMs": 1828.277852999996,
+            "pending": 93,
+            "logUtc": "2026-11-30T02:13:46.759935807Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-18",
+            "ms": 12100.249207,
+            "editMs": 1663.3679909999992,
+            "pending": 88,
+            "logUtc": "2026-11-30T02:13:46.881647526Z"
+          },
+          {
+            "size": 200,
+            "id": "e-200-0-19",
+            "ms": 14798.415400999998,
+            "editMs": 2353.9213339999988,
+            "pending": 114,
+            "logUtc": "2026-11-30T02:13:47.005611343Z"
+          }
+        ]
+      },
+      "201": {
+        "summary": {
+          "size": 201,
+          "samples": 20,
+          "timeouts": 0,
+          "p95": 11760.113636999995,
+          "errors": 0,
+          "passed": true,
+          "logUtc": "2026-11-30T02:14:06.988005084Z"
+        },
+        "pending": 20,
+        "editMs": {
+          "p50": 1089.74,
+          "p95": 2081.509,
+          "max": 2133.246
+        },
+        "editThroughReadyMs": {
+          "p50": 7161.664,
+          "p95": 11760.114,
+          "max": 12145.07
+        },
+        "putResponseThroughReadyMs": {
+          "p50": 6147.289,
+          "p95": 9988.004,
+          "max": 10011.824
+        },
+        "statementDeltas": [
+          {
+            "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as eng",
+            "calls": 2,
+            "ms": 864
+          },
+          {
+            "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by",
+            "calls": 2,
+            "ms": 554
+          },
+          {
+            "query": "with bounds as ( select pg_catalog.pg_snapshot_xmin(s)::text::numeric as oldest, pg_catalog.pg_snapshot_xmax(s)::text::numeric as newest from (select pg_catalog",
+            "calls": 20,
+            "ms": 419
+          },
+          {
+            "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,",
+            "calls": 20,
+            "ms": 1
+          }
+        ],
+        "samples": [
+          {
+            "size": 201,
+            "id": "e-201-0-0",
+            "ms": 4100.520361999996,
+            "editMs": 319.4369179999994,
+            "pending": 20,
+            "logUtc": "2026-11-30T02:14:02.475636042Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-1",
+            "ms": 4965.623050000002,
+            "editMs": 703.9570769999991,
+            "pending": 26,
+            "logUtc": "2026-11-30T02:14:02.712737829Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-2",
+            "ms": 2085.241157999997,
+            "editMs": 504.7490190000026,
+            "pending": 3,
+            "logUtc": "2026-11-30T02:14:02.919345571Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-3",
+            "ms": 5760.755914000001,
+            "editMs": 769.1366229999985,
+            "pending": 35,
+            "logUtc": "2026-11-30T02:14:03.154597696Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-4",
+            "ms": 5261.293117000001,
+            "editMs": 618.7137250000014,
+            "pending": 30,
+            "logUtc": "2026-11-30T02:14:03.332257615Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-5",
+            "ms": 4416.19902,
+            "editMs": 396.81495399999403,
+            "pending": 22,
+            "logUtc": "2026-11-30T02:14:03.521793453Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-6",
+            "ms": 3107.5416239999977,
+            "editMs": 241.01798399999825,
+            "pending": 11,
+            "logUtc": "2026-11-30T02:14:03.700810840Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-7",
+            "ms": 6699.984067000005,
+            "editMs": 1089.7403699999995,
+            "pending": 43,
+            "logUtc": "2026-11-30T02:14:03.911800507Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-8",
+            "ms": 6078.008059999993,
+            "editMs": 916.7294189999957,
+            "pending": 37,
+            "logUtc": "2026-11-30T02:14:04.241307223Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-9",
+            "ms": 12145.069595,
+            "editMs": 2133.245870999999,
+            "pending": 96,
+            "logUtc": "2026-11-30T02:14:04.572135421Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-10",
+            "ms": 7669.357504,
+            "editMs": 1180.6977110000007,
+            "pending": 52,
+            "logUtc": "2026-11-30T02:14:04.892638444Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-11",
+            "ms": 7161.664067999998,
+            "editMs": 1014.375052000003,
+            "pending": 48,
+            "logUtc": "2026-11-30T02:14:05.217723118Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-12",
+            "ms": 7965.455131000002,
+            "editMs": 1426.217494000004,
+            "pending": 55,
+            "logUtc": "2026-11-30T02:14:05.499925208Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-13",
+            "ms": 8459.180791000006,
+            "editMs": 1324.360603000001,
+            "pending": 60,
+            "logUtc": "2026-11-30T02:14:05.746124303Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-14",
+            "ms": 11760.113636999995,
+            "editMs": 1772.109703999995,
+            "pending": 92,
+            "logUtc": "2026-11-30T02:14:05.942039160Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-15",
+            "ms": 9856.180061000006,
+            "editMs": 1876.4137680000058,
+            "pending": 73,
+            "logUtc": "2026-11-30T02:14:06.153812577Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-16",
+            "ms": 10652.789697,
+            "editMs": 1982.5010980000006,
+            "pending": 81,
+            "logUtc": "2026-11-30T02:14:06.330150410Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-17",
+            "ms": 9159.408832000001,
+            "editMs": 1663.2551329999988,
+            "pending": 67,
+            "logUtc": "2026-11-30T02:14:06.521968505Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-18",
+            "ms": 8745.886101000004,
+            "editMs": 1540.7016690000019,
+            "pending": 63,
+            "logUtc": "2026-11-30T02:14:06.776577594Z"
+          },
+          {
+            "size": 201,
+            "id": "e-201-0-19",
+            "ms": 11454.145869,
+            "editMs": 2081.5090610000043,
+            "pending": 89,
+            "logUtc": "2026-11-30T02:14:06.987836797Z"
+          }
+        ]
+      }
+    },
+    "cleanupRemaining": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "rawLogSha256": {
+      "api.log": "048170877c924aae068ff2fc8b8c45571d00424253fe3186d8f3d91cf24b95df",
+      "cleanup.log": "b2fec415fc984c09b5a423f633c8ab1244636f31d28089b3f5fd04c373bf9405",
+      "client.log": "ad00aaca668aef70d3287d819fe3d00449da78749eb60de59a6341276c8dc937",
+      "db.log": "2a2ef8178f5e6cb18ab08ade7a3a3fd14ad4d12c226388273563471ec45f2fba",
+      "final-api.log": "dc9dd711cf69edf94d443ab91a87159b73873214fa696f012f23b721829eb23d",
+      "final-db.log": "00a5fe5c70771627eef15e70bb3a908651f721b87f64870d22b018da38cbc2d6",
+      "headroom.log": "690d93f970d918c8699e78c6385bed352c3b51925e739e207210cde5fb2329eb",
+      "launch-api.log": "9e03e18534ddeb11d88e2145ca41968ab85af0bb2ade23748ad1e8dc324f3728",
+      "launch-client.log": "1cd08a89e0f245465875e0f6a6b09102bdc7d9afcaef31e771600dedb4425b0a",
+      "launch-db.log": "3081786744f32c841eb0415e5fd52c715360f9f1bab387f46a2c3e8b489e14aa",
+      "launch-probe.log": "db6aabe1c82ae7528d3662a3dedba71884608dadf11187fbcab3e1b237194f4e",
+      "launch-seed.log": "073a6a23935bb03df7473b0170a6373753120d5685884336072aef87fdc2122a",
+      "metrics-nsgfw-128-full-371d5d30-api.log": "14b5631f5e3c46e6e630907ebbf1a019edc93221ee5c79adc1ff244898cf331d",
+      "metrics-nsgfw-128-full-371d5d30-client.log": "64f10231c38b779f9407a665c812e81d5927754fc6b200aef34dec4e18fb567e",
+      "metrics-nsgfw-128-full-371d5d30-db.log": "693488f3b2d415a120b3ecff905f6b8aa086ad9a7bf837c839a3496a54dc62f7",
+      "metrics-nsgfw-128-full-371d5d30-probe.log": "d261e1d3f54e5b99b0a372436ecd21c6468d089b1bf02faac06830de0785f3d4",
+      "metrics-nsgfw-128-full-371d5d30-seed.log": "e85497a9b88541877c432562654bff9ba5bb5f14a5f2dcac3d3b3ce19c45045d",
+      "network.log": "7298c22cd6dbf3c092b2ddf4328a4a970e55f2a9968437d7da128af7adfa73c6",
+      "pg-waits.log": "0af9361b3dc0f74119c06ba68f2ce38dbc8d379277467989386d2c4f51471583",
+      "preflight.log": "ea747474918e5f6f1fa8ddc4b447628721664822172126d9f7dd8e9593708414",
+      "probe.log": "1f01eff90b1109f733b4a26d9e0bf4977a73732a5f2efcbfea3291b1cd45150f",
+      "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "cf35655732b6468c5d61d33051237e0c0afa1371c01b0be8426340a672d71f89",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-api.log": "97e4ac4f2e94ce06b4d621dfd9c1e11353ef27ed59596d61af09d72bcb866f42",
+      "state-client.log": "9312f35f627bfdd554a865fd6bbabfc681356ff935f8f5ab603e217a7bebd4f2",
+      "state-db.log": "1f5da8403a4b7f2637872d43b3078d4fb49e3b05a5136e43637088ff571ac1b1",
+      "state-probe.log": "390772fbe65289ab68c38c4b878e0ca5548acdf3c1f8755471a8ccdee13e4d90",
+      "state-seed.log": "0a9f2b9da7eec279cead556e1c00a53601ddaf4bcc764c4fb2358b17a78482de"
+    },
+    "cleanupLog": [
+      "nsgfw-128-full-371d5d30-client",
+      "nsgfw-128-full-371d5d30-api",
+      "nsgfw-128-full-371d5d30-api",
+      "nsgfw-128-full-371d5d30-probe",
+      "nsgfw-128-full-371d5d30-seed",
+      "nsgfw-128-full-371d5d30-db",
+      "nsgfw-128-full-371d5d30"
+    ]
+  }
+]

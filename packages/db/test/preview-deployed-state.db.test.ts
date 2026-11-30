@@ -88,6 +88,20 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
     expect(modified.resources[0]?.arm_state).toEqual({ kind: "nsg" });
     expect((await sameSnapshot()).resources).toBe(modified.resources);
 
+    await db.transaction().execute(async (writer) => {
+      await sql`delete from deployed_state where resource_id='nsg-a'`.execute(
+        writer,
+      );
+      await sql`insert into deployed_state values
+        ('a','nsg','nsg-a',null,'{"managedNsgId":"nsg-a","reinserted":true}')`.execute(
+        writer,
+      );
+    });
+    const reinserted = await sameSnapshot();
+    expect(reinserted.resources).not.toBe(modified.resources);
+    expect(reinserted.resources[0]?.value).toMatchObject({ reinserted: true });
+    expect(reinserted.resources[0]?.arm_state).toBeNull();
+
     await sql`update environment set tenant_id='two' where id='a'`.execute(db);
     expect((await sameSnapshot()).resources).toHaveLength(0);
     const moved = await sameSnapshot("two");
@@ -100,6 +114,17 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
     const rewritten = await sameSnapshot("two");
     expect(rewritten.resources).toEqual(moved.resources);
     expect(rewritten.resources).not.toBe(moved.resources);
+
+    const tuple = () =>
+      sql<{
+        tid: string;
+        xid: string;
+      }>`select ctid::text as tid, xmin::text as xid
+        from deployed_state where resource_id='nsg-a'`.execute(db);
+    const beforeFreeze = await tuple();
+    await sql`vacuum (freeze) deployed_state`.execute(db);
+    expect((await tuple()).rows).toEqual(beforeFreeze.rows);
+    expect((await sameSnapshot("two")).resources).toBe(rewritten.resources);
 
     await db.transaction().execute(async (older) => {
       await sql`select pg_current_xact_id()`.execute(older);
