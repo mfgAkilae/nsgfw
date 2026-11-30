@@ -1,0 +1,2102 @@
+{
+  "candidate": {
+    "image": "sha256:4acb386a7ca52ccda148f6542a20383f9e6228addea42d8ade2e955760ab9290",
+    "commit": "a8c80045d710f580585f907614260f6e4baf7cfa",
+    "tree": "4974833c3c472d48288db3fb45744d7df4f83c6e"
+  },
+  "controlCommit": "debffecdea04f297189e94a4c0086558c2ec6f40",
+  "controlEvidenceCommit": "cd27ef87a317b15f0e6ebfa39554c968afacc130",
+  "windowsRun": "five-06ce76c2",
+  "result": {
+    "size": 1,
+    "samples": 20,
+    "timeouts": 0,
+    "p95": 10441.662945,
+    "errors": 0,
+    "passed": false
+  },
+  "verifiedArtifacts": 20,
+  "clientMs": {
+    "editMs": {
+      "n": 20,
+      "p50": 1362.503,
+      "p95": 2167.058,
+      "max": 2252.492
+    },
+    "ms": {
+      "n": 20,
+      "p50": 7438.071,
+      "p95": 10441.663,
+      "max": 11333.795
+    },
+    "postPutMs": {
+      "n": 20,
+      "p50": 5944.862,
+      "p95": 8584.955,
+      "max": 9081.303
+    },
+    "firstDispatchMs": {
+      "n": 20,
+      "p50": 6001.958,
+      "p95": 8700.699,
+      "max": 9005.616
+    },
+    "pending": {
+      "n": 20,
+      "p50": 48,
+      "p95": 78,
+      "max": 88
+    }
+  },
+  "putStagesMs": {
+    "admission": {
+      "n": 20,
+      "p50": 761.67,
+      "p95": 1360.53,
+      "max": 1384.516
+    },
+    "hold": {
+      "n": 20,
+      "p50": 270.638,
+      "p95": 537.055,
+      "max": 558.61
+    },
+    "encodeToWrite": {
+      "n": 20,
+      "p50": 18.662,
+      "p95": 44.873,
+      "max": 49.192
+    },
+    "writeToFinish": {
+      "n": 20,
+      "p50": 148.375,
+      "p95": 247.006,
+      "max": 265.288
+    }
+  },
+  "allResponseBytesMatched": true,
+  "waveTimeUtcMs": [
+    1796017175545.8892,
+    1796017186886.8394
+  ],
+  "resources": {
+    "api": {
+      "cpuMax": "600000 100000",
+      "memoryMax": 8589934592,
+      "swapMax": 0,
+      "cpuSeconds": 49.087359,
+      "wallSeconds": 11.3409501953125,
+      "meanCores": 4.328328592809537,
+      "throttledSeconds": 3.933241,
+      "throttledPeriods": 40,
+      "periods": 113,
+      "peakBytes": 3025166336,
+      "oom": 0,
+      "oomKill": 0,
+      "maxRssKiB": 2921896,
+      "availableParallelism": 6
+    },
+    "db": {
+      "cpuMax": "400000 100000",
+      "memoryMax": 4294967296,
+      "swapMax": 0,
+      "cpuSeconds": 27.0736,
+      "wallSeconds": 11.34527197265625,
+      "meanCores": 2.386333273036671,
+      "throttledSeconds": 7.795286,
+      "throttledPeriods": 33,
+      "periods": 114,
+      "peakBytes": 1115791360,
+      "oom": 0,
+      "oomKill": 0
+    },
+    "seed": {
+      "cpuMax": "200000 100000",
+      "memoryMax": 6442450944,
+      "swapMax": 0,
+      "oom": 0,
+      "oomKill": 0,
+      "peakBytes": 456830976
+    },
+    "client": {
+      "cpuMax": "200000 100000",
+      "memoryMax": 3221225472,
+      "swapMax": 0,
+      "oom": 0,
+      "oomKill": 0,
+      "peakBytes": 363884544
+    }
+  },
+  "workers": {
+    "peakConcurrentDispatch": 5,
+    "threadClaims": {
+      "1": 3,
+      "2": 6,
+      "3": 4,
+      "4": 1,
+      "5": 1,
+      "6": 2,
+      "7": 1,
+      "8": 1,
+      "9": 1
+    },
+    "distinctSets": 20,
+    "claims": 20,
+    "repeatedClaims": 0,
+    "failedAttempts": 0,
+    "cancelSlotCalls": 5,
+    "loadPath": {
+      "full": {
+        "attempts": 9,
+        "successfulLoadMs": {
+          "n": 9,
+          "p50": 2176.296,
+          "p95": 2711.133,
+          "max": 2711.133
+        },
+        "retry": 0
+      },
+      "signatureOnly": {
+        "attempts": 11,
+        "successfulLoadMs": {
+          "n": 11,
+          "p50": 103.892,
+          "p95": 180.645,
+          "max": 180.645
+        },
+        "retry": 0
+      }
+    },
+    "smallest19MeasuredEngineCpuSeconds": 10.9393,
+    "stagesMs": {
+      "bootstrap": {
+        "n": 20,
+        "p50": 0.396,
+        "p95": 513.337,
+        "max": 533.596
+      },
+      "load": {
+        "n": 20,
+        "p50": 170.322,
+        "p95": 2645.562,
+        "max": 2711.133
+      },
+      "loadThreadCpu": {
+        "n": 20,
+        "p50": 13.124,
+        "p95": 1432.437,
+        "max": 1465.816
+      },
+      "renew": {
+        "n": 20,
+        "p50": 1.158,
+        "p95": 1.844,
+        "max": 2.503
+      },
+      "renewThreadCpu": {
+        "n": 20,
+        "p50": 0.507,
+        "p95": 4.002,
+        "max": 4.688
+      },
+      "materialize": {
+        "n": 20,
+        "p50": 88.236,
+        "p95": 718.527,
+        "max": 780.693
+      },
+      "materializeThreadCpu": {
+        "n": 20,
+        "p50": 87.077,
+        "p95": 548.846,
+        "max": 570.394
+      },
+      "engine": {
+        "n": 20,
+        "p50": 549.257,
+        "p95": 848.155,
+        "max": 897.967
+      },
+      "engineThreadCpu": {
+        "n": 20,
+        "p50": 550.899,
+        "p95": 713.844,
+        "max": 729.08
+      },
+      "fullRead": {
+        "n": 9,
+        "p50": 611.53,
+        "p95": 969.741,
+        "max": 969.741
+      },
+      "fullReadThreadCpu": {
+        "n": 9,
+        "p50": 253.315,
+        "p95": 315.151,
+        "max": 315.151
+      },
+      "finish": {
+        "n": 18,
+        "p50": 66.456,
+        "p95": 154.128,
+        "max": 154.128
+      },
+      "finishThreadCpu": {
+        "n": 18,
+        "p50": 9.145,
+        "p95": 12.325,
+        "max": 12.325
+      },
+      "persistToAck": {
+        "n": 18,
+        "p50": 66.563,
+        "p95": 154.199,
+        "max": 154.199
+      },
+      "persistToAckThreadCpu": {
+        "n": 18,
+        "p50": 9.145,
+        "p95": 12.325,
+        "max": 12.325
+      },
+      "dispatchToPersist": {
+        "n": 20,
+        "p50": 880.042,
+        "p95": 4664.45,
+        "max": 4718.993
+      },
+      "signatureRead": {
+        "n": 11,
+        "p50": 85.646,
+        "p95": 164.556,
+        "max": 164.556
+      },
+      "signatureReadThreadCpu": {
+        "n": 11,
+        "p50": 0.851,
+        "p95": 1.68,
+        "max": 1.68
+      }
+    },
+    "totalStageSeconds": {
+      "bootstrap": 4.1809,
+      "load": 19.6839,
+      "loadThreadCpu": 11.3497,
+      "renew": 0.0243,
+      "renewThreadCpu": 0.0277,
+      "materialize": 5.8792,
+      "materializeThreadCpu": 4.9616,
+      "engine": 12.4388,
+      "engineThreadCpu": 11.6684,
+      "fullRead": 5.4649,
+      "fullReadThreadCpu": 2.2431,
+      "finish": 1.4177,
+      "finishThreadCpu": 0.1645,
+      "persistToAck": 1.4191,
+      "persistToAckThreadCpu": 0.1645,
+      "dispatchToPersist": 42.2071,
+      "signatureRead": 1.0853,
+      "signatureReadThreadCpu": 0.0102
+    }
+  },
+  "pgSettings": {
+    "statement_timeout": "3s"
+  },
+  "pgStatements": {
+    "deployedFull": {
+      "calls": 9,
+      "rows": 360000,
+      "ms": 5043.784,
+      "temp_blks_read": 97686,
+      "temp_blks_written": 97857
+    },
+    "deployedSignature": {
+      "calls": 11,
+      "rows": 11,
+      "ms": 1062.717,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0
+    },
+    "pinnedFacts": {
+      "calls": 9,
+      "rows": 1620018,
+      "ms": 5126.062,
+      "temp_blks_read": 117243,
+      "temp_blks_written": 117387
+    },
+    "ruleBase": {
+      "calls": 49,
+      "rows": 450000,
+      "ms": 1399.732,
+      "temp_blks_read": 14418,
+      "temp_blks_written": 14454
+    },
+    "claim": {
+      "calls": 52,
+      "rows": 20,
+      "ms": 4.007,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0
+    },
+    "renew": {
+      "calls": 434,
+      "rows": 429,
+      "ms": 87.262,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0
+    },
+    "release": {
+      "calls": 5,
+      "rows": 0,
+      "ms": 0.179,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0
+    },
+    "finish": {
+      "calls": 20,
+      "rows": 20,
+      "ms": 306.089,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0
+    }
+  },
+  "topSql": [
+    {
+      "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as engine_version from version_commit where number=$2 ), modern as",
+      "calls": 9,
+      "rows": 1620018,
+      "temp_blks_read": 117243,
+      "temp_blks_written": 117387,
+      "ms": 5126.062
+    },
+    {
+      "query": "with observed as not materialized ( select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value,d.ctid::text || $12 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible from only \"public\".\"deployed_state\"",
+      "calls": 9,
+      "rows": 360000,
+      "temp_blks_read": 97686,
+      "temp_blks_written": 97857,
+      "ms": 5043.784
+    },
+    {
+      "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+      "calls": 9,
+      "rows": 450000,
+      "temp_blks_read": 14418,
+      "temp_blks_written": 14454,
+      "ms": 1399.552
+    },
+    {
+      "query": "with tuples as ( select d.ctid::text || $14 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible,d.kind,d.resource_id from only \"public\".\"deployed_state\" d join only \"public\".\"environment\" e on e.id=d.environm",
+      "calls": 11,
+      "rows": 11,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0,
+      "ms": 1062.717
+    },
+    {
+      "query": "with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from preview_request q using current_set s where q.set_id=s.id and q.",
+      "calls": 20,
+      "rows": 20,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0,
+      "ms": 306.089
+    },
+    {
+      "query": "select pg_advisory_xact_lock($1, $2)",
+      "calls": 20,
+      "rows": 20,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0,
+      "ms": 232.224
+    },
+    {
+      "query": "with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_session where tenant_id=$1 and session_hash=$2 and object_id=",
+      "calls": 3249,
+      "rows": 3249,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0,
+      "ms": 209.525
+    },
+    {
+      "query": "select s.id as \"setId\",s.description,s.ticket,(select jsonb_build_object($8,q.id,$9,q.due_at,$10,q.after_retranslation) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action=$11 then reason en",
+      "calls": 1063,
+      "rows": 1063,
+      "temp_blks_read": 0,
+      "temp_blks_written": 0,
+      "ms": 155.647
+    }
+  ],
+  "pgErrors": [],
+  "waveStatementTimeouts": [],
+  "connections": {
+    "sampleIntervalSeconds": 0.5,
+    "wave": [
+      {
+        "at": 1796017175942.703,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 11,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 4
+      },
+      {
+        "at": 1796017176452.938,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 11,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 5
+      },
+      {
+        "at": 1796017176960.022,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 11,
+        "active": 6,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 2
+      },
+      {
+        "at": 1796017177466.443,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 5,
+        "lock": 0,
+        "io": 3,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017177984.56,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 8,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 5
+      },
+      {
+        "at": 1796017178483.224,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 10,
+        "lock": 0,
+        "io": 1,
+        "idleInTransaction": 5
+      },
+      {
+        "at": 1796017178991.151,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 9,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 5
+      },
+      {
+        "at": 1796017179496.788,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 5,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 4
+      },
+      {
+        "at": 1796017180010.507,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017180520.06,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017181024.061,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 1,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017181527.609,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 14,
+        "active": 5,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 3
+      },
+      {
+        "at": 1796017182031.387,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 10,
+        "lock": 0,
+        "io": 1,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017182537.224,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 2,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017183044.655,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 16,
+        "active": 3,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017183558.115,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 15,
+        "active": 6,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 1
+      },
+      {
+        "at": 1796017184066.829,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 15,
+        "active": 1,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017184576.485,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 15,
+        "active": 8,
+        "lock": 0,
+        "io": 2,
+        "idleInTransaction": 1
+      },
+      {
+        "at": 1796017185087.401,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 15,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 1
+      },
+      {
+        "at": 1796017185597.121,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 14,
+        "active": 1,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 1
+      },
+      {
+        "at": 1796017186106.995,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 14,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      },
+      {
+        "at": 1796017186617.756,
+        "maxConnections": 100,
+        "reserved": 3,
+        "sessions": 14,
+        "active": 0,
+        "lock": 0,
+        "io": 0,
+        "idleInTransaction": 0
+      }
+    ],
+    "peakSessions": 16,
+    "peakActive": 10,
+    "controlCoarseSamples": [
+      {
+        "time": "2026-11-30 05:19:26.718008+00",
+        "sessions": 13,
+        "active": 3
+      },
+      {
+        "time": "2026-11-30 05:19:33.576749+00",
+        "sessions": 11,
+        "active": 0
+      }
+    ]
+  },
+  "host": {
+    "windowsWaveCpuPct": [
+      27.5,
+      39.38,
+      58.99,
+      55.0,
+      61.52,
+      64.62,
+      66.46,
+      53.32,
+      47.81,
+      45.97,
+      61.77
+    ],
+    "meanWindowsCpuPct": 52.94,
+    "vmNonIdlePct": 31.466813854008556,
+    "minBytes": {
+      "available": 130666754048,
+      "commitFree": 76016812032,
+      "freeC": 28979392512,
+      "freeE": 1164493959168
+    }
+  },
+  "samples": [
+    {
+      "size": 1,
+      "id": "e-1-0-0",
+      "ms": 5421.447733,
+      "editMs": 609.8172629999999,
+      "setId": "5c49f179-0117-4190-a2e3-c9e53cdcee80",
+      "pending": 31,
+      "postPutMs": 4811.63047,
+      "firstDispatchMs": 1012.962
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-1",
+      "ms": 5969.1318599999995,
+      "editMs": 708.20388,
+      "setId": "48b67dae-463d-4a07-ae42-153006fb2933",
+      "pending": 35,
+      "postPutMs": 5260.9279799999995,
+      "firstDispatchMs": 990.412
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-2",
+      "ms": 5985.5876260000005,
+      "editMs": 1156.2378670000003,
+      "setId": "e880b1ad-3b87-485b-a599-9045135ecaa5",
+      "pending": 35,
+      "postPutMs": 4829.349759000001,
+      "firstDispatchMs": 1219.556
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-3",
+      "ms": 6558.060786,
+      "editMs": 1025.2866679999997,
+      "setId": "f73a926f-7ef4-4015-bc08-610fa09243b0",
+      "pending": 40,
+      "postPutMs": 5532.774118,
+      "firstDispatchMs": 5500.219
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-4",
+      "ms": 7438.070538,
+      "editMs": 1492.9107170000002,
+      "setId": "5a6bc051-cda8-4e75-8dbd-59d002423940",
+      "pending": 48,
+      "postPutMs": 5945.159820999999,
+      "firstDispatchMs": 6599.917
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-5",
+      "ms": 6842.289922000001,
+      "editMs": 1089.838404,
+      "setId": "f38c54f2-4163-4d5c-a520-d5e477324e04",
+      "pending": 43,
+      "postPutMs": 5752.451518000001,
+      "firstDispatchMs": 5899.241
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-6",
+      "ms": 7145.745708,
+      "editMs": 1362.5026950000006,
+      "setId": "d953782e-519a-404d-9b22-9263a99506b6",
+      "pending": 46,
+      "postPutMs": 5783.243012999999,
+      "firstDispatchMs": 6399.377
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-7",
+      "ms": 9044.302317,
+      "editMs": 1410.4542889999998,
+      "setId": "fed3b3cf-96d5-476e-a284-70ce8ee2a190",
+      "pending": 66,
+      "postPutMs": 7633.848028,
+      "firstDispatchMs": 5900.953
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-8",
+      "ms": 8012.527060999999,
+      "editMs": 1684.38467,
+      "setId": "2f37b817-9f86-4086-bdd2-5a1aa0b36d18",
+      "pending": 54,
+      "postPutMs": 6328.142390999999,
+      "firstDispatchMs": 7201.401
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-9",
+      "ms": 7532.739312000001,
+      "editMs": 1587.8775619999997,
+      "setId": "b8e68ce9-a2ff-4123-b290-5b50e42f3353",
+      "pending": 49,
+      "postPutMs": 5944.861750000001,
+      "firstDispatchMs": 6799.19
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-10",
+      "ms": 5571.996786,
+      "editMs": 853.51764,
+      "setId": "9eec80c2-53a9-4f38-9af7-c35736ac18ba",
+      "pending": 32,
+      "postPutMs": 4718.479146,
+      "firstDispatchMs": 1014.862
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-11",
+      "ms": 6392.787263,
+      "editMs": 925.0884139999998,
+      "setId": "6d8e9fe3-2a71-475c-b3c3-1354e0957876",
+      "pending": 39,
+      "postPutMs": 5467.698849,
+      "firstDispatchMs": 5399.379
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-12",
+      "ms": 5876.725762,
+      "editMs": 768.9437149999999,
+      "setId": "b4bd4166-14b6-4671-b64c-9d9e622ddcca",
+      "pending": 35,
+      "postPutMs": 5107.782047000001,
+      "firstDispatchMs": 1016.817
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-13",
+      "ms": 9043.233515,
+      "editMs": 1268.3266380000005,
+      "setId": "5c431d66-b1fd-42d0-9ca6-6f415d8fa8f2",
+      "pending": 66,
+      "postPutMs": 7774.906876999999,
+      "firstDispatchMs": 6001.958
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-14",
+      "ms": 11333.794843,
+      "editMs": 2252.492026,
+      "setId": "e2ac46d0-6fe5-4681-9703-c77f1d26f3fe",
+      "pending": 88,
+      "postPutMs": 9081.302817,
+      "firstDispatchMs": 8300.142
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-15",
+      "ms": 8661.587379,
+      "editMs": 1975.9361890000005,
+      "setId": "69092a23-d087-4179-b1a6-449996d9d94d",
+      "pending": 61,
+      "postPutMs": 6685.6511900000005,
+      "firstDispatchMs": 7999.905
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-16",
+      "ms": 8290.138683,
+      "editMs": 1780.272599,
+      "setId": "05046b0e-f431-4321-9ff1-3049c0565afc",
+      "pending": 57,
+      "postPutMs": 6509.866083999999,
+      "firstDispatchMs": 7401.264
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-17",
+      "ms": 10441.662945,
+      "editMs": 1856.7081740000003,
+      "setId": "38df3f9f-3064-45bc-be50-97d47867f25b",
+      "pending": 78,
+      "postPutMs": 8584.954771,
+      "firstDispatchMs": 7599.981
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-18",
+      "ms": 9496.422918,
+      "editMs": 2081.543902,
+      "setId": "ce51ca67-54f0-48ec-93dc-5f55316efd4a",
+      "pending": 68,
+      "postPutMs": 7414.879016000001,
+      "firstDispatchMs": 8700.699
+    },
+    {
+      "size": 1,
+      "id": "e-1-0-19",
+      "ms": 9777.129354,
+      "editMs": 2167.0575660000004,
+      "setId": "3a7dfcc1-8e23-4ba3-9ce9-7edce18ad38b",
+      "pending": 72,
+      "postPutMs": 7610.071788,
+      "firstDispatchMs": 9005.616
+    }
+  ],
+  "claimStages": [
+    {
+      "claim": "21ddb09e-49bf-494f-bd05-8b4915c4b249",
+      "setId": "48b67dae-463d-4a07-ae42-153006fb2933",
+      "threadId": 1,
+      "stages": {
+        "dispatch": {
+          "atMs": 990.412,
+          "thread": 0,
+          "cpuUs": 2770844
+        },
+        "load": {
+          "atMs": 1503.75,
+          "thread": 1,
+          "cpuUs": 410584
+        },
+        "fullRead": {
+          "atMs": 2899.247,
+          "thread": 1,
+          "cpuUs": 1317543
+        },
+        "fullReturned": {
+          "atMs": 3868.988,
+          "thread": 1,
+          "cpuUs": 1632694
+        },
+        "loaded": {
+          "atMs": 4214.883,
+          "thread": 1,
+          "cpuUs": 1876400
+        },
+        "materialize": {
+          "atMs": 4216.727,
+          "thread": 1,
+          "cpuUs": 1877460
+        },
+        "engine": {
+          "atMs": 4903.305,
+          "thread": 1,
+          "cpuUs": 2393037
+        },
+        "persist": {
+          "atMs": 5709.406,
+          "thread": 1,
+          "cpuUs": 3122117
+        },
+        "finishReturned": {
+          "atMs": 5861.122,
+          "thread": 1,
+          "cpuUs": 3134426,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 5861.214,
+          "thread": 1,
+          "cpuUs": 3134426
+        }
+      }
+    },
+    {
+      "claim": "43f124b3-8605-451c-9197-36963595a93b",
+      "setId": "5c49f179-0117-4190-a2e3-c9e53cdcee80",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 1012.962,
+          "thread": 0,
+          "cpuUs": 2790838
+        },
+        "load": {
+          "atMs": 1464.786,
+          "thread": 2,
+          "cpuUs": 366340
+        },
+        "fullRead": {
+          "atMs": 2768.425,
+          "thread": 2,
+          "cpuUs": 1233327
+        },
+        "fullReturned": {
+          "atMs": 3379.955,
+          "thread": 2,
+          "cpuUs": 1486642
+        },
+        "loaded": {
+          "atMs": 3641.083,
+          "thread": 2,
+          "cpuUs": 1745708
+        },
+        "materialize": {
+          "atMs": 3643.585,
+          "thread": 2,
+          "cpuUs": 1750396
+        },
+        "engine": {
+          "atMs": 4336.571,
+          "thread": 2,
+          "cpuUs": 2279868
+        },
+        "persist": {
+          "atMs": 5234.538,
+          "thread": 2,
+          "cpuUs": 2986191
+        },
+        "finishReturned": {
+          "atMs": 5317.276,
+          "thread": 2,
+          "cpuUs": 2995336,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 5317.358,
+          "thread": 2,
+          "cpuUs": 2995336
+        }
+      }
+    },
+    {
+      "claim": "318151a3-dea2-4d70-a84e-ce2a690ba19a",
+      "setId": "9eec80c2-53a9-4f38-9af7-c35736ac18ba",
+      "threadId": 3,
+      "stages": {
+        "dispatch": {
+          "atMs": 1014.862,
+          "thread": 0,
+          "cpuUs": 2794846
+        },
+        "load": {
+          "atMs": 1504.425,
+          "thread": 3,
+          "cpuUs": 393044
+        },
+        "fullRead": {
+          "atMs": 2838.632,
+          "thread": 3,
+          "cpuUs": 1282867
+        },
+        "fullReturned": {
+          "atMs": 3486.597,
+          "thread": 3,
+          "cpuUs": 1584324
+        },
+        "loaded": {
+          "atMs": 3741.307,
+          "thread": 3,
+          "cpuUs": 1825481
+        },
+        "materialize": {
+          "atMs": 3743.085,
+          "thread": 3,
+          "cpuUs": 1829451
+        },
+        "engine": {
+          "atMs": 4523.778,
+          "thread": 3,
+          "cpuUs": 2399845
+        },
+        "persist": {
+          "atMs": 5371.933,
+          "thread": 3,
+          "cpuUs": 3101558
+        },
+        "finishReturned": {
+          "atMs": 5466.612,
+          "thread": 3,
+          "cpuUs": 3111020,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 5466.687,
+          "thread": 3,
+          "cpuUs": 3111020
+        }
+      }
+    },
+    {
+      "claim": "7e6efa00-9731-4bae-971d-cbbb53615969",
+      "setId": "b4bd4166-14b6-4671-b64c-9d9e622ddcca",
+      "threadId": 4,
+      "stages": {
+        "dispatch": {
+          "atMs": 1016.817,
+          "thread": 0,
+          "cpuUs": 2796518
+        },
+        "load": {
+          "atMs": 1503.926,
+          "thread": 4,
+          "cpuUs": 394130
+        },
+        "fullRead": {
+          "atMs": 2918.5,
+          "thread": 4,
+          "cpuUs": 1262030
+        },
+        "fullReturned": {
+          "atMs": 3859.522,
+          "thread": 4,
+          "cpuUs": 1556856
+        },
+        "loaded": {
+          "atMs": 4149.488,
+          "thread": 4,
+          "cpuUs": 1784406
+        },
+        "materialize": {
+          "atMs": 4151.123,
+          "thread": 4,
+          "cpuUs": 1788387
+        },
+        "engine": {
+          "atMs": 4869.65,
+          "thread": 4,
+          "cpuUs": 2328256
+        },
+        "persist": {
+          "atMs": 5681.267,
+          "thread": 4,
+          "cpuUs": 3042100
+        },
+        "finishReturned": {
+          "atMs": 5835.395,
+          "thread": 4,
+          "cpuUs": 3052900,
+          "detail": true
+        },
+        "cancelSlot": {
+          "atMs": 5835.396,
+          "thread": 0,
+          "cpuUs": 5350957
+        },
+        "ack": {
+          "atMs": 5835.467,
+          "thread": 4,
+          "cpuUs": 3052900
+        }
+      }
+    },
+    {
+      "claim": "db1869fb-1c87-454f-a8e9-4644fc10d07a",
+      "setId": "e880b1ad-3b87-485b-a599-9045135ecaa5",
+      "threadId": 5,
+      "stages": {
+        "dispatch": {
+          "atMs": 1219.556,
+          "thread": 0,
+          "cpuUs": 2997198
+        },
+        "load": {
+          "atMs": 1753.152,
+          "thread": 5,
+          "cpuUs": 460444
+        },
+        "fullRead": {
+          "atMs": 3150.089,
+          "thread": 5,
+          "cpuUs": 1285052
+        },
+        "fullReturned": {
+          "atMs": 4034.078,
+          "thread": 5,
+          "cpuUs": 1542103
+        },
+        "loaded": {
+          "atMs": 4356.416,
+          "thread": 5,
+          "cpuUs": 1780930
+        },
+        "materialize": {
+          "atMs": 4357.635,
+          "thread": 5,
+          "cpuUs": 1784932
+        },
+        "engine": {
+          "atMs": 5065.458,
+          "thread": 5,
+          "cpuUs": 2333778
+        },
+        "persist": {
+          "atMs": 5829.333,
+          "thread": 5,
+          "cpuUs": 3041618
+        },
+        "finishReturned": {
+          "atMs": 5939.984,
+          "thread": 5,
+          "cpuUs": 3053440,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 5940.072,
+          "thread": 5,
+          "cpuUs": 3053440
+        },
+        "cancelSlot": {
+          "atMs": 5940.599,
+          "thread": 0,
+          "cpuUs": 5403515
+        }
+      }
+    },
+    {
+      "claim": "24f8cbd8-c8d8-4c02-a7c5-aac397b1900e",
+      "setId": "6d8e9fe3-2a71-475c-b3c3-1354e0957876",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 5399.379,
+          "thread": 0,
+          "cpuUs": 5138106
+        },
+        "load": {
+          "atMs": 5399.954,
+          "thread": 2,
+          "cpuUs": 2996031
+        },
+        "signatureRead": {
+          "atMs": 5418.632,
+          "thread": 2,
+          "cpuUs": 3007248
+        },
+        "signatureReturned": {
+          "atMs": 5550.569,
+          "thread": 2,
+          "cpuUs": 3008089
+        },
+        "loaded": {
+          "atMs": 5553.504,
+          "thread": 2,
+          "cpuUs": 3010308
+        },
+        "materialize": {
+          "atMs": 5554.427,
+          "thread": 2,
+          "cpuUs": 3010901
+        },
+        "engine": {
+          "atMs": 5642.662,
+          "thread": 2,
+          "cpuUs": 3097978
+        },
+        "persist": {
+          "atMs": 6279.421,
+          "thread": 2,
+          "cpuUs": 3717819
+        },
+        "finishReturned": {
+          "atMs": 6335.303,
+          "thread": 2,
+          "cpuUs": 3724846,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 6335.374,
+          "thread": 2,
+          "cpuUs": 3724846
+        }
+      }
+    },
+    {
+      "claim": "20df4d4e-bf09-4476-85f8-fa6685039ef6",
+      "setId": "f73a926f-7ef4-4015-bc08-610fa09243b0",
+      "threadId": 3,
+      "stages": {
+        "dispatch": {
+          "atMs": 5500.219,
+          "thread": 0,
+          "cpuUs": 5198803
+        },
+        "load": {
+          "atMs": 5500.496,
+          "thread": 3,
+          "cpuUs": 3111761
+        },
+        "signatureRead": {
+          "atMs": 5514.304,
+          "thread": 3,
+          "cpuUs": 3118817
+        },
+        "signatureReturned": {
+          "atMs": 5678.86,
+          "thread": 3,
+          "cpuUs": 3119283
+        },
+        "loaded": {
+          "atMs": 5681.141,
+          "thread": 3,
+          "cpuUs": 3121297
+        },
+        "materialize": {
+          "atMs": 5682.131,
+          "thread": 3,
+          "cpuUs": 3121947
+        },
+        "engine": {
+          "atMs": 5785.609,
+          "thread": 3,
+          "cpuUs": 3224583
+        },
+        "persist": {
+          "atMs": 6451.133,
+          "thread": 3,
+          "cpuUs": 3862215
+        },
+        "finishReturned": {
+          "atMs": 6545.865,
+          "thread": 3,
+          "cpuUs": 3870413,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 6545.93,
+          "thread": 3,
+          "cpuUs": 3870413
+        }
+      }
+    },
+    {
+      "claim": "453c47c3-7b9f-457d-bdac-02a405ed381c",
+      "setId": "f38c54f2-4163-4d5c-a520-d5e477324e04",
+      "threadId": 1,
+      "stages": {
+        "dispatch": {
+          "atMs": 5899.241,
+          "thread": 0,
+          "cpuUs": 5395561
+        },
+        "load": {
+          "atMs": 5899.637,
+          "thread": 1,
+          "cpuUs": 3134984
+        },
+        "signatureRead": {
+          "atMs": 5946.781,
+          "thread": 1,
+          "cpuUs": 3143791
+        },
+        "signatureReturned": {
+          "atMs": 6066.317,
+          "thread": 1,
+          "cpuUs": 3145471
+        },
+        "loaded": {
+          "atMs": 6069.959,
+          "thread": 1,
+          "cpuUs": 3148108
+        },
+        "materialize": {
+          "atMs": 6071.281,
+          "thread": 1,
+          "cpuUs": 3148889
+        },
+        "engine": {
+          "atMs": 6134.193,
+          "thread": 1,
+          "cpuUs": 3209271
+        },
+        "persist": {
+          "atMs": 6671.114,
+          "thread": 1,
+          "cpuUs": 3724671
+        },
+        "finishReturned": {
+          "atMs": 6746.997,
+          "thread": 1,
+          "cpuUs": 3736453,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 6747.071,
+          "thread": 1,
+          "cpuUs": 3736453
+        }
+      }
+    },
+    {
+      "claim": "504e1627-158a-4c81-9cc4-e39d05888a61",
+      "setId": "fed3b3cf-96d5-476e-a284-70ce8ee2a190",
+      "threadId": 6,
+      "stages": {
+        "dispatch": {
+          "atMs": 5900.953,
+          "thread": 0,
+          "cpuUs": 5396762
+        },
+        "load": {
+          "atMs": 6357.46,
+          "thread": 6,
+          "cpuUs": 425340
+        },
+        "fullRead": {
+          "atMs": 7406.724,
+          "thread": 6,
+          "cpuUs": 1172701
+        },
+        "fullReturned": {
+          "atMs": 7744.8,
+          "thread": 6,
+          "cpuUs": 1372978
+        },
+        "loaded": {
+          "atMs": 7975.853,
+          "thread": 6,
+          "cpuUs": 1564573
+        },
+        "materialize": {
+          "atMs": 7977.244,
+          "thread": 6,
+          "cpuUs": 1564573
+        },
+        "engine": {
+          "atMs": 8375.01,
+          "thread": 6,
+          "cpuUs": 1962159
+        },
+        "persist": {
+          "atMs": 8908.998,
+          "thread": 6,
+          "cpuUs": 2481970
+        },
+        "finishReturned": {
+          "atMs": 8964.017,
+          "thread": 6,
+          "cpuUs": 2490097,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 8964.081,
+          "thread": 6,
+          "cpuUs": 2490097
+        }
+      }
+    },
+    {
+      "claim": "ec239c7d-6ca1-427f-ab86-49c073d4509b",
+      "setId": "5c431d66-b1fd-42d0-9ca6-6f415d8fa8f2",
+      "threadId": 7,
+      "stages": {
+        "dispatch": {
+          "atMs": 6001.958,
+          "thread": 0,
+          "cpuUs": 5451121
+        },
+        "load": {
+          "atMs": 6451.894,
+          "thread": 7,
+          "cpuUs": 412862
+        },
+        "fullRead": {
+          "atMs": 7510.329,
+          "thread": 7,
+          "cpuUs": 1158180
+        },
+        "fullReturned": {
+          "atMs": 7922.265,
+          "thread": 7,
+          "cpuUs": 1387206
+        },
+        "loaded": {
+          "atMs": 8069.719,
+          "thread": 7,
+          "cpuUs": 1531974
+        },
+        "materialize": {
+          "atMs": 8071.129,
+          "thread": 7,
+          "cpuUs": 1532586
+        },
+        "engine": {
+          "atMs": 8449.305,
+          "thread": 7,
+          "cpuUs": 1906014
+        },
+        "persist": {
+          "atMs": 8954.65,
+          "thread": 7,
+          "cpuUs": 2397237
+        },
+        "finishReturned": {
+          "atMs": 9021.106,
+          "thread": 7,
+          "cpuUs": 2404031,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 9021.213,
+          "thread": 7,
+          "cpuUs": 2404031
+        },
+        "cancelSlot": {
+          "atMs": 9021.404,
+          "thread": 0,
+          "cpuUs": 6279770
+        }
+      }
+    },
+    {
+      "claim": "0b42438e-93b9-47cf-922a-90d3bb42f724",
+      "setId": "d953782e-519a-404d-9b22-9263a99506b6",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 6399.377,
+          "thread": 0,
+          "cpuUs": 5607580
+        },
+        "load": {
+          "atMs": 6399.603,
+          "thread": 2,
+          "cpuUs": 3725274
+        },
+        "signatureRead": {
+          "atMs": 6411.22,
+          "thread": 2,
+          "cpuUs": 3731152
+        },
+        "signatureReturned": {
+          "atMs": 6492.732,
+          "thread": 2,
+          "cpuUs": 3731547
+        },
+        "loaded": {
+          "atMs": 6494.8,
+          "thread": 2,
+          "cpuUs": 3733191
+        },
+        "materialize": {
+          "atMs": 6495.471,
+          "thread": 2,
+          "cpuUs": 3733636
+        },
+        "engine": {
+          "atMs": 6544.129,
+          "thread": 2,
+          "cpuUs": 3779273
+        },
+        "persist": {
+          "atMs": 7056.606,
+          "thread": 2,
+          "cpuUs": 4290134
+        },
+        "finishReturned": {
+          "atMs": 7132.594,
+          "thread": 2,
+          "cpuUs": 4299221,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 7132.665,
+          "thread": 2,
+          "cpuUs": 4299221
+        }
+      }
+    },
+    {
+      "claim": "3d5531c4-9ca8-49cd-b531-916ea942032b",
+      "setId": "5a6bc051-cda8-4e75-8dbd-59d002423940",
+      "threadId": 3,
+      "stages": {
+        "dispatch": {
+          "atMs": 6599.917,
+          "thread": 0,
+          "cpuUs": 5679752
+        },
+        "load": {
+          "atMs": 6600.207,
+          "thread": 3,
+          "cpuUs": 3870819
+        },
+        "signatureRead": {
+          "atMs": 6612.597,
+          "thread": 3,
+          "cpuUs": 3876589
+        },
+        "signatureReturned": {
+          "atMs": 6705.945,
+          "thread": 3,
+          "cpuUs": 3877483
+        },
+        "loaded": {
+          "atMs": 6707.801,
+          "thread": 3,
+          "cpuUs": 3878722
+        },
+        "materialize": {
+          "atMs": 6708.492,
+          "thread": 3,
+          "cpuUs": 3879094
+        },
+        "engine": {
+          "atMs": 6761.24,
+          "thread": 3,
+          "cpuUs": 3928229
+        },
+        "persist": {
+          "atMs": 7309.211,
+          "thread": 3,
+          "cpuUs": 4471217
+        },
+        "finishReturned": {
+          "atMs": 7371.658,
+          "thread": 3,
+          "cpuUs": 4482108,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 7371.712,
+          "thread": 3,
+          "cpuUs": 4482108
+        }
+      }
+    },
+    {
+      "claim": "a69745ed-28ae-44dc-9506-0ae1f34191e1",
+      "setId": "b8e68ce9-a2ff-4123-b290-5b50e42f3353",
+      "threadId": 1,
+      "stages": {
+        "dispatch": {
+          "atMs": 6799.19,
+          "thread": 0,
+          "cpuUs": 5747906
+        },
+        "load": {
+          "atMs": 6799.457,
+          "thread": 1,
+          "cpuUs": 3736908
+        },
+        "signatureRead": {
+          "atMs": 6810.672,
+          "thread": 1,
+          "cpuUs": 3742701
+        },
+        "signatureReturned": {
+          "atMs": 6896.318,
+          "thread": 1,
+          "cpuUs": 3743552
+        },
+        "loaded": {
+          "atMs": 6898.676,
+          "thread": 1,
+          "cpuUs": 3745188
+        },
+        "materialize": {
+          "atMs": 6899.607,
+          "thread": 1,
+          "cpuUs": 3745695
+        },
+        "engine": {
+          "atMs": 6945.417,
+          "thread": 1,
+          "cpuUs": 3787031
+        },
+        "persist": {
+          "atMs": 7437.721,
+          "thread": 1,
+          "cpuUs": 4274940
+        },
+        "cancelSlot": {
+          "atMs": 7504.025,
+          "thread": 0,
+          "cpuUs": 5959460
+        }
+      }
+    },
+    {
+      "claim": "e4763c3b-3feb-41a7-8759-5240d8036db2",
+      "setId": "2f37b817-9f86-4086-bdd2-5a1aa0b36d18",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 7201.401,
+          "thread": 0,
+          "cpuUs": 5870112
+        },
+        "load": {
+          "atMs": 7201.649,
+          "thread": 2,
+          "cpuUs": 4299808
+        },
+        "signatureRead": {
+          "atMs": 7219.656,
+          "thread": 2,
+          "cpuUs": 4305577
+        },
+        "signatureReturned": {
+          "atMs": 7303.757,
+          "thread": 2,
+          "cpuUs": 4307243
+        },
+        "loaded": {
+          "atMs": 7305.541,
+          "thread": 2,
+          "cpuUs": 4308428
+        },
+        "materialize": {
+          "atMs": 7306.201,
+          "thread": 2,
+          "cpuUs": 4308803
+        },
+        "engine": {
+          "atMs": 7357.872,
+          "thread": 2,
+          "cpuUs": 4360277
+        },
+        "persist": {
+          "atMs": 7905.221,
+          "thread": 2,
+          "cpuUs": 4867518
+        },
+        "finishReturned": {
+          "atMs": 7955.237,
+          "thread": 2,
+          "cpuUs": 4877013,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 7955.296,
+          "thread": 2,
+          "cpuUs": 4877013
+        }
+      }
+    },
+    {
+      "claim": "e01ad8ac-ed72-4145-918a-3cd06e406b9c",
+      "setId": "05046b0e-f431-4321-9ff1-3049c0565afc",
+      "threadId": 3,
+      "stages": {
+        "dispatch": {
+          "atMs": 7401.264,
+          "thread": 0,
+          "cpuUs": 5930763
+        },
+        "load": {
+          "atMs": 7401.478,
+          "thread": 3,
+          "cpuUs": 4482670
+        },
+        "signatureRead": {
+          "atMs": 7413.712,
+          "thread": 3,
+          "cpuUs": 4488474
+        },
+        "signatureReturned": {
+          "atMs": 7489.728,
+          "thread": 3,
+          "cpuUs": 4489720
+        },
+        "loaded": {
+          "atMs": 7492.348,
+          "thread": 3,
+          "cpuUs": 4490917
+        },
+        "materialize": {
+          "atMs": 7493.506,
+          "thread": 3,
+          "cpuUs": 4491302
+        },
+        "engine": {
+          "atMs": 7552.768,
+          "thread": 3,
+          "cpuUs": 4546974
+        },
+        "persist": {
+          "atMs": 8150.459,
+          "thread": 3,
+          "cpuUs": 5107962
+        },
+        "cancelSlot": {
+          "atMs": 8204.832,
+          "thread": 0,
+          "cpuUs": 6138882
+        }
+      }
+    },
+    {
+      "claim": "fc69443a-0a4c-46df-8b2d-444b77dc52b0",
+      "setId": "38df3f9f-3064-45bc-be50-97d47867f25b",
+      "threadId": 8,
+      "stages": {
+        "dispatch": {
+          "atMs": 7599.981,
+          "thread": 0,
+          "cpuUs": 5988002
+        },
+        "load": {
+          "atMs": 8041.162,
+          "thread": 8,
+          "cpuUs": 388822
+        },
+        "fullRead": {
+          "atMs": 8935.204,
+          "thread": 8,
+          "cpuUs": 1031921
+        },
+        "fullReturned": {
+          "atMs": 9266.31,
+          "thread": 8,
+          "cpuUs": 1218646
+        },
+        "loaded": {
+          "atMs": 9408.875,
+          "thread": 8,
+          "cpuUs": 1357957
+        },
+        "materialize": {
+          "atMs": 9410.039,
+          "thread": 8,
+          "cpuUs": 1361958
+        },
+        "engine": {
+          "atMs": 9794.683,
+          "thread": 8,
+          "cpuUs": 1744295
+        },
+        "persist": {
+          "atMs": 10367.626,
+          "thread": 8,
+          "cpuUs": 2312592
+        },
+        "finishReturned": {
+          "atMs": 10439.99,
+          "thread": 8,
+          "cpuUs": 2322393,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 10440.091,
+          "thread": 8,
+          "cpuUs": 2322393
+        }
+      }
+    },
+    {
+      "claim": "0bb3e3eb-e5e8-43ff-bf47-5d5b874e240c",
+      "setId": "69092a23-d087-4179-b1a6-449996d9d94d",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 7999.905,
+          "thread": 0,
+          "cpuUs": 6089026
+        },
+        "load": {
+          "atMs": 8000.204,
+          "thread": 2,
+          "cpuUs": 4877433
+        },
+        "signatureRead": {
+          "atMs": 8014.236,
+          "thread": 2,
+          "cpuUs": 4884072
+        },
+        "signatureReturned": {
+          "atMs": 8103.288,
+          "thread": 2,
+          "cpuUs": 4884706
+        },
+        "loaded": {
+          "atMs": 8105.462,
+          "thread": 2,
+          "cpuUs": 4886753
+        },
+        "materialize": {
+          "atMs": 8106.275,
+          "thread": 2,
+          "cpuUs": 4887230
+        },
+        "engine": {
+          "atMs": 8148.246,
+          "thread": 2,
+          "cpuUs": 4926203
+        },
+        "persist": {
+          "atMs": 8603.106,
+          "thread": 2,
+          "cpuUs": 5374349
+        },
+        "finishReturned": {
+          "atMs": 8652.693,
+          "thread": 2,
+          "cpuUs": 5379049,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 8652.759,
+          "thread": 2,
+          "cpuUs": 5379049
+        }
+      }
+    },
+    {
+      "claim": "f942fff3-86cc-460b-b8a1-b91d8ad3162f",
+      "setId": "e2ac46d0-6fe5-4681-9703-c77f1d26f3fe",
+      "threadId": 9,
+      "stages": {
+        "dispatch": {
+          "atMs": 8300.142,
+          "thread": 0,
+          "cpuUs": 6157236
+        },
+        "load": {
+          "atMs": 8654.53,
+          "thread": 9,
+          "cpuUs": 331511
+        },
+        "fullRead": {
+          "atMs": 9557.828,
+          "thread": 9,
+          "cpuUs": 978664
+        },
+        "fullReturned": {
+          "atMs": 9887.382,
+          "thread": 9,
+          "cpuUs": 1183916
+        },
+        "loaded": {
+          "atMs": 10061.879,
+          "thread": 9,
+          "cpuUs": 1358503
+        },
+        "materialize": {
+          "atMs": 10063.545,
+          "thread": 9,
+          "cpuUs": 1358503
+        },
+        "engine": {
+          "atMs": 10535.095,
+          "thread": 9,
+          "cpuUs": 1828335
+        },
+        "persist": {
+          "atMs": 11223.658,
+          "thread": 9,
+          "cpuUs": 2510549
+        },
+        "finishReturned": {
+          "atMs": 11289.023,
+          "thread": 9,
+          "cpuUs": 2522874,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 11289.148,
+          "thread": 9,
+          "cpuUs": 2522874
+        }
+      }
+    },
+    {
+      "claim": "50afe33c-2f04-41a4-9894-5d206e2863ca",
+      "setId": "ce51ca67-54f0-48ec-93dc-5f55316efd4a",
+      "threadId": 2,
+      "stages": {
+        "dispatch": {
+          "atMs": 8700.699,
+          "thread": 0,
+          "cpuUs": 6231769
+        },
+        "load": {
+          "atMs": 8701.006,
+          "thread": 2,
+          "cpuUs": 5379503
+        },
+        "signatureRead": {
+          "atMs": 8714.204,
+          "thread": 2,
+          "cpuUs": 5386267
+        },
+        "signatureReturned": {
+          "atMs": 8789.475,
+          "thread": 2,
+          "cpuUs": 5386813
+        },
+        "loaded": {
+          "atMs": 8791.281,
+          "thread": 2,
+          "cpuUs": 5388308
+        },
+        "materialize": {
+          "atMs": 8792.044,
+          "thread": 2,
+          "cpuUs": 5388736
+        },
+        "engine": {
+          "atMs": 8832.676,
+          "thread": 2,
+          "cpuUs": 5426344
+        },
+        "persist": {
+          "atMs": 9381.932,
+          "thread": 2,
+          "cpuUs": 5977243
+        },
+        "finishReturned": {
+          "atMs": 9430.055,
+          "thread": 2,
+          "cpuUs": 5983791,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 9430.105,
+          "thread": 2,
+          "cpuUs": 5983791
+        }
+      }
+    },
+    {
+      "claim": "a7d42335-5873-45fa-8396-ff141a1cf396",
+      "setId": "3a7dfcc1-8e23-4ba3-9ce9-7edce18ad38b",
+      "threadId": 6,
+      "stages": {
+        "dispatch": {
+          "atMs": 9005.616,
+          "thread": 0,
+          "cpuUs": 6279420
+        },
+        "load": {
+          "atMs": 9006.008,
+          "thread": 6,
+          "cpuUs": 2490542
+        },
+        "signatureRead": {
+          "atMs": 9022.134,
+          "thread": 6,
+          "cpuUs": 2498587
+        },
+        "signatureReturned": {
+          "atMs": 9106.435,
+          "thread": 6,
+          "cpuUs": 2499602
+        },
+        "loaded": {
+          "atMs": 9108.645,
+          "thread": 6,
+          "cpuUs": 2501393
+        },
+        "materialize": {
+          "atMs": 9109.437,
+          "thread": 6,
+          "cpuUs": 2501729
+        },
+        "engine": {
+          "atMs": 9174.475,
+          "thread": 6,
+          "cpuUs": 2566037
+        },
+        "persist": {
+          "atMs": 9643.595,
+          "thread": 6,
+          "cpuUs": 3032214
+        },
+        "finishReturned": {
+          "atMs": 9695.529,
+          "thread": 6,
+          "cpuUs": 3038357,
+          "detail": true
+        },
+        "ack": {
+          "atMs": 9695.617,
+          "thread": 6,
+          "cpuUs": 3038357
+        }
+      }
+    }
+  ],
+  "preflight": [
+    "npipe:////./pipe/dockerDesktopLinuxEngine",
+    "linux 32 130665095168",
+    "sha256:4acb386a7ca52ccda148f6542a20383f9e6228addea42d8ade2e955760ab9290 amd64 [\"nsgfw@sha256:4acb386a7ca52ccda148f6542a20383f9e6228addea42d8ade2e955760ab9290\"]",
+    "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+  ],
+  "lock": [
+    "1796017084.5809164 acquired C:\\Users\\Stephan\\AppData\\Local\\Temp\\nsgfw-heavy-test.lock",
+    "1796017192.0303314 released"
+  ],
+  "hashes": {
+    "api.log": "3f50656b1a818908d76b6116ae719f79362577c6a047ec1dc7d284bd39489d34",
+    "cleanup.log": "71338a09ebe13144f867072f48612daef482755df664a690eebb6a2127ed7f26",
+    "client.log": "58237c76d1428cd2f1ee318dc3a3bb6e1a05f2edfdbac0ad6aef5880faf034af",
+    "connections.ndjson": "9f812890dd7b83eed0b908fd479a1d04573e9517599b62353c5b04e4567a6644",
+    "db.log": "93a59e940684a0a8557b55790d6052999d0f82c770e7be3f45d916dbffcc6f02",
+    "final-api.log": "47b61ec556101651098296525b7b96421b023b093ce523eb370d04cc480101b4",
+    "final-db.log": "ba7c671032905e216bf024c3f893eea19e475489f7409e011d03f97c7c8a3204",
+    "headroom.log": "eebcc753c9c557d01433e26475db97a4d340c32714cfc9269c5baf32bfcad2e0",
+    "launch-api.log": "201ebc36ac4ea7c5f7b7b736f53f06f715bbd150ed77a798d59ffdca912e1177",
+    "launch-client.log": "f8e374cf2ec7a499563bfb25e50010fb1ff1023410573ae33ea83b1b63f11a0a",
+    "launch-db.log": "1f81b1f98339c1a85173c3687234bc5e8d9e9b00ff270d2e7296e1bff67e84ac",
+    "launch-seed.log": "a8e0ad9fbc94e783a0207653b4e328b034ac406cac46213ae3c7fd8eff683bd8",
+    "lock.log": "847741a7697f97836363f3cfd438fd6962b0b61e428fdc59bfc378d7c5c1fead",
+    "metrics-nsgfw-128-five-06ce76c2-api.log": "f9d8846b47cc672a3c74136ea29d65ed57fb711fd3814c87f1184a6c639dc61a",
+    "metrics-nsgfw-128-five-06ce76c2-client.log": "bc817597b914de283dd0a5e17af2a7784008135e0d5eac432ab8bc17d6857367",
+    "metrics-nsgfw-128-five-06ce76c2-db.log": "0874501a4d890702e7c97c17c14a615a7ce01f72e565f15d77a9281321b9f049",
+    "metrics-nsgfw-128-five-06ce76c2-seed.log": "738f76d3e179ffb3df101031915ebd7c0c3a9abcb26f5ae54589dccefb9fd318",
+    "network.log": "a881c937186a060a76a67558d0ec31f075fa6843f273f6e1a0067cda5d2d5d13",
+    "pg-waits.log": "e4d4f2c642e24cdec7549b0b73dd0091c31fb35ee8a734da86d8ebca629c589a",
+    "preflight.log": "e5c5392c4d65be74a306d725644b0d84c9304c3737b5144370bea93c84932d52",
+    "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+    "rss-db.log": "7636f376897eb4b3d8590c4566ec8586efd09ae917efbff579f6c205b869f2be",
+    "seed.log": "c5bda5c998814b0f899782cd9131020ca540ff479ee1f68bba58bcdc1f169dc7",
+    "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+    "state-api.log": "d499aeb4baf93625da446de8cd1710244d0fbd96464e0a9ccaeb2f74f95687bc",
+    "state-client.log": "f1fb959778ca21bf13cefe36a55e8d829b8a2e0b079e257d2c54449d645c970d",
+    "state-db.log": "c1c59e338f984918635bb958eb7040b03d7ca516ffe6fae09af32faef0c075d4",
+    "state-seed.log": "1411f6cc0b0b20d81c6464a51c2b439a1019735d591d25e9154eae286d1b8240",
+    "windows.ndjson": "647c26ac98676eac5de83197a2f40e57154d58429c31bdbc3872b65b6631d30f"
+  }
+}
