@@ -10882,6 +10882,7 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
     confirmedWrites: 0,
     terraformPullRequests: [{ status: "merged" }],
   });
+  revisions.set("main", new Map([["nsgfw.contract.json", "{}"]]));
   revisions.set("merge-1", new Map([["nsgfw.contract.json", bytes]]));
   const unchanged = fake.resources.get(openingId);
   if (!unchanged) throw new Error("Missing unchanged root resource");
@@ -10931,9 +10932,23 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
       where environment_id=${envId} and version=1 and lower(resource_id)=lower(${closingId})`.execute(
     db,
   );
-  await jobs.deploy(tenantId, envId);
-  await jobs.deploy(tenantId, envId);
-  expect(pulls.size).toBe(2);
+  await jobs.deploy(tenantId, envId); // Persist the next stage intent for the queued worker.
+  const terraformQueue = schema + "_tf";
+  await migrateJobQueue(address.href, terraformQueue);
+  const stop = await startInstanceWorker(
+    address.href,
+    {
+      permissions: async () => {},
+      deployments: restartedObserver,
+    },
+    terraformQueue,
+  );
+  try {
+    await expect.poll(() => pulls.size, { timeout: 10_000 }).toBe(2);
+  } finally {
+    await stop();
+    await root.schema.dropSchema(terraformQueue).ifExists().cascade().execute();
+  }
   expect(marker(2, closingId)).toBe("1");
   expect(marker(2, openingId)).toBe("1");
   const reads = git.pullRequest.mock.calls.length;
@@ -10946,7 +10961,7 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   await jobs.deploy(tenantId, envId);
   expect(git.pullRequest).toHaveBeenCalledTimes(reads);
   expect(fake.writes).toEqual([]);
-});
+}, 20_000);
 
 it.each([false, true])(
   "batches carried openings but permits a proven closing remainder (pure closing: %s)",
