@@ -50,7 +50,7 @@ const inventory = {
   subnets: zones.map((z) => ({
     id: z.subnetId,
     vnetId: z.vnetId,
-    prefixes: [...z.prefixes, `fd00:${z.id.length}::/64`],
+    prefixes: [...z.prefixes, `fd00:${String(z.id.length)}::/64`],
     ...(z === service && { asgUnsupported: true as const }),
   })),
   privateEndpointSubnetIds: [endpoint.subnetId],
@@ -107,11 +107,11 @@ it("rejects a Change set that references more than 100 ASGs on one NSG", () => {
   const source = present(inventory.externalAsgs[0]);
   const externalAsgs = Array.from({ length: 101 }, (_, index) => ({
     ...source,
-    id: `${asgId}-${index}`,
+    id: `${asgId}-${String(index)}`,
   }));
   const addresses = externalAsgs.map(({ id }, index) => ({
     kind: "externalAsg" as const,
-    id: `asg-${index}`,
+    id: `asg-${String(index)}`,
     name: id,
     asgId: id,
   }));
@@ -125,4 +125,42 @@ it("rejects a Change set that references more than 100 ASGs on one NSG", () => {
   expect(() =>
     createTranslationSnapshot(ruleBase, { ...inventory, externalAsgs }),
   ).toThrow(/asgsPerNsg/);
+});
+
+it("uses IP fallback when a member is a private endpoint", () => {
+  const asg = present(inventory.externalAsgs[0]);
+  const withEndpoint = {
+    ...inventory,
+    externalAsgs: [
+      {
+        ...asg,
+        members: asg.members.map((member) => ({
+          ...member,
+          privateEndpoint: true as const,
+        })),
+      },
+    ],
+  };
+  const result = createTranslationSnapshot(base, withEndpoint);
+  const policy = present(result.nsgs.find((n) => n.zoneId === local.id));
+  const arm = armSecurityRules(policy).filter((r) =>
+    r.name.startsWith("nsgfw-r"),
+  );
+  expect(
+    arm.some((r) =>
+      Object.hasOwn(r.properties, "sourceApplicationSecurityGroups"),
+    ),
+  ).toBe(false);
+  expect(
+    arm.some((r) => JSON.stringify(r.properties).includes("10.1.1.5")),
+  ).toBe(true);
+});
+
+it("does not treat legacy Import prefixes as a verified ASG reference", () => {
+  const result = createTranslationSnapshot(base, {
+    ...inventory,
+    externalAsgs: [{ id: asgId, addresses: ["10.1.1.5"] }],
+  });
+  const policy = present(result.nsgs.find((n) => n.zoneId === local.id));
+  expect(policy.inbound.every((r) => r.origin.kind === "system")).toBe(true);
 });

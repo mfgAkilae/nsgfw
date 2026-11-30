@@ -253,7 +253,8 @@ it("verifies a gateway SKU through the subnet reference and retains evidence if 
 it("reads stable External ASG IDs from IPv4 membership on scale-set and AKS interfaces", async () => {
   const sub = randomUUID();
   const sample = estate(sub);
-  const group = sample.vnet.split("/providers/")[0];
+  const [group] = sample.vnet.split("/providers/");
+  if (!group) throw new Error("Missing fixture resource group");
   const asgId =
     group + "/providers/microsoft.network/applicationsecuritygroups/workers";
   const scaleSetNic =

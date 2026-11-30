@@ -48,6 +48,9 @@ export function pollFacts(
   members: readonly string[],
 ): PollFacts {
   const endpoint = new Set(network.privateEndpointSubnetIds.map(key));
+  const vnetBySubnet = new Map(
+    network.subnets.map((s) => [key(s.id), key(s.vnetId)]),
+  );
   const facts: Fact[] = [
     ...network.vnets.map(
       ({ id, addressSpaces, dnsServers, peerings }): Fact => ({
@@ -97,9 +100,18 @@ export function pollFacts(
         id: key(asg.id),
         members: asg.members
           .map((member) => ({
+            ...member,
             id: key(member.id),
             addresses: member.addresses
-              .map((c) => ({ ...c, subnetId: key(c.subnetId) }))
+              .map((c) => {
+                const subnetId = key(c.subnetId);
+                const vnetId = vnetBySubnet.get(subnetId);
+                return {
+                  subnetId,
+                  address: c.address,
+                  ...(vnetId && { vnetId }),
+                };
+              })
               .sort(
                 (a, b) =>
                   a.subnetId.localeCompare(b.subnetId) ||
@@ -177,8 +189,17 @@ export function applyFacts(
       else vnets.delete(fact.id);
     } else if (fact.kind === "externalAsg") {
       asgChanged = true;
-      if (fact.value) asgs.set(fact.id, fact.value);
-      else asgs.delete(fact.id);
+      // An older deployed NSG may still reference the removed resource.
+      // Keep explicit proof of absence while that reference is being removed.
+      asgs.set(
+        fact.id,
+        fact.value ?? {
+          id: fact.id,
+          missing: true,
+          members: [],
+          ipv6OnlyMemberIds: [],
+        },
+      );
     } else {
       subnetChanged = true;
       if (fact.value) subnets.set(fact.id, fact.value);
@@ -313,7 +334,7 @@ export function inventoryDelta(
   ];
   if (poll.asgCatalogComplete) {
     for (const value of inventory.externalAsgs ?? [])
-      if ("members" in value)
+      if ("members" in value && !value.missing)
         prior.push({ kind: "externalAsg", id: key(value.id), value });
   }
   const previous = new Map(prior.map((f) => [f.id, f]));

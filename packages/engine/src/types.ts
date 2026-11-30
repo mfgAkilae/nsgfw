@@ -29,7 +29,7 @@ export interface InventorySubnet {
 
 /** Older Versions stored only legacy Import prefix evidence for an ASG. */
 export type InventoryExternalAsg =
-  | import("@nsgfw/model/inventory").ObservedExternalAsg
+  | (import("@nsgfw/model/inventory").ObservedExternalAsg & { missing?: true })
   | { id: string; addresses: readonly string[] };
 
 /** Supplied collections represent a complete inventory snapshot. */

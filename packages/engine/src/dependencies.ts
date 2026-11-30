@@ -37,7 +37,10 @@ export function versionContext(
               addressUnion(
                 members
                   .filter((m) => m.zones.has(id))
-                  .flatMap((m) => m.prefixes ?? []),
+                  .flatMap(
+                    (m) =>
+                      m.externalAsg?.prefixesByZone.get(id) ?? m.prefixes ?? [],
+                  ),
                 read,
               ),
             );

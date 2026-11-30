@@ -56,7 +56,11 @@ export interface ObservedNsg {
 export interface ObservedExternalAsg {
   id: string;
   owner?: string;
-  members: { id: string; addresses: { subnetId: string; address: string }[] }[];
+  members: {
+    id: string;
+    privateEndpoint?: true;
+    addresses: { subnetId: string; address: string; vnetId?: string }[];
+  }[];
   ipv6OnlyMemberIds: string[];
 }
 export interface NetworkObservation {

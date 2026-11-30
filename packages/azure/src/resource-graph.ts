@@ -535,6 +535,7 @@ export async function readNetworkInventory(
     const included = ipv4Membership.get(asg.id) ?? new Set<string>();
     asg.members = [...included].sort().map((id) => ({
       id,
+      ...(claimedNics.has(id) && { privateEndpoint: true as const }),
       addresses: (nics.get(id) ?? incomplete()).ipConfigurations,
     }));
     asg.ipv6OnlyMemberIds = [...(ipv6Membership.get(asg.id) ?? [])]

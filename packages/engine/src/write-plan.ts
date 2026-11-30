@@ -1,3 +1,4 @@
+import type { PlacementInventory } from "./types.js";
 import { isDeepStrictEqual } from "node:util";
 import { vnetSpaces } from "./evaluate.js";
 import { required } from "./coverage.js";
@@ -83,6 +84,25 @@ export function versionWriteState(
     }),
   };
 }
+/** ASG membership can change outside the Tool. For one plan, compare both
+ * policies against the same pinned membership so a live join is not treated
+ * as a change caused by an NSG write. */
+export function pinnedAsgMembers(inventory: PlacementInventory) {
+  const result = new Map<string, string[]>();
+  for (const asg of inventory.externalAsgs ?? []) {
+    if (!("members" in asg)) continue;
+    result.set(
+      asg.id.toLowerCase(),
+      asg.members.flatMap((member) =>
+        member.addresses.flatMap(({ address }) =>
+          address.includes(":") ? [] : [address],
+        ),
+      ),
+    );
+  }
+  return result;
+}
+
 export interface WriteFacts {
   pinnedVnets?: readonly InventoryVnet[];
   observedVnets?: readonly InventoryVnet[];
