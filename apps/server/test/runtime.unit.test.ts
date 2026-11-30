@@ -55,6 +55,54 @@ it("reads an optional Preview worker count for serving roles", () => {
   ).toMatchObject({ previewWorkers: 16 });
 });
 
+it("reads the Preview debounce, pool size and Rule write admission, keeping room in the pool", () => {
+  expect(readConfig([], databaseEnv)).toMatchObject({
+    ruleWriteLimit: undefined,
+    database: {},
+  });
+  expect(
+    readConfig(["--role", "worker"], {
+      ...databaseEnv,
+      NSGFW_PREVIEW_DEBOUNCE_MS: "0",
+      NSGFW_DATABASE_POOL_SIZE: "12",
+      NSGFW_RULE_WRITE_LIMIT: "99",
+    }),
+  ).toEqual({
+    role: "worker",
+    databaseUrl: databaseEnv.DATABASE_URL,
+    healthPort: 8081,
+    database: { previewDebounceMs: 0, poolSize: 12 },
+  });
+  expect(
+    readConfig(["--role", "api"], {
+      ...databaseEnv,
+      NSGFW_PREVIEW_DEBOUNCE_MS: "2000",
+      NSGFW_DATABASE_POOL_SIZE: "14",
+      NSGFW_RULE_WRITE_LIMIT: "10",
+    }),
+  ).toMatchObject({
+    ruleWriteLimit: 10,
+    database: { previewDebounceMs: 2000, poolSize: 14 },
+  });
+  expect(
+    readConfig([], { ...databaseEnv, NSGFW_RULE_WRITE_LIMIT: "6" }),
+  ).toMatchObject({ ruleWriteLimit: 6 });
+  for (const [env, message] of [
+    [{ NSGFW_RULE_WRITE_LIMIT: "7" }, "leave 4 of the 10"],
+    [{ NSGFW_DATABASE_POOL_SIZE: "7" }, "leave 4 of the 7"],
+    [{ NSGFW_RULE_WRITE_LIMIT: "0" }, "NSGFW_RULE_WRITE_LIMIT"],
+    [{ NSGFW_RULE_WRITE_LIMIT: "33" }, "NSGFW_RULE_WRITE_LIMIT"],
+    [{ NSGFW_DATABASE_POOL_SIZE: "4" }, "NSGFW_DATABASE_POOL_SIZE"],
+    [{ NSGFW_DATABASE_POOL_SIZE: "101" }, "NSGFW_DATABASE_POOL_SIZE"],
+    [{ NSGFW_PREVIEW_DEBOUNCE_MS: "2001" }, "NSGFW_PREVIEW_DEBOUNCE_MS"],
+    [{ NSGFW_PREVIEW_DEBOUNCE_MS: "-1" }, "NSGFW_PREVIEW_DEBOUNCE_MS"],
+    [{ NSGFW_PREVIEW_DEBOUNCE_MS: "1.5" }, "NSGFW_PREVIEW_DEBOUNCE_MS"],
+  ] as const)
+    expect(() => readConfig([], { ...databaseEnv, ...env }), message).toThrow(
+      message,
+    );
+});
+
 it("rejects unsupported roles, missing connections and invalid listener configuration", () => {
   expect(() => readConfig(["--role", "other"], databaseEnv)).toThrow();
   expect(() => readConfig([], {})).toThrow("DATABASE_URL");

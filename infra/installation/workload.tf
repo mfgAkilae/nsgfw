@@ -11,6 +11,28 @@ variable "alert_mail" {
   })
   default = null
 }
+variable "preview_tuning" {
+  description = "Optional Preview debounce, Rule write admission and database pool size per replica (issue 212). Unset values keep 500 ms, four writes and ten connections."
+  type = object({
+    debounce_ms        = optional(number)
+    rule_write_limit   = optional(number)
+    database_pool_size = optional(number)
+  })
+  default  = {}
+  nullable = false
+  validation {
+    condition = alltrue([
+      for setting in [
+        { value = coalesce(var.preview_tuning.debounce_ms, 500), min = 0, max = 2000 },
+        { value = coalesce(var.preview_tuning.rule_write_limit, 4), min = 1, max = 32 },
+        { value = coalesce(var.preview_tuning.database_pool_size, 10), min = 5, max = 100 },
+      ] : floor(setting.value) == setting.value && setting.value >= setting.min && setting.value <= setting.max
+      ]) && (
+      coalesce(var.preview_tuning.rule_write_limit, 4) <= coalesce(var.preview_tuning.database_pool_size, 10) - 4
+    )
+    error_message = "Use a debounce of 0 to 2000 ms, 1 to 32 Rule writes and 5 to 100 connections, leaving 4 connections beyond the Rule writes."
+  }
+}
 variable "container_subnet_prefix" { type = string }
 variable "dns_servers" {
   type    = set(string)
@@ -118,7 +140,11 @@ resource "azurerm_container_app" "instance" {
           NSGFW_TOOL_SUBNET_IDS               = join(",", [var.container_subnet_id, var.endpoint_subnet_id])
           NSGFW_TOOL_PATHS                    = jsonencode(local.tool_paths)
           NSGFW_PREVIEW_WORKERS               = tostring(local.instance_size.preview_workers)
-          }, var.alert_mail == null ? {} : {
+          }, { for name, value in {
+            NSGFW_PREVIEW_DEBOUNCE_MS = var.preview_tuning.debounce_ms
+            NSGFW_RULE_WRITE_LIMIT    = var.preview_tuning.rule_write_limit
+            NSGFW_DATABASE_POOL_SIZE  = var.preview_tuning.database_pool_size
+          } : name => tostring(value) if value != null }, var.alert_mail == null ? {} : {
           NSGFW_MAIL_SENDER          = var.alert_mail.sender
           NSGFW_SMTP_HOST            = var.alert_mail.smtp_host
           NSGFW_SMTP_PORT            = tostring(var.alert_mail.smtp_port)

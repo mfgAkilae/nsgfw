@@ -9,7 +9,12 @@ import {
 import type { Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
-import { writeRule, type FieldError, type RuleWorkspace } from "./rule-api.js";
+import {
+  writeRule,
+  writtenWorkspace,
+  type FieldError,
+  type RuleWorkspace,
+} from "./rule-api.js";
 
 import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
 import { ObjectPicker } from "./ObjectPicker.js";
@@ -61,6 +66,7 @@ export function RuleEditor({
     setBusy(false);
   }
   const token = useRef(data.token),
+    workspace = useRef(data),
     last = useRef<Rule | undefined>(creating ? undefined : initial);
   const queue = useRef(Promise.resolve(true)),
     stale = useRef(false);
@@ -117,7 +123,10 @@ export function RuleEditor({
           return false;
         }
         if (!response.ok) throw new Error("Rule write failed");
-        const next = (await response.json()) as RuleWorkspace;
+        // Queued writes merge into the workspace of the previous write, which
+        // the parent may not have rendered yet.
+        const next = await writtenWorkspace(response, workspace.current);
+        workspace.current = next;
         token.current = next.token;
         last.current = value;
         setFailure(null);

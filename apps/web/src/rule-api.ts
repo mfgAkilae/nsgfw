@@ -83,9 +83,70 @@ export function writeRule(
 ) {
   return fetch("/api/rules/" + encodeURIComponent(rule.id), {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
     body: JSON.stringify({ token, verb, rule, after }),
   }).then(afterDraftWrite);
+}
+/** The rows a Rule PUT wrote, sent instead of the workspace on request. */
+export type WrittenRules = Pick<
+  RuleWorkspace,
+  "rules" | "ruleNumbers" | "totalRules" | "token" | "authorId" | "changeSet"
+> &
+  Required<Pick<RuleWorkspace, "folders" | "ruleFolders">> &
+  Pick<RuleWorkspace, "folderPlacementNotices">;
+/** Merges written rows into the workspace the write was based on. Undefined
+ * when they do not fit it, for example in a scoped workspace. */
+export function mergeWrittenRules(
+  base: RuleWorkspace,
+  written: WrittenRules,
+): RuleWorkspace | undefined {
+  if (base.scoped) return;
+  const ids = new Set(written.rules.map((r) => r.id));
+  const rules = base.rules.filter((r) => !ids.has(r.id));
+  const placed = written.rules
+    .map((rule) => ({ rule, number: written.ruleNumbers[rule.id] ?? 0 }))
+    .sort((a, b) => a.number - b.number);
+  for (const { rule, number } of placed) {
+    if (number < 1 || number > rules.length + 1) return;
+    rules.splice(number - 1, 0, rule);
+  }
+  if (rules.length !== written.totalRules) return;
+  const ruleFolders = Object.fromEntries([
+    ...Object.entries(base.ruleFolders ?? {}).filter(([id]) => !ids.has(id)),
+    ...Object.entries(written.ruleFolders),
+  ]);
+  const next: RuleWorkspace = {
+    ...base,
+    rules,
+    ruleNumbers: Object.fromEntries(rules.map((r, i) => [r.id, i + 1])),
+    ruleFolders,
+    folders: written.folders,
+    ...(base.ruleHits && {
+      ruleHits: {
+        ...Object.fromEntries([...ids].map((id) => [id, null])),
+        ...base.ruleHits,
+      },
+    }),
+    totalRules: written.totalRules,
+    token: written.token,
+    authorId: written.authorId,
+    changeSet: written.changeSet,
+  };
+  if (written.folderPlacementNotices)
+    next.folderPlacementNotices = written.folderPlacementNotices;
+  else delete next.folderPlacementNotices;
+  return next;
+}
+/** The workspace after a successful Rule write. A minimal answer is merged
+ * into `base`; when it does not fit, the workspace is read again. */
+export async function writtenWorkspace(
+  response: Response,
+  base: RuleWorkspace,
+): Promise<RuleWorkspace> {
+  if (response.headers.get("Preference-Applied") !== "return=minimal")
+    return response.json() as Promise<RuleWorkspace>;
+  const written = (await response.json()) as WrittenRules;
+  return mergeWrittenRules(base, written) ?? readWorkspace();
 }
 export function discardChangeSet(token: string) {
   return fetch("/api/change-sets/current", {

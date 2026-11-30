@@ -83,6 +83,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "043-precheck-waivers",
         "044-terraform-drift",
         "045-terraform-azure-devops",
+        "050-preview-settings",
       ]);
       expect(
         (

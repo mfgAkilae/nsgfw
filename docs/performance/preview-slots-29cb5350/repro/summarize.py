@@ -44,6 +44,9 @@ for label in sys.argv[3:]:
     loop = load(d / "loop.jsonl")
     sampled = load(d / "samples.jsonl")
     size = int(label.split("-")[1])
+    # Settings the arm passed to the API and client (issue 212), from arm.sh.
+    settings = dict(l.split("=", 1) for l in (d / "settings.txt").read_text().splitlines() if "=" in l) if (d / "settings.txt").exists() else {}
+    debounce = int(settings.get("NSGFW_PREVIEW_DEBOUNCE_MS", 500))
     target = 2000 if size <= 200 else 60000
     ok = [s for s in samples if "wallReady" in s]
     w0 = min(s["wallStart"] for s in ok)
@@ -61,7 +64,7 @@ for label in sys.argv[3:]:
             computingPolls=s["pending"],
             editToReadyMs=round(s["ms"], 3), putMs=round(s["editMs"], 3),
             commitToPutEndMs=round(put_end - commit, 3) if commit else None,
-            dueToClaimMs=round(c["wall"] - (commit + 500), 3) if commit else None,
+            dueToClaimMs=round(c["wall"] - (commit + debounce), 3) if commit else None,
             putEndToClaimMs=round(c["wall"] - put_end, 3),
             putEndToStartMs=round(j["startWall"] - put_end, 3),
             claimToStartMs=j["startWall"] - c["wall"],
@@ -71,7 +74,8 @@ for label in sys.argv[3:]:
             cache="warm" if j["pinnedHit"] and j["deployedHit"] else ("partial" if j["pinnedHit"] or j["deployedHit"] else "cold"),
             pid=j.get("pid"), threadId=j["threadId"],
             heapUsedMiB=round(j["heapUsed"] / 2**20, 1) if "heapUsed" in j else None,
-            artifactSha256=det["artifactSha256"], summarySha256=det["summarySha256"], planSha256=det["planSha256"])
+            artifactSha256=det["artifactSha256"], summarySha256=det["summarySha256"], planSha256=det["planSha256"],
+            putBytes=s.get("putBytes"))
         rows.append(row)
     editors.extend(rows)
     def window(rows, key="wall"):
@@ -108,7 +112,7 @@ for label in sys.argv[3:]:
     for r in warms:
         first_warms.setdefault((r.get("pid"), r["threadId"]), r)
     arms[label] = dict(
-        commit=(d / "commit.txt").read_text().strip(), size=size, targetMs=target,
+        commit=(d / "commit.txt").read_text().strip(), size=size, targetMs=target, settings=settings,
         slots=None, replicas=len(usage), samples=len(samples), errors=wave["errors"], timeouts=wave["timeouts"],
         withinTarget=sum(r["editToReadyMs"] <= target for r in rows), passed=wave["passed"],
         oracleMatches=len(oracle), claims=sum(1 for r in wk if r["type"] == "claim"),
@@ -137,6 +141,7 @@ for label in sys.argv[3:]:
             "editToReadyMs", "putMs", "commitToPutEndMs", "dueToClaimMs", "putEndToClaimMs", "putEndToStartMs",
             "claimToStartMs", "serviceMs", "loadMs", "engineMs", "endToReadyMs")},
         warmServiceMs=stats([r["serviceMs"] for r in rows if r["cache"] == "warm"]),
+        putBytes=stats([r["putBytes"] for r in rows if r["putBytes"] is not None]),
         coldServiceMs=stats([r["serviceMs"] for r in rows if r["cache"] != "warm"]),
     )
     if not isinstance(wave["p95"], str):
@@ -150,6 +155,7 @@ with (results / "samples.csv").open("w", newline="") as f:
 flat = []
 for label, a in arms.items():
     flat.append(dict(arm=label, commit=a["commit"][:8], size=a["size"], replicas=a["replicas"],
+        settings=" ".join(k + "=" + v for k, v in sorted(a["settings"].items())),
         idleBeforeBurstMs=a["idleBeforeBurstMs"], withinTarget=a["withinTarget"], errors=a["errors"],
         oracleMatches=a["oracleMatches"], editToReadyP50=a["editToReadyMs"]["p50"], editToReadyP95=a["editToReadyMs"]["p95"],
         putP95=a["putMs"]["p95"], putEndToClaimP95=a["putEndToClaimMs"]["p95"], putEndToStartP95=a["putEndToStartMs"]["p95"], dueToClaimP95=a["dueToClaimMs"]["p95"],

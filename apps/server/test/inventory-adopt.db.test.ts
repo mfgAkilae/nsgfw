@@ -1004,6 +1004,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "043-precheck-waivers",
         "044-terraform-drift",
         "045-terraform-azure-devops",
+        "050-preview-settings",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

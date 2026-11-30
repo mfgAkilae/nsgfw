@@ -13,6 +13,7 @@ import {
   writeRule,
   writeTableAction,
   writeFolderAction,
+  writtenWorkspace,
   type FolderAction,
   type FieldError,
   type RuleWorkspace as Workspace,
@@ -92,7 +93,7 @@ export function RuleWorkspace({
               : "badField",
         );
       } else if (!response.ok) setEditError("editFailure");
-      else setData((await response.json()) as Workspace);
+      else setData(await writtenWorkspace(response, data));
     } catch {
       setEditError("editFailure");
     } finally {

@@ -189,3 +189,5 @@ cut -d' ' -f1 repro/matrix-native-*.txt repro/matrix-container.txt | xargs pytho
 build the parallel client from the pinned single-thread client.
 [summarize.py](repro/summarize.py) asserts each artifact digest against the
 uncached oracle and that each Preview covers all affected NSGs.
+Issue 212 added an optional SETTINGS column to the matrix files; lines
+without it run as before. See [its measurement guide](../preview-target-212/MEASURE.md).
