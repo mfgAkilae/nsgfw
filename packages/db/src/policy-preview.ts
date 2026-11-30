@@ -18,6 +18,7 @@ import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
 import {
   computeDraftPreview,
+  targetMembership,
   translateDraft,
   versionWriteState,
   type Flow,
@@ -36,6 +37,8 @@ import { scopedRead, type CoverageAccess } from "./coverage-access.js";
 import { retiredZones } from "./retired-zones.js";
 import { auditTransaction } from "./audit-log.js";
 import { plannedArmTarget } from "./deployment-plan.js";
+import { memberPrecheckWrites } from "./deployment-members.js";
+import { visibleMemberWrites } from "./preview-projection.js";
 
 export type CheckPlannedPolicies = (
   writes: readonly {
@@ -194,28 +197,40 @@ export async function draftPolicyCheck(
           op.pins.resolution?.action === "rehome"
         )
           held.delete(op.value.managedNsgId.toLowerCase());
+      const readable: string[] = [],
+        hidden: string[] = [];
+      for (const zone of new Set(zones.values()))
+        if (access?.canReadZone(zone) ?? true) readable.push(...zone.prefixes);
+        else hidden.push(...zone.prefixes, ...zone.settings.extraPrefixes);
+      const members =
+        access &&
+        visibleMemberWrites(preview.plan.writes, access, readable, hidden);
       for (const w of preview.plan.writes) {
         if (held.has(w.resourceId.toLowerCase())) continue;
         const zone = zones.get(w.resourceId.toLowerCase());
+        const member = w.member?.value ?? w.asg;
         const sub = verified.get(
           w.resourceId.split("/")[2]?.toLowerCase() ?? "",
         );
         if (
           !sub ||
-          (zone?.environmentId ??
+          (member?.environmentId ??
+            zone?.environmentId ??
             previous.get(w.resourceId.toLowerCase())?.environment_id) !==
             sub.env
         )
           return;
         if (
           !access ||
-          (zone
-            ? access.canReadZone(zone)
-            : hasRole(access.grants, "viewer", [
-                "instance",
-                "environment:" + sub.env,
-                "subscription:" + sub.subscription.toLowerCase(),
-              ]))
+          (member
+            ? members?.has(w)
+            : zone
+              ? access.canReadZone(zone)
+              : hasRole(access.grants, "viewer", [
+                  "instance",
+                  "environment:" + sub.env,
+                  "subscription:" + sub.subscription.toLowerCase(),
+                ]))
         )
           visible.add(w.resourceId.toLowerCase());
         else if (purpose === "preview") return;
@@ -243,9 +258,23 @@ export async function draftPolicyCheck(
   const before = await scopes();
   if (before.status !== 200) return { status: 403 };
   const config = before.body;
+  const members = memberPrecheckWrites(
+    preview.plan.writes,
+    config.instanceId,
+    config.version,
+    draft.memberSteps?.deployed.members ?? [],
+    targetMembership(snapshot.base.addresses, snapshot.inventory).members,
+  );
   const writes = preview.plan.writes
     .filter((w) => !config.held.has(w.resourceId.toLowerCase()))
     .map((w) => {
+      const member = members.get(w.id);
+      if (member)
+        return {
+          kind: w.kind,
+          resourceId: w.resourceId,
+          target: member.target,
+        };
       const id = w.resourceId.toLowerCase();
       const zone = zones.get(id);
       const value =

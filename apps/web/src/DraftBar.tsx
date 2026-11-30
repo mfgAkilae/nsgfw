@@ -916,10 +916,16 @@ export function DraftBar({
                 {t("folderNoAzureChanges")} · {t("folderNoApproval")}
               </p>
             )}
-            {t("previewCounts", {
-              nsgs: summary.nsgs ?? 0,
-              steps: summary.steps ?? 0,
-            })}
+            {typeof summary.writes === "number"
+              ? t("previewPlanCounts", {
+                  nsgs: summary.nsgs ?? 0,
+                  writes: summary.writes,
+                  steps: summary.steps ?? 0,
+                })
+              : t("previewCounts", {
+                  nsgs: summary.nsgs ?? 0,
+                  steps: summary.steps ?? 0,
+                })}
           </div>
         )}
       </div>

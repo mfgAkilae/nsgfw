@@ -3,6 +3,7 @@ import {
   addressUnion,
   firstOverlap,
   type DraftPreview,
+  type ResourceWrite,
   type WriteEdge,
 } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
@@ -57,6 +58,45 @@ export function visibleMemberStepFlows<T extends ScopedFlow>(
   );
 }
 
+/** A viewer reads a network interface through its Zones, or through its VNet
+ * when none of its IPs lies in a Zone they cannot see. A Managed ASG write
+ * follows its VNet or a visible write that joins or leaves the ASG. */
+export function visibleMemberWrites(
+  writes: readonly ResourceWrite[],
+  access: Pick<CoverageAccess, "canReadZone">,
+  readablePrefixes: readonly string[],
+  hiddenPrefixes: readonly string[],
+) {
+  const hidden = addressUnion(hiddenPrefixes);
+  const readable = addressUnion(readablePrefixes);
+  const inside = (ip: string, ranges: typeof hidden) =>
+    firstOverlap(addressRange(ip), ranges) !== undefined;
+  const vnet = (scope: { environmentId: string; vnetId: string }) =>
+    access.canReadZone({ id: "", ...scope });
+  const nics = writes.filter(
+    ({ member }) =>
+      member &&
+      member.value.ips.every((ip) => !inside(ip, hidden)) &&
+      ((member.value.ips.length > 0 &&
+        member.value.ips.every((ip) => inside(ip, readable))) ||
+        vnet(member.value)),
+  );
+  const joined = new Set(
+    nics.flatMap(({ member }) =>
+      [...(member?.join ?? []), ...(member?.leave ?? [])].map((asg) =>
+        asg.toLowerCase(),
+      ),
+    ),
+  );
+  return new Set([
+    ...nics,
+    ...writes.filter(
+      ({ asg, resourceId }) =>
+        asg && (vnet(asg) || joined.has(resourceId.toLowerCase())),
+    ),
+  ]);
+}
+
 export async function projectPreview(
   db: Db,
   access: CoverageAccess,
@@ -109,7 +149,8 @@ export async function projectPreview(
   const zones = new Set<string>(),
     resources = new Set<string>(),
     denied = new Set<string>();
-  const hiddenPrefixes: string[] = [];
+  const hiddenPrefixes: string[] = [],
+    readablePrefixes: string[] = [];
   for (const { value } of rows) {
     if (!access.canReadZone(value)) {
       denied.add(value.subnetId.toLowerCase());
@@ -117,6 +158,7 @@ export async function projectPreview(
       hiddenPrefixes.push(...value.prefixes, ...value.settings.extraPrefixes);
       continue;
     }
+    readablePrefixes.push(...value.prefixes);
     zones.add(value.id);
     resources.add(value.subnetId.toLowerCase());
     resources.add(value.managedNsgId.toLowerCase());
@@ -276,9 +318,17 @@ export async function projectPreview(
       }));
   }
   if (artifact.status === "ready") {
-    const writes = artifact.plan.writes.filter((w) => resource(w.resourceId));
-    const ids = new Set(writes.map((w) => w.id));
     const hidden = addressUnion(hiddenPrefixes);
+    const members = visibleMemberWrites(
+      artifact.plan.writes,
+      access,
+      readablePrefixes,
+      hiddenPrefixes,
+    );
+    const writes = artifact.plan.writes.filter((w) =>
+      w.member || w.asg ? members.has(w) : resource(w.resourceId),
+    );
+    const ids = new Set(writes.map((w) => w.id));
     return {
       ...artifact,
       ...(artifact.toolPaths && {

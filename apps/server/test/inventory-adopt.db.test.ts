@@ -1001,6 +1001,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "040d-terraform-publication-grants",
         "041-alert-notifications",
         "042-asg-member-steps",
+        "048-preview-member-writes",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
