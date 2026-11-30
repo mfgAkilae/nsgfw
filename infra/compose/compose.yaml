@@ -115,6 +115,9 @@ services:
   worker:
     <<: *serving
     command: ["--role", "worker"]
+    cpus: 2
+    mem_limit: 4g
+    memswap_limit: 4g
     secrets:
       - source: runtime_password
         target: db_password
