@@ -25,7 +25,6 @@ import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
 import {
   computeDraftPreview,
-  targetMembership,
   translateDraft,
   versionWriteState,
   type Flow,
@@ -44,7 +43,10 @@ import { scopedRead, type CoverageAccess } from "./coverage-access.js";
 import { retiredZones } from "./retired-zones.js";
 import { auditTransaction } from "./audit-log.js";
 import { plannedArmTarget } from "./deployment-plan.js";
-import { memberPrecheckWrites } from "./deployment-members.js";
+import {
+  memberPrecheckWrites,
+  plannedMembership,
+} from "./deployment-members.js";
 import {
   visibleMemberWrites,
   type VnetPrefixes,
@@ -317,8 +319,7 @@ export async function draftPolicyCheck(
     preview.plan.writes,
     config.instanceId,
     config.version,
-    draft.memberSteps?.deployed.members ?? [],
-    targetMembership(snapshot.base.addresses, snapshot.inventory).members,
+    plannedMembership(draft.memberSteps, snapshot),
   );
   const writes = preview.plan.writes
     .filter((w) => !config.held.has(w.resourceId.toLowerCase()))
