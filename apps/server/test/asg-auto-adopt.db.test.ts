@@ -1440,3 +1440,362 @@ it("seeds an ASG adopted in place expecting it untagged, under a lock on each me
     { managedAsgId: legacy.toLowerCase(), adoptedInPlace: true },
   ]);
 }, 60000);
+
+/** The operator switch for private endpoint switches and dual-stack members,
+ * set after the last previous replica has drained. */
+const enableReferenceAdopt = () =>
+  sql`update instance_commit_policy set pe_dualstack_adopt_enabled=true`.execute(
+    db,
+  );
+const nodesSubnet = zone.vnetId + "/subnets/nodes";
+const storageEndpoint = provider + "/privateendpoints/storage";
+/** Puts a private endpoint into the Zone's subnet. */
+function addEndpoint(network: NetworkObservation) {
+  const subnet = network.subnets.find((s) => s.id === zone.subnetId);
+  if (!subnet) throw new Error("Missing Zone subnet");
+  subnet.privateEndpointIps = ["10.0.0.50"];
+  network.networkInterfaces.push({
+    ...nic("storage-pe", zone.subnetId, "10.0.0.50"),
+    privateEndpointId: storageEndpoint,
+  });
+  network.privateEndpoints.push({
+    id: storageEndpoint,
+    subnetId: zone.subnetId,
+    networkInterfaceIds: [nicId("storage-pe")],
+  });
+  network.privateEndpointSubnetIds.push(zone.subnetId);
+  return network;
+}
+/** The External ASG's members sit in the Zone's VNet, so the Zone's NSG
+ * references the ASG while the Zone holds no private endpoint. */
+function referencedNetwork(
+  members: Record<string, string[]>,
+  subnetId = nodesSubnet,
+) {
+  const network = observed();
+  network.subnets.push({
+    region: "eastus",
+    privateEndpointNetworkPolicies: "Enabled",
+    privateEndpointIps: [],
+    reasons: [],
+    id: nodesSubnet,
+    vnetId: zone.vnetId,
+    name: "nodes",
+    prefixes: ["10.0.5.0/24"],
+    nsgId: null,
+  });
+  for (const [name, addresses] of Object.entries(members))
+    network.networkInterfaces.push({
+      ...nic(name, subnetId, ""),
+      ipConfigurations: addresses.map((address) => ({ subnetId, address })),
+    });
+  network.externalAsgs = [
+    {
+      id: aks,
+      ipv6OnlyMemberIds: [],
+      members: Object.entries(members).map(([name, addresses]) => ({
+        id: nicId(name),
+        addresses: addresses.map((address) => ({ subnetId, address })),
+      })),
+    },
+  ];
+  return network;
+}
+async function publishReferenced(
+  admin: Cookies,
+  network: NetworkObservation,
+  rule: Partial<Record<"source" | "destination" | "action", unknown>>,
+  objects: Record<string, unknown>[] = [],
+) {
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  // A Version records the observed subnets, so the Zone can reference ASGs.
+  const recorded = await edit(admin, "unrelated", "Unrelated", "create", {
+    enabled: false,
+  });
+  expect((await post(app, admin, recorded)).statusCode).toBe(201);
+  for (const object of [
+    { id: "aks", name: "AKS nodes", kind: "externalAsg", asgId: aks },
+    ...objects,
+  ]) {
+    const created = await putObject(admin, object);
+    expect(created.statusCode, created.body).toBe(200);
+  }
+  const draft = await edit(admin, "nodes", "Nodes access", "create", rule);
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+}
+async function preparedReason(setId: string) {
+  return (
+    await sql<{
+      reason: string;
+    }>`select reason from audit_entry where "setId"=${setId} and action='prepareInventoryAdopt'`.execute(
+      db,
+    )
+  ).rows.map((r) => r.reason);
+}
+async function expectWaiting(setId: string) {
+  await waitForSubmission(setId);
+  await publishApprovedExpiries(db, options, options.commitPrecheck);
+  expect(await commitsOf(setId)).toEqual([]);
+}
+
+it.each([true, false])(
+  "adopts the switch to member IPs when the Zone gets its first private endpoint, once the operator enables it (%s)",
+  async (enabled) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    if (enabled) await enableReferenceAdopt();
+    const before = { "node-1": ["10.0.5.10"] };
+    await publishReferenced(admin, referencedNetwork(before), {
+      source: ["aks"],
+      destination: [zone.id],
+      action: "allow",
+    });
+    expect(await latestNsgs()).toContain(aks.toLowerCase());
+    expect(await latestNsgs()).not.toContain("10.0.5.10");
+    await setLevel(admin, "four-eyes");
+    await saveNetworkRead(db, envId, 1, addEndpoint(referencedNetwork(before)));
+    const [adopt, ...rest] = await openAdopts();
+    if (!adopt) throw new Error("Missing private endpoint Adopt");
+    expect(rest).toEqual([]);
+    expect(adopt.adopt).toMatchObject({
+      facts: [{ kind: "subnet", id: zone.subnetId.toLowerCase() }],
+    });
+    expect(adopt.adopt.automatic).toBe(enabled ? true : undefined);
+    if (!enabled) {
+      expect(adopt.adopt.closesOnly).toBeUndefined();
+      await expectWaiting(adopt.id);
+      return;
+    }
+    expect(await preparedReason(adopt.id)).toEqual([
+      "Observed inventory changes proposed for automatic adoption",
+    ]);
+    await runToolCommits(adopt.id);
+    expect(
+      (
+        await sql`select from change_set_approval where set_id=${adopt.id}`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(0);
+    const nsgs = await latestNsgs();
+    expect(nsgs).toContain("10.0.5.10");
+    expect(nsgs).not.toContain(aks.toLowerCase());
+    expect(await openAdopts()).toEqual([]);
+    // The last private endpoint leaves: the reference comes back on its own.
+    await saveNetworkRead(db, envId, 1, referencedNetwork(before));
+    const [back] = await openAdopts();
+    if (!back) throw new Error("Missing private endpoint Adopt");
+    expect(back.adopt.automatic).toBe(true);
+    await runToolCommits(back.id);
+    expect(await latestNsgs()).toContain(aks.toLowerCase());
+    expect(await latestNsgs()).not.toContain("10.0.5.10");
+  },
+  90000,
+);
+
+it("keeps the switch for Approval while the ASG reference stands for a member the Version does not record", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  await publishReferenced(
+    admin,
+    referencedNetwork({ "node-1": ["10.0.5.10"] }),
+    { source: ["aks"], destination: [zone.id], action: "deny" },
+  );
+  await setLevel(admin, "four-eyes");
+  // node-2 joined in Azure. The reference denies it until the switch, the
+  // member IPs would not, so the switch must not go ahead on its own.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    addEndpoint(
+      referencedNetwork({ "node-1": ["10.0.5.10"], "node-2": ["10.0.5.11"] }),
+    ),
+  );
+  const [adopt, ...rest] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(rest).toEqual([]);
+  expect(adopt.adopt.automatic).toBeUndefined();
+  expect(adopt.adopt.closesOnly).toBeUndefined();
+  expect(
+    (adopt.adopt.facts as { kind: string }[]).map((f) => f.kind).sort(),
+  ).toEqual(["externalAsg", "subnet"]);
+  await expectWaiting(adopt.id);
+}, 60000);
+
+it.each([
+  ["adopts", true, false],
+  ["waits for the operator switch with", false, false],
+  ["keeps for Approval on a Zone with a private endpoint", true, true],
+] as const)(
+  "%s the IPv6 addresses of a new dual-stack External ASG member whose IPv4 address the reference lets in",
+  async (_, enabled, endpoint) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    if (enabled) await enableReferenceAdopt();
+    const node1 = { "node-1": ["10.0.0.10", "fd00::10"] };
+    const network = (members: Record<string, string[]>) => {
+      const result = referencedNetwork(members, zone.subnetId);
+      return endpoint ? addEndpoint(result) : result;
+    };
+    await publishReferenced(
+      admin,
+      network(node1),
+      {
+        source: ["aks"],
+        destination: ["outside-v4", "outside-v6"],
+        action: "allow",
+      },
+      [
+        {
+          id: "outside-v4",
+          name: "Outside",
+          kind: "cidr",
+          prefix: "192.0.2.0/24",
+        },
+        {
+          id: "outside-v6",
+          name: "Outside v6",
+          kind: "cidr",
+          prefix: "2001:db8::/32",
+        },
+      ],
+    );
+    expect(await latestNsgs()).toContain("fd00::10");
+    expect(await latestNsgs()).toContain(
+      endpoint ? "10.0.0.10" : aks.toLowerCase(),
+    );
+    await setLevel(admin, "four-eyes");
+    await saveNetworkRead(
+      db,
+      envId,
+      1,
+      network({ ...node1, "node-2": ["10.0.0.11", "fd00::11"] }),
+    );
+    const [adopt, ...rest] = await openAdopts();
+    if (!adopt) throw new Error("Missing External ASG Adopt");
+    expect(rest).toEqual([]);
+    expect(adopt.adopt).toMatchObject({
+      facts: [{ kind: "externalAsg", id: aks.toLowerCase() }],
+    });
+    if (!enabled || endpoint) {
+      expect(adopt.adopt.automatic).toBeUndefined();
+      await expectWaiting(adopt.id);
+      expect(await latestNsgs()).not.toContain("fd00::11");
+      return;
+    }
+    expect(adopt.adopt.automatic).toBe(true);
+    expect(await preparedReason(adopt.id)).toEqual([
+      "Observed ASG member changes proposed for automatic adoption",
+    ]);
+    await runToolCommits(adopt.id);
+    const nsgs = await latestNsgs();
+    expect(nsgs).toContain("fd00::11");
+    expect(nsgs).not.toContain("10.0.0.11");
+  },
+  60000,
+);
+
+it("deploys the switch from the ASG reference to member IPs as one NSG write, without ASG or network interface writes", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const members = { "node-1": ["10.0.5.10"] };
+  await publishReferenced(admin, referencedNetwork(members), {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const fake = deploymentFixture(zone.subnetId);
+  fake.control.visible = true;
+  fake.control.synchronous = true;
+  const deployed = await db
+    .selectFrom("deployed_state")
+    .select("value")
+    .where("resource_id", "=", zone.managedNsgId)
+    .executeTakeFirstOrThrow();
+  if (!("managedNsgId" in deployed.value))
+    throw new Error("Missing deployed NSG");
+  const previous = {
+    kind: "nsg" as const,
+    rules: armSecurityRules(deployed.value),
+    tags: { "nsgfw-zone": zone.id },
+    location: "eastus",
+    flushConnection: false,
+  };
+  await db
+    .updateTable("deployed_state")
+    .set({ arm_state: JSON.stringify(previous) })
+    .where("resource_id", "=", zone.managedNsgId)
+    .execute();
+  fake.resources.set(zone.subnetId, {
+    id: zone.subnetId,
+    etag: '"subnet"',
+    properties: {
+      addressPrefix: zone.prefixes[0],
+      networkSecurityGroup: { id: zone.managedNsgId },
+      provisioningState: "Succeeded",
+    },
+  });
+  fake.resources.set(zone.managedNsgId, {
+    id: zone.managedNsgId,
+    etag: '"baseline"',
+    location: "eastus",
+    tags: previous.tags,
+    properties: {
+      securityRules: previous.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  const budget = sharedReadBudget(db);
+  const jobs = armDeploymentJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(
+      tenantId,
+      azureRead(fakeCredential, budget, driftFixture(zone.subnetId).transport),
+    ),
+    deploymentArm(fakeCredential, budget, fake.transport),
+    options.commitPrecheck,
+  );
+  const deployLatest = () =>
+    expect
+      .poll(
+        async () => {
+          await jobs.deploy(tenantId, envId);
+          return (
+            await sql<{
+              status: string;
+              error: string | null;
+            }>`select d.status,d.error from arm_deployment d where d.environment_id=${envId}
+              and d.version=(select max(number) from version_commit)`.execute(
+              db,
+            )
+          ).rows[0];
+        },
+        { timeout: 45000, interval: 100 },
+      )
+      .toEqual({ status: "deployed", error: null });
+  const rules = () =>
+    JSON.stringify(
+      fake.resources.get(zone.managedNsgId)?.properties.securityRules,
+    );
+  await deployLatest();
+  expect(fake.writes).toEqual([zone.managedNsgId]);
+  expect(rules()).toContain(aks);
+  expect(rules()).not.toContain("10.0.5.10");
+
+  await saveNetworkRead(db, envId, 1, addEndpoint(referencedNetwork(members)));
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(adopt.adopt.automatic).toBe(true);
+  await runToolCommits(adopt.id);
+  await deployLatest();
+  expect(fake.writes).toEqual([zone.managedNsgId, zone.managedNsgId]);
+  expect(rules()).toContain("10.0.5.10");
+  expect(rules()).not.toContain(aks);
+}, 90000);

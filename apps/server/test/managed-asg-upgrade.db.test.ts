@@ -202,6 +202,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "046-asg-auto-adopt",
         "047-asg-membership-drift",
         "048-preview-member-writes",
+        "051-pe-dualstack-adopt",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);

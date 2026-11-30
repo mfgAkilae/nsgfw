@@ -82,6 +82,7 @@ import * as terraformDrift from "./migrations/044-terraform-drift.js";
 import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
+import * as peDualstackAdopt from "./migrations/051-pe-dualstack-adopt.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -187,6 +188,7 @@ export interface Database
     sharing_enabled: Generated<boolean>;
     azure_devops_enabled: Generated<boolean>;
     asg_auto_adopt_enabled: Generated<boolean>;
+    pe_dualstack_adopt_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
@@ -267,6 +269,7 @@ const migrations = {
   "046-asg-auto-adopt": asgAutoAdopt,
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
+  "051-pe-dualstack-adopt": peDualstackAdopt,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

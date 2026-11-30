@@ -2,13 +2,24 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
   closingAdoptEnvironments,
+  referenceAdoptable,
+  translateDraft,
+  TranslationValidationError,
+  type DraftInput,
   type PlacementInventory,
-  type translateDraft,
 } from "@nsgfw/engine";
 import type { RuleBase } from "@nsgfw/model";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type {
+  NetworkObservation,
+  ObservedExternalAsg,
+} from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
-import type { Fact, InventoryProposal, PollFacts } from "./inventory-delta.js";
+import {
+  applyFacts,
+  type Fact,
+  type InventoryProposal,
+  type PollFacts,
+} from "./inventory-delta.js";
 import { pinnedTranslation } from "./pinned-translation.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 
@@ -86,6 +97,15 @@ export async function asgAutoAdoptEnabled(db: Kysely<Database>) {
   return rows[0]?.enabled === true;
 }
 
+/** The operator switch for adopting private endpoint switches and dual-stack
+ * External ASG members automatically. */
+export async function referenceAdoptEnabled(db: Kysely<Database>) {
+  const { rows } = await sql<{
+    enabled: boolean;
+  }>`select pe_dualstack_adopt_enabled() enabled`.execute(db);
+  return rows[0]?.enabled === true;
+}
+
 /** A deleted member leaves every ASG object, a changed one keeps its pin. */
 export function applyMemberFacts<T extends Pick<RuleBase, "addresses">>(
   base: T,
@@ -128,15 +148,174 @@ export function automaticExternalAsgs(addresses: RuleBase["addresses"]) {
 export function automaticFacts(
   facts: readonly Fact[],
   addresses: RuleBase["addresses"],
+  references: readonly Fact[] = [],
 ) {
   const external = automaticExternalAsgs(addresses);
   return (
     facts.length > 0 &&
     facts.every(
       (f) =>
-        f.kind === "member" || (f.kind === "externalAsg" && external.has(f.id)),
+        f.kind === "member" ||
+        (f.kind === "externalAsg" && external.has(f.id)) ||
+        references.includes(f),
     )
   );
+}
+
+const endpointSubnets = (inventory: PlacementInventory) =>
+  new Set(inventory.privateEndpointSubnetIds?.map(key));
+
+/** ADR 0006: a subnet that got its first private endpoint or lost its last,
+ * and nothing else about it changed. */
+export function switchesReference(inventory: PlacementInventory, fact: Fact) {
+  if (fact.kind !== "subnet" || !fact.value) return false;
+  const old = inventory.subnets?.find((s) => key(s.id) === fact.id);
+  if (!old) return false;
+  const had =
+    !!old.privateEndpointIps?.length || endpointSubnets(inventory).has(fact.id);
+  const has = !!fact.value.privateEndpointIps?.length || fact.endpoint;
+  return (
+    had !== has &&
+    fact.gateway ===
+      inventory.applicationGatewayV2SubnetIds.some(
+        (id) => key(id) === fact.id,
+      ) &&
+    isDeepStrictEqual(
+      { ...old, privateEndpointIps: undefined },
+      { ...fact.value, privateEndpointIps: undefined },
+    )
+  );
+}
+
+const dualStack = (member: ObservedExternalAsg["members"][number]) =>
+  !member.privateEndpoint &&
+  member.addresses.some((c) => c.address.includes(":")) &&
+  member.addresses.some((c) => !c.address.includes(":"));
+
+/** ADR 0006: the new dual-stack members of an External ASG whose objects do
+ * not all adopt member changes, added to the members the Version records.
+ * Every other change of that ASG waits for the next observation. */
+export function dualStackJoins(
+  inventory: PlacementInventory,
+  addresses: RuleBase["addresses"],
+  facts: readonly Fact[],
+): Fact[] {
+  const automatic = automaticExternalAsgs(addresses);
+  const objects = new Set(
+    addresses.flatMap((o) => (o.kind === "externalAsg" ? [key(o.asgId)] : [])),
+  );
+  const recorded = new Map(
+    (inventory.externalAsgs ?? []).flatMap((a) =>
+      "members" in a && !a.missing ? [[key(a.id), a] as const] : [],
+    ),
+  );
+  return facts.flatMap((fact): Fact[] => {
+    if (
+      fact.kind !== "externalAsg" ||
+      !fact.value ||
+      automatic.has(fact.id) ||
+      !objects.has(fact.id)
+    )
+      return [];
+    const old = recorded.get(fact.id);
+    if (!old) return [];
+    const known = new Set(old.members.map((m) => key(m.id)));
+    const joined = fact.value.members.filter(
+      (m) => !known.has(key(m.id)) && dualStack(m),
+    );
+    if (!joined.length) return [];
+    return [
+      {
+        kind: "externalAsg",
+        id: fact.id,
+        value: {
+          ...old,
+          members: [...old.members, ...joined].sort((a, b) =>
+            key(a.id).localeCompare(key(b.id)),
+          ),
+        },
+      },
+    ];
+  });
+}
+
+/** The facts of an Adopt that switch a Zone between ASG references and member
+ * IPs, or that add dual-stack members to an External ASG. */
+export function referenceFacts(
+  inventory: PlacementInventory,
+  addresses: RuleBase["addresses"],
+  facts: readonly Fact[],
+) {
+  return facts.filter(
+    (f) =>
+      switchesReference(inventory, f) ||
+      isDeepStrictEqual(dualStackJoins(inventory, addresses, [f]), [f]),
+  );
+}
+
+/** ADR 0006: whether switch and dual-stack facts adopt without Approval.
+ * Translated on their own, they may change how NSGs carry ASG members, but
+ * open no flow except to and from the IPv6 addresses of the new members.
+ * An External ASG whose observation changed is unsettled: its reference
+ * matches members the Version does not record. */
+export function referenceAdopt(
+  input: Pick<DraftInput, "baseline" | "stored">,
+  facts: readonly Fact[],
+  unsettledAsgIds: readonly string[] = [],
+) {
+  const { baseline, stored } = input;
+  if (!stored || !facts.length) return false;
+  const switched = new Set(
+    facts.flatMap((f) => (f.kind === "subnet" ? [f.id] : [])),
+  );
+  const recorded = new Map(
+    (stored.inventory.externalAsgs ?? []).flatMap((a) =>
+      "members" in a
+        ? [[key(a.id), new Set(a.members.map((m) => key(m.id)))]]
+        : [],
+    ),
+  );
+  const joins = facts.flatMap((f) =>
+    f.kind === "externalAsg" && f.value
+      ? [
+          {
+            asgId: f.id,
+            ipv6: f.value.members
+              .filter((m) => !recorded.get(f.id)?.has(key(m.id)))
+              .flatMap((m) =>
+                m.addresses.flatMap((c) =>
+                  c.address.includes(":") ? [c.address] : [],
+                ),
+              ),
+          },
+        ]
+      : [],
+  );
+  try {
+    const result = translateDraft({
+      baseline,
+      candidate: baseline,
+      stored,
+      inventoryAdopt: true,
+      engineReview: "ordinary",
+      candidateInventory: applyFacts(stored.inventory, baseline.zones, facts),
+      edits: [],
+    });
+    return referenceAdoptable(result, {
+      switchedZoneIds: baseline.zones
+        .filter((z) => switched.has(key(z.subnetId)))
+        .map((z) => z.id),
+      joins,
+      unsettledAsgIds,
+    });
+  } catch (error) {
+    if (
+      error instanceof TranslationValidationError ||
+      error instanceof RangeError
+    )
+      return false;
+    throw error;
+  }
 }
 
 /** The Environments an Adopt without Approval carries, or undefined when it
@@ -148,7 +327,21 @@ export function automaticAdoptEnvironments(
 ) {
   if (!adopt) return undefined;
   if (!adopt.automatic) return closingAdoptEnvironments(result);
-  if (!automaticFacts(adopt.facts, candidate.addresses)) return undefined;
+  const references = referenceFacts(
+    result.previous.inventory,
+    candidate.addresses,
+    adopt.facts,
+  );
+  if (!automaticFacts(adopt.facts, candidate.addresses, references))
+    return undefined;
+  if (
+    references.length &&
+    !referenceAdopt(
+      { baseline: result.previous.base, stored: result.previous },
+      references,
+    )
+  )
+    return undefined;
   const changed = new Set(result.preview.nsgs.map((n) => key(n.managedNsgId)));
   const environments = new Set([adopt.environment]);
   for (const zone of [
