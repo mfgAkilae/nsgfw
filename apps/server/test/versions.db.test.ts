@@ -6726,6 +6726,7 @@ async function crossingDeployment(
   cycle = false,
   peerEnvironment?: string,
   independent = false,
+  writeNetworkObservation = saveNetworkRead,
 ) {
   const owner = await armSession();
   const nsgRoot = vnetId.replace(
@@ -6853,7 +6854,7 @@ async function crossingDeployment(
   };
   if (peerEnvironment)
     for (const z of [web, api])
-      await saveNetworkRead(db, z.environmentId, 1, {
+      await writeNetworkObservation(db, z.environmentId, 1, {
         vnets: peerVnets.filter((v) => v.id === z.vnetId),
         subnets: initial.zones
           .filter((subnet) => subnet.environmentId === z.environmentId)
@@ -7273,6 +7274,14 @@ for (const from031 of [false, true]) {
     { meta: { from031 }, timeout: 30000 },
     async () => {
       const peer = randomUUID();
+      // Seed the observation with the writer shipped for the pre-upgrade schema.
+      const writeNetworkObservation = from031
+        ? (
+            (await import(
+              previous031Module("packages/db/dist/network-inventory.js")
+            )) as { saveNetworkRead: typeof saveNetworkRead }
+          ).saveNetworkRead
+        : saveNetworkRead;
       const {
         owner,
         request,
@@ -7281,7 +7290,7 @@ for (const from031 of [false, true]) {
         openingId,
         sideId,
         restoreBaseline,
-      } = await crossingDeployment(false, peer, true);
+      } = await crossingDeployment(false, peer, true, writeNetworkObservation);
       await setCrossingSettle(owner, 2);
       expect((await post(app, owner, request)).statusCode).toBe(201);
       await restoreBaseline();
