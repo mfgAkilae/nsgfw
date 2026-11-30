@@ -461,7 +461,7 @@ export async function driftReport(
   const rows = (
     await sql<Omit<DriftReport["resources"][number], "zones">>`
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
-      to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences
+      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences
     from resource_drift d join environment e on e.id=d.environment_id
     where e.tenant_id=${tenant} and exists(select from deployed_state s where s.environment_id=d.environment_id
       and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})

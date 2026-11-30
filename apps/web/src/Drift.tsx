@@ -114,6 +114,8 @@ export function Drift({
     filtered?.find((row) => resourceKey(row) === selected) ?? filtered?.[0];
   const roots = openTerraformRoots(report, environment);
   const activeRoot = active && terraformRootOf(report, active);
+  // Terraform Drift resolves through the root module, which a Zone reader may not see.
+  const terraform = active?.deploymentMode === "Terraform";
 
   return (
     <section className="dep-panel" aria-label={t("driftTab")}>
@@ -182,7 +184,8 @@ export function Drift({
                     {t("driftTerraformRoot", { path: activeRoot.path })}
                   </button>
                 )
-              : active.canResolve &&
+              : !terraform &&
+                active.canResolve &&
                 report?.overwriteMode !== "held" && (
                   <button
                     type="button"
@@ -222,7 +225,7 @@ export function Drift({
                         <pre>{valueText(change.azure)}</pre>
                         {!overwriteOnly &&
                           active.canResolve &&
-                          !activeRoot &&
+                          !terraform &&
                           change.field.startsWith("securityRules/") && (
                             <button
                               type="button"

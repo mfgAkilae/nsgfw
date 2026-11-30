@@ -17,7 +17,11 @@ import {
 } from "./access.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { publicationLock } from "./deployment-plan.js";
-import { deployedArmCheckpoint } from "./deployed-arm-checkpoint.js";
+import {
+  armBaseline,
+  deployedArmCheckpoint,
+  type DeployedArmCheckpoint,
+} from "./deployed-arm-checkpoint.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import type { Database } from "./index.js";
 
@@ -38,6 +42,41 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+// JSONB returns object fields in its own order.
+function sortedFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedFields);
+  const object = record(value);
+  return object
+    ? Object.fromEntries(
+        Object.keys(object)
+          .sort()
+          .map((key) => [key, sortedFields(object[key])]),
+      )
+    : value;
+}
+
+/** Fingerprint of one Drift finding: the Deployed checkpoint and how Azure differs from it. */
+export function terraformDriftHash(baseline: unknown, differences: unknown) {
+  return terraformContractHash(
+    JSON.stringify(sortedFields([baseline, differences])),
+  );
+}
+
+/** The Deployed checkpoints Drift detection compares Azure with, by lower-case resource ID. */
+export async function terraformDriftCheckpoints(db: Db, env: string) {
+  const { rows } = await sql<{
+    resource_id: string;
+    checkpoint: DeployedArmCheckpoint;
+  }>`select lower(s.resource_id) resource_id,${deployedArmCheckpoint} checkpoint
+    from deployed_state s where s.environment_id=${env}`.execute(db);
+  return new Map(
+    rows.map((row) => [
+      row.resource_id,
+      { checkpoint: row.checkpoint, baseline: armBaseline(row.checkpoint) },
+    ]),
+  );
 }
 
 /** Resource keys whose entry differs between the written and the observed Data contract. */
@@ -121,14 +160,42 @@ async function currentZones(db: Db, tenant: string, env?: string) {
   ).rows.map((row) => row.value);
 }
 
-function zonesOf(zones: readonly Zone[], env: string, resources: string[]) {
+/**
+ * The current Zones of the resources. A resource outside every current Zone,
+ * or a cut-off hand edit list, keeps the finding at the Environment.
+ */
+function resourceScope(
+  zones: readonly Zone[],
+  env: string,
+  resources: string[],
+  truncated: boolean,
+) {
   const keys = new Set(resources);
-  return zones.filter(
+  const affected = zones.filter(
     (zone) =>
       zone.environmentId === env &&
       (keys.has(zone.managedNsgId.toLowerCase()) ||
         keys.has(zone.subnetId.toLowerCase())),
   );
+  const zoned = new Set(
+    affected.flatMap((zone) => [
+      zone.managedNsgId.toLowerCase(),
+      zone.subnetId.toLowerCase(),
+    ]),
+  );
+  return {
+    zones: affected,
+    whole: truncated || resources.some((id) => !zoned.has(id)),
+  };
+}
+
+function scopeList(env: string, scope: ReturnType<typeof resourceScope>) {
+  return [
+    ...new Set([
+      "environment:" + env,
+      ...(scope.whole ? [] : zoneScopes(scope.zones)),
+    ]),
+  ];
 }
 
 /**
@@ -192,7 +259,8 @@ export async function saveTerraformContractCheck(
           edit_resources=excluded.edit_resources,detected_at=excluded.detected_at,checked_at=excluded.checked_at`.execute(
         trx,
       );
-      if ((edit && !same) || (!edit && previous?.detected_at))
+      if ((edit && !same) || (!edit && previous?.detected_at)) {
+        const resources = edit?.resources ?? previous?.edit_resources ?? [];
         record({
           tenantId: tenant,
           actorId: "nsgfw",
@@ -204,17 +272,12 @@ export async function saveTerraformContractCheck(
             ? "The Data contract on the base branch differs from what nsgfw wrote."
             : "The Data contract on the base branch matches what nsgfw wrote.",
           result: edit ? "detected" : "cleared",
-          scopes: [
-            "environment:" + env,
-            ...zoneScopes(
-              zonesOf(
-                zones,
-                env,
-                edit?.resources ?? previous?.edit_resources ?? [],
-              ),
-            ),
-          ],
+          scopes: scopeList(
+            env,
+            resourceScope(zones, env, resources, resources.length >= editLimit),
+          ),
         });
+      }
     }
     const paths = observations.map((o) => o.path);
     await sql`delete from terraform_contract_file where environment_id=${env}
@@ -248,6 +311,8 @@ interface RootFindings {
   } | null;
   unavailable: boolean;
   resources: string[];
+  /** The hand edit list reached its limit, so it may omit resources. */
+  truncated: boolean;
   reviewed: string;
 }
 
@@ -331,6 +396,7 @@ export async function terraformRootFindings(
         file: null,
         unavailable: environment.unavailable,
         resources: [],
+        truncated: false,
         reviewed: "",
       };
       findings.set(key, found);
@@ -380,6 +446,7 @@ export async function terraformRootFindings(
         ...(edit?.resources ?? []),
       ]),
     ].sort();
+    found.truncated = (edit?.resources.length ?? 0) >= editLimit;
     found.reviewed = terraformContractHash(
       JSON.stringify([
         found.drift.map((d) => [d.resourceId, d.baseline, d.differences]),
@@ -393,10 +460,11 @@ export async function terraformRootFindings(
 function editorRoles(
   grants: AccessGrant[],
   nodes: Awaited<ReturnType<typeof scopeNodes>>,
-  zones: readonly Zone[],
+  scope: ReturnType<typeof resourceScope>,
   env: string,
 ) {
   const environment = ["environment:" + env, "instance"];
+  const zones = scope.whole ? [] : scope.zones;
   return {
     visible: zones.length
       ? zones.some((z) =>
@@ -441,7 +509,7 @@ export async function terraformDriftView(
       requested_at: string;
       actor_name: string;
       status: string | null;
-      pull: { number: number; url: string } | null;
+      pull: { number: number; url: string; state: string } | null;
     }>`select distinct on (o.environment_id,o.root) o.environment_id,o.root,o.consumed,o.error,
         to_jsonb(o.requested_at)#>>'{}' requested_at,o.actor_name,s.status,s.pull
       from terraform_overwrite o left join terraform_stage s
@@ -458,18 +526,25 @@ export async function terraformDriftView(
     ).rows.map((row) => [row.id, row.settings]),
   );
   return findings.flatMap((found) => {
-    const affected = zonesOf(zones, found.environmentId, found.resources);
+    const scope = resourceScope(
+      zones,
+      found.environmentId,
+      found.resources,
+      found.truncated,
+    );
+    const affected = scope.zones;
     const canReadEnvironment = hasRole(grants, "viewer", [
       "environment:" + found.environmentId,
       "instance",
     ]);
-    const roles = editorRoles(grants, nodes, affected, found.environmentId);
+    const roles = editorRoles(grants, nodes, scope, found.environmentId);
     const visibleZones = affected.filter((z) =>
       hasRole(grants, "viewer", committedZonePath(nodes, z)),
     );
     if (
       !canReadEnvironment &&
-      !(affected.length && visibleZones.length === affected.length)
+      (scope.whole ||
+        !(affected.length && visibleZones.length === affected.length))
     )
       return [];
     const pattern = settings.get(found.environmentId)?.pathPattern;
@@ -502,11 +577,12 @@ export async function terraformDriftView(
         observedAt,
         checkedAt: found.file?.checkedAt ?? null,
         unavailable: found.unavailable,
+        // Repository metadata follows the Deployment view: Environment readers only.
         handEdit:
           edit && found.file
             ? {
-                commit: edit.commit,
-                author: edit.author,
+                commit: canReadEnvironment ? edit.commit : null,
+                author: canReadEnvironment ? edit.author : null,
                 committedAt: edit.committedAt,
                 detectedAt: edit.detectedAt,
                 missing: found.file.observed === null,
@@ -525,14 +601,22 @@ export async function terraformDriftView(
           ? {
               status: (!overwrite.consumed
                 ? "queued"
-                : (overwrite.status ??
-                  (overwrite.error ? "failed" : "publishing"))) as NonNullable<
+                : // A merge nsgfw cannot vouch for closes the stage.
+                  overwrite.status === "closed" &&
+                    overwrite.pull?.state === "merged"
+                  ? "failed"
+                  : (overwrite.status ??
+                    (overwrite.error
+                      ? "failed"
+                      : "publishing"))) as NonNullable<
                 TerraformDriftRoot["overwrite"]
               >["status"],
               requestedAt: overwrite.requested_at,
-              actor: overwrite.actor_name,
-              number: overwrite.pull?.number ?? null,
-              url: overwrite.pull?.url ?? null,
+              actor: canReadEnvironment ? overwrite.actor_name : null,
+              number: canReadEnvironment
+                ? (overwrite.pull?.number ?? null)
+                : null,
+              url: canReadEnvironment ? (overwrite.pull?.url ?? null) : null,
               // A rejection can name a resource outside the reviewed Zones.
               error: canReadEnvironment ? overwrite.error : null,
             }
@@ -546,6 +630,20 @@ export interface TerraformOverwriteSelection {
   environmentId: string;
   root: string;
   reviewed: string;
+}
+
+/** What the requester reviewed; the worker re-reads both sources against it. */
+export interface TerraformOverwriteFindings {
+  resources: string[];
+  /** terraformDriftHash per resource with Azure Drift. */
+  drift: Record<string, string>;
+  /** Hashes of the Data contract file nsgfw wrote and the base branch held. */
+  contract: { written: string; observed: string | null } | null;
+  edit: {
+    commit: string | null;
+    written: string;
+    observed: string | null;
+  } | null;
 }
 
 function principal(actor: AccessActor) {
@@ -588,15 +686,16 @@ export async function requestTerraformOverwrite(
     const found = (await terraformRootFindings(trx, tenant, env)).find(
       (f) => f.root === root,
     );
-    const zones = zonesOf(
+    const scope = resourceScope(
       await currentZones(trx, tenant, env),
       env,
       found?.resources ?? [],
+      found?.truncated ?? false,
     );
     const roles = editorRoles(
       await sessionGrants(trx, tenant, actor),
       await scopeNodes(trx, tenant),
-      zones,
+      scope,
       env,
     );
     if (!roles.visible) return 404;
@@ -609,21 +708,30 @@ export async function requestTerraformOverwrite(
       environment.inventory !== "verified"
     )
       return 409;
-    const scopes = [...new Set(["environment:" + env, ...zoneScopes(zones)])];
+    const scopes = scopeList(env, scope);
+    const findings: TerraformOverwriteFindings = {
+      resources: found.resources,
+      drift: Object.fromEntries(
+        found.drift.map((d) => [
+          d.resourceId,
+          terraformDriftHash(d.baseline, d.differences),
+        ]),
+      ),
+      contract: found.file
+        ? { written: found.file.written, observed: found.file.observed }
+        : null,
+      edit: found.file?.edit
+        ? {
+            commit: found.file.edit.commit,
+            written: found.file.written,
+            observed: found.file.observed,
+          }
+        : null,
+    };
     const result = await sql<{ id: string }>`
       insert into terraform_overwrite(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor)
       select ${env},j.version,${root},${found.path},${reviewed},${JSON.stringify(
-        {
-          resources: found.resources,
-          drift: found.drift.map((d) => d.resourceId),
-          edit: found.file?.edit
-            ? {
-                commit: found.file.edit.commit,
-                written: found.file.written,
-                observed: found.file.observed,
-              }
-            : null,
-        },
+        findings,
       )}::jsonb,${JSON.stringify(scopes)}::jsonb,${actor.name},${JSON.stringify(principal(actor))}::jsonb
       from (select version,status from arm_deployment where environment_id=${env} order by version desc limit 1) j
       where j.status in ('deployed','failed','waiting')
@@ -652,14 +760,18 @@ export async function terraformOverwriteStillAllowed(
   db: Db,
   tenant: string,
   env: string,
-  resources: string[],
+  found: { resources: string[]; truncated: boolean },
   actor: AccessActor,
 ) {
-  const zones = zonesOf(await currentZones(db, tenant, env), env, resources);
   return editorRoles(
     await sessionGrants(db, tenant, actor),
     await scopeNodes(db, tenant),
-    zones,
+    resourceScope(
+      await currentZones(db, tenant, env),
+      env,
+      found.resources,
+      found.truncated,
+    ),
     env,
   ).editor;
 }

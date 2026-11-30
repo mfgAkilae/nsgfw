@@ -1,13 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { armMatches } from "@nsgfw/azure";
+import { armDifferences, armMatches } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { engineVersion } from "@nsgfw/engine";
-import type { RepositoryWriter } from "@nsgfw/git";
+import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
 import {
+  terraformContractHash,
+  terraformDriftCheckpoints,
+  terraformDriftHash,
   terraformOverwriteStillAllowed,
   terraformRootFindings,
   type AccessActor,
   type openDatabase,
+  type TerraformOverwriteFindings,
 } from "@nsgfw/db";
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
@@ -25,7 +29,7 @@ interface Overwrite {
   root: string;
   path: string;
   reviewed: string;
-  findings: { resources: string[] };
+  findings: TerraformOverwriteFindings;
   actor: AccessActor | null;
 }
 
@@ -35,6 +39,12 @@ const applyFailure =
   "Terraform pull request merged, but Azure did not show the contract before the apply timeout.";
 const supersededFailure =
   "A newer Deployment superseded the Overwrite pull request.";
+const resumedFailure =
+  "The Deployment of this Version resumed before the Overwrite pull request opened.";
+const foreignHeadFailure =
+  "The Overwrite pull request holds commits nsgfw did not write.";
+const foreignMergeFailure =
+  "The merged Overwrite pull request holds changes nsgfw did not write.";
 
 /**
  * Overwrite in Terraform mode is a pull request that writes the Deployed state
@@ -49,7 +59,8 @@ export async function terraformOverwriteStep(
   settings: TerraformSettings,
   git: RepositoryWriter,
   armReader: ArmReader,
-  job: { version: number; status: string },
+  // A batched Version waits for the active stage instead of superseding it.
+  job: { version: number; status: string; batched: boolean },
   active: Stage | undefined,
   deadlineOnly: boolean,
 ): Promise<boolean | undefined | null> {
@@ -86,7 +97,7 @@ export async function terraformOverwriteStep(
         armReader,
         active,
         overwrite,
-        job.version > active.version,
+        job.version > active.version && !job.batched,
       );
     return undefined;
   }
@@ -106,18 +117,17 @@ async function dispatchOverwrite(
   tenant: string,
   env: string,
   settings: TerraformSettings,
-  job: { version: number; status: string },
+  job: { version: number; status: string; batched: boolean },
   overwrite: Overwrite,
 ) {
   const reject = (error: string) =>
     sql`update terraform_overwrite set consumed=true,error=${error} where id=${overwrite.id}`.execute(
       trx,
     );
-  if (
-    job.version !== overwrite.version ||
-    !["deployed", "failed", "waiting"].includes(job.status)
-  )
-    return reject(supersededFailure);
+  if (job.version !== overwrite.version) {
+    if (!job.batched) return reject(supersededFailure);
+  } else if (!["deployed", "failed", "waiting"].includes(job.status))
+    return reject(resumedFailure);
   const found = (await terraformRootFindings(trx, tenant, env)).find(
     (f) => f.root === overwrite.root,
   );
@@ -129,7 +139,7 @@ async function dispatchOverwrite(
       trx,
       tenant,
       env,
-      overwrite.findings.resources,
+      found,
       overwrite.actor,
     ))
   )
@@ -166,17 +176,39 @@ async function dispatchOverwrite(
   );
 }
 
-// Azure may differ only where the reviewed findings said it does.
+// The base branch and Azure may differ from nsgfw only as the requester reviewed.
 async function overwritePrecheck(
   trx: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
+  git: Pick<RepositoryWriter, "baseRevision" | "readFile">,
   stage: Stage,
   overwrite: Overwrite,
   armReader: ArmReader,
 ) {
-  const reviewed = new Set(overwrite.findings.resources);
+  const { findings } = overwrite;
+  if (!findings.contract)
+    throw new OverwriteRejected(
+      "The Data contract was not compared before the review.",
+    );
+  const bytes = await (async () => {
+    const revision = await git.baseRevision?.(settings);
+    return git.readFile(settings, overwrite.path, revision);
+  })().catch(() => {
+    throw new OverwriteRejected(
+      "Terraform Overwrite could not read " + overwrite.path,
+    );
+  });
+  if (
+    (bytes === null ? null : terraformContractHash(bytes)) !==
+    findings.contract.observed
+  )
+    throw new OverwriteRejected(
+      "The Data contract changed after the review: " + overwrite.path,
+    );
+  const reviewed = new Set(findings.resources);
+  const checkpoints = await terraformDriftCheckpoints(trx, env);
   const baselines = await stageBaselines(trx, tenant, env, settings, stage);
   for (const [id, baseline] of baselines) {
     const live = await armReader.get(id).catch(() => {
@@ -189,11 +221,58 @@ async function overwritePrecheck(
       throw new OverwriteRejected(
         "Terraform Overwrite found incomplete provisioning for " + id,
       );
-    if (!armMatches(live, baseline) && !reviewed.has(id.toLowerCase()))
+    if (armMatches(live, baseline)) continue;
+    const key = id.toLowerCase();
+    if (!reviewed.has(key))
       throw new OverwriteRejected(
         "Drift outside the reviewed Overwrite: " + id,
       );
+    const checkpoint = checkpoints.get(key);
+    let current: string | undefined;
+    try {
+      current = checkpoint?.baseline
+        ? terraformDriftHash(
+            checkpoint.checkpoint,
+            armDifferences(live, checkpoint.baseline),
+          )
+        : undefined;
+    } catch {
+      current = undefined;
+    }
+    if (current === undefined || current !== findings.drift[key])
+      throw new OverwriteRejected("Azure changed after the review: " + id);
   }
+}
+
+/**
+ * A merged Overwrite counts only when the merge carries exactly what nsgfw
+ * wrote: the stage's files, read at the merge commit, and no other path.
+ */
+export function overwriteMergeRejection(
+  stage: Pick<Stage, "files">,
+  merged: ReadonlyMap<string, string | null>,
+) {
+  for (const path of merged.keys())
+    if (!(path in stage.files)) return foreignMergeFailure;
+  for (const [path, bytes] of Object.entries(stage.files))
+    if (merged.get(path) !== bytes) return foreignMergeFailure;
+  return undefined;
+}
+
+async function mergeRejection(
+  git: Pick<RepositoryWriter, "readFile">,
+  settings: TerraformSettings,
+  stage: Stage,
+  expectedHead: string,
+  pull: PullRequest,
+) {
+  if (pull.headSha !== expectedHead) return foreignHeadFailure;
+  // observeOverwrite cannot confirm a merge without its commit either.
+  if (!pull.mergeSha) return undefined;
+  const merged = new Map<string, string | null>();
+  for (const path of Object.keys(stage.files))
+    merged.set(path, await git.readFile(settings, path, pull.mergeSha));
+  return overwriteMergeRejection(stage, merged);
 }
 
 async function closeStage(
@@ -222,7 +301,16 @@ async function publishOverwrite(
   superseded: boolean,
 ) {
   const precheck = () =>
-    overwritePrecheck(trx, tenant, env, settings, stage, overwrite, armReader);
+    overwritePrecheck(
+      trx,
+      tenant,
+      env,
+      settings,
+      git,
+      stage,
+      overwrite,
+      armReader,
+    );
   let pull = stage.pull;
   if (!pull) {
     try {
@@ -267,14 +355,12 @@ async function publishOverwrite(
   let observed = await git.pullRequest(settings, pull.number);
   let rejection: string | undefined;
   if (observed.state === "open") {
+    const foreign = observed.headSha !== expectedHead;
     try {
+      if (foreign) throw new OverwriteRejected(foreignHeadFailure);
       if (!superseded) {
         await stageBaselines(trx, tenant, env, settings, stage);
-        if (
-          stage.pull &&
-          settings.autoMerge &&
-          observed.headSha === expectedHead
-        )
+        if (stage.pull && settings.autoMerge)
           await git.mergeWhenAllowed(
             settings,
             observed.number,
@@ -291,16 +377,28 @@ async function publishOverwrite(
       rejection = error.message;
     }
     if (superseded || rejection) {
+      if (foreign)
+        await git.cancelAutoMerge?.(settings, observed.number).catch(() => {});
       await git.close(settings, observed.number);
       observed = await git.pullRequest(settings, observed.number);
     }
   }
+  if (observed.state === "merged")
+    rejection = await mergeRejection(
+      git,
+      settings,
+      stage,
+      expectedHead,
+      observed,
+    );
+  const failed = observed.state === "merged" && rejection !== undefined;
+  // The receipt keeps the head nsgfw wrote, whatever the provider reports.
   await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    status=${observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
+    status=${failed ? "closed" : observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,
   );
-  if (observed.state === "closed")
+  if (observed.state === "closed" || failed)
     await sql`update terraform_overwrite set error=${rejection ?? (superseded ? supersededFailure : "Terraform pull request was closed.")}
       where id=${overwrite.id}`.execute(trx);
 }

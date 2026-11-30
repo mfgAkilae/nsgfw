@@ -1087,6 +1087,16 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
         trx,
       );
     expect(previousTerraform.rows).toEqual([]);
+    // A 040c worker would send an Overwrite stage through the Deployment pre-check.
+    await sql`select set_config('nsgfw.terraform_worker','040c',true)`.execute(
+      trx,
+    );
+    const bootstrapTerraform =
+      await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+      values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+        trx,
+      );
+    expect(bootstrapTerraform.rows).toEqual([]);
   });
   const jobs = terraformGithubJobs(db, tenantId, git, { get: vi.fn() });
   expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });

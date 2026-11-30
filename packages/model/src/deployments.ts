@@ -143,6 +143,7 @@ export const driftReportSchema = z.object({
       environmentName: z.string(),
       resourceId: z.string(),
       kind: z.enum(["nsg", "subnet"]),
+      deploymentMode: z.enum(["ARM", "Terraform"]),
       canResolve: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
@@ -194,7 +195,7 @@ export const driftReportSchema = z.object({
               "failed",
             ]),
             requestedAt: z.string(),
-            actor: z.string(),
+            actor: z.string().nullable(),
             number: z.int().nullable(),
             url: z.string().nullable(),
             error: z.string().nullable(),

@@ -464,6 +464,18 @@ export async function terraformStep(
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
   ).rows[0];
+  const batchExempt =
+    !deadlineOnly &&
+    job.automatic &&
+    !(active?.version === job.version && active.pull) &&
+    (await terraformPlanClosesOnly(
+      trx,
+      tenant,
+      env,
+      job.version,
+      job.planVersion,
+    ));
+  const batched = job.automatic && job.inWindow && !batchExempt;
   const overwrite = await terraformOverwriteStep(
     trx,
     tenant,
@@ -471,7 +483,7 @@ export async function terraformStep(
     settings,
     git,
     armReader,
-    job,
+    { ...job, batched },
     active,
     deadlineOnly,
   );
@@ -491,17 +503,6 @@ export async function terraformStep(
     return active.expired === true;
   }
   if (deadlineOnly) return;
-  const batchExempt =
-    job.automatic &&
-    !(active?.version === job.version && active.pull) &&
-    (await terraformPlanClosesOnly(
-      trx,
-      tenant,
-      env,
-      job.version,
-      job.planVersion,
-    ));
-  const batched = job.automatic && job.inWindow && !batchExempt;
   if (!active) {
     if (job.status !== "running" || batched) return;
     const { rows } = await sql<PlannedWrite & { status: string }>`

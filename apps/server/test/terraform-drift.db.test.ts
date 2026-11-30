@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
 import { sharedReadBudget } from "@nsgfw/db";
 import { armSecurityRules, createTranslationSnapshot } from "@nsgfw/engine";
+import type { RepositoryWriter } from "@nsgfw/git";
 import type { DriftReport } from "@nsgfw/model/deployments";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
@@ -215,6 +216,54 @@ async function deployed() {
   return { ...scenario, owner, bytes };
 }
 
+type Deployed = Awaited<ReturnType<typeof deployed>>;
+
+// Someone edits the Data contract on the base branch; nothing applies it to Azure.
+function handEdit(
+  scenario: Deployed,
+  change: (contract: Contract) => void,
+  sha = "c",
+) {
+  const contract = JSON.parse(scenario.bytes) as Contract;
+  change(contract);
+  const bytes = JSON.stringify(contract, null, 2) + "\n";
+  scenario.revisions.set("main", new Map([[path, bytes]]));
+  scenario.commits.set(path, {
+    sha: sha.repeat(40),
+    author: "j.doe",
+    committedAt: "2026-11-30T10:00:00Z",
+  });
+  return bytes;
+}
+
+function nsgEntry(contract: Contract) {
+  const entry = contract.nsgs[nsg];
+  if (!entry) throw new Error("Missing NSG entry");
+  return entry;
+}
+
+async function rootOf(cookies: Cookies) {
+  const root = (await report(cookies)).terraform?.[0];
+  if (!root) throw new Error("Missing Terraform root");
+  return root;
+}
+
+// A reviewed hand edit of the Zone's NSG, ready for an Overwrite request.
+async function editedRoot(scenario: Deployed) {
+  await scenario.drift.observe(tenantId, envId);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await nextPoll();
+  await scenario.drift.observe(tenantId, envId);
+  return rootOf(scenario.owner);
+}
+
+const automatic = (version: number) =>
+  sql`update version_commit set actor_id='tool:fixture' where number=${version}`.execute(
+    db,
+  );
+
 it("finds a hand edit and Azure Drift in a Terraform root and restores both through one pull request", async () => {
   const {
     fake,
@@ -285,6 +334,7 @@ it("finds a hand edit and Azure Drift in a Terraform root and restores both thro
   expect(found.resources).toEqual([
     expect.objectContaining({
       resourceId: nsg,
+      deploymentMode: "Terraform",
       differences: [
         expect.objectContaining({
           field: "securityRules/hand-allow-rdp",
@@ -326,9 +376,11 @@ it("finds a hand edit and Azure Drift in a Terraform root and restores both thro
     values(${tenantId},${"zone:" + zone.id},'user',${editor},'viewer','test')`.execute(
     db,
   );
+  // Zone readers see the finding, but not the repository metadata.
   expect((await report(cookies)).terraform?.[0]).toMatchObject({
     canOverwrite: false,
     reviewed: root.reviewed,
+    handEdit: { commit: null, author: null, resources: [nsg] },
   });
   expect((await overwrite(cookies, root.reviewed)).statusCode).toBe(403);
   await sql`update scope_assignment set role='editor' where principal_id=${editor}`.execute(
@@ -345,6 +397,10 @@ it("finds a hand edit and Azure Drift in a Terraform root and restores both thro
     expect.objectContaining({ result: "HTTP 409", actorId: editor }),
   ]);
   expect((await report(cookies)).terraform?.[0]?.overwrite).toMatchObject({
+    status: "queued",
+    actor: null,
+  });
+  expect((await report(owner)).terraform?.[0]?.overwrite).toMatchObject({
     status: "queued",
     actor: "Editor " + editor,
   });
@@ -375,7 +431,13 @@ it("finds a hand edit and Azure Drift in a Terraform root and restores both thro
   );
   expect((await report(cookies)).terraform?.[0]?.overwrite).toMatchObject({
     status: "open",
+    number: null,
+    url: null,
+  });
+  expect((await report(owner)).terraform?.[0]?.overwrite).toMatchObject({
+    status: "open",
     number: 2,
+    url: "https://github.com/test/terraform/pull/2",
   });
   expect(await deployment()).toMatchObject({ status: "deployed" });
 
@@ -480,4 +542,368 @@ it("withholds an Overwrite pull request when Azure shows unreviewed Drift and in
   expect((await report(owner)).terraform?.[0]?.canOverwrite).toBe(false);
   expect((await overwrite(owner, root.reviewed)).statusCode).toBe(409);
   expect(fake.writes).toEqual([]);
+}, 60_000);
+
+it("restores a hand edit that the pipeline never applied to Azure", async () => {
+  const scenario = await deployed();
+  const { fake, git, pulls, revisions, terraform, drift, owner } = scenario;
+  const root = await editedRoot(scenario);
+  expect((await report(owner)).resources).toEqual([]);
+  expect(root).toMatchObject({
+    handEdit: { missing: false, resources: [nsg] },
+    resources: [nsg],
+    canOverwrite: true,
+  });
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  const restored = git.publish.mock.calls[1]?.[1].files.get(path);
+  const pull = pulls.get(2);
+  if (!restored || !pull) throw new Error("Missing Overwrite pull request");
+  pull.state = "merged";
+  revisions.set("main", new Map([[path, restored]]));
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "observed",
+    number: 2,
+    error: null,
+  });
+  await drift.observe(tenantId, envId);
+  expect(await rootOf(owner)).toMatchObject({
+    revision: "v1-step1",
+    handEdit: null,
+    resources: [],
+  });
+  expect((await audit("contractDrift")).map((row) => row.result)).toEqual([
+    "detected",
+    "cleared",
+  ]);
+  expect(fake.writes).toEqual([]);
+}, 60_000);
+
+it("keeps the findings and reports the comparison unavailable while the repository cannot be read", async () => {
+  const scenario = await deployed();
+  const { git, drift, owner } = scenario;
+  const root = await editedRoot(scenario);
+  expect(root).toMatchObject({
+    unavailable: false,
+    canOverwrite: true,
+    handEdit: { commit: "c".repeat(40) },
+  });
+  const unchanged = {
+    reviewed: root.reviewed,
+    handEdit: root.handEdit,
+    resources: [nsg],
+    checkedAt: root.checkedAt,
+  };
+
+  // GitHub rate-limits the file read.
+  git.readFile.mockRejectedValueOnce(new Error("GitHub request failed (403)"));
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(await rootOf(owner)).toMatchObject({
+    ...unchanged,
+    unavailable: true,
+    canOverwrite: false,
+  });
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(409);
+
+  // The base branch is gone.
+  const branch = vi.fn<NonNullable<RepositoryWriter["baseRevision"]>>(() =>
+    Promise.reject(new Error("GitHub request failed (404)")),
+  );
+  Object.assign(git, { baseRevision: branch });
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(branch).toHaveBeenCalled();
+  expect(await rootOf(owner)).toMatchObject({
+    ...unchanged,
+    unavailable: true,
+  });
+
+  branch.mockImplementation((repository) =>
+    Promise.resolve(repository.baseBranch),
+  );
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(await rootOf(owner)).toMatchObject({
+    reviewed: root.reviewed,
+    unavailable: false,
+    canOverwrite: true,
+  });
+  expect((await audit("contractDrift")).map((row) => row.result)).toEqual([
+    "detected",
+  ]);
+}, 60_000);
+
+it("keeps the Overwrite pull request open while an automatic Version waits in the batch window", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, owner } = scenario;
+  await automatic(1);
+  const root = await editedRoot(scenario);
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.get(2)?.state).toBe("open");
+
+  const draft = await edit(owner, "tf-batch", "Batched opening", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.get(2)?.state).toBe("open");
+  expect(pulls.size).toBe(2);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "open",
+    number: 2,
+    error: null,
+  });
+
+  // Once the window ends, the newer Version supersedes the Overwrite.
+  await sql`update terraform_stage set opened_at=clock_timestamp()-interval '31 minutes'
+    where environment_id=${envId} and version=1`.execute(db);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.get(2)?.state).toBe("closed");
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "closed",
+    error: "A newer Deployment superseded the Overwrite pull request.",
+  });
+}, 60_000);
+
+it("names why a queued Overwrite cannot open its pull request", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, owner } = scenario;
+  const { reviewed } = await editedRoot(scenario);
+
+  // The Deployment of the same Version continues before the worker takes the request.
+  expect((await overwrite(owner, reviewed)).statusCode).toBe(202);
+  await sql`update arm_deployment set status='running' where environment_id=${envId} and version=1`.execute(
+    db,
+  );
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "failed",
+    error:
+      "The Deployment of this Version resumed before the Overwrite pull request opened.",
+  });
+  await terraform.deploy(tenantId, envId);
+  expect(await deployment()).toMatchObject({ status: "deployed" });
+
+  // A newer Version outside any batch window supersedes the request.
+  expect((await overwrite(owner, reviewed)).statusCode).toBe(202);
+  const draft = await edit(owner, "tf-newer", "Newer opening", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "failed",
+    error: "A newer Deployment superseded the Overwrite pull request.",
+  });
+}, 60_000);
+
+it("rejects an Overwrite when the Data contract changed after the review", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, owner } = scenario;
+  const root = await editedRoot(scenario);
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  // A second hand edit lands before the worker opens the pull request.
+  handEdit(
+    scenario,
+    (contract) => {
+      nsgEntry(contract).flushConnection = true;
+      nsgEntry(contract).location = "northeurope";
+    },
+    "d",
+  );
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "closed",
+    number: null,
+    error: "The Data contract changed after the review: " + path,
+  });
+}, 60_000);
+
+it("rejects an Overwrite when the Azure Drift changed after the review", async () => {
+  const { fake, pulls, terraform, drift, owner } = await deployed();
+  await drift.observe(tenantId, envId);
+  const extra = {
+    name: "portal-allow-rdp",
+    properties: {
+      priority: 3000,
+      direction: "Inbound",
+      access: "Allow",
+      protocol: "Tcp",
+      sourcePortRange: "*",
+      sourceAddressPrefix: "203.0.113.0/24",
+      destinationAddressPrefix: "*",
+      destinationPortRange: "3389",
+    },
+  };
+  const resource = live(fake, nsg);
+  resource.properties.securityRules = [
+    extra,
+    ...(resource.properties.securityRules as unknown[]),
+  ];
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const root = await rootOf(owner);
+  expect(root).toMatchObject({
+    resources: [nsg],
+    handEdit: null,
+    canOverwrite: true,
+  });
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  // Someone widens the rule in Azure before the worker opens the pull request.
+  extra.properties.destinationPortRange = "3389-3390";
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "closed",
+    number: null,
+    error: "Azure changed after the review: " + nsg,
+  });
+  expect(fake.writes).toEqual([]);
+}, 60_000);
+
+it("closes an Overwrite pull request with a foreign head and fails a merge nsgfw did not write", async () => {
+  const scenario = await deployed();
+  const { git, pulls, revisions, terraform, owner } = scenario;
+  const { reviewed } = await editedRoot(scenario);
+  const opened = async () => {
+    expect((await overwrite(owner, reviewed)).statusCode).toBe(202);
+    await terraform.deploy(tenantId, envId);
+    await terraform.deploy(tenantId, envId);
+    const pull = pulls.get(pulls.size);
+    if (pull?.state !== "open")
+      throw new Error("Missing Overwrite pull request");
+    return pull;
+  };
+  const foreignHead =
+    "The Overwrite pull request holds commits nsgfw did not write.";
+
+  // Someone pushes to the open Overwrite branch.
+  const pushed = await opened();
+  pushed.headSha = "foreign-head";
+  const merges = git.mergeWhenAllowed.mock.calls.length;
+  await terraform.deploy(tenantId, envId);
+  expect(git.mergeWhenAllowed).toHaveBeenCalledTimes(merges);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.anything(),
+    pushed.number,
+  );
+  expect(pushed.state).toBe("closed");
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "closed",
+    number: pushed.number,
+    error: foreignHead,
+  });
+
+  // The pull request merges with a head nsgfw did not write.
+  const merged = await opened();
+  merged.state = "merged";
+  merged.headSha = "foreign-merge";
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "failed",
+    number: merged.number,
+    error: foreignHead,
+  });
+  const receipt = await sql<{ status: string; head: string }>`
+    select status,pull->>'headSha' head from terraform_stage
+    where environment_id=${envId} and (pull->>'number')::int=${merged.number}`.execute(
+    db,
+  );
+  expect(receipt.rows).toEqual([
+    { status: "closed", head: "head-" + String(merged.number) },
+  ]);
+
+  // The merge commit carries other contract bytes than nsgfw wrote.
+  const altered = await opened();
+  altered.state = "merged";
+  revisions.set(altered.mergeSha ?? "", new Map([[path, "{}\n"]]));
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(owner)).overwrite).toMatchObject({
+    status: "failed",
+    number: altered.number,
+    error:
+      "The merged Overwrite pull request holds changes nsgfw did not write.",
+  });
+  expect(await deployment()).toMatchObject({ status: "deployed", error: null });
+}, 60_000);
+
+it("keeps repository metadata and resources outside every Zone at the Environment", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  const viewerId = randomUUID();
+  const editorId = randomUUID();
+  const viewer = await session(viewerId, false);
+  const editor = await session(editorId, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${viewerId},'viewer','test'),
+      (${tenantId},${"zone:" + zone.id},'user',${editorId},'editor','test')`.execute(
+    db,
+  );
+
+  // A hand edit adds an NSG that belongs to no current Zone.
+  const foreign = nsg.replace(/[^/]+$/, "foreign-nsg");
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+    contract.nsgs[foreign] = structuredClone(nsgEntry(contract));
+  });
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const root = await rootOf(owner);
+  expect(root).toMatchObject({
+    resources: [foreign, nsg].sort(),
+    zones: [zone.name],
+    canOverwrite: true,
+  });
+  expect((await report(viewer)).terraform).toBeUndefined();
+  expect((await report(editor)).terraform).toBeUndefined();
+  expect((await overwrite(editor, root.reviewed)).statusCode).toBe(404);
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.get(2)?.state).toBe("open");
+
+  // The foreign NSG leaves the file; the Zone's own edit stays.
+  handEdit(
+    scenario,
+    (contract) => {
+      nsgEntry(contract).flushConnection = true;
+    },
+    "f",
+  );
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect((await report(viewer)).terraform?.[0]).toMatchObject({
+    resources: [nsg],
+    canOverwrite: false,
+    handEdit: { commit: null, author: null },
+    overwrite: {
+      status: "open",
+      actor: null,
+      number: null,
+      url: null,
+      error: null,
+    },
+  });
+  const full = await rootOf(owner);
+  expect(full).toMatchObject({
+    handEdit: { commit: "f".repeat(40), author: "j.doe" },
+    overwrite: { status: "open", number: 2 },
+  });
+  expect(full.overwrite?.actor).toMatch(/^Editor /);
 }, 60_000);
