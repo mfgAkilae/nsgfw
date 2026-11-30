@@ -37,6 +37,9 @@ export interface Member {
     id: string;
     vnetId?: string;
     prefixesByZone: ReadonlyMap<string, readonly string[]>;
+    referenceZones: ReadonlySet<string>;
+    referenceFallback: readonly string[];
+    referenceFallbackByZone: ReadonlyMap<string, readonly string[]>;
   };
 }
 
@@ -55,16 +58,20 @@ function addressSide(
     const asg = member.externalAsg;
     if (asg) {
       const reference =
-        referenceVnet !== undefined && asg.vnetId === referenceVnet;
+        referenceVnet !== undefined &&
+        asg.vnetId === referenceVnet &&
+        (ownZone === undefined || asg.referenceZones.has(ownZone));
       if (reference) asgIds.push(asg.id);
-      const addresses = ownZone
-        ? asg.prefixesByZone.get(ownZone)
-        : member.prefixes;
-      const fallback = (addresses ?? []).filter(
-        (address) => !reference || address.includes(":"),
-      );
+      const fallback =
+        (ownZone
+          ? (reference ? asg.referenceFallbackByZone : asg.prefixesByZone).get(
+              ownZone,
+            )
+          : reference
+            ? asg.referenceFallback
+            : member.prefixes) ?? [];
       if (fallback.length)
-        fallbacks.push({ objectId: asg.objectId, prefixes: fallback });
+        fallbacks.push({ objectId: asg.objectId, prefixes: [...fallback] });
     } else {
       for (const prefix of member.prefixes ?? []) prefixes.push(prefix);
       if (member.tag) serviceTags.add(member.tag);
@@ -188,27 +195,40 @@ export function resolveCoverage(
         const members = asg && "members" in asg ? asg.members : [];
         const configurations = members.flatMap((member) => member.addresses);
         const prefixesByZone = new Map<string, string[]>();
+        const referenceFallbackByZone = new Map<string, string[]>();
+        const referenceFallback: string[] = [];
+        const referenceZones = new Set<string>();
         const memberVnets = new Set<string | undefined>();
-        for (const { subnetId, address, vnetId } of configurations) {
-          const id = subnetId.toLowerCase();
-          const zone = zonesBySubnet.get(id);
-          if (zone) {
-            const prefixes = prefixesByZone.get(zone) ?? [];
-            prefixes.push(address);
-            prefixesByZone.set(zone, prefixes);
-          }
-          const recorded = subnets.get(id)?.vnetId.toLowerCase();
-          const observed = vnetId?.toLowerCase();
-          memberVnets.add(
-            recorded && observed && recorded !== observed
-              ? undefined
-              : (observed ?? recorded),
-          );
+        function addPrefix(
+          index: Map<string, string[]>,
+          zone: string,
+          address: string,
+        ) {
+          const prefixes = index.get(zone) ?? [];
+          prefixes.push(address);
+          index.set(zone, prefixes);
         }
-        const vnetId =
-          memberVnets.size === 1 && !members.some((m) => m.privateEndpoint)
-            ? [...memberVnets][0]
-            : undefined;
+        for (const member of members) {
+          for (const { subnetId, address, vnetId } of member.addresses) {
+            const id = subnetId.toLowerCase();
+            const zone = zonesBySubnet.get(id);
+            if (zone) addPrefix(prefixesByZone, zone, address);
+            if (member.privateEndpoint || address.includes(":")) {
+              referenceFallback.push(address);
+              if (zone) addPrefix(referenceFallbackByZone, zone, address);
+            }
+            if (member.privateEndpoint) continue;
+            const recorded = subnets.get(id)?.vnetId.toLowerCase();
+            const observed = vnetId?.toLowerCase();
+            memberVnets.add(
+              recorded && observed && recorded !== observed
+                ? undefined
+                : (observed ?? recorded),
+            );
+            if (zone && !address.includes(":")) referenceZones.add(zone);
+          }
+        }
+        const vnetId = memberVnets.size === 1 ? [...memberVnets][0] : undefined;
         return {
           zones: new Set(prefixesByZone.keys()),
           prefixes: prefixList(
@@ -219,6 +239,9 @@ export function resolveCoverage(
             objectId: object.id,
             id: object.asgId.toLowerCase(),
             prefixesByZone,
+            referenceZones,
+            referenceFallback,
+            referenceFallbackByZone,
             ...(vnetId && { vnetId }),
           },
         };

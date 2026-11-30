@@ -539,10 +539,9 @@ export async function readNetworkInventory(
   for (const nsg of snapshots.values()) {
     for (const { properties } of nsg.rules) {
       for (const side of ["source", "destination"])
-        for (const asg of list(
-          properties[side + "ApplicationSecurityGroups"] ?? [],
+        for (const key of memberships(
+          properties[side + "ApplicationSecurityGroups"],
         )) {
-          const key = ref(asg);
           (nsg.asgMembers ??= {})[key] = [
             ...(asgMembers.get(key) ?? []),
           ].sort();

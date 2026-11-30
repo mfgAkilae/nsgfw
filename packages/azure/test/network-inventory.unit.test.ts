@@ -429,3 +429,47 @@ it("rejects partial inventory when a NIC refers to an absent in-scope ASG", asyn
     ),
   ).rejects.toThrow("Incomplete network inventory.");
 });
+
+it("rejects an omitted in-scope ASG referenced only by an NSG rule", async () => {
+  const sub = randomUUID();
+  const sample = estate(sub);
+  const nsg = sample.rows.find((row) => row.name === "occupied");
+  if (!nsg?.properties || typeof nsg.properties !== "object")
+    throw new Error("Missing NSG fixture");
+  const asgId = sample.vnet.replace(
+    /virtualnetworks\/[^/]+$/i,
+    "applicationsecuritygroups/rule-only",
+  );
+  for (const side of ["source", "destination"] as const) {
+    Object.assign(nsg.properties, {
+      securityRules: [
+        {
+          id: nsg.id + "/securityRules/Allow-Group",
+          name: "Allow-Group",
+          properties: {
+            [side + "ApplicationSecurityGroups"]: [{ id: asgId.toUpperCase() }],
+          },
+        },
+      ],
+    });
+    const read = azureRead(
+      fakeCredential,
+      budget,
+      inventoryTransport(randomUUID(), () => sample.rows),
+    );
+    await expect(readNetworkInventory(read, [sub], [])).rejects.toThrow(
+      "Incomplete network inventory.",
+    );
+  }
+  sample.rows.push({
+    id: asgId,
+    type: "microsoft.network/applicationsecuritygroups",
+  });
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    inventoryTransport(randomUUID(), () => sample.rows),
+  );
+  const complete = await readNetworkInventory(read, [sub], []);
+  expect(complete.nsgs?.[0]?.asgMembers).toEqual({ [asgId.toLowerCase()]: [] });
+});

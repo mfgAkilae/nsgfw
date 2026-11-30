@@ -1377,18 +1377,35 @@ it("validates and pins the selected External ASG when editing an object conflict
 it("reuses the verified pinned External ASG Address through the Zone Import REST flow", async () => {
   const admin = await session(randomUUID());
   await policy(admin);
-  await observeBinding();
+  await prepareOnboarding();
+  const observed = importFixture();
+  observed.externalAsgs = [
+    {
+      id: bindingAsgId,
+      members: [
+        {
+          id: bindingAsgId.replace(
+            "applicationsecuritygroups",
+            "networkinterfaces",
+          ),
+          addresses: [
+            { subnetId: vnetId + "/subnets/green", address: "10.26.3.7" },
+          ],
+        },
+      ],
+      ipv6OnlyMemberIds: [],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, observed);
   const object = bindingObject("existing-import-binding");
   const created = await putBinding(admin, object);
   expect(created.statusCode, created.body).toBe(200);
   await commit(admin);
 
-  await prepareOnboarding();
-  const observed = importFixture();
   const legacy = observed.nsgs?.[0];
   const allow = legacy?.rules[0];
   if (!legacy || !allow) throw new Error("Missing legacy Import rule");
-  legacy.asgMembers = { [bindingAsgId]: ["10.0.0.7"] };
+  legacy.asgMembers = { [bindingAsgId]: ["10.26.3.7"] };
   allow.properties.sourceApplicationSecurityGroups = [
     { id: bindingAsgId.toUpperCase() },
   ];
@@ -1421,4 +1438,80 @@ it("reuses the verified pinned External ASG Address through the Zone Import REST
   expect(
     imported.objects.filter((address) => address.kind === "externalAsg"),
   ).toEqual([expect.objectContaining(object)]);
+  const { setId, revision } = await ready(admin);
+  const stored = await app.inject({
+    url: "/api/change-sets/" + setId + "/previews/" + String(revision),
+    cookies: admin,
+  });
+  expect(stored.statusCode, stored.body).toBe(200);
+  expect(stored.json()).toMatchObject({
+    artifact: {
+      status: "ready",
+      imports: [{ changes: [] }],
+      preview: {
+        nsgs: expect.arrayContaining([
+          expect.objectContaining({
+            rules: expect.arrayContaining([
+              expect.objectContaining({
+                after: expect.objectContaining({
+                  rule: expect.objectContaining({
+                    sourcePartition: ["asg", 0],
+                    source: [bindingAsgId],
+                  }),
+                }),
+              }),
+            ]),
+          }),
+        ]),
+      },
+    },
+  });
+}, 30000);
+
+it("keeps mixed Onboarding and ASG pin history intact when publication rejects the binding", async () => {
+  const admin = await session(randomUUID());
+  await policy(admin);
+  await prepareOnboarding();
+  const network = onboardingFixture();
+  const asg = { id: bindingAsgId, members: [], ipv6OnlyMemberIds: [] };
+  network.externalAsgs = [asg];
+  const observe = () => saveNetworkRead(db, envId, 1, network);
+  await observe();
+  await onboard(admin, "Mixed ASG onboarding");
+  const response = await putBinding(
+    admin,
+    bindingObject("mixed-onboarding-binding"),
+  );
+  expect(response.statusCode, response.body).toBe(200);
+  const first = await ready(admin);
+  const pins = () =>
+    db
+      .selectFrom("zone_pin_revision")
+      .selectAll()
+      .where("set_id", "=", first.setId)
+      .execute();
+  const original = await pins();
+  const subnet = network.subnets.find((s) => s.id === subnetId);
+  if (!subnet) throw new Error("Missing target subnet");
+  subnet.prefixes = ["10.26.22.0/24"];
+  network.externalAsgs = [];
+  await observe();
+  const rejected = await post(app, admin, first);
+  expect(rejected.statusCode, rejected.body).toBe(409);
+  expect(rejected.json()).toEqual({ reason: "candidateUnavailable" });
+  expect(await pins()).toEqual(original);
+  expect(await ready(admin)).toEqual(first);
+
+  network.externalAsgs = [asg];
+  await observe();
+  const refresh = await post(app, admin, first);
+  expect(refresh.statusCode, refresh.body).toBe(409);
+  expect(refresh.json()).toEqual({ reason: "previewChanged" });
+  const second = await ready(admin);
+  expect(second.revision).toBeGreaterThan(first.revision);
+  expect(await pins()).toMatchObject([
+    ...original,
+    { revision: first.revision + 1 },
+  ]);
+  expect(await commit(admin)).toBe(1);
 }, 30000);

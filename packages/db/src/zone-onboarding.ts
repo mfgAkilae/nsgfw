@@ -534,8 +534,6 @@ export async function excludedToolSubnets(
 export async function refreshOnboardingPins(
   db: Kysely<Database>,
   tenant: string,
-  setId: string,
-  revision: number,
   version: number,
   source: {
     zones: Awaited<ReturnType<typeof zoneOperations>>;
@@ -546,12 +544,7 @@ export async function refreshOnboardingPins(
   ownSubnets: readonly string[] = [],
 ) {
   const pins: Pins[] = [];
-  const updates: {
-    zone_id: string;
-    pins: string;
-    revision: number;
-    set_id: string;
-  }[] = [];
+  const updates: { zone_id: string; pins: string }[] = [];
   const reinstated = source.zones
     .filter((op) => op.verb === "reinstate")
     .map((op) => op.value);
@@ -605,15 +598,11 @@ export async function refreshOnboardingPins(
     pins.push(candidate.pins);
     if (!isDeepStrictEqual(candidate.pins, op.pins))
       updates.push({
-        set_id: setId,
         zone_id: op.value.id,
-        revision,
         pins: JSON.stringify(candidate.pins),
       });
   }
-  if (!updates.length) return [];
-  await db.insertInto("zone_pin_revision").values(updates).execute();
-  return updates.map((update) => update.zone_id);
+  return updates;
 }
 /** Concurrent proposals for one subnet address the same Zone. A later onboarding
  * after removal gets a new identity. Only the stable ID is shared between drafts. */

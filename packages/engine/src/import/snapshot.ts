@@ -1,6 +1,7 @@
 import type { ObservedNsg } from "@nsgfw/model/inventory";
 import type { RuleBase, Zone } from "@nsgfw/model";
 import type { ManagedNsg, PlacementInventory } from "../types.js";
+import { pinnedAsgMembers } from "../write-plan.js";
 import { legacyPolicy } from "./legacy.js";
 import { winningWitness } from "./witness.js";
 import type { ImportResult, LegacyRule, ImportFlowWitness } from "./types.js";
@@ -166,8 +167,27 @@ export function compareImport(
     inventory,
     base.zones,
   );
+  const members = pinnedAsgMembers(inventory);
+  const expand = (ids: readonly string[]) =>
+    ids.flatMap((id) => {
+      const addresses = members.get(id.toLowerCase());
+      if (!addresses) throw new RangeError("Missing pinned Import ASG: " + id);
+      return addresses;
+    });
   const rows = (["inbound", "outbound"] as const).flatMap((direction) =>
-    after[direction].map((row) => ({ ...row, id: row.name, direction })),
+    after[direction].map((row) => ({
+      ...row,
+      id: row.name,
+      direction,
+      source:
+        "sourcePartition" in row && row.sourcePartition[0] === "asg"
+          ? expand(row.source)
+          : row.source,
+      destination:
+        "destinationPartition" in row && row.destinationPartition[0] === "asg"
+          ? expand(row.destination)
+          : row.destination,
+    })),
   );
   const next = legacyPolicy(
     {

@@ -245,3 +245,81 @@ it("uses the verified VNet in an ASG pin before the member subnet enters the Ver
     ),
   ).toBe(true);
 });
+
+it("splits mixed VMSS and private endpoint selectors on both sides of an ASG Rule", () => {
+  const asg = present(inventory.externalAsgs[0]);
+  const mixed = {
+    ...inventory,
+    externalAsgs: [
+      {
+        ...asg,
+        members: [
+          ...asg.members,
+          {
+            id: resource + "privateendpoints/mixed",
+            privateEndpoint: true as const,
+            addresses: [{ subnetId: endpoint.subnetId, address: "10.1.4.8" }],
+          },
+        ],
+      },
+    ],
+  };
+  const result = createTranslationSnapshot(
+    {
+      ...base,
+      rules: [rule("out", "aks", local.id), rule("in", local.id, "aks")],
+    },
+    mixed,
+  );
+  const rows = (target: string, direction: string) =>
+    armSecurityRules(present(result.nsgs.find((n) => n.zoneId === target)))
+      .filter(
+        (r) =>
+          r.name.startsWith("nsgfw-r") &&
+          String(r.properties.direction).toLowerCase() === direction,
+      )
+      .map((r) => r.properties);
+  for (const [direction, side] of [
+    ["inbound", "source"],
+    ["outbound", "destination"],
+  ] as const) {
+    const far = rows(local.id, direction);
+    const refs = side + "ApplicationSecurityGroups";
+    expect(far).toContainEqual(
+      expect.objectContaining({ [refs]: [{ id: asgId }] }),
+    );
+    const fallback = present(
+      far.find((row) => JSON.stringify(row).includes("10.1.4.8")),
+    );
+    expect(fallback).not.toHaveProperty(refs);
+    expect(
+      far
+        .filter((row) => Object.hasOwn(row, refs))
+        .every(
+          (row) =>
+            !Object.hasOwn(row, side + "AddressPrefix") &&
+            !Object.hasOwn(row, side + "AddressPrefixes"),
+        ),
+    ).toBe(true);
+    expect(JSON.stringify(far)).not.toContain("10.1.1.5");
+  }
+  for (const [direction, side] of [
+    ["outbound", "source"],
+    ["inbound", "destination"],
+  ] as const) {
+    const own = rows(memberZone.id, direction);
+    expect(own).toContainEqual(
+      expect.objectContaining({
+        [side + "ApplicationSecurityGroups"]: [{ id: asgId }],
+      }),
+    );
+    expect(JSON.stringify(own)).not.toContain("10.1.4.8");
+    const privateSide = rows(endpoint.id, direction);
+    expect(JSON.stringify(privateSide)).toContain("10.1.4.8");
+    expect(
+      privateSide.every(
+        (row) => !Object.hasOwn(row, side + "ApplicationSecurityGroups"),
+      ),
+    ).toBe(true);
+  }
+});

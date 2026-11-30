@@ -1319,17 +1319,15 @@ async function publishReviewedVersion(
         status: 409,
         body: { reason: "precheckFailed", detail: precheckFailure },
       } as const;
-    const pins = await refreshOnboardingPins(
+    const onboardingPins = await refreshOnboardingPins(
       trx,
       tenantId,
-      request.setId,
-      request.revision + 1,
       head.number,
       source,
       settings.toolSubnetIds,
     );
-    if (pins === "candidateUnavailable")
-      return { status: 409, body: { reason: pins } } as const;
+    if (onboardingPins === "candidateUnavailable")
+      return { status: 409, body: { reason: onboardingPins } } as const;
     const refreshedAsgs = await refreshExternalAsgPins(trx, tenantId, source);
     if (!refreshedAsgs)
       return { status: 409, body: { reason: "candidateUnavailable" } } as const;
@@ -1357,7 +1355,7 @@ async function publishReviewedVersion(
       currentFlush.length !== checkedFlush.size ||
       currentFlush.some((e) => checkedFlush.get(e.id) !== e.flush_connection) ||
       currentPaths.reviewKey !== source.toolPaths.reviewKey ||
-      pins.length > 0 ||
+      onboardingPins.length > 0 ||
       refreshedAsgs.length > 0 ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
@@ -1394,6 +1392,17 @@ async function publishReviewedVersion(
       await sql`select set_config('nsgfw.refresh_review','yes',true)`.execute(
         trx,
       );
+      if (onboardingPins.length)
+        await trx
+          .insertInto("zone_pin_revision")
+          .values(
+            onboardingPins.map((pin) => ({
+              ...pin,
+              set_id: request.setId,
+              revision: request.revision + 1,
+            })),
+          )
+          .execute();
       let revision = request.revision;
       for (const { operation, pin } of refreshedAsgs) {
         await trx
@@ -1426,21 +1435,23 @@ async function publishReviewedVersion(
         kind: "changeSets",
         action: refreshedAsgs.length
           ? "refreshExternalAsgPins"
-          : pins.length
+          : onboardingPins.length
             ? "refreshOnboardingPins"
             : "refreshPreview",
         setId: request.setId,
         subject: request.setId,
         reason: refreshedAsgs.length
           ? "External ASG inventory changed since Review"
-          : pins.length
+          : onboardingPins.length
             ? "Subnet or VNet inventory changed since Review"
             : "Deployment inputs changed since Review",
         result: "newRevision",
-        scopes: pins.length
+        scopes: onboardingPins.length
           ? zoneScopes(
               source.zones
-                .filter((op) => pins.includes(op.value.id))
+                .filter((op) =>
+                  onboardingPins.some((pin) => pin.zone_id === op.value.id),
+                )
                 .map((op) => op.value),
             )
           : await changeSetScopes(trx, request.setId),
