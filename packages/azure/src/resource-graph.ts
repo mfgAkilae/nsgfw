@@ -9,6 +9,7 @@ import {
 import { arm, record, type AzureRead } from "./read.js";
 
 const networks = "microsoft.network/virtualnetworks";
+const asgs = "microsoft.network/applicationsecuritygroups";
 const nsgs = "microsoft.network/networksecuritygroups";
 const gateways = "microsoft.network/applicationgateways";
 const interfaces = "microsoft.network/networkinterfaces";
@@ -18,7 +19,7 @@ const endpoints = "microsoft.network/privateendpoints";
 const subscriptions = "microsoft.resources/subscriptions";
 const resourceGroups = subscriptions + "/resourcegroups";
 // Include subscription witnesses: an inaccessible subscription can disappear from ARG without an error.
-const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}')
+const query = `Resources | where type in~ ('${networks}', '${interfaces}', '${endpoints}', '${nsgs}', '${gateways}', '${asgs}')
 | union (ComputeResources | where type =~ '${scaleSetInterfaces}')
 | union (ResourceContainers | where type in~ ('${subscriptions}', '${resourceGroups}'))
 | project id, name, type, location, properties, managedBy, tags
@@ -189,6 +190,7 @@ export async function readNetworkInventory(
   };
   const result: NetworkObservation = {
     naming,
+    externalAsgs: [],
     nsgs: [],
     vnets: [],
     subnets: [],
@@ -198,7 +200,37 @@ export async function readNetworkInventory(
   };
   const own = new Set(toolSubnetIds.map(id));
   const subnets = new Map<string, ObservedSubnet>();
+  const ipv4Membership = new Map<string, Set<string>>();
+  const ipv6Membership = new Map<string, Set<string>>();
   const asgMembers = new Map<string, Set<string>>();
+  const endpointAsgs = new Map<string, string[]>();
+  const observedSubscriptions = new Set(subscriptionIds.map(id));
+  function memberships(value: unknown) {
+    return list(value ?? []).map((entry) => {
+      const asgId = ref(entry);
+      const group = rows.get(asgId);
+      if (
+        observedSubscriptions.has(asgId.split("/")[2] ?? "") &&
+        (!group || id(group.type) !== asgs)
+      )
+        incomplete();
+      return asgId;
+    });
+  }
+  function addMember(
+    asgId: string,
+    nicId: string,
+    address: string,
+    ipv4: boolean,
+  ) {
+    const addresses = asgMembers.get(asgId) ?? new Set<string>();
+    addresses.add(address);
+    asgMembers.set(asgId, addresses);
+    const membership = ipv4 ? ipv4Membership : ipv6Membership;
+    const nicIds = membership.get(asgId) ?? new Set<string>();
+    nicIds.add(nicId);
+    membership.set(asgId, nicIds);
+  }
   const nicAssociations = new Map<string, string>();
   const subnetAssociations = new Map<string, string>();
   const declaredEndpoints = new Map<string, string>();
@@ -211,6 +243,24 @@ export async function readNetworkInventory(
     }
     if (type === subscriptions) {
       if (typeof row.name === "string") naming.subscriptions[key] = row.name;
+      continue;
+    }
+    if (type === asgs) {
+      if (
+        !/^\/subscriptions\/[0-9a-f-]{36}\/resourcegroups\/[^/]+\/providers\/microsoft\.network\/applicationsecuritygroups\/[^/]+$/.test(
+          key,
+        )
+      )
+        incomplete();
+      const owner = Object.entries(record(row.tags ?? {})).find(
+        ([tag]) => tag.toLowerCase() === "nsgfw-managed-by",
+      )?.[1];
+      result.externalAsgs?.push({
+        id: key,
+        ...(owner !== undefined && { owner: str(owner) }),
+        members: [],
+        ipv6OnlyMemberIds: [],
+      });
       continue;
     }
     if (type === nsgs) {
@@ -315,6 +365,7 @@ export async function readNetworkInventory(
               p.privateEndpointNetworkPolicies,
             ),
             privateEndpointIps: [],
+            asgUnsupported: false,
             reasons: [],
           };
           for (const config of list(
@@ -347,6 +398,11 @@ export async function readNetworkInventory(
             const service = str(
               record(record(delegation).properties).serviceName,
             );
+            if (
+              service.toLowerCase() ===
+              "microsoft.dbforpostgresql/flexibleservers"
+            )
+              subnet.asgUnsupported = true;
             if (excludesZoneDelegation(service))
               subnet.reasons.push({
                 code: "serviceDelegation",
@@ -368,6 +424,7 @@ export async function readNetworkInventory(
       case endpoints: {
         const networkInterfaceIds = list(props.networkInterfaces).map(ref);
         if (!networkInterfaceIds.length) incomplete();
+        endpointAsgs.set(key, memberships(props.applicationSecurityGroups));
         result.privateEndpoints.push({
           id: key,
           subnetId: ref(props.subnet),
@@ -383,12 +440,8 @@ export async function readNetworkInventory(
           const config = record(record(item).properties);
           const address = str(config.privateIPAddress);
           if (!isIP(address)) incomplete();
-          for (const asg of list(config.applicationSecurityGroups ?? [])) {
-            const asgId = ref(asg),
-              members = asgMembers.get(asgId) ?? new Set<string>();
-            members.add(address);
-            asgMembers.set(asgId, members);
-          }
+          for (const asgId of memberships(config.applicationSecurityGroups))
+            addMember(asgId, key, address, isIP(address) === 4);
           return { subnetId: ref(config.subnet), address };
         });
         if (!ipConfigurations.length) incomplete();
@@ -437,6 +490,52 @@ export async function readNetworkInventory(
     const nsg = snapshots.get(nsgId);
     if (nsg && !nsg.nicIds.includes(nicId)) nsg.nicIds.push(nicId);
   }
+  const nics = new Map(result.networkInterfaces.map((n) => [n.id, n]));
+  const claimedNics = new Set<string>();
+  const endpointSubnets = new Set<string>();
+  for (const pe of result.privateEndpoints) {
+    const subnet = subnets.get(pe.subnetId) ?? incomplete();
+    if (
+      declaredEndpoints.has(pe.id) &&
+      declaredEndpoints.get(pe.id) !== subnet.id
+    )
+      incomplete();
+    declaredEndpoints.delete(pe.id);
+    endpointSubnets.add(subnet.id);
+    const endpointNics = pe.networkInterfaceIds.map(
+      (id) => nics.get(id) ?? incomplete(),
+    );
+    const hasIpv4 = endpointNics.some((nic) =>
+      nic.ipConfigurations.some(({ address }) => isIP(address) === 4),
+    );
+    for (const nic of endpointNics) {
+      const nicId = nic.id;
+      if (
+        claimedNics.has(nicId) ||
+        (nic.privateEndpointId && nic.privateEndpointId !== pe.id)
+      )
+        incomplete();
+      claimedNics.add(nicId);
+      for (const config of nic.ipConfigurations) {
+        if (config.subnetId !== subnet.id) incomplete();
+        subnet.privateEndpointIps.push(config.address);
+        for (const asgId of endpointAsgs.get(pe.id) ?? [])
+          addMember(asgId, nicId, config.address, hasIpv4);
+      }
+    }
+  }
+  if (declaredEndpoints.size) incomplete();
+  for (const nic of result.networkInterfaces) {
+    if (nic.privateEndpointId && !claimedNics.has(nic.id)) incomplete();
+    for (const subnetId of new Set(
+      nic.ipConfigurations.map((c) => c.subnetId),
+    )) {
+      const subnet = subnets.get(subnetId) ?? incomplete();
+      if (nic.ipForwarding)
+        subnet.reasons.push({ code: "forwardingNic", evidence: nic.id });
+    }
+  }
+  result.privateEndpointSubnetIds = [...endpointSubnets].sort();
   for (const nsg of snapshots.values()) {
     for (const { properties } of nsg.rules) {
       for (const side of ["source", "destination"])
@@ -453,43 +552,24 @@ export async function readNetworkInventory(
     nsg.nicIds.sort();
     nsg.rules.sort((a, b) => a.id.localeCompare(b.id));
   }
-  const nics = new Map(result.networkInterfaces.map((n) => [n.id, n]));
-  const claimedNics = new Set<string>();
-  const endpointSubnets = new Set<string>();
-  for (const pe of result.privateEndpoints) {
-    const subnet = subnets.get(pe.subnetId) ?? incomplete();
-    if (
-      declaredEndpoints.has(pe.id) &&
-      declaredEndpoints.get(pe.id) !== subnet.id
-    )
-      incomplete();
-    declaredEndpoints.delete(pe.id);
-    endpointSubnets.add(subnet.id);
-    for (const nicId of pe.networkInterfaceIds) {
-      const nic = nics.get(nicId) ?? incomplete();
-      if (
-        claimedNics.has(nicId) ||
-        (nic.privateEndpointId && nic.privateEndpointId !== pe.id)
-      )
-        incomplete();
-      claimedNics.add(nicId);
-      for (const config of nic.ipConfigurations) {
-        if (config.subnetId !== subnet.id) incomplete();
-        subnet.privateEndpointIps.push(config.address);
-      }
-    }
+  for (const nsg of snapshots.values()) {
+    const ipv6Only = Object.keys(nsg.asgMembers ?? {}).filter((id) =>
+      [...(ipv6Membership.get(id) ?? [])].some(
+        (nic) => !ipv4Membership.get(id)?.has(nic),
+      ),
+    );
+    if (ipv6Only.length) nsg.ipv6OnlyAsgIds = ipv6Only.sort();
   }
-  if (declaredEndpoints.size) incomplete();
-  for (const nic of result.networkInterfaces) {
-    if (nic.privateEndpointId && !claimedNics.has(nic.id)) incomplete();
-    for (const subnetId of new Set(
-      nic.ipConfigurations.map((c) => c.subnetId),
-    )) {
-      const subnet = subnets.get(subnetId) ?? incomplete();
-      if (nic.ipForwarding)
-        subnet.reasons.push({ code: "forwardingNic", evidence: nic.id });
-    }
+  for (const asg of result.externalAsgs ?? []) {
+    const included = ipv4Membership.get(asg.id) ?? new Set<string>();
+    asg.members = [...included].sort().map((id) => ({
+      id,
+      ...(claimedNics.has(id) && { privateEndpoint: true as const }),
+      addresses: (nics.get(id) ?? incomplete()).ipConfigurations,
+    }));
+    asg.ipv6OnlyMemberIds = [...(ipv6Membership.get(asg.id) ?? [])]
+      .filter((id) => !included.has(id))
+      .sort();
   }
-  result.privateEndpointSubnetIds = [...endpointSubnets].sort();
   return result;
 }

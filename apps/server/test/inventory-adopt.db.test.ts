@@ -1,3 +1,11 @@
+import {
+  onboardingCandidate,
+  pinnedInventory,
+} from "../../../packages/db/src/zone-onboarding.js";
+import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
+import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
+import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { armSecurityRules } from "@nsgfw/engine";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
@@ -6,7 +14,7 @@ import { addSecondZone, subscriptionId } from "./publication-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { sql, type KyselyPlugin } from "kysely";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import {
   migrate,
   migrateJobQueue,
@@ -24,6 +32,8 @@ import {
   app,
   db,
   previous036Module,
+  previous039aModule,
+  attemptIncompleteOnboarding,
   schema,
   tenantId,
   envId,
@@ -38,9 +48,8 @@ import {
   edit,
   options,
   restartServer,
+  workspace,
 } from "./publication-fixture.js";
-
-vi.mock("@nsgfw/git", () => ({}));
 
 function observed(): NetworkObservation {
   const subnet = {
@@ -83,7 +92,10 @@ function changePrefix(network: NetworkObservation, prefix: string) {
   if (!subnet) throw new Error("Missing fixture subnet");
   subnet.prefixes = [prefix];
 }
-async function poll(network: NetworkObservation) {
+async function poll(
+  network: NetworkObservation,
+  publishedWorker = { db, run: runDriftCheck },
+) {
   await sql`update drift_check set polled_through=null,reconciled_through=null`.execute(
     db,
   );
@@ -100,7 +112,7 @@ async function poll(network: NetworkObservation) {
         applicability: new Map(),
       }),
   };
-  await runDriftCheck(db, tenantId, envId, reader);
+  await publishedWorker.run(publishedWorker.db, tenantId, envId, reader);
 }
 const proposals = () =>
   sql<{
@@ -109,6 +121,435 @@ const proposals = () =>
   }>`select id,revision from change_set s where inventory_adopt is not null and not discarded and not exists(select from version_commit where set_id=s.id)`.execute(
     db,
   );
+const externalAsgId = zone.managedNsgId.replace(
+  /networksecuritygroups\/[^/]+$/i,
+  "applicationsecuritygroups/aks",
+);
+function externalAsgNetwork(crossVnet = false) {
+  const network = observed();
+  const [prefix] = zone.prefixes;
+  const [subnet, idle] = network.subnets;
+  if (!prefix || !subnet || !idle)
+    throw new Error("Missing ASG fixture subnet");
+  changePrefix(network, prefix);
+  if (crossVnet) {
+    const [local] = network.vnets;
+    if (!local) throw new Error("Missing fixture VNet");
+    const remote = { ...local, id: local.id + "-member", name: "members" };
+    const suffix = idle.id.slice(local.id.length);
+    idle.vnetId = remote.id;
+    idle.id = remote.id + suffix;
+    network.vnets.push(remote);
+  }
+  network.externalAsgs = [
+    {
+      id: externalAsgId,
+      ipv6OnlyMemberIds: [],
+      members: [
+        {
+          id: externalAsgId.replace(
+            "/applicationsecuritygroups/",
+            "/networkinterfaces/",
+          ),
+          addresses: [{ subnetId: idle.id, address: "10.0.7.5" }],
+        },
+      ],
+    },
+  ];
+  return network;
+}
+
+const putExternalAsg = async (
+  cookies: Parameters<typeof workspace>[0],
+  asgId: string,
+) =>
+  app.inject({
+    url: "/api/objects/addresses/aks",
+    method: "PUT",
+    headers: { origin },
+    cookies,
+    payload: {
+      token: (await workspace(cookies)).token,
+      verb: "create",
+      object: { kind: "externalAsg", id: "aks", name: "AKS nodes", asgId },
+    },
+  });
+
+it("authors an External ASG through REST and keeps new member IPs out of unrelated Commits until Adopt", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const network = externalAsgNetwork(true);
+  const external = network.externalAsgs?.[0];
+  if (!external) throw new Error("Missing External ASG fixture");
+  const instance = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  external.owner = randomUUID().toUpperCase();
+  const managedAsgId = externalAsgId + "-our-own";
+  network.externalAsgs?.push({
+    ...external,
+    id: managedAsgId,
+    owner: instance.id.toUpperCase(),
+  });
+  await poll(network);
+  expect(
+    (await putExternalAsg(admin, externalAsgId + "-unknown")).statusCode,
+  ).toBe(422);
+  expect((await putExternalAsg(admin, managedAsgId)).statusCode).toBe(422);
+  const created = await putExternalAsg(admin, externalAsgId.toUpperCase());
+  expect(created.statusCode, created.body).toBe(200);
+  const draft = await edit(admin, "access", "AKS access", "create", {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const translation = (version: number) =>
+    db
+      .selectFrom("version_translation")
+      .select(["inventory", "nsgs"])
+      .where("version", "=", version)
+      .executeTakeFirstOrThrow();
+  const before = await translation(1);
+  expect(
+    before.nsgs[0]?.inbound.some((r) => r.source.includes("10.0.7.5")),
+  ).toBe(true);
+
+  const asg = network.externalAsgs?.[0];
+  const idle = network.subnets[1];
+  if (!asg || !idle) throw new Error("Missing ASG fixture");
+  asg.members.push({
+    id:
+      externalAsgId.replace(
+        "/applicationsecuritygroups/",
+        "/networkinterfaces/",
+      ) + "-second",
+    addresses: [{ subnetId: idle.id, address: "10.0.7.6" }],
+  });
+  await poll(network);
+  const [adopt] = (await proposals()).rows;
+  expect(adopt).toBeDefined();
+  const unrelated = await edit(admin, "unrelated", "Unrelated", "create", {
+    enabled: false,
+  });
+  const independent = await post(app, admin, unrelated);
+  expect(independent.statusCode, independent.body).toBe(201);
+  expect((await translation(2)).inventory.externalAsgs).toEqual(
+    before.inventory.externalAsgs,
+  );
+  expect((await translation(2)).nsgs).toEqual(before.nsgs);
+  if (!adopt) throw new Error("Missing ASG Adopt");
+  await expect
+    .poll(
+      async () => {
+        await submitPreparedExpiries(
+          db,
+          tenantId,
+          options.checkPlannedPolicies,
+          options.paths,
+        );
+        const reviews = await app.inject({
+          url: "/api/change-sets/reviews",
+          cookies: admin,
+        });
+        return reviews
+          .json<{ id: string; canClaim: boolean }[]>()
+          .find((r) => r.id === adopt.id)?.canClaim;
+      },
+      { timeout: 10000 },
+    )
+    .toBe(true);
+  const claimed = await app.inject({
+    url: "/api/instance/inventory-adopt/" + adopt.id + "/claim",
+    method: "POST",
+    headers: { origin },
+    cookies: admin,
+  });
+  expect(claimed.statusCode, claimed.body).toBe(200);
+  const current = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: admin,
+    })
+  ).json<{ revision: number; token: string }>();
+  const adopted = await post(app, admin, {
+    revision: current.revision,
+    token: current.token,
+    setId: adopt.id,
+    description: "Adopt AKS members",
+  });
+  expect(adopted.statusCode, adopted.body).toBe(201);
+  expect(
+    (await translation(3)).nsgs[0]?.inbound.some((r) =>
+      r.source.includes("10.0.7.6"),
+    ),
+  ).toBe(true);
+  expect((await translation(1)).inventory.externalAsgs).toEqual(
+    before.inventory.externalAsgs,
+  );
+}, 30000);
+
+it("publishes a same-VNet External ASG through REST and plans only the ARM NSG write", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const network = externalAsgNetwork();
+  await poll(network);
+  const inventoryBaseline = await edit(
+    admin,
+    "baseline",
+    "Adopt neutral subnet facts",
+    "create",
+    {
+      enabled: false,
+    },
+  );
+  const synchronized = await post(app, admin, inventoryBaseline);
+  expect(synchronized.statusCode, synchronized.body).toBe(201);
+  const limited = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${limited},'editor','fixture')`.execute(
+    db,
+  );
+  const denied = await putExternalAsg(
+    await session(limited, false),
+    externalAsgId,
+  );
+  expect(denied.statusCode).toBe(422);
+  const created = await putExternalAsg(admin, externalAsgId);
+  expect(created.statusCode, created.body).toBe(200);
+  const draft = await edit(admin, "access", "Same VNet AKS access", "create", {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const storedPreview = await app.inject({
+    url: `/api/change-sets/${draft.setId}/previews/${String(draft.revision)}`,
+    cookies: admin,
+  });
+  expect(storedPreview.statusCode, storedPreview.body).toBe(200);
+  expect(storedPreview.json()).toMatchObject({
+    artifact: {
+      status: "ready",
+      plan: { writes: [{ resourceId: zone.managedNsgId, kind: "updateNsg" }] },
+      preview: { nsgs: [{ managedNsgId: zone.managedNsgId }] },
+    },
+  });
+  expect(storedPreview.body).toContain(externalAsgId);
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  const fake = deploymentFixture(zone.subnetId);
+  fake.control.visible = true;
+  fake.control.synchronous = true;
+  const baseline = await db
+    .selectFrom("deployed_state")
+    .select("value")
+    .where("resource_id", "=", zone.managedNsgId)
+    .executeTakeFirstOrThrow();
+  if (!("managedNsgId" in baseline.value))
+    throw new Error("Missing deployed NSG");
+  const previous = {
+    kind: "nsg" as const,
+    rules: armSecurityRules(baseline.value),
+    tags: { "nsgfw-zone": zone.id },
+    location: "eastus",
+    flushConnection: false,
+  };
+  await db
+    .updateTable("deployed_state")
+    .set({ arm_state: JSON.stringify(previous) })
+    .where("resource_id", "=", zone.managedNsgId)
+    .execute();
+  fake.resources.set(zone.managedNsgId, {
+    id: zone.managedNsgId,
+    etag: '"baseline"',
+    location: "eastus",
+    tags: previous.tags,
+    properties: {
+      securityRules: previous.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  const permissionReader = driftFixture(zone.subnetId);
+  const budget = sharedReadBudget(db);
+  const read = azureRead(fakeCredential, budget, permissionReader.transport);
+  await armDeploymentJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(tenantId, read),
+    deploymentArm(fakeCredential, budget, fake.transport),
+    options.commitPrecheck,
+  ).deploy(tenantId, envId);
+  expect(fake.writes).toEqual([zone.managedNsgId]);
+  const rules = fake.resources.get(zone.managedNsgId)?.properties.securityRules;
+  const selector = { sourceApplicationSecurityGroups: [{ id: externalAsgId }] };
+  expect(JSON.stringify(rules)).toContain(
+    JSON.stringify(selector).slice(1, -1),
+  );
+  const evidence = process.env.NSGFW_120_EVIDENCE;
+  if (evidence)
+    await writeFile(
+      evidence,
+      JSON.stringify(
+        {
+          preview: storedPreview.json<unknown>(),
+          puts: fake.history.filter(({ method }) => method === "PUT"),
+          rules,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+}, 30000);
+
+it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding pin", async () => {
+  const network = externalAsgNetwork();
+  const [, candidate] = network.subnets;
+  const [vnet] = network.vnets;
+  const [group] = zone.vnetId.split("/providers/");
+  if (!candidate || !vnet || !group)
+    throw new Error("Missing onboarding subnet");
+  candidate.asgUnsupported = true;
+  vnet.dnsServers = [];
+  network.naming = { subscriptions: {}, resourceGroups: [group], nsgIds: [] };
+  const { revision } = await db
+    .selectFrom("environment")
+    .select("revision")
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await saveNetworkRead(db, envId, revision, network);
+  const inventory = {
+    applicationGatewayV2SubnetIds: [],
+    outsideZonePrefixes: [],
+  };
+  const next = await onboardingCandidate(
+    db,
+    tenantId,
+    envId,
+    candidate.id,
+    inventory,
+    [],
+  );
+  expect(next?.pins.subnet?.asgUnsupported).toBe(true);
+  if (!next) throw new Error("Missing candidate");
+  const pinned = pinnedInventory(inventory, [zone], [next.pins]);
+  expect(
+    pinned.subnets.find((subnet) => subnet.id === candidate.id),
+  ).toMatchObject({ asgUnsupported: true });
+});
+
+it.runIf(!!process.env.NSGFW_039A_ROOT)(
+  "fences the compiled 039a reader and publisher after ASG-capable data appears",
+  { timeout: 30000, meta: { from039a: true } },
+  async () => {
+    const network = externalAsgNetwork();
+    const legacy = (await import(
+      previous039aModule("packages/db/dist/index.js")
+    )) as typeof import("@nsgfw/db");
+    const { commitVersion: legacyCommit } = (await import(
+      previous039aModule("packages/db/dist/versions.js")
+    )) as typeof import("../../../packages/db/src/versions.js");
+    const connection = legacy.openDatabase(address.href);
+    try {
+      const adminId = randomUUID();
+      const admin = await session(adminId);
+      await allowCommit(admin);
+      const { revision } = await db
+        .selectFrom("environment")
+        .select("revision")
+        .where("id", "=", envId)
+        .executeTakeFirstOrThrow();
+      const legacyWorker = { db: connection, run: legacy.runDriftCheck };
+      await poll(observed(), legacyWorker);
+      await legacy.saveNetworkRead(connection, envId, revision, observed());
+      const previous = await edit(admin, "legacy", "Legacy draft", "create", {
+        enabled: false,
+      });
+      const published = await post(app, admin, previous);
+      expect(published.statusCode, published.body).toBe(201);
+
+      const ledger = async () =>
+        (
+          await sql<{
+            name: string;
+            timestamp: string;
+          }>`select name,timestamp from kysely_migration order by name`.execute(
+            db,
+          )
+        ).rows;
+      const original = await ledger();
+      expect(original.at(-1)?.name).toBe("039a-rule-base-generation");
+      await migrate(db);
+      const upgraded = await ledger();
+      expect(upgraded.slice(0, -1)).toEqual(original);
+      expect(upgraded.at(-1)?.name).toBe("039b-external-asg");
+      await restartServer("app", {});
+      await saveNetworkRead(db, envId, revision, network);
+      await expect(
+        legacy.saveNetworkRead(connection, envId, revision, observed()),
+      ).rejects.toThrow(/ASG-capable/);
+      await expect(poll(observed(), legacyWorker)).rejects.toThrow(
+        /ASG-capable/,
+      );
+      const stored = await db
+        .selectFrom("network_observation")
+        .select("snapshot")
+        .where("environment_id", "=", envId)
+        .executeTakeFirstOrThrow();
+      expect(stored.snapshot?.externalAsgs).toEqual(network.externalAsgs);
+
+      const withCatalog = await edit(
+        admin,
+        "catalog",
+        "Publish catalog",
+        "create",
+        { enabled: false },
+      );
+      const currentPublished = await post(app, admin, withCatalog);
+      expect(currentPublished.statusCode, currentPublished.body).toBe(201);
+      const pending = await edit(admin, "pending", "Pending draft", "create", {
+        enabled: false,
+      });
+      const previousRequest = legacyCommit(
+        connection,
+        {
+          id: adminId,
+          name: "039a publisher",
+          sessionHash: createHash("sha256")
+            .update(admin["__Host-nsgfw-session"])
+            .digest("base64url"),
+        },
+        { ...options, publicOrigin: origin },
+        pending,
+        options.commitPrecheck,
+      );
+      // A previous binary can reject the new Preview before reaching the publication trigger.
+      const previousResult = await Promise.allSettled([previousRequest]);
+      expect(
+        previousResult[0].status === "rejected" ||
+          previousResult[0].value.status !== 201,
+      ).toBe(true);
+      await expect(
+        attemptIncompleteOnboarding(pending, 3, undefined, true),
+      ).rejects.toThrow(/ASG-capable publisher/);
+      const versions = await db
+        .selectFrom("version_translation")
+        .select(["version", "inventory"])
+        .where("version", ">=", 2)
+        .execute();
+      expect(versions).toHaveLength(1);
+      expect(versions[0]?.inventory.externalAsgs).toMatchObject(
+        network.externalAsgs ?? [],
+      );
+    } finally {
+      await connection.destroy();
+    }
+  },
+);
+
 it("keeps an impactful inventory delta in Review across restarts and commits independent neutral facts", async () => {
   const admin = await session(randomUUID());
   await allowCommit(admin);

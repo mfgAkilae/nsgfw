@@ -53,6 +53,23 @@ export async function reconcileInventory(
   poll: PollFacts,
   record: (event: AuditEvent) => void,
 ) {
+  if (
+    poll.asgCatalogComplete &&
+    poll.facts.some((f) => f.kind === "externalAsg" && f.value?.owner)
+  ) {
+    const instance = await db
+      .selectFrom("nsgfw_instance")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    poll = {
+      ...poll,
+      facts: poll.facts.filter(
+        (f) =>
+          f.kind !== "externalAsg" ||
+          f.value?.owner?.toLowerCase() !== instance.id.toLowerCase(),
+      ),
+    };
+  }
   await sql`insert into inventory_poll(environment_id,revision,facts) values(${environment},${revision},${JSON.stringify(poll)}::jsonb)
     on conflict(environment_id) do update set revision=excluded.revision,facts=excluded.facts,available=true,current_adopt=null`.execute(
     db,

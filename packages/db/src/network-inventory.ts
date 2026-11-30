@@ -262,6 +262,8 @@ function readableObservation(
           }),
       ),
     }),
+    // The scoped inventory response excludes the catalog, whose membership can
+    // disclose interfaces and addresses in unreadable Zones.
     subnets,
     vnets: snapshot.vnets.filter((v) => !hiddenVnets.has(v.id.toLowerCase())),
     networkInterfaces: snapshot.networkInterfaces.filter(

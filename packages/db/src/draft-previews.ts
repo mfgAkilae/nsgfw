@@ -29,6 +29,7 @@ import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
+import { externalAsgPins } from "./external-asg.js";
 import { applyObject } from "./object-edits.js";
 import {
   zoneOperations,
@@ -480,17 +481,24 @@ export function materializePreview(source: PreviewSource): DraftInput {
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
-    ...(adoptedInventory && {
-      candidateInventory: adoptedInventory,
-      inventoryAdopt: true,
-    }),
-    ...(source.zones.some((op) => op.verb === "onboard") && {
-      candidateInventory: pinnedInventory(
-        adoptedInventory ?? stored?.inventory,
-        baseline.zones,
-        source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
-      ),
-    }),
+    ...(adoptedInventory && { inventoryAdopt: true }),
+    ...(adoptedInventory ||
+    source.zones.some((op) => op.verb === "onboard") ||
+    objects.some((op) => op.asg_pin)
+      ? {
+          candidateInventory: externalAsgPins(
+            pinnedInventory(
+              adoptedInventory ?? stored?.inventory,
+              baseline.zones,
+              source.zones
+                .filter((z) => z.verb === "onboard")
+                .map((z) => z.pins),
+            ),
+            candidate.addresses,
+            objects,
+          ),
+        }
+      : {}),
     candidate: ruleBaseSchema.parse(candidate),
     stored,
     deployed,
