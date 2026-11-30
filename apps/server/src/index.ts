@@ -78,14 +78,15 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       trafficRuleHits,
       deploymentArm,
       azureEnvironmentAccess,
+      armMemberEvidence,
       readNetworkInventory,
       readRecoveryResources,
       writerEvidence,
     } = await import("@nsgfw/azure");
     const credential = identity && armCredential(identity);
-    const { configuredGitHub, terraformGithubJobs } =
+    const { configuredGit, terraformGithubJobs } =
       await import("./terraform-github.js");
-    const git = configuredGitHub(credential || undefined);
+    const git = configuredGit(credential || undefined);
     const { environmentWriterEvidence } =
       await import("./terraform-writer-evidence.js");
     const budget = sharedReadBudget(db);
@@ -98,8 +99,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       );
     const policyGate =
       policies &&
-      (await import("./policy-precheck.js")).policyGate(policies, (version) =>
-        waivedPolicyKeys(db, version),
+      (await import("./policy-precheck.js")).policyGate(
+        policies,
+        (context, findings) => waivedPolicyKeys(db, context, findings),
       );
     const azure =
       identity && read && azureEnvironmentAccess(identity.tenantId, read);
@@ -164,6 +166,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
             readRecoveryResources(read, subscriptions),
         }),
         ...(paths && { paths }),
+        ...(config.previewWorkers !== undefined && {
+          previewWorkers: config.previewWorkers,
+        }),
         ...(azure && { azure }),
         ...(credential && {
           recoveryArm: deploymentArm(credential, budget),
@@ -281,6 +286,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
               read,
               arm,
               ownSubnets,
+              git,
             ),
             scheduledCommits: async () => {
               const objectId = await toolWriterObjectId(db);
@@ -366,6 +372,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
                 tenantId: identity.tenantId,
                 azure,
                 read: (subs) => readNetworkInventory(read, subs, ownSubnets),
+                memberEvidence: (ids) => armMemberEvidence(read, ids),
               }
             : undefined,
         ),

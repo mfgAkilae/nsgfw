@@ -1001,6 +1001,10 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "040d-terraform-publication-grants",
         "041-alert-notifications",
         "042-asg-member-steps",
+        "043-precheck-waivers",
+        "044-terraform-drift",
+        "045-terraform-azure-devops",
+        "046-asg-auto-adopt",
         "047-asg-membership-drift",
       ]);
       await restartServer("app", {});

@@ -13,6 +13,11 @@ select audit_runtime_is_safe(:'runtime_role') and
     where has_column_privilege(:'runtime_role','emergency_commit',col,'UPDATE') <> writable
   ) and
   not exists (
+    select from (values ('applies',true),('checked_at',true),('finding_keys',false),('findings',false),
+      ('reason',false),('granted_by',false),('granted_at',false)) as cols(col,writable)
+    where has_column_privilege(:'runtime_role','precheck_waiver',col,'UPDATE') <> writable
+  ) and
+  not exists (
     select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
     where has_any_column_privilege(:'runtime_role',tbl,'UPDATE') or has_table_privilege(:'runtime_role',tbl,'DELETE,TRUNCATE')
   ) and
@@ -35,6 +40,7 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
       ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
+      ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),

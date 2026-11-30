@@ -11,8 +11,13 @@ export const environmentMessages = {
     subscriptionIds: "Subscription IDs (one per line)",
     mode: "Deployment mode",
     fixedMode: "Fixed at onboarding",
+    gitProvider: "Git provider",
+    azureDevOps: "Azure DevOps",
     githubOwner: "GitHub owner",
     terraformRepository: "GitHub repository",
+    azureDevOpsOrganization: "Azure DevOps organization",
+    azureDevOpsProject: "Azure DevOps project",
+    azureDevOpsRepository: "Azure DevOps repository",
     baseBranch: "Base branch",
     bootstrapPullRequest: "Bootstrap pull request",
     terraformPathPatternLabel: "Terraform root path pattern",
@@ -23,6 +28,12 @@ export const environmentMessages = {
     gitRepositoryAccess:
       "The GitHub App could not access the repository or base branch.",
     gitUnavailable: "GitHub App access is unavailable.",
+    azureDevOpsRepositoryAccess:
+      "The Tool identity could not access the Azure DevOps repository or base branch.",
+    azureDevOpsUnavailable:
+      "Azure DevOps access through the Tool identity is unavailable.",
+    azureDevOpsDisabled:
+      "Azure DevOps Environments are not enabled yet. The migration owner enables them once every replica runs this version.",
     githubAutoMerge: "Merge pull requests automatically",
     githubAutoMergeUnavailable:
       "Repository auto-merge is disabled. Pull requests with pending checks or reviews require a manual merge.",
@@ -72,8 +83,13 @@ export const environmentMessages = {
     subscriptionIds: "Subscription IDs (eine pro Zeile)",
     mode: "Deployment Mode",
     fixedMode: "Beim Onboarding festgelegt",
+    gitProvider: "Git Provider",
+    azureDevOps: "Azure DevOps",
     githubOwner: "GitHub Owner",
     terraformRepository: "GitHub Repository",
+    azureDevOpsOrganization: "Azure DevOps Organization",
+    azureDevOpsProject: "Azure DevOps Project",
+    azureDevOpsRepository: "Azure DevOps Repository",
     baseBranch: "Base Branch",
     bootstrapPullRequest: "Bootstrap Pull Request",
     terraformPathPatternLabel: "Terraform Root Path Pattern",
@@ -84,6 +100,12 @@ export const environmentMessages = {
     gitRepositoryAccess:
       "Der GitHub App Access auf Repository oder Base Branch ist fehlgeschlagen.",
     gitUnavailable: "Der GitHub App Access ist nicht verfügbar.",
+    azureDevOpsRepositoryAccess:
+      "Die Tool Identity konnte nicht auf Azure DevOps Repository oder Base Branch zugreifen.",
+    azureDevOpsUnavailable:
+      "Der Azure DevOps Access über die Tool Identity ist nicht verfügbar.",
+    azureDevOpsDisabled:
+      "Azure DevOps Environments sind noch nicht freigeschaltet. Der Migration Owner schaltet sie frei, sobald jede Replica diese Version ausführt.",
     githubAutoMerge: "Pull Requests automatisch mergen",
     githubAutoMergeUnavailable:
       "Repository Auto-Merge ist deaktiviert. Offene Checks oder Reviews erfordern einen manuellen Merge.",

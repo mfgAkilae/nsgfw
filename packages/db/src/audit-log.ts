@@ -250,6 +250,24 @@ export interface AuditFilter {
   to?: string;
   before?: string;
 }
+// The finding keys and the assignment of a Pre-check waiver confirm a guessed
+// Azure assignment ID, so only instance readers see or search them.
+const waiverActions = ["waivePolicyFinding", "withdrawPolicyWaiver"];
+const waiverDetails = ["keys", "key", "assignmentId", "replaced"];
+function readableWaiverResult(result: string) {
+  try {
+    const value = JSON.parse(result) as Record<string, unknown>;
+    return JSON.stringify(
+      Object.fromEntries(
+        Object.entries(value).filter(
+          ([field]) => !waiverDetails.includes(field),
+        ),
+      ),
+    );
+  } catch {
+    return "";
+  }
+}
 export async function auditHistory(
   db: Db,
   tenant: string,
@@ -257,7 +275,8 @@ export async function auditHistory(
   grants: AccessGrant[],
 ) {
   let query = db.selectFrom("audit_entry").where("tenantId", "=", tenant);
-  if (!hasRole(grants, "viewer", ["instance"])) {
+  const instance = hasRole(grants, "viewer", ["instance"]);
+  if (!instance) {
     const tree = await scopeNodes(db, tenant);
     const scopes = [...tree.keys()].filter((key) =>
       hasRole(grants, "viewer", scopePath(tree, key)),
@@ -267,8 +286,11 @@ export async function auditHistory(
   }
   if (filter.q) {
     const needle = filter.q.toLowerCase();
+    const result = instance
+      ? sql`result`
+      : sql`case when action=any(${waiverActions}::text[]) then (result::jsonb-${waiverDetails}::text[])::text else result end`;
     query = query.where(
-      sql<boolean>`position(${needle} in lower(concat_ws(' ', actor,"actorId",action,subject,reason,ticket,result))) > 0`,
+      sql<boolean>`position(${needle} in lower(concat_ws(' ', actor,"actorId",action,subject,reason,ticket,${result}))) > 0`,
     );
   }
   if (filter.scope)
@@ -290,7 +312,13 @@ export async function auditHistory(
     .execute();
   return {
     counts,
-    entries: entries.slice(0, 50),
+    entries: entries
+      .slice(0, 50)
+      .map((e) =>
+        instance || !waiverActions.includes(e.action)
+          ? e
+          : { ...e, result: readableWaiverResult(e.result) },
+      ),
     next: entries.length > 50 ? (entries[49]?.id ?? null) : null,
   };
 }

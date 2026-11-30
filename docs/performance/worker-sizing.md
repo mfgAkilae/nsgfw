@@ -26,5 +26,5 @@ limits, resource counters, outcome and raw log hashes. [Measured run](worker-siz
 · [Reproduction procedure and harness revision](https://github.com/mfgAkilae/nsgfw/blob/58c034e7fc4efb6e15a69f6a2dba867f5b6ce2f2/docs/performance/worker-sizing.md#reproduce)
 
 The API serves concurrent edits and runs Preview in its own threads. Its
-20-editor latency target and the Terraform installer's combined API/Worker
-container require separate sizing evidence.
+size, and the Terraform installer's combined API/Worker container, follow the
+[Preview slot measurement](preview-slots-29cb5350/README.md).

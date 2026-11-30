@@ -370,16 +370,22 @@ function Detail({
               <p>
                 {t(
                   pull.status === "open"
-                    ? pull.autoMerge
-                      ? "depPullAutoMerge"
-                      : "depPullManualMerge"
+                    ? pull.rejectedByPolicy
+                      ? "depPullRejectedByPolicy"
+                      : pull.autoMerge
+                        ? pull.provider === "AzureDevOps"
+                          ? "depPullAutoComplete"
+                          : "depPullAutoMerge"
+                        : "depPullManualMerge"
                     : pull.status === "merged"
                       ? "depPullAwaitAzure"
                       : pull.status === "observed"
                         ? "depPullObserved"
                         : pull.status === "applyTimeout"
                           ? "depPullApplyTimeout"
-                          : "depPullClosed",
+                          : pull.foreignMerge
+                            ? "depPullForeignMerge"
+                            : "depPullClosed",
                 )}
               </p>
             </section>
@@ -577,7 +583,11 @@ export function Deployments({
               String(
                 drift.data.resources.filter(
                   (r) => !filter || filter === r.environmentId,
-                ).length,
+                ).length +
+                  (drift.data.terraform ?? []).filter(
+                    (r) =>
+                      r.handEdit && (!filter || filter === r.environmentId),
+                  ).length,
               ) +
               ")"}
         </a>

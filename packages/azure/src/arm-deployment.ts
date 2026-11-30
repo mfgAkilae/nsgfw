@@ -193,9 +193,10 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
   if (target.kind === "nic") return memberDifferences(resource, target);
   if (target.kind === "asg") {
     const tags = markerTags(resource);
+    // A null marker expects the ASG untagged, as when it is adopted in place.
     for (const name of markers)
       if (name in target.tags)
-        compare("tags/" + name, target.tags[name], tags[name]);
+        compare("tags/" + name, target.tags[name], tags[name] ?? null);
     if (target.location !== null && typeof resource.location === "string")
       compare("location", key(target.location), key(resource.location));
     return changes;

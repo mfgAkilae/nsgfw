@@ -49,6 +49,8 @@ export interface RuleWorkspace {
   zones: RuleBase["zones"];
   serviceTags: string[];
   externalAsgWarnings?: string[];
+  /** The operator switch for automatic adoption and adoption in place. */
+  asgAutoAdopt?: boolean;
   addresses: Option[];
   services: Option[];
   token: string;

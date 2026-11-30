@@ -6,6 +6,7 @@
 \endif
 begin;
 select to_regclass('security_layer_read') is not null as security_layers \gset
+select to_regclass('terraform_contract_file') is not null as terraform_drift \gset
 revoke all on drift_check, resource_drift from public, :"runtime_role";
 revoke all on drift_overwrite from public, :"runtime_role";
 select exists(select from information_schema.columns where table_name='drift_overwrite' and column_name='members' and table_schema=current_schema()) as overwrite_members \gset
@@ -17,6 +18,12 @@ grant select on drift_check, resource_drift to :"runtime_role";
 \if :security_layers
 revoke all on security_layer_read from public, :"runtime_role";
 grant select on security_layer_read to :"runtime_role";
+\endif
+\if :terraform_drift
+revoke all on terraform_contract_check, terraform_contract_file from public, :"runtime_role";
+revoke all on terraform_overwrite from public, :"runtime_role";
+grant select on terraform_contract_check, terraform_contract_file to :"runtime_role";
+grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor) on terraform_overwrite to :"runtime_role";
 \endif
 \if :drift_worker
 select has_column_privilege(:'runtime_role','arm_resource_write','confirmed_at','UPDATE') as deployment_writer \gset
@@ -31,13 +38,18 @@ grant update(confirmed_at) on deployed_state to :"runtime_role";
 \if :security_layers
 grant insert, update, delete on security_layer_read to :"runtime_role";
 \endif
+\if :terraform_drift
+grant insert, update, delete on terraform_contract_check, terraform_contract_file to :"runtime_role";
+grant update(consumed,position,error) on terraform_overwrite to :"runtime_role";
+\endif
 \else
 do $$ begin raise exception 'Drift worker needs the ARM checkpoint UPDATE grant'; end $$;
 \endif
 \else
 select not exists (
   select from pg_roles r cross join unnest(array[
-    'drift_check'::regclass, 'resource_drift'::regclass, to_regclass('security_layer_read')
+    'drift_check'::regclass, 'resource_drift'::regclass, to_regclass('security_layer_read'),
+    to_regclass('terraform_contract_check'), to_regclass('terraform_contract_file')
   ]) t(oid)
   where pg_has_role(:'runtime_role',r.oid,'SET') and (
     has_table_privilege(r.oid,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN')

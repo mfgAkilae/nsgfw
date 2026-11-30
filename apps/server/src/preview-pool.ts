@@ -16,14 +16,32 @@ import {
 interface Slot {
   worker?: Worker;
   job?: PreviewJob & { ackDeadline?: number };
+  /** Its last thread exited on its own. Replace it at the next claim only. */
+  crashed?: boolean;
+}
+export interface PreviewPoolOptions {
+  /** Worker threads, each with its own retained Preview inputs. */
+  workers?: number;
+  /** Tenant whose head Version an idle worker keeps loaded. */
+  tenantId?: string;
+}
+/** Most slots a process starts without NSGFW_PREVIEW_WORKERS. Each warm slot
+ * retains about 350 MiB, and on a 4-vCPU replica more slots took CPU from
+ * the API thread (docs/performance/preview-slots-29cb5350). */
+export const defaultPreviewWorkerLimit = 4;
+/** One slot per CPU the process may use, which Node bounds by the cgroup
+ * CPU quota of the container, up to defaultPreviewWorkerLimit. */
+export function defaultPreviewWorkers(cpus = availableParallelism()) {
+  return Math.max(1, Math.min(cpus, defaultPreviewWorkerLimit));
 }
 const ackTimeoutMs = 1000;
 export function startPreviewPool(
   db: ReturnType<typeof openDatabase>,
   paths: readonly import("@nsgfw/model").ToolPath[] = [],
+  options: PreviewPoolOptions = {},
 ) {
   const slots: Slot[] = Array.from(
-    { length: Math.min(2, availableParallelism()) },
+    { length: options.workers ?? defaultPreviewWorkers() },
     () => ({}),
   );
   let closing = false;
@@ -39,10 +57,18 @@ export function startPreviewPool(
     if (slot.worker) return slot.worker;
     const worker = new Worker(
       new URL("../dist/preview-worker.js", import.meta.url),
-      { execArgv: [], workerData: { url: databaseUrlForWorker(db), paths } },
+      {
+        execArgv: [],
+        workerData: {
+          url: databaseUrlForWorker(db),
+          paths,
+          ...(options.tenantId !== undefined && { tenantId: options.tenantId }),
+        },
+      },
     );
     worker.unref();
     slot.worker = worker;
+    delete slot.crashed;
     worker.on("message", (claim: string) => {
       const job = slot.job;
       if (worker !== slot.worker || !job || job.claim !== claim) return;
@@ -62,14 +88,24 @@ export function startPreviewPool(
     worker.on("exit", () => {
       if (worker !== slot.worker) return;
       delete slot.worker;
+      slot.crashed = true;
       const job = slot.job;
       delete slot.job;
       if (job) void releasePreview(db, job).catch(() => undefined);
     });
     return worker;
   }
+  // Start idle threads ahead of their first claim so each one loads its
+  // retained inputs while no Editor waits. A crashed thread is not respawned
+  // here, which keeps a failing thread from restarting on every poll.
+  function prestart() {
+    for (const slot of slots)
+      if (!closing && !slot.job && !slot.worker && !slot.crashed)
+        workerFor(slot);
+  }
   async function tick() {
     let empty = false;
+    prestart();
     for (const slot of slots) {
       if (closing) return;
       if (slot.job) {
@@ -104,6 +140,11 @@ export function startPreviewPool(
         throw e;
       }
     }
+  }
+  try {
+    prestart();
+  } catch {
+    // The first poll retries, and a failed claim releases as before.
   }
   const timer = setInterval(() => {
     if (!polling)

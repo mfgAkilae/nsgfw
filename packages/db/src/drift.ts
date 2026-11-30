@@ -1,7 +1,11 @@
 import { storeNetworkRead } from "./network-inventory.js";
 import { pollFacts, type PollFacts } from "./inventory-delta.js";
 import { reconcileInventory } from "./inventory-adopt.js";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import { memberEvidenceCandidates } from "./member-adopt.js";
+import type {
+  ArmMemberEvidence,
+  NetworkObservation,
+} from "@nsgfw/model/inventory";
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
@@ -249,6 +253,8 @@ async function watchList(
 
 export interface DriftReader {
   inventory?(subscriptions: readonly string[]): Promise<NetworkObservation>;
+  /** ARM GETs: what Azure proves about the given members and ASGs. */
+  memberEvidence?(ids: readonly string[]): Promise<ArmMemberEvidence>;
   authorizeMembership(environment: Environment): Promise<void>;
   authorize(environment: Environment): Promise<void>;
   changes(
@@ -335,7 +341,12 @@ async function checkEnvironment(
   if (authorized && reader.inventory) {
     try {
       network = await reader.inventory(subs);
-      inventory = pollFacts(network, subs);
+      const evidence = reader.memberEvidence
+        ? await reader.memberEvidence(
+            await memberEvidenceCandidates(db, env, network, subs),
+          )
+        : undefined;
+      inventory = pollFacts(network, subs, evidence);
     } catch {
       /* Incomplete inventory cannot establish resource absence. */
     }
@@ -698,7 +709,7 @@ export async function driftReport(
       }
     >`
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
-      to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member
+      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member
     from resource_drift d join environment e on e.id=d.environment_id
     where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id

@@ -24,7 +24,11 @@ import {
   zonePath,
   sessionGrants,
 } from "./access.js";
-import { contributions, isChangeSetAuthor } from "./change-sets.js";
+import {
+  administers,
+  contributions,
+  isChangeSetAuthor,
+} from "./change-sets.js";
 import {
   scopeApprovalLevels,
   effectiveApprovalLevel,
@@ -32,6 +36,13 @@ import {
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
 import { validInventoryProposal } from "./inventory-flags.js";
+import {
+  coveringWaivers,
+  findingKey,
+  precheckWaivers,
+  readableFinding,
+  readableWaiver,
+} from "./emergency.js";
 import { reviewedProjection } from "./preview-projection.js";
 import {
   scopedRead,
@@ -852,6 +863,15 @@ export async function submittedReviewReport(
     );
     const visibleResource = (id: string) =>
       access.instance || visibleResources.has(id.toLowerCase());
+    const canWaive =
+      "sessionHash" in actor &&
+      row.hasPreview &&
+      !row.policyPending &&
+      administers(access.grants, requirements);
+    const waivers = (await precheckWaivers(trx, row.id)).filter((w) =>
+      visibleResource(w.resourceId),
+    );
+    const waived = coveringWaivers(row.policy_review?.findings ?? [], waivers);
     const ready = row.ready === true && !blocked && !row.policyPending;
     result.push({
       waitingForApproval:
@@ -874,14 +894,27 @@ export async function submittedReviewReport(
           revision: row.policy_review.revision,
           findings: row.policy_review.findings
             .filter((f) => visibleResource(f.resourceId))
-            .map((f) =>
-              access.instance
-                ? f
-                : { resourceId: f.resourceId, effect: f.effect },
-            ),
+            .map((f) => {
+              const waiver = waived.get(findingKey(f));
+              return {
+                ...readableFinding(f, { full: access.instance, canWaive }),
+                ...(waiver && {
+                  waiver: {
+                    reason: waiver.reason,
+                    grantedBy: waiver.grantedBy,
+                    grantedAt: waiver.grantedAt,
+                  },
+                }),
+              };
+            }),
           unverifiedDeletes:
             row.policy_review.unverifiedDeletes.filter(visibleResource),
         },
+      }),
+      ...(waivers.length && {
+        waivers: waivers.map((w) =>
+          readableWaiver(w, { full: access.instance, canWaive }),
+        ),
       }),
       ...(row.owner_id === "tool:inventory-adopt" && {
         claimKind: "inventoryAdopt" as const,
@@ -916,6 +949,7 @@ export async function submittedReviewReport(
       canReject:
         !retranslation &&
         eligible.some((r) => hasRole(access.grants, "approver", r.path)),
+      canWaive,
       canWithdraw:
         (
           await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(

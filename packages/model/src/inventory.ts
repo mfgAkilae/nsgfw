@@ -63,10 +63,20 @@ export interface ObservedExternalAsg {
   }[];
   ipv6OnlyMemberIds: string[];
 }
+/** What ARM GETs proved about ASG members and ASGs that a Resource Graph read
+ * lacks or shows elsewhere. */
+export interface ArmMemberEvidence {
+  /** Resources ARM answered with ResourceNotFound or ResourceGroupNotFound. */
+  deleted: string[];
+  /** By network interface ARM returned, the ASGs on its IPv4 IP configurations. */
+  ipv4Asgs: Record<string, string[]>;
+}
 export interface NetworkObservation {
   workloadCatalogComplete?: true;
   /** Absent when the reader did not enumerate ASG resources. */
   externalAsgs?: ObservedExternalAsg[];
+  /** By ASG, the members whose IPv6 IP configuration is in it too. */
+  dualStackAsgMembers?: Record<string, string[]>;
   nsgs?: ObservedNsg[];
   managedNsgs?: { owner: string; snapshot: ObservedNsg }[];
   /** Absent in observations made before Zone onboarding was introduced. */

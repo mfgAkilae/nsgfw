@@ -2,6 +2,7 @@ import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
 import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
+import { applyMemberFacts } from "./member-adopt.js";
 import {
   pinnedTranslation,
   previewTranslationReader,
@@ -27,7 +28,10 @@ import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
-import { publishedRuleBaseReader } from "./published-rule-base.js";
+import {
+  isRetainedRuleBase,
+  publishedRuleBaseReader,
+} from "./published-rule-base.js";
 import {
   deployedMembers,
   deployedResources,
@@ -123,7 +127,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,result,summary) select set_id,revision,true,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -239,7 +243,7 @@ export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
   const readBase = publishedRuleBaseReader();
   const readDeployed = previewDeployedResourcesReader();
   const readMembers = previewDeployedMembersReader();
-  return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
+  const load = (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
     loadPreview(
       db,
       claim,
@@ -249,6 +253,33 @@ export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
       readDeployed,
       readMembers,
     );
+  /** Fill the retained inputs a claim on the head Version reads, with the
+   * same readers and isolation as a job. A cached entry is reused only after
+   * the job's own identity checks, so warming changes no Preview result. */
+  async function warm(tenant: string) {
+    const loaded = await db
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .execute(async (trx) => {
+        const head = await trx
+          .selectFrom("rule_base_version")
+          .select("number")
+          .orderBy("number", "desc")
+          .limit(1)
+          .executeTakeFirst();
+        if (!head) return;
+        const base = await readBase(trx, tenant, head.number);
+        const pinned = await read(trx, tenant, head.number);
+        const resources = await readDeployed(trx, tenant);
+        const members = await readMembers(trx, tenant);
+        return { base, pinned, resources, members };
+      });
+    // Materialization parses a retained base once per worker.
+    if (loaded && isRetainedRuleBase(loaded.base))
+      previewRuleBase(loaded.base, loaded.pinned?.internalAddressSpace);
+    return loaded;
+  }
+  return Object.assign(load, { warm });
 }
 export async function loadPreviewSource(
   trx: Db,
@@ -396,7 +427,9 @@ export function materializePreview(source: PreviewSource): DraftInput {
     zones: replayZones(baseline.zones, source.zones),
     internalAddressSpace:
       source.spaceEdits.at(-1)?.prefixes ?? baseline.internalAddressSpace,
-    addresses: [...baseline.addresses],
+    addresses: [
+      ...applyMemberFacts(baseline, source.adopt?.facts ?? []).addresses,
+    ],
     services: [...baseline.services],
     serviceGroups: [...baseline.serviceGroups],
     rules: replayRules(baseline.rules, rules),
