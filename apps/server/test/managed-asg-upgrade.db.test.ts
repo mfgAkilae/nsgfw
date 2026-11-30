@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
@@ -75,7 +78,6 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         await previousSplitRoleGrants(previous039bModule, apiRole, workerRole),
       )
       .execute(db);
-    await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(db);
     const url = new URL(address);
     url.searchParams.set(
       "options",
@@ -84,6 +86,72 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
     const legacy = oldDb.openDatabase(url.href),
       current = openDatabase(url.href);
     try {
+      await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(
+        db,
+      );
+      // The installer applies these two psql drivers after the historical
+      // table grants. Run their own role-safety checks for both serving roles.
+      for (const [role, worker] of [
+        [apiRole, false],
+        [workerRole, true],
+      ] as const) {
+        const run = promisify(execFile);
+        await run(
+          "psql",
+          [
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-v",
+            "runtime_role=" + role,
+            "-v",
+            "bearer_api=" + String(!worker),
+            "-v",
+            "audit_worker=" + String(worker),
+            "-v",
+            "drift_worker=" + String(worker),
+            "-f",
+            fileURLToPath(
+              previous039bModule("scripts/grant-audit-runtime.sql"),
+            ),
+            "-f",
+            fileURLToPath(
+              previous039bModule("scripts/grant-drift-runtime.sql"),
+            ),
+          ],
+          {
+            windowsHide: true,
+            env: {
+              ...process.env,
+              PGHOST:
+                address.searchParams.get("host") ||
+                address.hostname ||
+                process.env.PGHOST,
+              PGPORT: address.port || "5432",
+              PGDATABASE: decodeURIComponent(address.pathname.slice(1)),
+              ...(address.username && {
+                PGUSER: decodeURIComponent(address.username),
+              }),
+              ...(address.password && {
+                PGPASSWORD: decodeURIComponent(address.password),
+              }),
+              PGOPTIONS: "-c search_path=" + schema,
+              ...(address.searchParams.get("sslmode") && {
+                PGSSLMODE: address.searchParams.get("sslmode"),
+              }),
+            },
+          },
+        );
+        const checks = await sql<{
+          audit: boolean;
+          bearer: boolean;
+        }>`select audit_runtime_is_safe(${role}::name) as audit,
+        audit_bearer_runtime_is_safe(${role}::name,${!worker}) as bearer`.execute(
+          db,
+        );
+        expect(checks.rows).toEqual([{ audit: true, bearer: true }]);
+      }
       await restartServer("replica", { db: legacy }, oldApi.buildAppServer);
       const read = (server: typeof app, path: string, cookies = viewer) =>
         server.inject({ url: path, cookies });

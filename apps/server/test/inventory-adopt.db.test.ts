@@ -323,7 +323,10 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
     expect(checked).toBe(true);
     expect(changed.statusCode, changed.body).toBe(409);
     expect(changed.json()).toMatchObject({
-      reason: "managedAsgWriterRequired",
+      reason:
+        invalidation === "writer"
+          ? "managedAsgWriterRequired"
+          : "inventoryChanged",
     });
     expect(await counts()).toEqual(reviewedCounts);
     if (invalidation === "writer")
