@@ -157,10 +157,25 @@ for (const language of ["en", "de"] as const) {
       .getByRole("button", { name: german ? "Fertig" : "Done" })
       .click();
     await page.getByRole("link", { name: "Change sets" }).click();
+    const currentSet = page.getByRole("complementary", {
+      name: german ? "Aktuelles Change set" : "Current Change set",
+      exact: true,
+    });
     page.once("dialog", (alert) => alert.accept());
-    await page
-      .getByRole("button", { name: german ? "Verwerfen" : "Discard" })
-      .click();
+    const [discarded] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "DELETE" &&
+          new URL(response.url()).pathname === "/api/change-sets/current",
+      ),
+      currentSet
+        .getByRole("button", {
+          name: german ? "Verwerfen" : "Discard",
+          exact: true,
+        })
+        .click(),
+    ]);
+    expect(discarded.status()).toBe(204);
     await expect(
       page.getByText(
         german ? "Kein aktuelles Change set." : "No current Change set.",
