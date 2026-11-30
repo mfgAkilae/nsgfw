@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { migrate, openDatabase } from "../src/index.js";
 import { publishedRuleBaseReader } from "../src/published-rule-base.js";
+import { publishedCatalogRules } from "../src/rule-base-validation.js";
 
 it("rechecks version, current database visibility and transactional changes before reusing a base", async () => {
   const url = process.env.DATABASE_URL;
@@ -88,6 +89,8 @@ it("rechecks version, current database visibility and transactional changes befo
     const old = await fresh(0);
     expect(await fresh(0)).toBe(old);
     expect(Object.isFrozen(old.zones[0])).toBe(true);
+    // The retained historical fixture deliberately lacks required Zone fields.
+    expect(publishedCatalogRules(old)).toBeUndefined();
     expect(await fresh(0, "other-tenant")).not.toBe(old);
     await db.transaction().execute(async (trx) => {
       await sql`insert into rule_base_version values (1)`.execute(trx);

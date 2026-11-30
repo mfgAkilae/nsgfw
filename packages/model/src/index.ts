@@ -96,6 +96,30 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
 }
+/** Parse Rules using an already normalized catalog and the full relationship checks. */
+export function rulesAgainstCatalog(catalog: Omit<RuleBase, "rules">) {
+  const schema = ruleBaseFields
+    .pick({ rules: true })
+    .superRefine(({ rules }, ctx) => {
+      checkReferences({ ...catalog, rules }, (code, path, value) => {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          params: { modelCode: code, value },
+        });
+      });
+    });
+  return {
+    parse: (rules: unknown[]) => schema.parse({ rules }).rules,
+    validate(rules: unknown[]): ValidationResult<RuleBase["rules"]> {
+      const result = schema.safeParse({ rules });
+      return result.success
+        ? { ok: true, data: result.data.rules }
+        : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
+    },
+  };
+}
+
 export type { TableAction } from "./rule-action.js";
 export type {
   AdminLayerRule,

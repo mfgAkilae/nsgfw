@@ -1,3 +1,4 @@
+import { publishedCatalogRules } from "./rule-base-validation.js";
 import {
   flagOptions,
   uncoveredForgottenZones,
@@ -1348,7 +1349,11 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         await updatePointer(active);
         return workspace();
       }
-      const plan = planRuleOperations(rules, base, changed, ruleEdit);
+      const prepared =
+        !fromFlow && !zoneOps.length && !objectOps.length
+          ? publishedCatalogRules(committed)
+          : undefined;
+      const plan = planRuleOperations(rules, base, changed, ruleEdit, prepared);
       if ("status" in plan) return plan;
       const pending = plan.operations;
       const first = pending[0]?.value;
