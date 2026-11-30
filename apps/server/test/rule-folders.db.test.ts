@@ -929,3 +929,49 @@ it("resolves concurrent placements of the same Rule into different Folders", asy
   expect(resolved.statusCode, resolved.body).toBe(204);
   expect((await workspace(other)).ruleFolders).toEqual({ A: remote.id });
 }, 40_000);
+
+it("rebases a layout-only Rule placement into a Folder moved by another Author", async () => {
+  const owner = await session(randomUUID());
+  const peer = await session(randomUUID());
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  for (const id of ["A", "B", "X"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const created = await action(owner, {
+    action: "create",
+    name: "Moving",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = created.folders?.[0];
+  assert(folder);
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const response = await post(app, owner, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(
+    await action(owner, { action: "place", ids: ["A"], folderId: folder.id }),
+  );
+  const parked = await action(peer, {
+    action: "place",
+    ids: ["B"],
+    folderId: folder.id,
+  });
+  expect(parked.rules.map(({ id }) => id)).toEqual(["A", "B", "X"]);
+  expect(parked.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+  await publish(await action(owner, { action: "move", id: folder.id }));
+  const rebased = await workspace(peer);
+  expect(
+    (await request(peer, "/api/change-sets/current/conflicts")).json(),
+  ).toMatchObject({ conflicts: [] });
+  expect(rebased.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+  expect(rebased.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+  await readyPreview(peer);
+  const result = await post(app, peer, commitRequest(rebased));
+  expect(result.statusCode, result.body).toBe(201);
+  const persisted = await workspace(peer);
+  expect(persisted.rules.map(({ id }) => id)).toEqual(["X", "A", "B"]);
+  expect(persisted.ruleFolders).toEqual({ A: folder.id, B: folder.id });
+}, 30_000);
