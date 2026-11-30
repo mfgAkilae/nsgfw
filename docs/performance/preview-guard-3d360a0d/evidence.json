@@ -1,0 +1,1987 @@
+{
+  "probe": {
+    "artifactPath": "E:/nsgfw-128-guard-evidence-20261130T033448Z/probe/full-cd1e5ce1",
+    "preflight": {
+      "commit": "3d360a0def00ee4942071de3205d5db790a45c4b",
+      "tree": "cc21db8024a3a7ed41e852760e368df9a9b8e202",
+      "imageId": "sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1",
+      "headroom": {
+        "availableMiB": 139573,
+        "commitFreeBytes": 98044010496,
+        "cFreeBytes": 38198394880,
+        "eFreeBytes": 1165128650752,
+        "vmAvailableKiB": 122434828,
+        "engine": ["2", "32", "130665095168", "linux"]
+      }
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1 amd64 [\"nsgfw@sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "harnessSha256": {
+      "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+      "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+      "preview.mjs": "44fc877d93c3eeb2bd3aa208706643321c716489239500c367aef7c0df488bbd",
+      "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+      "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+      "statements.mjs": "42b6224afda29af23015dd8b9fd3b1674ec20af0067cde3f1a01b11f4745da86",
+      "warm-follow-up.mjs": "a610dca5a31f8694d1bc9b3540665c2dde2bec8920473448894651849f12188d"
+    },
+    "logSha256": {
+      "cleanup.log": "7da0b02d361703e82bccb99cbf5d2f10b2eb8dce9f2e3d2bc4e841f33584225c",
+      "db.log": "47a349eadd67d6da55e5ce1d54c71f74c6f9ffa20489f5f3d67a800f6cddbd7e",
+      "final-db.log": "99d6f367628458a6f759c96265479f633a40c3216e58f58cdc156be647213169",
+      "headroom.log": "980c895dfb23f249148395a4a19a5691ded1b027752c8c7f938d7acb58d92ad9",
+      "launch-db.log": "0eb12141975e348c9ea84e71de9075539479867b2399bc8577af9801dcae9880",
+      "launch-probe.log": "1983a5ac4fa3aef5a6ae226fca56e129c578815432b9e5c19d7256e6bed66780",
+      "launch-seed.log": "e7e093c3934d2413f7ccb5c39ce32f596f64064a56cff7570c1f68ae02d056e4",
+      "metrics-nsgfw-128-full-cd1e5ce1-db.log": "30cac58b2f3dea123326723fc58b0b5392ee377a3861c981ec311ac3819885d5",
+      "metrics-nsgfw-128-full-cd1e5ce1-seed.log": "7b91b666a9c3cc1d7ddfefba9742cb57f43a652897bb709cf2f36f461370adb9",
+      "network.log": "2800c810942248675d407b08471d1b5029e9f0108c57849e1c4f21d98ccde80f",
+      "preflight.log": "5c5630996780e1763da41d526cb8813e28d1859d999618aa225df1ab6c62c475",
+      "probe.log": "799942c2f8ccca3f79096e4da00d54e1feb0da924972e7d908e18a09d06b93e8",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "89e3c642efd5dde4cb86d5ef745cf6fe1e323e580e8203c6ce4d1d4c6225f6b9",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-db.log": "534b021a751d4a788769c44f4d6769a8fab5bcc53223e9c1ffa63ee4be5b4d1e",
+      "state-probe.log": "b6b7f51c05f47122be64dad59ed69e21f0679f1a526ce2d10356b49eddad38ea",
+      "state-seed.log": "0028237d78574feac551bbe3cd8ab0d722df7e2144f4ec7532722e7aca5804df"
+    },
+    "cleanup": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "heavyLockReacquiredAndReleased": true,
+    "samplesHeadroom": {
+      "cFreeBytes": 38117130240,
+      "eFreeBytes": 1165128630272,
+      "windowsFreeKiB": 142538044,
+      "vmAvailableKiB": 121355232
+    },
+    "cgroups": {
+      "db": {
+        "memoryPeakBytes": 836923392,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 79769301,
+          "user_usec": 75733235,
+          "system_usec": 4036065,
+          "nr_periods": 826,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "seed": {
+        "memoryPeakBytes": 524648448,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 5578121,
+          "user_usec": 4972152,
+          "system_usec": 605968,
+          "nr_periods": 240,
+          "nr_throttled": 3,
+          "throttled_usec": 204952,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "probe": {
+        "memoryPeakBytes": 289808384,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 1069324,
+          "user_usec": 871013,
+          "system_usec": 198311,
+          "nr_periods": 12,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      }
+    },
+    "hit": {
+      "phase": "snapshot warm follow-up",
+      "resources": 40000,
+      "retainedRowUnits": 125145044,
+      "sameRetainedResources": true,
+      "coldFullReads": 1,
+      "warmFullReads": 0,
+      "coldTupleReads": 0,
+      "warmTupleReads": 1
+    },
+    "measurements": {
+      "phase": "statement costs",
+      "coldWallMs": 462.64083800000003,
+      "warmWallMs": 78.84061199999996,
+      "cold": [
+        {
+          "query": "with observed as materialized ( select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value,d.ctid::text || $12 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible from only \"public\".\"deployed_state\" d j",
+          "calls": 1,
+          "rows": 40000,
+          "temp_blks_read": 16267,
+          "temp_blks_written": 16286,
+          "ms": 277.846
+        },
+        {
+          "query": "select \"queryid\", \"query\", \"total_exec_time\", \"calls\", \"rows\", \"temp_blks_read\", \"temp_blks_written\" from \"public\".\"pg_stat_statements\"",
+          "calls": 1,
+          "rows": 413,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 1.463
+        },
+        {
+          "query": "select pg_catalog.json_build_array( pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(), pg_catalog.pg_relation_filenode($1::oid::regclass) )::text || $23 || (select pg_catalog.json_build_arr",
+          "calls": 1,
+          "rows": 1,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.172
+        },
+        {
+          "query": "select c.oid::text,c.relname,a.object_names as names from pg_catalog.pg_class c cross join lateral pg_catalog.pg_identify_object_as_address($1::regclass,c.oid,$2) a where c.oid in (pg_catalog.to_regclass($3),pg_catalog.t",
+          "calls": 1,
+          "rows": 2,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.068
+        },
+        {
+          "query": "select o.snapshot->$2 as vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=$1 order by e.id",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.041
+        },
+        {
+          "query": "start transaction isolation level repeatable read",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.011
+        },
+        {
+          "query": "select $2 from (select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by d.kind,d.resource_id) resources limit $3",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.003
+        },
+        {
+          "query": "release savepoint $1",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.002
+        },
+        {
+          "query": "commit",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.002
+        },
+        {
+          "query": "savepoint $1",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.001
+        }
+      ],
+      "warm": [
+        {
+          "query": "with tuples as ( select d.ctid::text || $14 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible,d.kind,d.resource_id from only \"public\".\"deployed_state\" d join only \"public\".\"environment\" e on e.id=d.environm",
+          "calls": 1,
+          "rows": 1,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 72.904
+        },
+        {
+          "query": "select \"queryid\", \"query\", \"total_exec_time\", \"calls\", \"rows\", \"temp_blks_read\", \"temp_blks_written\" from \"public\".\"pg_stat_statements\"",
+          "calls": 1,
+          "rows": 422,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.966
+        },
+        {
+          "query": "select c.oid::text,c.relname,a.object_names as names from pg_catalog.pg_class c cross join lateral pg_catalog.pg_identify_object_as_address($1::regclass,c.oid,$2) a where c.oid in (pg_catalog.to_regclass($3),pg_catalog.t",
+          "calls": 1,
+          "rows": 2,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.072
+        },
+        {
+          "query": "select pg_catalog.json_build_array( pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(), pg_catalog.pg_relation_filenode($1::oid::regclass) )::text || $23 || (select pg_catalog.json_build_arr",
+          "calls": 1,
+          "rows": 1,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.057
+        },
+        {
+          "query": "select o.snapshot->$2 as vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=$1 order by e.id",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.026
+        },
+        {
+          "query": "start transaction isolation level repeatable read",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.007
+        },
+        {
+          "query": "release savepoint $1",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.002
+        },
+        {
+          "query": "select $2 from (select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by d.kind,d.resource_id) resources limit $3",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.002
+        },
+        {
+          "query": "savepoint $1",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.001
+        },
+        {
+          "query": "commit",
+          "calls": 1,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.001
+        }
+      ]
+    },
+    "sqlTotals": {
+      "cold": {
+        "fullRead": {
+          "calls": 1,
+          "rows": 40000,
+          "ms": 277.846,
+          "temp_blks_read": 16267,
+          "temp_blks_written": 16286
+        },
+        "standaloneGuard": {
+          "calls": 3,
+          "rows": 3,
+          "ms": 0.243,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "peering": {
+          "calls": 1,
+          "rows": 0,
+          "ms": 0.041,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "savepointUtility": {
+          "calls": 2,
+          "rows": 0,
+          "ms": 0.003,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        }
+      },
+      "warm": {
+        "signature": {
+          "calls": 1,
+          "rows": 1,
+          "ms": 72.904,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "standaloneGuard": {
+          "calls": 3,
+          "rows": 3,
+          "ms": 0.131,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "peering": {
+          "calls": 1,
+          "rows": 0,
+          "ms": 0.026,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "savepointUtility": {
+          "calls": 2,
+          "rows": 0,
+          "ms": 0.003,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        }
+      }
+    }
+  },
+  "baseline": {
+    "artifactPath": "E:/nsgfw-128-guard-evidence-20261130T033448Z/baseline/full-7bb56901",
+    "preflight": {
+      "commit": "cd41f5e21d5c4f520825ca3e2f9243e93f374920",
+      "tree": "c76a96d420ccfb2ccfb7f0c9046cacc18b724676",
+      "imageId": "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d",
+      "headroom": {
+        "availableMiB": 140249,
+        "commitFreeBytes": 99311869952,
+        "cFreeBytes": 38133297152,
+        "eFreeBytes": 1165128470528,
+        "vmAvailableKiB": 122420504,
+        "engine": ["2", "32", "130665095168", "linux"]
+      }
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d amd64 [\"nsgfw@sha256:417647ad2c4494f0f8020be6fcb3f6c9af0b2c3fcaaae5361fae5a53ff83949d\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "harnessSha256": {
+      "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+      "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+      "preview.mjs": "90910c020507e1c145aa0304ea6e93725b5b3513e48dc87605b140a6cab8e639",
+      "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+      "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+      "statements.mjs": "42b6224afda29af23015dd8b9fd3b1674ec20af0067cde3f1a01b11f4745da86",
+      "warm-follow-up.mjs": "df38bfe89a297cc7828fe2a92dec21911ca8ccd0ae7c6f1109a3bf88e5910dd7"
+    },
+    "logSha256": {
+      "api.log": "b9f7d745bed6ed75a2b1a4661c61ad9ce0b82f1a26fc93c0c435713b5d3e3971",
+      "cleanup.log": "e42296cd21dfd6c7d1af39a32c37ddba9ba0f7302fd362f5acb17dc8408c08da",
+      "client.log": "91ae74b997f0d962daf65f0130221af3d06e699190b08c1796cba5836f0a7852",
+      "db.log": "11e3072965bbe8278b6e6af793dce0090ace8164b8cc95bdf699ea87ed757e07",
+      "final-api.log": "d2b83e9f0ffb8b82578989256f8de2824cc0a64d5ae022d779c656925e178f1c",
+      "final-db.log": "66ca6180c3b016ba377ee87c3e71d0c71168ed03006bc5e9e3a078977fdfcc47",
+      "headroom.log": "a6048ec43528917c095282521b5b1dc561fe254e101a227a2bac9dbec985354f",
+      "launch-api.log": "c789d6aa228e975f334e408db9f49ea7866af1a84e2b004031805742a85b39ae",
+      "launch-client.log": "bfd6969c3d6cc0c3a8753ca2350a270db4c11ec07d51f6e52ecb18b6f2d6b6d0",
+      "launch-db.log": "ac976c80f4da7bf0b8e04a7d2d6d2f0a95d868ef87374621c078a20edf0e4c9e",
+      "launch-seed.log": "ed12ce94f651726b7c791e817bea659950ae175f60bbb152df53a4df72cb5e86",
+      "metrics-nsgfw-128-full-7bb56901-api.log": "be654e55fc9059e7ef1b4092b7ae7475c8f28691756bebc873751a394e318db3",
+      "metrics-nsgfw-128-full-7bb56901-client.log": "0fa7b96ba1428114ff636c8bd0ed3463657675d5e972da50ca1c8defe4f2b5e4",
+      "metrics-nsgfw-128-full-7bb56901-db.log": "28a1c0e569ef0cd59ddf5d69df20887c1f14f7197364ac595f350c1c67e56d11",
+      "metrics-nsgfw-128-full-7bb56901-seed.log": "406a587f9cda627897ef98ebf1d535e2a36314dcda2b06a9995e7288faafeac6",
+      "network.log": "246dc42d92803bc0199a55474022557f6ec558ea64d8e5e492aca2f9fa82580a",
+      "pg-waits.log": "e4d80d7beac404c79fee3d7d1273a3b72395a730689cb1f60f9c5c8f41b290ca",
+      "preflight.log": "b77afc92d60b0694d909d778c57a54c4228b627afb994be56522b92aaafa9c09",
+      "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "13f99b1dea9f9ecb8ad854f4d8dec6cc60bc3d0ec32c75cc1db8c701282a428b",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-api.log": "b8002030024c518fb1d49e034f920d05e9ecdb1b003f95777d3861a7edb3995f",
+      "state-client.log": "d8dbaaa4aea88e50e49d47bdb129e317d9b4293d0271c13c62c9783d76ca432b",
+      "state-db.log": "cdc8d356f85ec3667e108ce4f528f3a7ca45584ace005bc6f8e3196563829958",
+      "state-seed.log": "75365c901a26fc7030b9ed01fb95fc632c13a910d3fa6b074f61b6bbbe4b6db4"
+    },
+    "cleanup": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "heavyLockReacquiredAndReleased": true,
+    "samplesHeadroom": {
+      "cFreeBytes": 38091350016,
+      "eFreeBytes": 1165128433664,
+      "windowsFreeKiB": 140633852,
+      "vmAvailableKiB": 119812520
+    },
+    "cgroups": {
+      "db": {
+        "memoryPeakBytes": 820756480,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 116942915,
+          "user_usec": 100346964,
+          "system_usec": 16595951,
+          "nr_periods": 1119,
+          "nr_throttled": 121,
+          "throttled_usec": 36965117,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "seed": {
+        "memoryPeakBytes": 471404544,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 5513220,
+          "user_usec": 4985977,
+          "system_usec": 527243,
+          "nr_periods": 236,
+          "nr_throttled": 2,
+          "throttled_usec": 279109,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "client": {
+        "memoryPeakBytes": 321576960,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 3221225472,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 6385164,
+          "user_usec": 5773052,
+          "system_usec": 612111,
+          "nr_periods": 281,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "api": {
+        "memoryPeakBytes": 1979760640,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 43718496,
+          "user_usec": 38385476,
+          "system_usec": 5333020,
+          "nr_periods": 318,
+          "nr_throttled": 151,
+          "throttled_usec": 16998603,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "nodeMaxRssKiB": 1924168
+      }
+    },
+    "clientExit": 1,
+    "reportedOutcome": {
+      "size": 1,
+      "samples": 20,
+      "timeouts": 0,
+      "p95": 23281.080989000002,
+      "errors": 0,
+      "passed": false
+    },
+    "samples": [
+      {
+        "size": 1,
+        "id": "e-1-0-0",
+        "ms": 5818.384527,
+        "editMs": 603.6455999999998,
+        "pending": 27
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-1",
+        "ms": 14895.455854999998,
+        "editMs": 1170.162874,
+        "pending": 101
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-2",
+        "ms": 5930.771710999999,
+        "editMs": 713.6675020000002,
+        "pending": 27
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-3",
+        "ms": 13417.838527,
+        "editMs": 1310.6252409999997,
+        "pending": 84
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-4",
+        "ms": 11616.158707999999,
+        "editMs": 1082.6125649999994,
+        "pending": 69
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-5",
+        "ms": 7429.173758,
+        "editMs": 901.5551070000001,
+        "pending": 40
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-6",
+        "ms": 15919.076825000002,
+        "editMs": 1462.2927830000003,
+        "pending": 107
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-7",
+        "ms": 18091.182477,
+        "editMs": 1755.4755289999998,
+        "pending": 129
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-8",
+        "ms": 9309.18324,
+        "editMs": 974.0052649999998,
+        "pending": 53
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-9",
+        "ms": 10308.69573,
+        "editMs": 827.2815020000003,
+        "pending": 59
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-10",
+        "ms": 18092.727601,
+        "editMs": 1578.7595999999999,
+        "pending": 132
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-11",
+        "ms": 17104.402466,
+        "editMs": 1677.2349280000003,
+        "pending": 120
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-12",
+        "ms": 14708.295804,
+        "editMs": 1245.1470199999999,
+        "pending": 96
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-13",
+        "ms": 22292.976821,
+        "editMs": 2363.4531269999998,
+        "pending": 171
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-14",
+        "ms": 19009.609395,
+        "editMs": 1941.3899739999997,
+        "pending": 138
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-15",
+        "ms": 22292.776130000002,
+        "editMs": 2538.4273399999997,
+        "pending": 171
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-16",
+        "ms": 21198.98369,
+        "editMs": 2219.7470710000002,
+        "pending": 158
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-17",
+        "ms": 24004.63097,
+        "editMs": 2849.5422929999995,
+        "pending": 188
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-18",
+        "ms": 23281.080989000002,
+        "editMs": 2453.1130599999997,
+        "pending": 181
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-19",
+        "ms": 23192.242522,
+        "editMs": 2772.931686,
+        "pending": 179
+      }
+    ],
+    "verifiedArtifacts": 20,
+    "wallSecondsUntilSqlSnapshot": 24.019,
+    "successfulEditToReadyMs": {
+      "p50": 15919.077,
+      "p95": 23281.081,
+      "max": 24004.631
+    },
+    "successfulPutMs": {
+      "p50": 1462.293,
+      "p95": 2772.932,
+      "max": 2849.542
+    },
+    "successfulPutToReadyMs": {
+      "p50": 14456.784,
+      "p95": 20827.968,
+      "max": 21155.089
+    },
+    "sqlTotals": {
+      "fullRead": {
+        "calls": 20,
+        "rows": 800000,
+        "ms": 8950.784,
+        "temp_blks_read": 214320,
+        "temp_blks_written": 214700
+      },
+      "peering": {
+        "calls": 20,
+        "rows": 0,
+        "ms": 0.608,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0
+      }
+    },
+    "statements": [
+      {
+        "query": "select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by d.kind,d.resource_id",
+        "calls": 20,
+        "rows": 800000,
+        "temp_blks_read": 214320,
+        "temp_blks_written": 214700,
+        "ms": 8950.784
+      },
+      {
+        "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as engine_version from version_commit where number=$2 ), modern as",
+        "calls": 7,
+        "rows": 1260014,
+        "temp_blks_read": 91189,
+        "temp_blks_written": 91301,
+        "ms": 5421.311
+      },
+      {
+        "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+        "calls": 7,
+        "rows": 350000,
+        "temp_blks_read": 11214,
+        "temp_blks_written": 11242,
+        "ms": 1431.359
+      },
+      {
+        "query": "with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_session where tenant_id=$1 and session_hash=$2 and object_id=",
+        "calls": 6810,
+        "rows": 6810,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 819.162
+      },
+      {
+        "query": "select s.id as \"setId\",s.description,s.ticket,(select jsonb_build_object($8,q.id,$9,q.due_at,$10,q.after_retranslation) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action=$11 then reason en",
+        "calls": 2250,
+        "rows": 2250,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 597.791
+      },
+      {
+        "query": "with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from preview_request q using current_set s where q.set_id=s.id and q.",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 447.478
+      },
+      {
+        "query": "update \"auth_session\" set \"idle_until\" = clock_timestamp() + interval $3 where \"session_hash\" = $1 and \"tenant_id\" = $2 and \"expires_at\" > clock_timestamp() and \"idle_until\" > clock_timestamp() returning \"object_id\", \"di",
+        "calls": 2270,
+        "rows": 2270,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 202.478
+      },
+      {
+        "query": "with legacy as ( select inventory,internal_address_space from legacy_version_translation where version=$1 ), facts as materialized ( select kind,id,value from version_fact where first_version<=$2 and (end_version is null",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 150.58
+      },
+      {
+        "query": "update preview_request set claim_until=clock_timestamp()+interval $4 where set_id=$1 and revision=$2 and claim=$3 returning set_id",
+        "calls": 437,
+        "rows": 430,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 135.191
+      },
+      {
+        "query": "select pg_advisory_xact_lock($1, $2)",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 119.085
+      },
+      {
+        "query": "select \"singleton\" from \"instance_commit_policy\" where \"singleton\" = $1 for share",
+        "calls": 2270,
+        "rows": 2270,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 53.147
+      },
+      {
+        "query": "select $4 from change_set c join zone_operation z on z.set_id=c.id and z.verb=$5 and z.pins ? $6 join zone_import_snapshot s on s.set_id=z.set_id and s.nsg_id=lower(z.pins#>>$7) join network_observation o on o.environmen",
+        "calls": 2250,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 52.286
+      },
+      {
+        "query": "select \"object_id\" from \"user_preferences\" where \"tenant_id\" = $1 and \"object_id\" = $2 for share",
+        "calls": 2250,
+        "rows": 2250,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 50.394
+      },
+      {
+        "query": "select \"language\", \"theme\" from \"user_preferences\" where (\"tenant_id\" = $1 and \"object_id\" = $2)",
+        "calls": 2270,
+        "rows": 2270,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 43.258
+      },
+      {
+        "query": "select checked_at,check_pending,since,reason,identity_pending,object_id,client_id,pending_marker,azure_version,acknowledged_version,version_floor,checked_at is null or checked_at<=clock_timestamp()-interval $1 as stale f",
+        "calls": 2270,
+        "rows": 2270,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 32.229
+      },
+      {
+        "query": "start transaction isolation level read committed",
+        "calls": 4560,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 26.314
+      },
+      {
+        "query": "select min(a.revision) as revision from change_set_approval a join change_set_submission s using(set_id) where a.set_id=$1 and a.invalidated_at is null and s.revision=$2 and a.revision < s.revision",
+        "calls": 2250,
+        "rows": 2250,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 17.571
+      },
+      {
+        "query": "update \"change_set\" set \"revision\" = $1 where \"id\" = $2",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 17.036
+      },
+      {
+        "query": "insert into \"change_set\" (\"tenant_id\", \"owner_id\", \"base_version\") values ($1, $2, $3) returning *",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 14.567
+      },
+      {
+        "query": "select pg_advisory_xact_lock_shared($1, $2)",
+        "calls": 2270,
+        "rows": 2270,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 11.077
+      },
+      {
+        "query": "insert into \"audit_entry\" (\"tenantId\", \"actorId\", \"actor\", \"kind\", \"result\", \"action\", \"setId\", \"subject\", \"reason\", \"ticket\", \"scopes\", \"id\", \"timestamp\", \"previousHash\", \"hash\") values ($1, $2, $3, $4, $5, $6, $7, $8, ",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 9.949
+      },
+      {
+        "query": "select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 7.774
+      },
+      {
+        "query": "insert into \"current_change_set\" (\"tenant_id\", \"owner_id\", \"set_id\") values ($1, $2, $3) on conflict (\"tenant_id\", \"owner_id\") do update set \"set_id\" = \"excluded\".\"set_id\", \"token\" = \"excluded\".\"token\" returning \"token\"",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 7.631
+      },
+      {
+        "query": "insert into \"rule_operation\" (\"verb\", \"value\", \"previous_id\", \"next_id\", \"set_id\", \"revision\", \"rule_id\", \"author_tenant\", \"author_id\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 7.122
+      },
+      {
+        "query": "select pg_catalog.jsonb_build_array( pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(), $1::text,$2::text,pg_catalog.pg_relation_filenode($3::oid::regclass), i.id,r.handled_markers,g.stamp ",
+        "calls": 47,
+        "rows": 47,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 5.567
+      },
+      {
+        "query": "commit",
+        "calls": 4580,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 4.658
+      },
+      {
+        "query": "select n.nspname as namespace, b.oid::text as oid from pg_catalog.pg_class b join pg_catalog.pg_namespace n on n.oid=b.relnamespace join pg_catalog.pg_class g on g.relnamespace=n.oid and g.relname=$1 join pg_catalog.pg_c",
+        "calls": 47,
+        "rows": 47,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 3.44
+      },
+      {
+        "query": "with due as ( select set_id from preview_request where due_at <= clock_timestamp() and (claim is null or claim_until <= clock_timestamp()) order by due_at,set_id limit $1 for update skip locked ) update preview_request r",
+        "calls": 34,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 3.01
+      },
+      {
+        "query": "select has_table_privilege($1,$2) and has_table_privilege($3,$4) and has_table_privilege($5,$6) and has_table_privilege($7,$8) as direct",
+        "calls": 40,
+        "rows": 40,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.701
+      },
+      {
+        "query": "select \"queryid\", \"query\", \"total_exec_time\", \"calls\", \"rows\", \"temp_blks_read\", \"temp_blks_written\" from \"public\".\"pg_stat_statements\"",
+        "calls": 1,
+        "rows": 430,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.057
+      },
+      {
+        "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,c.set_id,c.edit_token )::text as key from version_commit c c",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.023
+      },
+      {
+        "query": "select * from \"rule_operation\" where \"set_id\" = $1 order by \"revision\"",
+        "calls": 40,
+        "rows": 40,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.022
+      },
+      {
+        "query": "select * from \"audit_entry\" where \"id\" > $1 order by \"id\" limit $2",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.681
+      },
+      {
+        "query": "select o.snapshot->$2 as vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=$1 order by e.id",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.608
+      },
+      {
+        "query": "update \"audit_stdout\" set \"delivered\" = $1 where \"singleton\" = $2",
+        "calls": 16,
+        "rows": 16,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.596
+      },
+      {
+        "query": "select \"object_id\" from \"user_preferences\" where (\"tenant_id\" = $1 and \"object_id\" = $2) for update",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.556
+      },
+      {
+        "query": "select \"number\" from \"rule_base_version\" order by \"number\" desc limit $1",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.512
+      },
+      {
+        "query": "select statement_timestamp(),state,coalesce(wait_event_type,$1),coalesce(wait_event,$2),count(*) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() group by 1,2,3,4 order by 2,3,4",
+        "calls": 3,
+        "rows": 9,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.47
+      },
+      {
+        "query": "select \"base_version\", \"tenant_id\", inventory_adopt as \"adopt\", retranslation_engine as \"retranslationEngine\" from \"change_set\" where \"id\" = $1 and \"revision\" = $2 and \"discarded\" = $3",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.461
+      },
+      {
+        "query": "select \"id\", \"hash\" from \"audit_entry\" order by \"id\" desc limit $1",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.44
+      },
+      {
+        "query": "select revision,folder_id,name,verb,members,author_id, case when revision=max(revision) over () then layout end as layout from ( select * from folder_operation where set_id=$1 and revision<=$2 union all select (jsonb_pop",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.381
+      },
+      {
+        "query": "select \"token\", \"set_id\" from \"current_change_set\" where \"tenant_id\" = $1 and \"owner_id\" = $2",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.341
+      },
+      {
+        "query": "select has_column_privilege($1,$2,$3) and has_table_privilege($4,$5) as instance",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.291
+      },
+      {
+        "query": "select s.id from change_set s where s.tenant_id=$1 and (s.owner_id=$2 or ($3 and exists(select from change_set_coeditor m where m.set_id=s.id and m.tenant_id=s.tenant_id and m.editor_id=lower($4)))) and (s.id=$5::uuid or",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.266
+      },
+      {
+        "query": "select o.verb,o.value,o.author_id,o.author_tenant,coalesce(p.pins,o.pins) pins,o.revision from zone_operation o left join lateral(select pins from zone_pin_revision z where set_id=o.set_id and zone_id=o.zone_id order by ",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.253
+      },
+      {
+        "query": "select \"revision\", \"prefixes\" from \"internal_space_operation\" where \"set_id\" = $1 and \"revision\" <= $2 order by \"revision\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.211
+      },
+      {
+        "query": "select revision, additions from admin_tool_paths where tenant_id=$1",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.174
+      },
+      {
+        "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) and (kind=$3 or (kind=$4 and value->>$5 is not null))",
+        "calls": 40,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.174
+      },
+      {
+        "query": "select * from \"object_operation\" where \"set_id\" = $1 order by \"revision\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.172
+      },
+      {
+        "query": "start transaction isolation level repeatable read",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.151
+      },
+      {
+        "query": "select kind,id,value,first_version,end_version from rule_base_value limit $1",
+        "calls": 47,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.138
+      },
+      {
+        "query": "update preview_request set claim=$3,claim_until=$4,due_at=clock_timestamp()+interval $5 where set_id=$1 and claim=$2",
+        "calls": 5,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.122
+      },
+      {
+        "query": "select \"names\" from \"service_tag_catalog\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.092
+      }
+    ]
+  },
+  "candidate": {
+    "artifactPath": "E:/nsgfw-128-guard-evidence-20261130T033448Z/candidate/full-32562f89",
+    "preflight": {
+      "commit": "3d360a0def00ee4942071de3205d5db790a45c4b",
+      "tree": "cc21db8024a3a7ed41e852760e368df9a9b8e202",
+      "imageId": "sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1",
+      "headroom": {
+        "availableMiB": 136873,
+        "commitFreeBytes": 95531831296,
+        "cFreeBytes": 38094135296,
+        "eFreeBytes": 1165128376320,
+        "vmAvailableKiB": 122403672,
+        "engine": ["2", "32", "130665095168", "linux"]
+      }
+    },
+    "dockerPreflight": [
+      "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "linux 32 130665095168",
+      "sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1 amd64 [\"nsgfw@sha256:cdf8f568ca9d221698189af008b8f0f623cc421050b78c9e7aa44065784208e1\"]",
+      "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+    ],
+    "harnessSha256": {
+      "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+      "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+      "preview.mjs": "90910c020507e1c145aa0304ea6e93725b5b3513e48dc87605b140a6cab8e639",
+      "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+      "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+      "statements.mjs": "42b6224afda29af23015dd8b9fd3b1674ec20af0067cde3f1a01b11f4745da86",
+      "warm-follow-up.mjs": "df38bfe89a297cc7828fe2a92dec21911ca8ccd0ae7c6f1109a3bf88e5910dd7"
+    },
+    "logSha256": {
+      "api.log": "74bfa5c5b893722664780a5e3815d4557578cc77921afc9c3385a4105df11ae7",
+      "cleanup.log": "3e8ff4bd582fc1bcc7623d96c25f822e9c222b3ad4f5424d018db6d42ca68458",
+      "client.log": "eb1a9db1e21d8314caf8377e2f2fff2c05ff94809b2a67ac7611e350b2def614",
+      "db.log": "277b78a6b3a568265a6539918f6a33ffcc199b1b628851cd6aeea67c59450d53",
+      "final-api.log": "5a97d44ad0e3679a2d1a0b61e8abb126ad3f0eb34fdd2f7668cbdb2a1a6a23b1",
+      "final-db.log": "a7fd195f4fa5cde68cba8bfaf5e7abee474eadb8d51e38fa310fa58a3545b511",
+      "headroom.log": "e7bce0d9949d947db11e0b3f6538471a075caaafbb7215f7ad129ed5068d587d",
+      "launch-api.log": "b0ca179ce7bb03ba428fcd00fc009b29f35133bc2e7b3e15d077a7fe4eb14bec",
+      "launch-client.log": "c38e02fa806c424d8a8b1be0e819a21723f8dda183572f7694808d3ce564f009",
+      "launch-db.log": "ac67d77fb4db9116d2b6eb1f846ae8708284f82e63a06724a54895a0dc93aa25",
+      "launch-seed.log": "e3b427ff934fa56dcb2d70bedb16472388aff0308cc5bd035c3875fac948080e",
+      "metrics-nsgfw-128-full-32562f89-api.log": "2aa136967d48a7c765c1f2ecae132483dcbc1afabb147f30115637bc77e407c6",
+      "metrics-nsgfw-128-full-32562f89-client.log": "9e78bb9003ca0e500ddf4bd3df8f0e42a42e5f15a9f9ac30e73e702b38bf2a8d",
+      "metrics-nsgfw-128-full-32562f89-db.log": "66f97bf48c0ccce8b4eebd08e90437a11b55ed382b0876d46e8ee9693881a619",
+      "metrics-nsgfw-128-full-32562f89-seed.log": "10e7e29bd05f40109aa549b488f6e500d83ce75e4aa17d09d39575941c68948d",
+      "network.log": "1a289b018a4ae14e1b68da12b49679851e2507b519efa5f79617bb8d1610f081",
+      "pg-waits.log": "17c84f8f072d54bc2b3b368db915e4425823868d5b432f1e1486e7dc6b04008e",
+      "preflight.log": "5c5630996780e1763da41d526cb8813e28d1859d999618aa225df1ab6c62c475",
+      "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+      "seed.log": "50ccd52a5d259df60184bce562347fbedd1530fd0106b89bb246ccf8a059bd3d",
+      "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+      "state-api.log": "648193937ed05c01a780a77519b117d3e24bfbd1eac1cebfcbd2b6836de81ac1",
+      "state-client.log": "31a2bb8c0e93c1396a365b7ef7e74040fb256f6a2b11243ec1d05f4e8a3a7e3a",
+      "state-db.log": "6f4f0f85b019d0a64674becb1561bd2c7454661ed50828bde17b2ef3609c4eb9",
+      "state-seed.log": "676caa7d23e6892e28a3dc8a58406d9e2f128398bd6b56c212ef92ea00567e04"
+    },
+    "cleanup": {
+      "container": [],
+      "network": [],
+      "volume": []
+    },
+    "heavyLockReacquiredAndReleased": true,
+    "samplesHeadroom": {
+      "cFreeBytes": 38091382784,
+      "eFreeBytes": 1165128359936,
+      "windowsFreeKiB": 140106120,
+      "vmAvailableKiB": 119908464
+    },
+    "cgroups": {
+      "db": {
+        "memoryPeakBytes": 903352320,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 101938998,
+          "user_usec": 90316271,
+          "system_usec": 11622726,
+          "nr_periods": 1023,
+          "nr_throttled": 72,
+          "throttled_usec": 21781164,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "seed": {
+        "memoryPeakBytes": 463331328,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 6442450944,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 5191675,
+          "user_usec": 4753775,
+          "system_usec": 437899,
+          "nr_periods": 224,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "client": {
+        "memoryPeakBytes": 282054656,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 3221225472,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 5893635,
+          "user_usec": 5430311,
+          "system_usec": 463323,
+          "nr_periods": 207,
+          "nr_throttled": 0,
+          "throttled_usec": 0,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "api": {
+        "memoryPeakBytes": 1670561792,
+        "cpuMax": "200000 100000",
+        "memoryMaxBytes": 4294967296,
+        "swapMaxBytes": 0,
+        "counters": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "usage_usec": 31333657,
+          "user_usec": 27382297,
+          "system_usec": 3951359,
+          "nr_periods": 236,
+          "nr_throttled": 87,
+          "throttled_usec": 10188923,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "nodeMaxRssKiB": 1632844
+      }
+    },
+    "clientExit": 1,
+    "reportedOutcome": {
+      "size": 1,
+      "samples": 20,
+      "timeouts": 0,
+      "p95": 14963.38186,
+      "errors": 0,
+      "passed": false
+    },
+    "samples": [
+      {
+        "size": 1,
+        "id": "e-1-0-0",
+        "ms": 6667.308352999999,
+        "editMs": 589.6881899999998,
+        "pending": 27
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-1",
+        "ms": 6961.303865,
+        "editMs": 699.1682930000002,
+        "pending": 28
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-2",
+        "ms": 8476.61765,
+        "editMs": 913.9374090000001,
+        "pending": 42
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-3",
+        "ms": 9252.344051999999,
+        "editMs": 1077.3647809999998,
+        "pending": 50
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-4",
+        "ms": 8174.2209139999995,
+        "editMs": 854.6378609999997,
+        "pending": 39
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-5",
+        "ms": 10866.689185,
+        "editMs": 1494.4012979999998,
+        "pending": 63
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-6",
+        "ms": 8881.598042000001,
+        "editMs": 1001.4965950000001,
+        "pending": 45
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-7",
+        "ms": 11567.19925,
+        "editMs": 1410.727867,
+        "pending": 71
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-8",
+        "ms": 9962.998065,
+        "editMs": 1214.9431149999996,
+        "pending": 54
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-9",
+        "ms": 12333.811055000002,
+        "editMs": 1560.1047250000001,
+        "pending": 78
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-10",
+        "ms": 7778.032716000001,
+        "editMs": 777.3237199999999,
+        "pending": 36
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-11",
+        "ms": 12853.185237000002,
+        "editMs": 1810.4736460000004,
+        "pending": 82
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-12",
+        "ms": 12148.537747999999,
+        "editMs": 1137.2155419999995,
+        "pending": 79
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-13",
+        "ms": 13489.589435,
+        "editMs": 2214.4816090000004,
+        "pending": 89
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-14",
+        "ms": 13034.527897,
+        "editMs": 1945.4519220000002,
+        "pending": 84
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-15",
+        "ms": 13668.644683000002,
+        "editMs": 2375.368745,
+        "pending": 92
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-16",
+        "ms": 14056.020922000002,
+        "editMs": 2642.086247,
+        "pending": 96
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-17",
+        "ms": 14330.573225,
+        "editMs": 2759.8819459999995,
+        "pending": 97
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-18",
+        "ms": 16571.521622,
+        "editMs": 2936.4764550000004,
+        "pending": 120
+      },
+      {
+        "size": 1,
+        "id": "e-1-0-19",
+        "ms": 14963.38186,
+        "editMs": 3130.563293,
+        "pending": 105
+      }
+    ],
+    "verifiedArtifacts": 20,
+    "wallSecondsUntilSqlSnapshot": 16.589,
+    "successfulEditToReadyMs": {
+      "p50": 11567.199,
+      "p95": 14963.382,
+      "max": 16571.522
+    },
+    "successfulPutMs": {
+      "p50": 1410.728,
+      "p95": 2936.476,
+      "max": 3130.563
+    },
+    "successfulPutToReadyMs": {
+      "p50": 10156.471,
+      "p95": 11832.819,
+      "max": 13635.045
+    },
+    "sqlTotals": {
+      "fullRead": {
+        "calls": 4,
+        "rows": 160000,
+        "ms": 3187.714,
+        "temp_blks_read": 65068,
+        "temp_blks_written": 65144
+      },
+      "signature": {
+        "calls": 16,
+        "rows": 16,
+        "ms": 1652.253,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0
+      },
+      "standaloneGuard": {
+        "calls": 60,
+        "rows": 60,
+        "ms": 3.212,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0
+      },
+      "peering": {
+        "calls": 20,
+        "rows": 0,
+        "ms": 0.537,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0
+      },
+      "savepointUtility": {
+        "calls": 40,
+        "rows": 0,
+        "ms": 0.054,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0
+      }
+    },
+    "statements": [
+      {
+        "query": "with observed as materialized ( select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value,d.ctid::text || $12 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible from only \"public\".\"deployed_state\" d j",
+        "calls": 4,
+        "rows": 160000,
+        "temp_blks_read": 65068,
+        "temp_blks_written": 65144,
+        "ms": 3187.714
+      },
+      {
+        "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as engine_version from version_commit where number=$2 ), modern as",
+        "calls": 4,
+        "rows": 720008,
+        "temp_blks_read": 52108,
+        "temp_blks_written": 52172,
+        "ms": 2381.955
+      },
+      {
+        "query": "with tuples as ( select d.ctid::text || $14 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible,d.kind,d.resource_id from only \"public\".\"deployed_state\" d join only \"public\".\"environment\" e on e.id=d.environm",
+        "calls": 16,
+        "rows": 16,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1652.253
+      },
+      {
+        "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) order by \"kind\", \"id\"",
+        "calls": 4,
+        "rows": 200000,
+        "temp_blks_read": 6408,
+        "temp_blks_written": 6424,
+        "ms": 642.794
+      },
+      {
+        "query": "with active as ( select object_id,instance_admin,$5 as kind, case when group_checked_at > clock_timestamp()-interval $6 then group_ids end as groups from auth_session where tenant_id=$1 and session_hash=$2 and object_id=",
+        "calls": 4251,
+        "rows": 4251,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 440.042
+      },
+      {
+        "query": "with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from preview_request q using current_set s where q.set_id=s.id and q.",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 257.493
+      },
+      {
+        "query": "select s.id as \"setId\",s.description,s.ticket,(select jsonb_build_object($8,q.id,$9,q.due_at,$10,q.after_retranslation) from scheduled_commit q where q.set_id=s.id) as schedule,(select case when action=$11 then reason en",
+        "calls": 1397,
+        "rows": 1397,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 149.122
+      },
+      {
+        "query": "with legacy as ( select inventory,internal_address_space from legacy_version_translation where version=$1 ), facts as materialized ( select kind,id,value from version_fact where first_version<=$2 and (end_version is null",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 144.784
+      },
+      {
+        "query": "update \"auth_session\" set \"idle_until\" = clock_timestamp() + interval $3 where \"session_hash\" = $1 and \"tenant_id\" = $2 and \"expires_at\" > clock_timestamp() and \"idle_until\" > clock_timestamp() returning \"object_id\", \"di",
+        "calls": 1417,
+        "rows": 1417,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 138.414
+      },
+      {
+        "query": "select pg_advisory_xact_lock($1, $2)",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 41.866
+      },
+      {
+        "query": "select \"object_id\" from \"user_preferences\" where \"tenant_id\" = $1 and \"object_id\" = $2 for share",
+        "calls": 1397,
+        "rows": 1397,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 33.252
+      },
+      {
+        "query": "select \"singleton\" from \"instance_commit_policy\" where \"singleton\" = $1 for share",
+        "calls": 1417,
+        "rows": 1417,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 33.194
+      },
+      {
+        "query": "update preview_request set claim_until=clock_timestamp()+interval $4 where set_id=$1 and revision=$2 and claim=$3 returning set_id",
+        "calls": 272,
+        "rows": 269,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 30.698
+      },
+      {
+        "query": "select \"language\", \"theme\" from \"user_preferences\" where (\"tenant_id\" = $1 and \"object_id\" = $2)",
+        "calls": 1417,
+        "rows": 1417,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 26.777
+      },
+      {
+        "query": "select $4 from change_set c join zone_operation z on z.set_id=c.id and z.verb=$5 and z.pins ? $6 join zone_import_snapshot s on s.set_id=z.set_id and s.nsg_id=lower(z.pins#>>$7) join network_observation o on o.environmen",
+        "calls": 1397,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 26.002
+      },
+      {
+        "query": "update \"change_set\" set \"revision\" = $1 where \"id\" = $2",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 20.129
+      },
+      {
+        "query": "select checked_at,check_pending,since,reason,identity_pending,object_id,client_id,pending_marker,azure_version,acknowledged_version,version_floor,checked_at is null or checked_at<=clock_timestamp()-interval $1 as stale f",
+        "calls": 1417,
+        "rows": 1417,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 19.122
+      },
+      {
+        "query": "start transaction isolation level read committed",
+        "calls": 2854,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 15.691
+      },
+      {
+        "query": "insert into \"change_set\" (\"tenant_id\", \"owner_id\", \"base_version\") values ($1, $2, $3) returning *",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 14.756
+      },
+      {
+        "query": "insert into \"audit_entry\" (\"tenantId\", \"actorId\", \"actor\", \"kind\", \"result\", \"action\", \"setId\", \"subject\", \"reason\", \"ticket\", \"scopes\", \"id\", \"timestamp\", \"previousHash\", \"hash\") values ($1, $2, $3, $4, $5, $6, $7, $8, ",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 12.83
+      },
+      {
+        "query": "select min(a.revision) as revision from change_set_approval a join change_set_submission s using(set_id) where a.set_id=$1 and a.invalidated_at is null and s.revision=$2 and a.revision < s.revision",
+        "calls": 1397,
+        "rows": 1397,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 11.561
+      },
+      {
+        "query": "insert into \"current_change_set\" (\"tenant_id\", \"owner_id\", \"set_id\") values ($1, $2, $3) on conflict (\"tenant_id\", \"owner_id\") do update set \"set_id\" = \"excluded\".\"set_id\", \"token\" = \"excluded\".\"token\" returning \"token\"",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 8.716
+      },
+      {
+        "query": "select pg_advisory_xact_lock_shared($1, $2)",
+        "calls": 1417,
+        "rows": 1417,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 7.023
+      },
+      {
+        "query": "insert into \"rule_operation\" (\"verb\", \"value\", \"previous_id\", \"next_id\", \"set_id\", \"revision\", \"rule_id\", \"author_tenant\", \"author_id\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 5.077
+      },
+      {
+        "query": "select pg_catalog.jsonb_build_array( pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(), $1::text,$2::text,pg_catalog.pg_relation_filenode($3::oid::regclass), i.id,r.handled_markers,g.stamp ",
+        "calls": 44,
+        "rows": 44,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 4.767
+      },
+      {
+        "query": "select \"delivered\" from \"audit_stdout\" where \"singleton\" = $1 for update",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 4.15
+      },
+      {
+        "query": "with due as ( select set_id from preview_request where due_at <= clock_timestamp() and (claim is null or claim_until <= clock_timestamp()) order by due_at,set_id limit $1 for update skip locked ) update preview_request r",
+        "calls": 44,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 3.301
+      },
+      {
+        "query": "select n.nspname as namespace, b.oid::text as oid from pg_catalog.pg_class b join pg_catalog.pg_namespace n on n.oid=b.relnamespace join pg_catalog.pg_class g on g.relnamespace=n.oid and g.relname=$1 join pg_catalog.pg_c",
+        "calls": 44,
+        "rows": 44,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 3.173
+      },
+      {
+        "query": "commit",
+        "calls": 2874,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.991
+      },
+      {
+        "query": "select pg_catalog.json_build_array( pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(), pg_catalog.pg_relation_filenode($1::oid::regclass) )::text || $23 || (select pg_catalog.json_build_arr",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.905
+      },
+      {
+        "query": "select has_table_privilege($1,$2) and has_table_privilege($3,$4) and has_table_privilege($5,$6) and has_table_privilege($7,$8) as direct",
+        "calls": 40,
+        "rows": 40,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.378
+      },
+      {
+        "query": "select \"queryid\", \"query\", \"total_exec_time\", \"calls\", \"rows\", \"temp_blks_read\", \"temp_blks_written\" from \"public\".\"pg_stat_statements\"",
+        "calls": 1,
+        "rows": 430,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.313
+      },
+      {
+        "query": "select c.oid::text,c.relname,a.object_names as names from pg_catalog.pg_class c cross join lateral pg_catalog.pg_identify_object_as_address($1::regclass,c.oid,$2) a where c.oid in (pg_catalog.to_regclass($3),pg_catalog.t",
+        "calls": 20,
+        "rows": 40,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.277
+      },
+      {
+        "query": "select jsonb_build_array( current_database(),current_schema(),current_user,pg_postmaster_start_time(), pg_relation_filenode($3),i.id,r.handled_markers,c.number,c.set_id,c.edit_token )::text as key from version_commit c c",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 1.147
+      },
+      {
+        "query": "select * from \"rule_operation\" where \"set_id\" = $1 order by \"revision\"",
+        "calls": 40,
+        "rows": 40,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.961
+      },
+      {
+        "query": "select * from \"audit_entry\" where \"id\" > $1 order by \"id\" limit $2",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.674
+      },
+      {
+        "query": "update \"audit_stdout\" set \"delivered\" = $1 where \"singleton\" = $2",
+        "calls": 16,
+        "rows": 16,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.671
+      },
+      {
+        "query": "select \"id\", \"hash\" from \"audit_entry\" order by \"id\" desc limit $1",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.61
+      },
+      {
+        "query": "select \"object_id\" from \"user_preferences\" where (\"tenant_id\" = $1 and \"object_id\" = $2) for update",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.54
+      },
+      {
+        "query": "select o.snapshot->$2 as vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=$1 order by e.id",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.537
+      },
+      {
+        "query": "select \"number\" from \"rule_base_version\" order by \"number\" desc limit $1",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.469
+      },
+      {
+        "query": "select \"base_version\", \"tenant_id\", inventory_adopt as \"adopt\", retranslation_engine as \"retranslationEngine\" from \"change_set\" where \"id\" = $1 and \"revision\" = $2 and \"discarded\" = $3",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.464
+      },
+      {
+        "query": "select \"token\", \"set_id\" from \"current_change_set\" where \"tenant_id\" = $1 and \"owner_id\" = $2",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.388
+      },
+      {
+        "query": "select revision,folder_id,name,verb,members,author_id, case when revision=max(revision) over () then layout end as layout from ( select * from folder_operation where set_id=$1 and revision<=$2 union all select (jsonb_pop",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.367
+      },
+      {
+        "query": "select s.id from change_set s where s.tenant_id=$1 and (s.owner_id=$2 or ($3 and exists(select from change_set_coeditor m where m.set_id=s.id and m.tenant_id=s.tenant_id and m.editor_id=lower($4)))) and (s.id=$5::uuid or",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.279
+      },
+      {
+        "query": "select statement_timestamp(),state,coalesce(wait_event_type,$1),coalesce(wait_event,$2),count(*) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() group by 1,2,3,4 order by 2,3,4",
+        "calls": 2,
+        "rows": 5,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.278
+      },
+      {
+        "query": "select has_column_privilege($1,$2,$3) and has_table_privilege($4,$5) as instance",
+        "calls": 20,
+        "rows": 20,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.244
+      },
+      {
+        "query": "select o.verb,o.value,o.author_id,o.author_tenant,coalesce(p.pins,o.pins) pins,o.revision from zone_operation o left join lateral(select pins from zone_pin_revision z where set_id=o.set_id and zone_id=o.zone_id order by ",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.228
+      },
+      {
+        "query": "select \"revision\", \"prefixes\" from \"internal_space_operation\" where \"set_id\" = $1 and \"revision\" <= $2 order by \"revision\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.201
+      },
+      {
+        "query": "select \"kind\", \"id\", \"value\" from \"rule_base_value\" where \"first_version\" <= $1 and (\"end_version\" is null or \"end_version\" > $2) and (kind=$3 or (kind=$4 and value->>$5 is not null))",
+        "calls": 40,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.179
+      },
+      {
+        "query": "select * from \"object_operation\" where \"set_id\" = $1 order by \"revision\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.174
+      },
+      {
+        "query": "select revision, additions from admin_tool_paths where tenant_id=$1",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.159
+      },
+      {
+        "query": "start transaction isolation level repeatable read",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.146
+      },
+      {
+        "query": "select kind,id,value,first_version,end_version from rule_base_value limit $1",
+        "calls": 44,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.14
+      },
+      {
+        "query": "select \"names\" from \"service_tag_catalog\"",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.089
+      },
+      {
+        "query": "update preview_request set claim=$3,claim_until=$4,due_at=clock_timestamp()+interval $5 where set_id=$1 and claim=$2",
+        "calls": 3,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.073
+      },
+      {
+        "query": "select $2 from (select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value from deployed_state d join environment e on e.id=d.environment_id where e.tenant_id=$1 order by d.kind,d.resource_id) resources limit $3",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.03
+      },
+      {
+        "query": "release savepoint $1",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.029
+      },
+      {
+        "query": "savepoint $1",
+        "calls": 20,
+        "rows": 0,
+        "temp_blks_read": 0,
+        "temp_blks_written": 0,
+        "ms": 0.025
+      }
+    ]
+  }
+}
