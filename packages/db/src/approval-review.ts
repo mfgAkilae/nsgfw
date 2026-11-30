@@ -36,7 +36,12 @@ import {
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
 import { validInventoryProposal } from "./inventory-flags.js";
-import { findingKey, precheckWaivers } from "./emergency.js";
+import {
+  coveringWaivers,
+  findingKey,
+  precheckWaivers,
+  readableWaiver,
+} from "./emergency.js";
 import { reviewedProjection } from "./preview-projection.js";
 import {
   scopedRead,
@@ -857,10 +862,15 @@ export async function submittedReviewReport(
     );
     const visibleResource = (id: string) =>
       access.instance || visibleResources.has(id.toLowerCase());
+    const canWaive =
+      "sessionHash" in actor &&
+      row.hasPreview &&
+      !row.policyPending &&
+      administers(access.grants, requirements);
     const waivers = (await precheckWaivers(trx, row.id)).filter((w) =>
       visibleResource(w.resourceId),
     );
-    const waived = new Map(waivers.map((w) => [w.key, w]));
+    const waived = coveringWaivers(row.policy_review?.findings ?? [], waivers);
     const ready = row.ready === true && !blocked && !row.policyPending;
     result.push({
       waitingForApproval:
@@ -904,15 +914,7 @@ export async function submittedReviewReport(
       }),
       ...(waivers.length && {
         waivers: waivers.map((w) =>
-          access.instance
-            ? w
-            : {
-                ...w,
-                finding: {
-                  resourceId: w.finding.resourceId,
-                  effect: w.finding.effect,
-                },
-              },
+          readableWaiver(w, { full: access.instance, canWaive }),
         ),
       }),
       ...(row.owner_id === "tool:inventory-adopt" && {
@@ -948,11 +950,7 @@ export async function submittedReviewReport(
       canReject:
         !retranslation &&
         eligible.some((r) => hasRole(access.grants, "approver", r.path)),
-      canWaive:
-        "sessionHash" in actor &&
-        row.hasPreview &&
-        !row.policyPending &&
-        administers(access.grants, requirements),
+      canWaive,
       canWithdraw:
         (
           await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(

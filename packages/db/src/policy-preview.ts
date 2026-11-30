@@ -12,8 +12,11 @@ import {
   emergencyMissing,
   emergencyScopeKey,
   findingKey,
+  coveringWaivers,
   matchPrecheckWaivers,
   precheckWaivers,
+  waiverId,
+  waiverKey,
 } from "./emergency.js";
 import { administers, reviewedChangeSet } from "./change-sets.js";
 import { heldResourceIds } from "./inventory-flags.js";
@@ -347,9 +350,17 @@ export async function draftPolicyCheck(
     const ruleId = rule?.origin.kind === "rule" ? rule.origin.ruleId : null;
     return { ...f, ruleId };
   });
+  // An admin who may waive sees the name and reason of each evaluation.
   const findings = configAfter.full
     ? evidence
-    : evidence.map((f) => ({ resourceId: f.resourceId, effect: f.effect }));
+    : evidence.map((f) => ({
+        resourceId: f.resourceId,
+        effect: f.effect,
+        ...(configAfter.canWaive && {
+          displayName: f.displayName,
+          reason: f.reason,
+        }),
+      }));
   const unverifiedDeletes = writes
     .filter(
       (w) =>
@@ -366,10 +377,9 @@ export async function draftPolicyCheck(
       ? digestEvidence(writes.map((w) => [w.resourceId, w.kind, w.target]))
       : "";
   const keys = result.findings.map(findingKey);
-  await matchPrecheckWaivers(db, setId, revision, keys);
-  const waivers = new Map(
-    (await precheckWaivers(db, setId)).map((w) => [w.key, w]),
-  );
+  await matchPrecheckWaivers(db, setId, revision, result.findings);
+  const stored = await precheckWaivers(db, setId);
+  const waivers = coveringWaivers(result.findings, stored);
   const denied = keys.filter((_, i) =>
     blockingEffect(result.findings[i]?.effect ?? ""),
   );
@@ -403,6 +413,7 @@ export async function draftPolicyCheck(
       ? {
           writeKey,
           scopeKey: config.scopeKey,
+          waiverKey: waiverKey(stored),
           version: config.version,
           policy: evidence,
           reviewKey: digestEvidence([
@@ -450,12 +461,16 @@ export async function draftPolicyCheck(
               ...(visible && waiverOf(i)),
             };
           })
-        : findings.map((f, i) => ({
-            ...f,
-            // Only a reader who sees the details or may waive needs the key.
-            ...((configAfter.full || configAfter.canWaive) && { key: keys[i] }),
-            ...waiverOf(i),
-          })),
+        : findings.map((f, i) => {
+            const finding = result.findings[i];
+            return {
+              ...f,
+              // Only a reader who sees the details or may waive needs the keys.
+              ...((configAfter.full || configAfter.canWaive) &&
+                finding && { key: keys[i], waiverId: waiverId(finding) }),
+              ...waiverOf(i),
+            };
+          }),
       ...(emergency && {
         resourceIds: [...configAfter.visible],
         reviewKey: emergency.reviewKey,

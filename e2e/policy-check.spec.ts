@@ -234,6 +234,21 @@ test("waives a deny Policy finding in Review with a reason and commits the Chang
   await waiver
     .getByLabel("Waiver reason")
     .fill("Exception EX-116 covers the management subnet");
+  // A refused grant names the missing admin role instead of a generic failure.
+  const refuse = (route: import("@playwright/test").Route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ reason: "adminRequired" }),
+        })
+      : route.continue();
+  await page.route("**/precheck-waivers", refuse);
+  await grant.click();
+  await expect(waiver.getByRole("alert")).toHaveText(
+    "Only an admin of an Affected Zone of this Change set can grant or withdraw a Pre-check waiver.",
+  );
+  await page.unroute("**/precheck-waivers", refuse);
   const granted = page.waitForResponse(
     (r) =>
       r.request().method() === "POST" && r.url().endsWith("/precheck-waivers"),
@@ -261,9 +276,13 @@ test("waives a deny Policy finding in Review with a reason and commits the Chang
   await expect(german).toContainText(
     "Waiver von Test administrator · Exception EX-116 covers the management subnet",
   );
-  await expect(
-    german.getByRole("button", { name: "Waiver zurückziehen" }),
-  ).toBeVisible();
+  // Withdraw appears once the check confirms the admin may waive.
+  const withdrawWaiver = german.getByRole("button", {
+    name: "Waiver zurückziehen",
+  });
+  await expect(withdrawWaiver).toHaveCount(0);
+  await german.getByRole("button", { name: "Azure Policy prüfen" }).click();
+  await expect(withdrawWaiver).toBeVisible();
   await german.getByRole("button", { name: "Review schließen" }).click();
 
   await page.getByRole("button", { name: "Commit", exact: true }).click();

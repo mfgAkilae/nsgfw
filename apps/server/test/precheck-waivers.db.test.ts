@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { sql } from "kysely";
 import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
@@ -10,6 +10,7 @@ import {
   db,
   edit,
   envId,
+  options,
   origin,
   readyPreview,
   restartServer,
@@ -21,6 +22,8 @@ import {
 } from "./publication-fixture.js";
 import { policyGate } from "../src/policy-precheck.js";
 import {
+  commitVersion,
+  draftPolicyCheck,
   openDatabase,
   runArmDeployment,
   waivedPolicyKeys,
@@ -37,16 +40,17 @@ interface Finding {
 }
 interface CheckedFinding extends Finding {
   key: string;
+  waiverId?: string;
   waiver?: { reason: string; grantedBy: string; grantedAt: string };
 }
 interface Waiver {
   id: string;
-  key: string;
+  keys?: string[];
   resourceId: string;
   reason: string;
   grantedBy: string;
   applies: boolean;
-  finding: Partial<Finding>;
+  findings: Partial<Finding>[];
 }
 const deny = (assignment: string, resourceId = zone.managedNsgId): Finding => ({
   resourceId,
@@ -68,8 +72,8 @@ const planned = vi.fn(() =>
     findings,
   }),
 );
-const gate = policyGate(planned, (context, keys) =>
-  waivedPolicyKeys(db, context, keys),
+const gate = policyGate(planned, (context, reported) =>
+  waivedPolicyKeys(db, context, reported),
 );
 async function policyServer() {
   findings = [];
@@ -94,17 +98,22 @@ async function check(cookies: Cookies, setId: string, revision: number) {
     findings: CheckedFinding[];
   }>();
 }
+// A key names a single deny finding; keys name every deny finding of one
+// assignment on one resource.
 const grant = (
   cookies: Cookies,
   setId: string,
-  payload: { revision: number; key: string; reason?: string },
+  {
+    key,
+    ...payload
+  }: { revision: number; key?: string; keys?: string[]; reason?: string },
 ) =>
   app.inject({
     method: "POST",
     url: setPath(setId) + "/precheck-waivers",
     headers: { origin },
     cookies,
-    payload,
+    payload: { ...payload, ...(key !== undefined && { keys: [key] }) },
   });
 const withdraw = (cookies: Cookies, setId: string, id: string) =>
   app.inject({
@@ -248,6 +257,18 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
   findings = [nsg, second];
   const before = await check(zoneAdmin, draft.setId, draft.revision);
   expect(before).toMatchObject({ blocked: true, canWaive: true });
+  // An admin of an Affected Zone sees each finding's name and reason, but not
+  // the Azure assignment without instance read.
+  expect(before.findings).toEqual(
+    [nsg, second].map((f) => ({
+      resourceId: f.resourceId,
+      effect: "Deny",
+      displayName: f.displayName,
+      reason: f.reason,
+      key: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+      waiverId: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+    })),
+  );
   const [nsgKey, secondKey] = before.findings.map((f) => f.key);
   if (!nsgKey || !secondKey) throw new Error("Missing finding keys");
   expect(nsgKey).not.toBe(secondKey);
@@ -335,11 +356,18 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
   });
   expect(granted.statusCode, granted.body).toBe(201);
   expect(granted.json()).toMatchObject({
-    key: nsgKey,
+    keys: [nsgKey],
     resourceId: zone.managedNsgId,
     reason: "False positive: the guardrail exempts this NSG",
     grantedBy: "Editor " + zoneAdminId,
-    finding: { assignmentId: nsg.assignmentId, effect: "Deny" },
+    findings: [
+      {
+        resourceId: zone.managedNsgId,
+        effect: "Deny",
+        displayName: nsg.displayName,
+        reason: nsg.reason,
+      },
+    ],
     applies: true,
   });
   const nsgId = granted.json<Waiver>().id;
@@ -367,12 +395,16 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
     true,
   );
   expect(
-    await waivedPolicyKeys(db, {
-      stage: "commit",
-      setId: other.setId,
-      revision: other.revision,
-      baseVersion: 0,
-    }),
+    await waivedPolicyKeys(
+      db,
+      {
+        stage: "commit",
+        setId: other.setId,
+        revision: other.revision,
+        baseVersion: 0,
+      },
+      findings,
+    ),
   ).toEqual(new Set());
 
   const waived = await check(zoneAdmin, draft.setId, draft.revision);
@@ -386,13 +418,20 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
   expect(list.json()).toMatchObject([
     {
       id: nsgId,
-      key: nsgKey,
+      keys: [nsgKey],
       resourceId: zone.managedNsgId,
       grantedBy: "Editor " + zoneAdminId,
-      finding: { resourceId: zone.managedNsgId, effect: "Deny" },
+      findings: [
+        {
+          resourceId: zone.managedNsgId,
+          effect: "Deny",
+          displayName: nsg.displayName,
+          reason: nsg.reason,
+        },
+      ],
     },
   ]);
-  expect(list.json<[{ finding: object }]>()[0].finding).not.toHaveProperty(
+  expect(list.json<[Waiver]>()[0].findings[0]).not.toHaveProperty(
     "assignmentId",
   );
   expect(
@@ -456,13 +495,13 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
       {
         id: string;
         policy?: { findings: CheckedFinding[] };
-        waivers?: { key: string; reason: string; grantedBy: string }[];
+        waivers?: { keys: string[]; reason: string; grantedBy: string }[];
       }[]
     >()
     .find((e) => e.id === draft.setId);
   expect(entry?.waivers).toMatchObject([
     {
-      key: nsgKey,
+      keys: [nsgKey],
       reason: "Policy owner confirmed the exemption",
       grantedBy: "Editor " + zoneAdminId,
     },
@@ -493,7 +532,7 @@ it("lets only an admin of an Affected Zone waive one deny finding on one resourc
     expect(e.subject).toBe(draft.setId + " · " + zone.managedNsgId);
     expect(e.scopes).toContain("zone:" + zone.id);
     expect(JSON.parse(e.result)).toEqual({
-      key: nsgKey,
+      keys: [nsgKey],
       assignmentId: nsg.assignmentId,
       effect: "Deny",
     });
@@ -650,16 +689,22 @@ it("lists waived findings in the Emergency Commit dialog and asks only for the o
   const owner = await session(randomUUID());
   const draft = await edit(owner, "emergency", "Emergency", "create");
   const waivedFinding = deny("emergency-waived"),
+    waivedSecond = {
+      ...waivedFinding,
+      displayName: "Second definition",
+      reason: "Denied by the second definition",
+    },
     open = deny("emergency-open");
-  findings = [waivedFinding, open];
-  const [waived, blocking] = (await check(owner, draft.setId, draft.revision))
-    .findings;
-  if (!waived || !blocking) throw new Error("Missing findings");
+  findings = [waivedFinding, waivedSecond, open];
+  const [waived, second, blocking] = (
+    await check(owner, draft.setId, draft.revision)
+  ).findings;
+  if (!waived || !second || !blocking) throw new Error("Missing findings");
   expect(
     (
       await grant(owner, draft.setId, {
         revision: draft.revision,
-        key: waived.key,
+        keys: [waived.key, second.key],
         reason: "Granted in Review",
       })
     ).statusCode,
@@ -683,9 +728,10 @@ it("lists waived findings in the Emergency Commit dialog and asks only for the o
   expect(body.blockingKeys).toEqual([blocking.key]);
   expect(body.findings).toMatchObject([
     { key: waived.key, waiver: { reason: "Granted in Review" } },
+    { key: second.key, waiver: { reason: "Granted in Review" } },
     { key: blocking.key },
   ]);
-  expect(body.findings[1]?.waiver).toBeUndefined();
+  expect(body.findings[2]?.waiver).toBeUndefined();
   const emergency = (waivers: Record<string, string>) =>
     app.inject({
       method: "POST",
@@ -710,15 +756,15 @@ it("lists waived findings in the Emergency Commit dialog and asks only for the o
   expect(published.statusCode, published.body).toBe(201);
   const { number } = published.json<{ number: number }>();
   expect(
-    await waivedPolicyKeys(db, {
-      stage: "deployment",
-      version: number,
-      environmentId: envId,
-    }),
-  ).toEqual(new Set([waived.key, blocking.key]));
+    await waivedPolicyKeys(
+      db,
+      { stage: "deployment", version: number, environmentId: envId },
+      findings,
+    ),
+  ).toEqual(new Set([waived.key, second.key, blocking.key]));
 }, 60000);
 
-it("lets the restricted API and worker roles grant, read, match and withdraw waivers but not change them", async () => {
+it("lets only the restricted API role grant and withdraw waivers, the worker read and match them, and neither change them", async () => {
   const suffix = randomUUID().replaceAll("-", "");
   const api = "api_" + suffix,
     worker = "runtime_" + suffix;
@@ -732,32 +778,38 @@ it("lets the restricted API and worker roles grant, read, match and withdraw wai
     "Grants",
     "create",
   );
-  const key = "a".repeat(64);
-  for (const role of [api, worker]) {
+  const waived = deny("role");
+  const connect = (role: string) => {
     const url = new URL(address.href);
     url.searchParams.set(
       "options",
       "-c search_path=" + schema + " -c role=" + role,
     );
-    const connection = openDatabase(url.href);
-    try {
-      await sql`insert into precheck_waiver(set_id,assignment_id,resource_id,finding_key,finding,reason,granted_by,granted_by_name)
-        values(${draft.setId},'/providers/microsoft.authorization/policyassignments/role',${zone.managedNsgId.toLowerCase()},${key},'{}'::jsonb,'Role check','admin','Admin')`.execute(
+    return openDatabase(url.href);
+  };
+  const apiDb = connect(api),
+    workerDb = connect(worker);
+  try {
+    const insert = (connection: typeof db) =>
+      sql`insert into precheck_waiver(set_id,assignment_id,resource_id,finding_keys,findings,reason,granted_by,granted_by_name)
+        values(${draft.setId},${waived.assignmentId.toLowerCase()},${zone.managedNsgId.toLowerCase()},${[
+          "a".repeat(64),
+        ]}::text[],'[]'::jsonb,'Role check','admin','Admin')`.execute(
         connection,
       );
-      // Stage 1 records whether the waived finding is still reported.
-      expect(
-        await waivedPolicyKeys(
-          connection,
-          {
-            stage: "commit",
-            setId: draft.setId,
-            revision: draft.revision,
-            baseVersion: 0,
-          },
-          ["b".repeat(64)],
-        ),
-      ).toEqual(new Set([key]));
+    await expect(insert(workerDb)).rejects.toThrow(/permission denied/);
+    await insert(apiDb);
+    const context = {
+      stage: "commit" as const,
+      setId: draft.setId,
+      revision: draft.revision,
+      baseVersion: 0,
+    };
+    for (const connection of [apiDb, workerDb]) {
+      // Stage 1 records whether the waived findings are still reported.
+      expect(await waivedPolicyKeys(connection, context, [waived])).toEqual(
+        new Set(),
+      );
       expect(
         (
           await sql<{
@@ -768,24 +820,35 @@ it("lets the restricted API and worker roles grant, read, match and withdraw wai
         ).rows,
       ).toEqual([{ applies: false }]);
       expect(
-        await waivedPolicyKeys(connection, {
-          stage: "deployment",
-          version: 1,
-          environmentId: envId,
-        }),
+        await waivedPolicyKeys(
+          connection,
+          { stage: "deployment", version: 1, environmentId: envId },
+          [waived],
+        ),
       ).toEqual(new Set());
-      for (const column of ["reason", "finding_key", "granted_by"])
+      for (const column of ["reason", "finding_keys", "granted_by"])
         await expect(
-          sql`update precheck_waiver set ${sql.ref(column)}='Changed'`.execute(
+          sql`update precheck_waiver set ${sql.ref(column)}=${column === "finding_keys" ? sql`'{}'` : sql`'Changed'`}`.execute(
             connection,
           ),
         ).rejects.toThrow(/permission denied/);
-      await sql`delete from precheck_waiver where set_id=${draft.setId}`.execute(
+    }
+    const remove = (connection: typeof db) =>
+      sql`delete from precheck_waiver where set_id=${draft.setId}`.execute(
         connection,
       );
-    } finally {
-      await connection.destroy();
-    }
+    await expect(remove(workerDb)).rejects.toThrow(/permission denied/);
+    await remove(apiDb);
+    expect(
+      (
+        await sql`select from precheck_waiver where set_id=${draft.setId}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await apiDb.destroy();
+    await workerDb.destroy();
   }
 }, 60000);
 
@@ -889,12 +952,26 @@ it("lets an admin of an Affected Zone who is no participant waive and withdraw o
   expect(granted.statusCode, granted.body).toBe(201);
   const firstId = granted.json<Waiver>().id;
   expect(await listed(admin, draft.setId)).toMatchObject([
-    { id: firstId, key: firstKey, applies: true },
+    { id: firstId, keys: [firstKey], applies: true },
   ]);
   expect(await reviewed(instanceAdmin, draft.setId)).toMatchObject({
     state: "submitted",
     revision: draft.revision,
     waivers: [{ id: firstId, reason: "Exempted after Submit", applies: true }],
+  });
+  // An approver who may not waive sees the decision without the details or keys.
+  const approverView = (await reviewed(elsewhere, draft.setId))?.waivers;
+  expect(approverView).toMatchObject([
+    {
+      id: firstId,
+      reason: "Exempted after Submit",
+      findings: [{ resourceId: zone.managedNsgId, effect: "Deny" }],
+    },
+  ]);
+  expect(approverView?.[0]).not.toHaveProperty("keys");
+  expect(approverView?.[0]?.findings[0]).toEqual({
+    resourceId: zone.managedNsgId,
+    effect: "Deny",
   });
 
   const approved = await decide(
@@ -941,7 +1018,7 @@ it("lets an admin of an Affected Zone who is no participant waive and withdraw o
   expect(await reviewed(instanceAdmin, draft.setId)).toMatchObject({
     state: "approved",
     revision: draft.revision,
-    waivers: [{ key: secondKey }],
+    waivers: [{ keys: [secondKey] }],
   });
   expect(
     (
@@ -992,7 +1069,7 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
   });
   expect(granted.statusCode, granted.body).toBe(201);
   const waiver = granted.json<Waiver>();
-  expect(waiver).toMatchObject({ key: first.key, applies: true });
+  expect(waiver).toMatchObject({ keys: [first.key], applies: true });
   expect(waiver.id).toMatch(/^[0-9a-f]{64}$/);
   expect(waiver.id).not.toBe(first.key);
   await describe(owner, draft.setId);
@@ -1011,7 +1088,7 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
   const [next] = changed.findings;
   if (!next) throw new Error("Missing finding");
   expect(await listed(owner, draft.setId)).toMatchObject([
-    { id: waiver.id, key: first.key, applies: false },
+    { id: waiver.id, keys: [first.key], applies: false },
   ]);
   expect(await reviewed(owner, draft.setId)).toMatchObject({
     waivers: [{ id: waiver.id, applies: false }],
@@ -1038,16 +1115,20 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
   expect(replaced.statusCode, replaced.body).toBe(201);
   expect(replaced.json()).toMatchObject({
     id: waiver.id,
-    key: next.key,
+    keys: [next.key],
     applies: true,
-    finding: { reason: "A tightened restriction" },
+    findings: [{ reason: "A tightened restriction" }],
   });
   expect(await listed(owner, draft.setId)).toMatchObject([
-    { id: waiver.id, key: next.key, reason: "Tightened restriction exempted" },
+    {
+      id: waiver.id,
+      keys: [next.key],
+      reason: "Tightened restriction exempted",
+    },
   ]);
   expect(
     (
-      await sql`select assignment_id,resource_id,finding_key from precheck_waiver where set_id=${draft.setId}::uuid`.execute(
+      await sql`select assignment_id,resource_id,finding_keys from precheck_waiver where set_id=${draft.setId}::uuid`.execute(
         db,
       )
     ).rows,
@@ -1055,7 +1136,7 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
     {
       assignment_id: original.assignmentId.toLowerCase(),
       resource_id: zone.managedNsgId.toLowerCase(),
-      finding_key: next.key,
+      finding_keys: [next.key],
     },
   ]);
   findings = [original];
@@ -1067,15 +1148,15 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
   const audit = (await waiverAudit(draft.setId)).rows;
   expect(audit.map((e) => JSON.parse(e.result) as unknown)).toEqual([
     {
-      key: first.key,
+      keys: [first.key],
       assignmentId: original.assignmentId,
       effect: "Deny",
     },
     {
-      key: next.key,
+      keys: [next.key],
       assignmentId: original.assignmentId,
       effect: "Deny",
-      replaced: first.key,
+      replaced: [first.key],
     },
   ]);
 
@@ -1083,4 +1164,343 @@ it("keys a waiver by assignment and resource, replaces it on a new grant and sho
   expect((await withdraw(owner, draft.setId, next.key)).statusCode).toBe(404);
   expect((await withdraw(owner, draft.setId, waiver.id)).statusCode).toBe(204);
   expect(await listed(owner, draft.setId)).toEqual([]);
+}, 60000);
+
+it("shows a co-editor only the waivers on the Zones it can read, and the keys only to who may waive", async () => {
+  await sql`update instance_commit_policy set sharing_enabled=true`.execute(db);
+  await addSecondZone("other", zone.settings.egressPosture, true);
+  await policyServer();
+  const owner = await session(randomUUID());
+  const coEditorId = randomUUID(),
+    coEditor = await session(coEditorId, false);
+  expect(
+    (await assign(owner, coEditorId, "zone:" + zone.id, "editor")).statusCode,
+  ).toBe(204);
+  const draft = await edit(owner, "crossing", "Crossing", "create", {
+    action: "allow",
+    destination: ["other"],
+  });
+  const share = async (cookies: Cookies, url: string) => {
+    const { token } = (
+      await app.inject({ url: "/api/change-sets", cookies })
+    ).json<{ token: string }>();
+    const response = await app.inject({
+      method: "PUT",
+      url,
+      headers: { origin },
+      cookies,
+      payload: { token },
+    });
+    expect(response.statusCode, response.body).toBe(204);
+  };
+  await share(owner, setPath(draft.setId) + "/co-editors/" + coEditorId);
+  await share(coEditor, setPath(draft.setId) + "/current");
+
+  const own = deny("own-zone"),
+    foreign = deny("foreign-zone", zone.managedNsgId + "-b");
+  findings = [own, foreign];
+  const checked = await check(owner, draft.setId, draft.revision);
+  for (const finding of checked.findings)
+    expect(
+      (
+        await grant(owner, draft.setId, {
+          revision: draft.revision,
+          key: finding.key,
+          reason: "Exempted " + finding.assignmentId,
+        })
+      ).statusCode,
+    ).toBe(201);
+  expect(await listed(owner, draft.setId)).toHaveLength(2);
+
+  // The co-editor edits Zone A only: it reads the decision on Zone A, nothing
+  // of Zone B, and neither the evaluations nor the keys.
+  const shown = await listed(coEditor, draft.setId);
+  expect(shown).toEqual([
+    {
+      id: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+      resourceId: zone.managedNsgId,
+      findings: [{ resourceId: zone.managedNsgId, effect: "Deny" }],
+      reason: "Exempted " + own.assignmentId,
+      grantedBy: expect.any(String) as unknown,
+      grantedAt: expect.any(String) as unknown,
+      applies: true,
+    },
+  ]);
+  const text = JSON.stringify(shown).toLowerCase();
+  expect(text).not.toContain((zone.managedNsgId + "-b").toLowerCase());
+  expect(text).not.toContain("foreign-zone");
+}, 60000);
+
+it("lets one waiver cover every deny evaluation of one assignment on one resource and blocks again when they change", async () => {
+  await policyServer();
+  const owner = await session(randomUUID());
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/instance/approval",
+        headers: { origin },
+        cookies: owner,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const draft = await edit(owner, "initiative", "Initiative", "create");
+  // An initiative reports one evaluation per denying definition.
+  const initiative = deny("initiative");
+  const ports = {
+      ...initiative,
+      displayName: "Allowed ports",
+      reason: "Port 22 is not allowed",
+    },
+    sources = {
+      ...initiative,
+      displayName: "Allowed sources",
+      reason: "Internet sources are not allowed",
+    },
+    logs = {
+      ...initiative,
+      displayName: "Flow logs",
+      reason: "Flow logs are required",
+    },
+    separate = deny("separate");
+  const stage1 = {
+    stage: "commit" as const,
+    setId: draft.setId,
+    revision: draft.revision,
+    baseVersion: 0,
+  };
+  findings = [ports, sources];
+  const checked = await check(owner, draft.setId, draft.revision);
+  expect(checked.blocked).toBe(true);
+  const [a, b] = checked.findings;
+  if (!a || !b) throw new Error("Missing findings");
+  expect(a.waiverId).toMatch(/^[0-9a-f]{64}$/);
+  expect(b.waiverId).toBe(a.waiverId);
+
+  // The waiver names every deny evaluation of the assignment on the resource.
+  const partial = await grant(owner, draft.setId, {
+    revision: draft.revision,
+    key: a.key,
+    reason: "Only one definition",
+  });
+  expect(partial.statusCode).toBe(409);
+  expect(partial.json()).toEqual({ reason: "findingChanged" });
+  const granted = await grant(owner, draft.setId, {
+    revision: draft.revision,
+    keys: [b.key, a.key],
+    reason: "The initiative exempts this NSG",
+  });
+  expect(granted.statusCode, granted.body).toBe(201);
+  expect(granted.json()).toMatchObject({
+    id: a.waiverId,
+    keys: [a.key, b.key].sort(),
+    applies: true,
+  });
+  expect(
+    granted
+      .json<Waiver>()
+      .findings.map((f) => f.displayName)
+      .sort(),
+  ).toEqual(["Allowed ports", "Allowed sources"]);
+  const waived = await check(owner, draft.setId, draft.revision);
+  expect(waived.blocked).toBe(false);
+  expect(waived.findings.map((f) => f.waiver?.reason)).toEqual([
+    "The initiative exempts this NSG",
+    "The initiative exempts this NSG",
+  ]);
+  expect(await gate([], stage1)).toBe(null);
+
+  // One more or one fewer evaluation is a changed finding: it blocks again.
+  for (const changed of [[ports, sources, logs], [ports]]) {
+    findings = changed;
+    const result = await check(owner, draft.setId, draft.revision);
+    expect(result.blocked).toBe(true);
+    expect(result.findings.filter((f) => f.waiver)).toEqual([]);
+    expect(await listed(owner, draft.setId)).toMatchObject([
+      { applies: false },
+    ]);
+    expect(await gate([], stage1)).toBe("Azure Policy denies a planned write.");
+    expect(await listed(owner, draft.setId)).toMatchObject([
+      { applies: false },
+    ]);
+  }
+
+  // A second assignment on the same resource needs its own waiver.
+  findings = [ports, sources, separate];
+  const mixed = await check(owner, draft.setId, draft.revision);
+  expect(mixed.blocked).toBe(true);
+  expect(mixed.findings.filter((f) => f.waiver)).toHaveLength(2);
+  const other = mixed.findings.find(
+    (f) => f.assignmentId === separate.assignmentId,
+  );
+  if (!other) throw new Error("Missing finding");
+  expect(other.waiverId).not.toBe(a.waiverId);
+  expect(await gate([], stage1)).toBe("Azure Policy denies a planned write.");
+  expect(
+    (
+      await grant(owner, draft.setId, {
+        revision: draft.revision,
+        key: other.key,
+        reason: "A separate exemption",
+      })
+    ).statusCode,
+  ).toBe(201);
+  expect((await check(owner, draft.setId, draft.revision)).blocked).toBe(false);
+  expect(await listed(owner, draft.setId)).toMatchObject([
+    { applies: true },
+    { applies: true },
+  ]);
+
+  // Stage 1 lets the Commit through, and stage 2 the write.
+  const committed = await commit(owner, await current(owner));
+  expect(committed.statusCode, committed.body).toBe(201);
+  const stage2 = {
+    stage: "deployment" as const,
+    version: committed.json<{ number: number }>().number,
+    environmentId: envId,
+  };
+  expect(await gate([], stage2)).toBe(null);
+  findings = [ports, sources, logs, separate];
+  expect(await gate([], stage2)).toBe("Azure Policy denies a planned write.");
+}, 60000);
+
+it("refuses a Commit when a waiver changes between stage 1 and the Version", async () => {
+  let race: (() => Promise<void>) | undefined;
+  findings = [];
+  await restartServer("app", {
+    checkPlannedPolicies: planned,
+    commitPrecheck: async (writes, context) => {
+      const result = await gate(writes, context);
+      const hook = race;
+      race = undefined;
+      await hook?.();
+      return result;
+    },
+  });
+  const owner = await session(randomUUID());
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/instance/approval",
+        headers: { origin },
+        cookies: owner,
+        payload: { level: "none" },
+      })
+    ).statusCode,
+  ).toBe(204);
+  const draft = await edit(owner, "raced", "Raced", "create");
+  findings = [deny("raced-guard")];
+  const [first] = (await check(owner, draft.setId, draft.revision)).findings;
+  if (!first) throw new Error("Missing finding");
+  const granted = await grant(owner, draft.setId, {
+    revision: draft.revision,
+    key: first.key,
+    reason: "Exempted before the Commit",
+  });
+  expect(granted.statusCode, granted.body).toBe(201);
+
+  // Stage 1 passes with the waiver; the admin withdraws it before the Version.
+  race = async () => {
+    const withdrawn = await withdraw(
+      owner,
+      draft.setId,
+      granted.json<Waiver>().id,
+    );
+    expect(withdrawn.statusCode, withdrawn.body).toBe(204);
+  };
+  const refused = await commit(owner, await current(owner));
+  expect(refused.statusCode, refused.body).toBe(409);
+  expect(refused.json()).toEqual({ reason: "precheckWaiversChanged" });
+  expect(race).toBeUndefined();
+  const versions = () =>
+    sql`select from version_commit where set_id=${draft.setId}::uuid`.execute(
+      db,
+    );
+  expect((await versions()).rows).toEqual([]);
+  // Without the waiver, stage 1 stops the next attempt.
+  expect((await commit(owner, await current(owner))).json()).toEqual({
+    reason: "precheckFailed",
+    detail: "Azure Policy denies a planned write.",
+  });
+  expect((await versions()).rows).toEqual([]);
+}, 60000);
+
+it("refuses an Emergency Commit when a waiver changes after its pre-check", async () => {
+  await policyServer();
+  const ownerId = randomUUID(),
+    owner = await session(ownerId);
+  const draft = await edit(owner, "emergency-raced", "Emergency", "create");
+  findings = [deny("emergency-raced")];
+  const [first] = (await check(owner, draft.setId, draft.revision)).findings;
+  if (!first) throw new Error("Missing finding");
+  const granted = await grant(owner, draft.setId, {
+    revision: draft.revision,
+    key: first.key,
+    reason: "Granted before the Emergency Commit",
+  });
+  expect(granted.statusCode, granted.body).toBe(201);
+  const actor = {
+    id: ownerId,
+    name: "Editor " + ownerId,
+    sessionHash: createHash("sha256")
+      .update(owner["__Host-nsgfw-session"])
+      .digest("base64url"),
+  };
+  const policy = await draftPolicyCheck(
+    db,
+    tenantId,
+    actor,
+    draft.setId,
+    draft.revision,
+    planned,
+    undefined,
+    "emergency",
+  );
+  expect(policy.status).toBe(200);
+  if (!policy.emergency || !policy.body.reviewKey)
+    throw new Error("Missing Emergency evidence");
+  expect(policy.emergency.blockingKeys).toEqual([]);
+
+  // The waiver is withdrawn after the dialog's pre-check, before the Version.
+  expect(
+    (await withdraw(owner, draft.setId, granted.json<Waiver>().id)).statusCode,
+  ).toBe(204);
+  const result = await commitVersion(
+    db,
+    actor,
+    {
+      tenantId,
+      accessContact: options.accessContact,
+      publicOrigin: origin,
+      paths: options.paths,
+    },
+    {
+      setId: draft.setId,
+      revision: draft.revision,
+      token: draft.token,
+      description: "Emergency after a withdrawn waiver",
+      emergency: {
+        reason: "Outage",
+        reviewKey: policy.body.reviewKey,
+        waivers: {},
+      },
+    },
+    gate,
+    undefined,
+    undefined,
+    policy.emergency,
+  );
+  expect(result).toEqual({
+    status: 409,
+    body: { reason: "policyReviewChanged" },
+  });
+  expect(
+    (
+      await sql`select from version_commit where set_id=${draft.setId}::uuid`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
 }, 60000);

@@ -125,7 +125,7 @@ export function versionRoutes(
   );
   app.post<{
     Params: { id: string };
-    Body: { revision: number; key: string; reason: string };
+    Body: { revision: number; keys: string[]; reason: string };
   }>(
     "/api/change-sets/:id/precheck-waivers",
     {
@@ -134,10 +134,16 @@ export function versionRoutes(
         body: {
           type: "object",
           additionalProperties: false,
-          required: ["revision", "key", "reason"],
+          required: ["revision", "keys", "reason"],
           properties: {
             revision: { ...integer, minimum: 1 },
-            key: digest,
+            keys: {
+              type: "array",
+              items: digest,
+              minItems: 1,
+              maxItems: 100,
+              uniqueItems: true,
+            },
             reason: { type: "string", pattern: "\\S", maxLength: 2000 },
           },
         },
@@ -155,7 +161,7 @@ export function versionRoutes(
         who,
         req.params.id,
         req.body.revision,
-        req.body.key,
+        req.body.keys,
         req.body.reason,
         options.checkPlannedPolicies,
         options.paths,

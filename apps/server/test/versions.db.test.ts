@@ -6140,8 +6140,10 @@ it("returns only scoped resource and effect to an Environment editor", async () 
     headers: { origin },
   });
   expect(response.statusCode, response.body).toBe(200);
+  // An editor who may not waive gets neither the details nor the keys.
   expect(response.json()).toEqual({
     blocked: true,
+    canWaive: false,
     findings: [{ resourceId: subnet, effect: "Deny" }],
   });
 });
@@ -10601,8 +10603,8 @@ it("sends a waived write past both pre-check stages and keeps Azure's policy den
     });
   }, arm);
   const gate = vi.fn<DeploymentPrecheck>(
-    policyGate(policies, (context, findingKeys) =>
-      waivedPolicyKeys(db, context, findingKeys),
+    policyGate(policies, (context, findings) =>
+      waivedPolicyKeys(db, context, findings),
     ),
   );
   await restartServer("replica", {
@@ -10642,7 +10644,7 @@ it("sends a waived write past both pre-check stages and keeps Azure's policy den
     cookies: owner,
     payload: {
       revision: request.revision,
-      key: finding.key,
+      keys: [finding.key],
       reason: "The guard misreads tool-managed NSGs",
     },
   });

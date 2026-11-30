@@ -53,24 +53,24 @@ export function policyPrecheck(
   };
 }
 
+/** The waivers name the finding keys they let through for these findings. */
 export function policyGate(
   check: ReturnType<typeof policyPrecheck>,
   waivers?: (
     context: PrecheckContext,
-    findingKeys: string[],
+    findings: readonly ResourcePolicyFinding[],
   ) => Promise<Set<string>>,
 ): DeploymentPrecheck {
   return async (writes, context) => {
     const result = await check(writes);
-    // Stage 1 also records which waivers still match a reported finding.
+    // Stage 1 also records which waivers still match the reported findings.
     if (!result.blocked && (context.stage !== "commit" || !waivers))
       return null;
-    const keys =
-      waivers && (await waivers(context, result.findings.map(findingKey)));
+    const waived = waivers && (await waivers(context, result.findings));
     if (!result.blocked) return null;
-    if (keys && !writes.some((w) => w.reviewedDrift)) {
+    if (waived && !writes.some((w) => w.reviewedDrift)) {
       const denied = result.findings.filter((f) => blockingEffect(f.effect));
-      if (denied.length && denied.every((f) => keys.has(findingKey(f))))
+      if (denied.length && denied.every((f) => waived.has(findingKey(f))))
         return null;
     }
     return "Azure Policy denies a planned write.";

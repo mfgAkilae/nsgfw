@@ -13,7 +13,8 @@ export const previewMessages = {
     waiveDialog: "Waive…",
     waiverDialogTitle: "Pre-check waiver",
     waiverExplanation:
-      "The waiver lets this one deny finding through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while the finding stays the same. A later waiver for the same assignment and resource replaces it.",
+      "The waiver lets the deny findings of this assignment on this resource through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while Azure reports exactly these findings. A later waiver for the same assignment and resource replaces it.",
+    waiverFindings: "Waived findings",
     waiverResource: "Resource",
     waiverChangeSet: "Change set",
     grantWaiver: "Grant waiver",
@@ -21,9 +22,11 @@ export const previewMessages = {
     waivedBy: "Waived by {name} · {reason}",
     withdrawWaiver: "Withdraw waiver",
     waiverNoLongerApplies:
-      "No longer applies: the latest pre-check did not report this finding.",
+      "No longer applies: the latest pre-check reported other deny findings for this assignment and resource.",
     waiverFailed:
       "The waiver was not saved. Check Azure Policy again and retry.",
+    waiverAdminRequired:
+      "Only an admin of an Affected Zone of this Change set can grant or withdraw a Pre-check waiver.",
     computingPreview: "Computing Preview…",
     previewUnavailable: "Preview unavailable. Retrying…",
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
@@ -68,7 +71,8 @@ export const previewMessages = {
     waiveDialog: "Waiver erteilen…",
     waiverDialogTitle: "Pre-Check Waiver",
     waiverExplanation:
-      "Der Waiver lässt genau dieses Deny Finding für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange das Finding gleich bleibt. Ein späterer Waiver für dasselbe Assignment und dieselbe Resource ersetzt ihn.",
+      "Der Waiver lässt die Deny Findings dieses Assignments auf dieser Resource für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange Azure genau diese Findings meldet. Ein späterer Waiver für dasselbe Assignment und dieselbe Resource ersetzt ihn.",
+    waiverFindings: "Betroffene Findings",
     waiverResource: "Resource",
     waiverChangeSet: "Change set",
     grantWaiver: "Waiver erteilen",
@@ -76,9 +80,11 @@ export const previewMessages = {
     waivedBy: "Waiver von {name} · {reason}",
     withdrawWaiver: "Waiver zurückziehen",
     waiverNoLongerApplies:
-      "Gilt nicht mehr: Der letzte Pre-Check hat dieses Finding nicht gemeldet.",
+      "Gilt nicht mehr: Der letzte Pre-Check hat für dieses Assignment und diese Resource andere Deny Findings gemeldet.",
     waiverFailed:
       "Der Waiver wurde nicht gespeichert. Prüfe Azure Policy erneut und versuche es noch einmal.",
+    waiverAdminRequired:
+      "Nur ein Admin einer betroffenen Zone dieses Change sets kann einen Pre-Check Waiver erteilen oder zurückziehen.",
     computingPreview: "Preview wird berechnet…",
     previewUnavailable: "Preview nicht verfügbar. Neuer Versuch läuft…",
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",

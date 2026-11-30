@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { Flow } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
@@ -10,17 +11,13 @@ import {
   managementScopes,
   reviewedChangeSet,
 } from "./change-sets.js";
+import { scopedRead, withCoverage } from "./coverage-access.js";
 import {
-  scopedRead,
-  withCoverage,
-  type CoverageAccess,
-} from "./coverage-access.js";
-import {
-  blockingEffect,
+  denyGroups,
   findingKey,
   precheckWaivers,
+  readableWaiver,
   waiverId,
-  type PrecheckWaiver,
 } from "./emergency.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import {
@@ -32,22 +29,10 @@ type Db = Kysely<Database>;
 type Admin = AccessActor & { name: string };
 type Affected = Awaited<ReturnType<typeof managementScopes>>;
 
-function scopedWaiver(waiver: PrecheckWaiver, access: CoverageAccess) {
-  return access.instance
-    ? waiver
-    : {
-        ...waiver,
-        finding: {
-          resourceId: waiver.finding.resourceId,
-          effect: waiver.finding.effect,
-        },
-      };
-}
-
-/** The participants of a Change set read its waivers. Approvers and admins who
- * see it in the Review read the waivers on the resources they can read. Scoped
- * readers see the resource and the decision, the Azure details only with
- * instance read. */
+/** The participants, and the approvers and admins who see the Change set in the
+ * Review, read the waivers on the resources of the Affected Zones they can
+ * read. Scoped readers see the resource and the decision; who may waive also
+ * sees the evaluations and their keys, and the Azure details need instance read. */
 export function readPrecheckWaivers(
   db: Db,
   tenant: string,
@@ -56,29 +41,36 @@ export function readPrecheckWaivers(
 ) {
   return scopedRead(db, tenant, actor, "editor", async (trx, access) => {
     const own = (
-      await sql`select from change_set s where s.id=${setId} and not s.discarded and ${participant({ tenant, id: actor.id })}`.execute(
+      await sql<{
+        revision: number;
+      }>`select s.revision from change_set s where s.id=${setId} and not s.discarded and ${participant({ tenant, id: actor.id })}`.execute(
         trx,
       )
-    ).rows.length;
+    ).rows[0];
     const reviewed = own
       ? undefined
       : await reviewedChangeSet(trx, tenant, setId, access.grants);
     if (!own && !reviewed) return;
+    const affected =
+      reviewed?.affected ??
+      (await managementScopes(trx, tenant, setId, own?.revision ?? 0));
     const readable = new Set(
-      (reviewed?.affected ?? []).flatMap((r) =>
+      affected.flatMap((r) =>
         r.zone && access.canReadZone(r.zone)
           ? [r.zone.managedNsgId.toLowerCase(), r.zone.subnetId.toLowerCase()]
           : [],
       ),
     );
+    const reader = {
+      full: access.instance,
+      canWaive: administers(access.grants, affected),
+    };
     return (await precheckWaivers(trx, setId))
       .filter(
         (waiver) =>
-          own ||
-          access.instance ||
-          readable.has(waiver.resourceId.toLowerCase()),
+          access.instance || readable.has(waiver.resourceId.toLowerCase()),
       )
-      .map((waiver) => scopedWaiver(waiver, access));
+      .map((waiver) => readableWaiver(waiver, reader));
   });
 }
 
@@ -93,8 +85,9 @@ async function lockWaivable(
     return {
       refused: { status: 409, body: { reason: "recoveryGateClosed" } },
     } as const;
-  // FOR UPDATE conflicts with the key-share lock of a Version that commits this
-  // set, so a waiver either precedes the Commit or sees it.
+  // FOR UPDATE conflicts with the key-share lock a Commit of this set takes
+  // before it compares the waivers with those of its pre-check. A grant or
+  // withdrawal either precedes that comparison or sees the Commit.
   const own = (
     await sql<{ revision: number }>`select s.revision from change_set s
       where s.id=${setId} and not s.discarded and ${participant({ tenant, id: actor.id })} for update of s`.execute(
@@ -155,12 +148,16 @@ function waiverEvent(
   actor: Admin,
   setId: string,
   action: "waivePolicyFinding" | "withdrawPolicyWaiver",
-  finding: { resourceId: string; assignmentId?: string; effect: string },
-  key: string,
+  waiver: {
+    resourceId: string;
+    findings: readonly { assignmentId?: string; effect: string }[];
+    keys: readonly string[];
+  },
   reason: string,
   scopes: string[],
-  replaced?: string,
+  replaced?: readonly string[],
 ): AuditEvent {
+  const [finding] = waiver.findings;
   return {
     tenantId: tenant,
     actorId: actor.id,
@@ -168,28 +165,29 @@ function waiverEvent(
     kind: "changeSets",
     action,
     setId,
-    subject: setId + " · " + finding.resourceId,
+    subject: setId + " · " + waiver.resourceId,
     reason,
     result: JSON.stringify({
-      key,
-      assignmentId: finding.assignmentId,
-      effect: finding.effect,
+      keys: waiver.keys,
+      assignmentId: finding?.assignmentId,
+      effect: finding?.effect,
       ...(replaced && { replaced }),
     }),
     scopes,
   };
 }
 
-/** Runs the policy pre-check again, so only a deny finding that Azure reports
- * now for this revision can be waived. A new waiver for the same assignment and
- * resource replaces the previous one. */
+/** Runs the policy pre-check again, so only the deny findings that Azure reports
+ * now for this revision can be waived. The keys name every deny evaluation of
+ * one assignment on one resource; the waiver covers exactly these. A new waiver
+ * for the same assignment and resource replaces the previous one. */
 export async function grantPrecheckWaiver(
   db: Db,
   tenant: string,
   actor: Admin,
   setId: string,
   revision: number,
-  key: string,
+  keys: readonly string[],
   reason: string,
   check: CheckPlannedPolicies,
   paths?: readonly Flow[],
@@ -208,11 +206,21 @@ export async function grantPrecheckWaiver(
   );
   if (policy.status !== 200 || !policy.evidence)
     return { status: policy.status } as const;
-  const finding = policy.evidence.findings.find(
-    (f) => blockingEffect(f.effect) && findingKey(f) === key,
-  );
-  if (!finding)
+  const requested = [...new Set(keys)].sort();
+  const { findings } = policy.evidence;
+  const first = findings.find((f) => findingKey(f) === requested[0]);
+  const group = first && denyGroups(findings).get(waiverId(first));
+  if (!first || !group || !isDeepStrictEqual(group.keys, requested))
     return { status: 409, body: { reason: "findingChanged" } } as const;
+  const covered = [
+    ...new Map(
+      findings
+        .filter((f) => group.keys.includes(findingKey(f)))
+        .map((f) => [findingKey(f), f]),
+    ),
+  ]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, f]) => f);
   return withCoverage(
     { db, tenant, actor, currentMembership: true, lockRecovery: true },
     "existing",
@@ -229,46 +237,47 @@ export async function grantPrecheckWaiver(
       if ("refused" in target) return target.refused;
       if (target.revision !== revision)
         return { status: 409, body: { reason: "staleRevision" } } as const;
-      const assignment = finding.assignmentId.toLowerCase(),
-        resource = finding.resourceId.toLowerCase();
       const replaced = (
         await sql<{
-          key: string;
-        }>`delete from precheck_waiver where set_id=${setId} and assignment_id=${assignment} and resource_id=${resource}
-          returning finding_key as key`.execute(trx)
+          keys: string[];
+        }>`delete from precheck_waiver where set_id=${setId} and assignment_id=${group.assignmentId} and resource_id=${group.resourceId}
+          returning finding_keys as keys`.execute(trx)
       ).rows[0];
       const [row] = (
         await sql<{ grantedAt: Date }>`
-        insert into precheck_waiver(set_id,assignment_id,resource_id,finding_key,finding,reason,granted_by,granted_by_name)
-        values(${setId},${assignment},${resource},${key},${JSON.stringify(finding)}::jsonb,${reason.trim()},${actor.id},${actor.name})
+        insert into precheck_waiver(set_id,assignment_id,resource_id,finding_keys,findings,reason,granted_by,granted_by_name)
+        values(${setId},${group.assignmentId},${group.resourceId},${group.keys}::text[],${JSON.stringify(covered)}::jsonb,${reason.trim()},${actor.id},${actor.name})
         returning granted_at as "grantedAt"`.execute(trx)
       ).rows;
       if (!row) throw new Error("The waiver was not stored.");
+      const waiver = {
+        id: waiverId(first),
+        keys: group.keys,
+        resourceId: first.resourceId,
+        findings: covered,
+        reason: reason.trim(),
+        grantedBy: actor.name,
+        grantedAt: row.grantedAt.toISOString(),
+        applies: true,
+      };
       record(
         waiverEvent(
           tenant,
           actor,
           setId,
           "waivePolicyFinding",
-          finding,
-          key,
-          reason.trim(),
-          waiverScopes(target.affected, finding.resourceId),
-          replaced?.key,
+          waiver,
+          waiver.reason,
+          waiverScopes(target.affected, first.resourceId),
+          replaced?.keys,
         ),
       );
       return {
         status: 201,
-        body: {
-          id: waiverId(finding),
-          key,
-          resourceId: finding.resourceId,
-          finding,
-          reason: reason.trim(),
-          grantedBy: actor.name,
-          grantedAt: row.grantedAt.toISOString(),
-          applies: true,
-        },
+        body: readableWaiver(waiver, {
+          full: access.instance,
+          canWaive: true,
+        }),
       } as const;
     },
   );
@@ -299,9 +308,13 @@ export function withdrawPrecheckWaiver(
       const { rows } = await sql<{
         assignment: string;
         resource: string;
-        key: string;
-        finding: { resourceId: string; assignmentId?: string; effect: string };
-      }>`select assignment_id as assignment,resource_id as resource,finding_key as key,finding
+        keys: string[];
+        findings: {
+          resourceId: string;
+          assignmentId?: string;
+          effect: string;
+        }[];
+      }>`select assignment_id as assignment,resource_id as resource,finding_keys as keys,findings
         from precheck_waiver where set_id=${setId}`.execute(trx);
       const row = rows.find(
         (r) =>
@@ -312,16 +325,16 @@ export function withdrawPrecheckWaiver(
       await sql`delete from precheck_waiver where set_id=${setId} and assignment_id=${row.assignment} and resource_id=${row.resource}`.execute(
         trx,
       );
+      const resourceId = row.findings[0]?.resourceId ?? row.resource;
       record(
         waiverEvent(
           tenant,
           actor,
           setId,
           "withdrawPolicyWaiver",
-          row.finding,
-          row.key,
+          { ...row, resourceId },
           "Withdrew the Pre-check waiver",
-          waiverScopes(target.affected, row.finding.resourceId),
+          waiverScopes(target.affected, resourceId),
         ),
       );
       return { status: 204 } as const;

@@ -117,12 +117,12 @@ it("matches the waivers at stage 1 even without a deny finding and asks for them
     environmentId: "env",
   };
   expect(await gate([], commit)).toBe(null);
-  expect(waivers).toHaveBeenLastCalledWith(commit, [findingKey(audit)]);
+  expect(waivers).toHaveBeenLastCalledWith(commit, [audit]);
   expect(await gate([], deployment)).toBe(null);
   expect(waivers).toHaveBeenCalledOnce();
   findings = [deny];
   expect(await gate([], deployment)).toBe(null);
-  expect(waivers).toHaveBeenLastCalledWith(deployment, [findingKey(deny)]);
+  expect(waivers).toHaveBeenLastCalledWith(deployment, [deny]);
   findings = [deny, { ...deny, reason: "Changed" }];
   expect(await gate([], commit)).toBe("Azure Policy denies a planned write.");
 });

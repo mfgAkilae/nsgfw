@@ -142,6 +142,7 @@ export function ApprovalSetting({ fresh }: { fresh: boolean }) {
 }
 const commitErrors: Partial<Record<string, MessageId>> = {
   approvalRequired: "commitApproval",
+  precheckWaiversChanged: "commitWaiversChanged",
   adminRequired: "emergencyUnavailable",
   policyReviewChanged: "emergencyReviewChanged",
   pastExpiry: "pastExpiry",

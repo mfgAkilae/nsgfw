@@ -1036,8 +1036,8 @@ const app = await buildAppServer(undefined, {
     ),
   paths: fixturePaths,
   commitPrecheck: plannedPolicies
-    ? policyGate(plannedPolicies, (context, findingKeys) =>
-        waivedPolicyKeys(runtime, context, findingKeys),
+    ? policyGate(plannedPolicies, (context, findings) =>
+        waivedPolicyKeys(runtime, context, findings),
       )
     : () => Promise.resolve(null),
   db: runtime,
