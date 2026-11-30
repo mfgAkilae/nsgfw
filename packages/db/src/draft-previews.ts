@@ -1,4 +1,4 @@
-import { previewRuleBase } from "./rule-base-validation.js";
+import { parsePreviewRules, previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import {
   pinnedTranslation,
@@ -8,7 +8,7 @@ export { pinnedTranslation } from "./pinned-translation.js";
 import { snapshotPolicy, type ReviewedImport } from "@nsgfw/engine";
 import { sql, type Kysely, type JSONColumnType } from "kysely";
 import { readToolPaths, reviewToolPaths } from "./tool-paths.js";
-import { ruleBaseSchema, rulesAgainstCatalog } from "@nsgfw/model";
+import { ruleBaseSchema } from "@nsgfw/model";
 import type {
   DraftInput,
   Flow,
@@ -353,6 +353,16 @@ export type PreviewSource = NonNullable<
 export function materializePreview(source: PreviewSource): DraftInput {
   const { base, rules, objects, stored, resources, observedVnets } = source;
   const baseline = previewRuleBase(base, source.internalAddressSpace);
+  const operation = rules.length === 1 ? rules[0] : undefined;
+  const singleEdit =
+    !source.adopt &&
+    !source.retranslationEngine &&
+    !source.folders.length &&
+    !source.imports.length &&
+    !operation?.folder_layout &&
+    (operation?.verb === "create" || operation?.verb === "edit")
+      ? operation.value
+      : undefined;
   const candidate = {
     ...baseline,
     zones: replayZones(baseline.zones, source.zones),
@@ -508,7 +518,12 @@ export function materializePreview(source: PreviewSource): DraftInput {
       !source.zones.length && !objects.length && !source.spaceEdits.length
         ? {
             ...candidate,
-            rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
+            rules: parsePreviewRules(
+              base,
+              baseline,
+              candidate.rules,
+              singleEdit,
+            ),
           }
         : ruleBaseSchema.parse(candidate),
     stored,

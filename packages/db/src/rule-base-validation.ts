@@ -1,6 +1,7 @@
 import {
   ruleBaseSchema,
   rulesAgainstCatalog,
+  type Rule,
   type RuleBase,
 } from "@nsgfw/model";
 import {
@@ -51,4 +52,34 @@ export function previewRuleBase(
   freezeRuleBaseValue(parsed);
   previewBases.set(base, { space, base: parsed });
   return parsed;
+}
+
+/** Called only with a replay against the same catalog and internal address space. */
+export function parsePreviewRules(
+  published: PublishedRuleBase,
+  baseline: RuleBase,
+  rules: Rule[],
+  edit: Rule | undefined,
+): Rule[] {
+  const validator = rulesAgainstCatalog(baseline);
+  if (!edit || previewBases.get(published)?.base !== baseline)
+    return validator.parse(rules);
+
+  const index = rules.indexOf(edit);
+  if (index < 0) return validator.parse(rules);
+  const parsed = validator.validate([edit]);
+  // Let the original schema report all issues with their full-array paths.
+  const replacement = parsed.ok && parsed.data[0];
+  if (!replacement) return validator.parse(rules);
+  const remaining = new Set(baseline.rules);
+  for (const [i, rule] of rules.entries()) {
+    if (i === index) continue;
+    // Every other row must be a distinct member of this validated, frozen base.
+    // Its references still resolve. Rule IDs must also be unique across the edit.
+    if (!remaining.delete(rule) || rule.id === replacement.id)
+      return validator.parse(rules);
+  }
+  const result = rules.slice();
+  result[index] = replacement;
+  return result;
 }
