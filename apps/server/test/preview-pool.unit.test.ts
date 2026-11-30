@@ -4,13 +4,19 @@ import { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDatabase, type PreviewClaim } from "@nsgfw/db";
 import { Publication, type PreviewJob } from "../src/preview-publication.js";
-import { startPreviewPool } from "../src/preview-pool.js";
+import {
+  defaultPreviewWorkers,
+  startPreviewPool,
+} from "../src/preview-pool.js";
 
 class Thread extends EventEmitter {
   jobs: PreviewJob[] = [];
   terminate = vi.fn(() => Promise.resolve(0));
   unref() {}
-  constructor() {
+  constructor(
+    _url: URL,
+    readonly options: { workerData: { tenantId?: string } },
+  ) {
     super();
     threads.push(this);
   }
@@ -68,6 +74,13 @@ beforeEach(async () => {
   stop = startPreviewPool(db);
   await tick();
 });
+async function restart(options: Parameters<typeof startPreviewPool>[2]) {
+  await stop();
+  threads.length = 0;
+  claim.mockReset().mockResolvedValue(undefined);
+  release.mockClear();
+  stop = startPreviewPool(db, [], options);
+}
 afterEach(async () => {
   await stop();
   vi.useRealTimers();
@@ -173,4 +186,72 @@ it("honors shutdown while waiting for a committed Ack", async () => {
   await tick();
   expect(claim).toHaveBeenCalledTimes(1);
   expect(release).toHaveBeenCalledTimes(1);
+});
+
+it("derives the default slot count from the CPUs the process may use", () => {
+  expect(threads).toHaveLength(1);
+  expect(defaultPreviewWorkers(4)).toBe(4);
+  expect(defaultPreviewWorkers(1)).toBe(1);
+});
+
+it("starts every configured thread with its tenant before the first claim", async () => {
+  await restart({ workers: 3, tenantId: "tenant" });
+  expect(threads).toHaveLength(3);
+  for (const thread of threads)
+    expect(thread.options.workerData.tenantId).toBe("tenant");
+  expect(claim).not.toHaveBeenCalled();
+  await tick();
+  // One empty claim ends the poll for the remaining idle slots.
+  expect(claim).toHaveBeenCalledOnce();
+  let id = 0;
+  claim.mockImplementation(() =>
+    Promise.resolve({ claim: String(++id), revision: 1, set_id: String(id) }),
+  );
+  renew.mockResolvedValue(true);
+  await tick();
+  expect(threads).toHaveLength(3);
+  expect(threads.map((thread) => thread.jobs.length)).toEqual([1, 1, 1]);
+  await tick();
+  expect(claim).toHaveBeenCalledTimes(4);
+});
+
+it("terminates idle and busy threads at shutdown and starts none afterwards", async () => {
+  await restart({ workers: 4 });
+  claim.mockResolvedValueOnce({ claim: "busy", revision: 1, set_id: "busy" });
+  renew.mockResolvedValue(true);
+  await tick();
+  expect(threads[0]?.jobs).toHaveLength(1);
+  await stop();
+  expect(threads).toHaveLength(4);
+  for (const thread of threads) expect(thread.terminate).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(threads).toHaveLength(4);
+  expect(claim).toHaveBeenCalledTimes(2);
+});
+
+it("starts a replacement for a cancelled thread before the next claim", async () => {
+  const first = threads[0];
+  assert(first);
+  claim.mockResolvedValue(undefined);
+  await tick();
+  expect(first.terminate).toHaveBeenCalledOnce();
+  await tick();
+  expect(threads).toHaveLength(2);
+  expect(threads[1]?.jobs).toHaveLength(0);
+});
+
+it("replaces a thread that exited on its own only for the next claim", async () => {
+  const first = threads[0];
+  assert(first);
+  first.ack();
+  claim.mockResolvedValue(undefined);
+  await tick();
+  first.emit("exit", 1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(threads).toHaveLength(1);
+  claim.mockResolvedValueOnce({ claim: "next", revision: 1, set_id: "next" });
+  await tick();
+  expect(threads).toHaveLength(2);
+  expect(threads[1]?.jobs.map((job) => job.claim)).toEqual(["next"]);
 });

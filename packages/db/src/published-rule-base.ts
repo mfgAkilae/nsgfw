@@ -77,7 +77,11 @@ export function publishedRuleBaseReader() {
     version: number,
   ): Promise<PublishedRuleBase> => {
     const key = await identity(db, tenant, version);
-    if (key && retained?.key === key) return retained.base;
+    if (key && retained?.key === key) {
+      // Reuse extends retention. The identity key is checked on every read.
+      expiry?.refresh();
+      return retained.base;
+    }
     const base = await baseline(db, version);
     // Read-committed callers may have crossed a concurrent table change during
     // the load. Publish only when both statements observed the same stamp.

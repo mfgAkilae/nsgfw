@@ -238,8 +238,11 @@ export function previewDeployedResourcesReader() {
     const cached = retained;
     if (cached?.tenant === tenant && cached.projection === binding.key) {
       const signature = await tupleSignature(trx, tenant, binding);
-      if (retained === cached && signature === cached.signature)
+      if (retained === cached && signature === cached.signature) {
+        // Reuse extends retention. The tuple signature is checked every read.
+        expiry?.refresh();
         return cached.resources;
+      }
     }
     clear();
     const loaded = await loadResources(trx, tenant, binding);

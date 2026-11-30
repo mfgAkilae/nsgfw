@@ -140,7 +140,11 @@ export function previewTranslationReader() {
       db,
     );
     const key = identity && JSON.stringify([tenant, identity.key]);
-    if (key && cached?.key === key) return cached.translation;
+    if (key && cached?.key === key) {
+      // Reuse extends retention. The identity key is checked on every read.
+      expiry?.refresh();
+      return cached.translation;
+    }
     clear();
     const translation = await readFacts(db, version);
     if (

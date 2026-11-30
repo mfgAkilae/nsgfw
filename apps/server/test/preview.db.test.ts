@@ -3,6 +3,7 @@ import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, afterAll, expect, it } from "vitest";
 import {
+  createPreviewLoader,
   openDatabase,
   migrate,
   replaceSession,
@@ -297,6 +298,32 @@ it("debounces across API replicas, caches immutable revisions, and isolates anot
     (await replica.inject({ url: path + "3", cookies: owner })).statusCode,
   ).toBe(404);
 }, 20000);
+
+it("warms a loader with the retained inputs its first claim reuses", async () => {
+  const owner = await session("warm");
+  const draft = await edit(
+    owner,
+    (await workspace(owner)).token,
+    { ...sample, id: "warm", name: "Warm" },
+    "create",
+  );
+  if (!draft.changeSet) throw new Error("Missing Change set");
+  const loader = createPreviewLoader(db);
+  const warmed = await loader.warm(tenantId);
+  if (!warmed) throw new Error("Missing head Version");
+  expect(Object.isFrozen(warmed.base)).toBe(true);
+  expect(warmed.resources.length).toBeGreaterThan(0);
+  const source = await loader({
+    set_id: draft.changeSet.id,
+    revision: draft.changeSet.revision,
+  });
+  expect(source?.base).toBe(warmed.base);
+  expect(source?.resources).toBe(warmed.resources);
+  expect(source?.stored).toEqual(warmed.pinned?.stored);
+  expect((await createPreviewLoader(db).warm(randomUUID()))?.resources).toEqual(
+    [],
+  );
+});
 
 it("fences a superseded worker and recovers the newest revision after its worker lease expires", async () => {
   const owner = await session("recovery");

@@ -29,6 +29,7 @@ let crashWorker = false;
 const dispatches: { thread: number; job: PreviewJob }[] = [];
 const terminations: number[] = [];
 const exits: number[] = [];
+const started: number[] = [];
 
 vi.mock("node:os", async (original) => ({
   ...(await original<typeof import("node:os")>()),
@@ -51,6 +52,7 @@ vi.mock("node:worker_threads", async (original) => {
         );
         crashWorker = false;
         const thread = this.threadId;
+        started.push(thread);
         this.once("exit", () => exits.push(thread));
       }
       override postMessage(job: PreviewJob) {
@@ -133,7 +135,7 @@ beforeEach(() => {
   idleSlot = Promise.withResolvers<undefined>();
   resumePoll = Promise.withResolvers<undefined>();
   dispatches.length = terminations.length = 0;
-  exits.length = 0;
+  exits.length = started.length = 0;
   pauseAfterMiss = missed = false;
   holdDispatch = crashWorker = false;
 });
@@ -261,3 +263,16 @@ it("retires the original publisher when its fenced write loses and its Ack arriv
   );
   expect(stored.rows).toEqual([{ result: winningArtifact }]);
 }, 15000);
+
+it("starts the configured threads up front and leaves none running after shutdown", async () => {
+  allowRenew.resolve(undefined);
+  const pool = startPreviewPool(db, [], { workers: 3, tenantId: "test" });
+  stop = pool;
+  expect(started).toHaveLength(3);
+  const id = await enqueue();
+  await expect.poll(() => receipt(id), { timeout: 10000 }).toHaveLength(1);
+  expect(started).toHaveLength(3);
+  await pool();
+  await expect.poll(() => exits.length).toBe(3);
+  expect([...exits].sort()).toEqual([...started].sort());
+});

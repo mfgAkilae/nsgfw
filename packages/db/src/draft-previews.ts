@@ -25,7 +25,10 @@ import type { ArmTarget } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { ruleOperations, objectOperations } from "./effective-operations.js";
-import { publishedRuleBaseReader } from "./published-rule-base.js";
+import {
+  isRetainedRuleBase,
+  publishedRuleBaseReader,
+} from "./published-rule-base.js";
 import {
   deployedResources,
   previewDeployedResourcesReader,
@@ -231,8 +234,34 @@ export function createPreviewLoader(db: Db, deployment: readonly Flow[] = []) {
   const read = previewTranslationReader();
   const readBase = publishedRuleBaseReader();
   const readDeployed = previewDeployedResourcesReader();
-  return (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
+  const load = (claim: Pick<PreviewClaim, "set_id" | "revision">) =>
     loadPreview(db, claim, deployment, read, readBase, readDeployed);
+  /** Fill the retained inputs a claim on the head Version reads, with the
+   * same readers and isolation as a job. A cached entry is reused only after
+   * the job's own identity checks, so warming changes no Preview result. */
+  async function warm(tenant: string) {
+    const loaded = await db
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .execute(async (trx) => {
+        const head = await trx
+          .selectFrom("rule_base_version")
+          .select("number")
+          .orderBy("number", "desc")
+          .limit(1)
+          .executeTakeFirst();
+        if (!head) return;
+        const base = await readBase(trx, tenant, head.number);
+        const pinned = await read(trx, tenant, head.number);
+        const resources = await readDeployed(trx, tenant);
+        return { base, pinned, resources };
+      });
+    // Materialization parses a retained base once per worker.
+    if (loaded && isRetainedRuleBase(loaded.base))
+      previewRuleBase(loaded.base, loaded.pinned?.internalAddressSpace);
+    return loaded;
+  }
+  return Object.assign(load, { warm });
 }
 export async function loadPreviewSource(
   trx: Db,
