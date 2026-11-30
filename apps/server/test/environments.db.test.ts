@@ -693,7 +693,11 @@ it("keeps verified static scopes healthy and freezes membership changes during a
     e.subscriptionIds.includes(healthy),
   );
   expect(verified?.check.inventory).toBe("verified");
-  expect(verified?.check.roles).toHaveLength(2);
+  expect(verified?.check.roles.map((r) => r.role).sort()).toEqual([
+    "ASG Writer",
+    "Reader",
+    "Writer",
+  ]);
   expect(
     verified?.check.roles.every(
       (role) => !role.missing.length && !role.unverified.length,
