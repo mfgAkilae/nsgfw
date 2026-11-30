@@ -1215,3 +1215,72 @@ it("resumes a durable Terraform bootstrap after a lost receipt and bootstraps ne
     "roots/" + next + "/nsgfw.tf",
   ]);
 });
+
+it("retires an unscoped legacy Terraform bootstrap with upstream auto-merge before rebootstrap", async () => {
+  const old = randomUUID(),
+    next = randomUUID();
+  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [old] });
+  const saved = await create({
+    ...groupInput("legacy-bootstrap"),
+    deploymentMode: "Terraform",
+    terraform: {
+      owner: "test",
+      name: "legacy",
+      baseBranch: "main",
+      pathPattern: "roots/{subscriptionId}",
+      autoMerge: true,
+    },
+  });
+  expect(saved.statusCode).toBe(201);
+  const env = environmentView.parse(saved.json());
+  const settings = env.terraform;
+  if (!settings) throw new Error("Missing Terraform configuration");
+  const fake = terraformGitFixture();
+  const legacy = await fake.git.publish(settings, {
+    title: "Legacy",
+    branch: "bootstrap-040",
+    files: new Map([["roots/" + old + "/nsgfw.tf", "legacy"]]),
+  });
+  if (!legacy) throw new Error("Missing legacy bootstrap");
+  await db
+    .updateTable("environment")
+    .set({
+      terraform_bootstrap_pr: JSON.stringify(legacy),
+      terraform_bootstrap_state: null,
+      inventory: "unreadable",
+      next_check_at: new Date(0),
+    })
+    .where("id", "=", env.id)
+    .execute();
+
+  fake.git.close.mockRejectedValueOnce(new Error("restart after cancellation"));
+  const job = () =>
+    terraformGithubJobs(db, tenantId, fake.git, { get: vi.fn() });
+  expect(await job().due()).toContainEqual({ id: env.id, tenant_id: tenantId });
+  await expect(job().deploy(tenantId, env.id)).rejects.toThrow(
+    "restart after cancellation",
+  );
+  expect(fake.git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.anything(),
+    legacy.number,
+  );
+  expect(fake.git.mergeWhenAllowed).not.toHaveBeenCalled();
+  expect(fake.pulls.size).toBe(1);
+  await sql`update arm_environment_lease set expires_at=statement_timestamp() where environment_id=${env.id}`.execute(
+    db,
+  );
+  await job().deploy(tenantId, env.id);
+  expect(fake.pulls.get(legacy.number)?.state).toBe("closed");
+  expect(fake.git.cancelAutoMerge).toHaveBeenCalledTimes(2);
+  expect(fake.pulls.size).toBe(1);
+  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [next] });
+  await refreshDuePermissions(ctx);
+  await job().deploy(tenantId, env.id);
+  expect(fake.pulls.size).toBe(2);
+  expect(
+    [...(fake.git.publish.mock.calls[1]?.[1].files.keys() ?? [])].sort(),
+  ).toEqual([
+    "roots/" + next + "/nsgfw.contract.json",
+    "roots/" + next + "/nsgfw.tf",
+  ]);
+});
