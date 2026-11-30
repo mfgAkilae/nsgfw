@@ -54,6 +54,7 @@ async function stageFiles(
   settings: TerraformSettings,
   stage: Pick<Stage, "version" | "position">,
   writes: PlannedWrite[],
+  contractEngineVersion = engineVersion,
 ) {
   const instance = await db
     .selectFrom("nsgfw_instance")
@@ -135,7 +136,7 @@ async function stageFiles(
   }
   return renderDataContracts({
     instanceId: instance.id,
-    engineVersion,
+    engineVersion: contractEngineVersion,
     revision: "v" + String(stage.version) + "-step" + String(stage.position),
     roots: [...roots.values()],
   });
@@ -143,6 +144,7 @@ async function stageFiles(
 
 async function observeStage(
   trx: Db,
+  tenant: string,
   env: string,
   settings: TerraformSettings,
   stage: Stage,
@@ -158,20 +160,41 @@ async function observeStage(
     writes.map((write) => [write.resource_id.toLowerCase(), write.target]),
   );
   let matched = false;
-  const mergeSha =
-    stage.pull?.mergeSha ??
-    (stage.pull && !stage.expired
-      ? await git
-          .pullRequest(settings, stage.pull.number)
-          .then((pull) => (pull.state === "merged" ? pull.mergeSha : undefined))
-          .catch(() => undefined)
-      : undefined);
-  if (!stage.expired && mergeSha && writes.length === stage.write_ids.length) {
+  if (
+    !stage.expired &&
+    stage.pull &&
+    writes.length > 0 &&
+    writes.length === stage.write_ids.length
+  ) {
     try {
+      const baselines = await stageBaselines(trx, tenant, env, settings, stage);
+      const mergeSha =
+        stage.pull.mergeSha ??
+        (await git
+          .pullRequest(settings, stage.pull.number)
+          .then((pull) =>
+            pull.state === "merged" ? pull.mergeSha : undefined,
+          ));
+      if (!mergeSha) throw new Error("Missing Terraform merge SHA");
+      const files = Object.entries(stage.files);
+      const firstFile = files[0]?.[1];
+      const identity =
+        firstFile &&
+        (JSON.parse(firstFile) as {
+          contractVersion?: unknown;
+          engineVersion?: unknown;
+        });
+      if (
+        !identity ||
+        identity.contractVersion !== settings.contractVersion ||
+        typeof identity.engineVersion !== "string" ||
+        !identity.engineVersion
+      )
+        throw new Error("Unsupported Terraform stage contract");
       // The published bytes bind the engine metadata to the contract. Read
       // the merge commit itself: the current branch may already have moved.
       matched = true;
-      for (const [path, bytes] of Object.entries(stage.files)) {
+      for (const [path, bytes] of files) {
         const merged = await git.readFile(
           { ...settings, baseBranch: mergeSha },
           path,
@@ -182,7 +205,16 @@ async function observeStage(
         }
       }
       if (matched) {
-        const expected = await stageFiles(trx, env, settings, stage, writes);
+        // Replay the persisted stage identity. The same contract format can
+        // outlive the engine binary that originally published the stage.
+        const expected = await stageFiles(
+          trx,
+          env,
+          settings,
+          stage,
+          writes,
+          identity.engineVersion,
+        );
         matched =
           Object.keys(expected).length === Object.keys(stage.files).length &&
           Object.entries(expected).every(
@@ -218,6 +250,13 @@ async function observeStage(
           ))
             targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
         }
+        const scopedResources = new Set(
+          [...baselines.keys()].map((id) => id.toLowerCase()),
+        );
+        if ([...targets.keys()].some((id) => !scopedResources.has(id)))
+          throw new TerraformMembershipChanged(
+            "Terraform target is outside the stage's verified resources.",
+          );
         for (const [id, target] of targets) {
           const live = await arm.get(id);
           const props = live?.properties as
@@ -394,6 +433,7 @@ export async function terraformStep(
   settings: TerraformSettings,
   git: RepositoryWriter,
   armReader: ArmReader,
+  deadlineOnly = false,
 ) {
   const job = (
     await sql<{
@@ -425,9 +465,20 @@ export async function terraformStep(
   `.execute(trx)
   ).rows[0];
   if (active?.status === "merged") {
-    await observeStage(trx, env, settings, active, git, armReader, job.version);
-    return;
+    if (deadlineOnly && !active.expired) return;
+    await observeStage(
+      trx,
+      tenant,
+      env,
+      settings,
+      active,
+      git,
+      armReader,
+      job.version,
+    );
+    return active.expired === true;
   }
+  if (deadlineOnly) return;
   const batchExempt =
     job.automatic &&
     !(active?.version === job.version && active.pull) &&

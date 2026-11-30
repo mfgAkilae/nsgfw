@@ -94,6 +94,9 @@ export function terraformGithubJobs(
         select id,tenant_id from environment where tenant_id=${tenant}
         and deployment_mode='Terraform' and (
           (terraform_bootstrap_pr->>'state'='open' and not coalesce(terraform_bootstrap_state ? 'intent',false))
+          or exists(select from terraform_stage s where s.environment_id=environment.id
+            and s.status='merged' and s.merged_at + coalesce((environment.terraform_settings->>'applyTimeoutMinutes')::int,120)
+              * interval '1 minute' <= statement_timestamp())
           or (inventory='verified' and (
           terraform_bootstrap_state ? 'intent'
           or terraform_bootstrap_pr->>'state'='open'
@@ -120,6 +123,30 @@ export function terraformGithubJobs(
           const [entry] = await environmentCatalog(conn, tenant, id);
           const settings = entry?.environment.terraform;
           if (!entry || !settings) return;
+          const runStep = async (deadlineOnly = false) => {
+            try {
+              return await withRecoveryWrite(
+                conn,
+                "automatic",
+                async (_resource, trx) => {
+                  await publicationLock.execute(trx);
+                  await guard(trx);
+                  return terraformStep(
+                    trx,
+                    tenant,
+                    id,
+                    settings,
+                    git,
+                    arm,
+                    deadlineOnly,
+                  );
+                },
+                id,
+              );
+            } catch (error) {
+              if (!(error instanceof RecoveryWriteHeld)) throw error;
+            }
+          };
           const current = await conn
             .selectFrom("environment")
             .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
@@ -129,6 +156,7 @@ export function terraformGithubJobs(
             current.terraform_bootstrap_pr?.state === "open" &&
             !current.terraform_bootstrap_state?.intent
           ) {
+            if (await runStep(true)) return;
             await retireLegacyBootstrap(
               conn,
               id,
@@ -139,7 +167,10 @@ export function terraformGithubJobs(
             );
             return;
           }
-          if (entry.environment.check.inventory !== "verified") return;
+          if (entry.environment.check.inventory !== "verified") {
+            await runStep(true);
+            return;
+          }
           const {
             rows: [active],
           } = await sql<{ active: boolean }>`
@@ -178,20 +209,7 @@ export function terraformGithubJobs(
                   new Date(0).toISOString(),
                 );
             }
-            try {
-              await withRecoveryWrite(
-                conn,
-                "automatic",
-                async (_resource, trx) => {
-                  await publicationLock.execute(trx);
-                  await guard(trx);
-                  await terraformStep(trx, tenant, id, settings, git, arm);
-                },
-                id,
-              );
-            } catch (error) {
-              if (!(error instanceof RecoveryWriteHeld)) throw error;
-            }
+            await runStep();
             return;
           }
           try {
