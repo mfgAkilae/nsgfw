@@ -13,6 +13,7 @@ import {
   type WriteState,
   type TranslationSnapshot,
   MemberStepError,
+  memberStepFailure,
   memberStepStates,
 } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
@@ -467,13 +468,21 @@ export async function prepareDeployment(
       // This error also goes to the Environment Audit log. Peer Zones and
       // packet witnesses belong only in a separately scope-filtered projection.
       const cycle = error instanceof WriteOrderError ? error.cycle : null;
+      const memberSteps =
+        error instanceof MemberStepError
+          ? memberStepFailure(error, [
+              ...confirmedMembers.members,
+              ...desiredMembers.members,
+            ])
+          : null;
       const reason =
-        cycle || error instanceof MemberStepError
+        cycle || memberSteps
           ? "Not orderable."
           : "Incomplete write plan inputs.";
       const failed =
         await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason},
-          write_order_cycle=${cycle ? JSON.stringify(cycle) : null}::jsonb
+          write_order_cycle=${cycle ? JSON.stringify(cycle) : null}::jsonb,
+          member_step_flows=${memberSteps ? JSON.stringify(memberSteps) : null}::jsonb
           where version=${version} and environment_id=${env} and status=${job.status} returning environment_id,version,status,error`.execute(
           trx,
         );

@@ -10,11 +10,14 @@ export type DeployedNic = MemberNic;
 export type DeployedMemberRow =
   { kind: "asg"; value: ManagedAsgState } | { kind: "nic"; value: DeployedNic };
 
-/** The Managed ASGs and IPv4 memberships the tool has confirmed (ADR 0024). */
+/** The Managed ASGs and IPv4 memberships the tool has confirmed (ADR 0024).
+ * A network interface row without Managed ASGs only records its last leave. */
 export function confirmedMembership(rows: readonly DeployedMemberRow[]) {
   return {
     asgs: rows.flatMap((r) => (r.kind === "asg" ? [r.value] : [])),
-    members: rows.flatMap((r) => (r.kind === "nic" ? [r.value] : [])),
+    members: rows.flatMap((r) =>
+      r.kind === "nic" && r.value.asgs.length ? [r.value] : [],
+    ),
   };
 }
 

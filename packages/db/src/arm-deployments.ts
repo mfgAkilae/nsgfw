@@ -665,11 +665,9 @@ async function runWrites(
             : step.kind === "createAsg" || step.kind === "deleteAsg"
               ? "asg"
               : null;
-        const left =
-          member === "nic" &&
-          (step.engine_value as { asgs?: unknown[] } | null)?.asgs?.length ===
-            0;
-        if (member && step.target && !left)
+        // A network interface that left every Managed ASG keeps its row. A
+        // wait in another Environment confirms the empty membership by it.
+        if (member && step.target)
           await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
             values(${env},${member},${step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(step.target)}::jsonb,clock_timestamp())
             on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
@@ -767,7 +765,7 @@ async function runWrites(
       }>`
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
-        union all select resource_id,arm_state from deployed_member where environment_id=${env}
+        union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
         union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
         db,
       );

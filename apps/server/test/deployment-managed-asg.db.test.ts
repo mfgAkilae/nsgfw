@@ -311,13 +311,14 @@ it("orders local and cross-VNet NSG writes behind the member steps through a Lea
   expect(after(nicResource)).toBeLessThan(after(peOnly.managedNsgId));
   expect(after(zone.managedNsgId)).toBeLessThan(after(asg));
   expect(left).not.toContain(prefix.managedNsgId.toLowerCase());
+  // The interface keeps an empty row for waits in other Environments.
   expect(
     (
-      await sql`select kind from deployed_member where environment_id=${envId}`.execute(
+      await sql`select kind,value->'asgs' asgs from deployed_member where environment_id=${envId}`.execute(
         db,
       )
     ).rows,
-  ).toEqual([]);
+  ).toEqual([{ kind: "nic", asgs: [] }]);
 }, 60000);
 
 it("creates the Managed ASG for an IPv6-only NIC before its NSG reference without a membership write", async () => {

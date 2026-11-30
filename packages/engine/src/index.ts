@@ -81,6 +81,7 @@ export {
   type NicMembership,
 } from "./member-steps.js";
 export {
+  memberStepFailure,
   memberStepStates,
   membershipIn,
   targetMembership,

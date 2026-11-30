@@ -71,6 +71,11 @@ export const deploymentMessages = {
     depQueued: "Queued",
     depRunning: "Deploying",
     depReplanned: "Write order updated for V{version}",
+    depMemberSteps:
+      "A member step fails in some combination of its ASG membership changes. Split the Change set into two Commits.",
+    depMemberLimit:
+      "A member step has more than 4,096 combinations for one pair of endpoints. Split the Change set into two Commits.",
+    depMemberStep: "Member step {step}",
     depWaiting: "Waiting for another Environment",
     depFailed: "Failed",
     depDeployed: "Deployed",
@@ -164,6 +169,11 @@ export const deploymentMessages = {
     depQueued: "Eingereiht",
     depRunning: "In Ausführung",
     depReplanned: "Schreibreihenfolge für V{version} aktualisiert",
+    depMemberSteps:
+      "Ein Member Step scheitert in einer Kombination seiner ASG-Membership-Änderungen. Teile das Change set auf zwei Commits auf.",
+    depMemberLimit:
+      "Ein Member Step hat mehr als 4.096 Kombinationen für ein Endpoint-Paar. Teile das Change set auf zwei Commits auf.",
+    depMemberStep: "Member Step {step}",
     depWaiting: "Wartet auf eine andere Umgebung",
     depFailed: "Fehlgeschlagen",
     depDeployed: "Ausgerollt",

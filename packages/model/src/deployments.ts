@@ -98,6 +98,32 @@ const write = z.object({
     )
     .optional(),
 });
+const memberStepFlow = z.object({
+  step: z.int(),
+  nics: z.array(
+    z.object({ id: z.string(), environmentId: z.string(), vnetId: z.string() }),
+  ),
+  atoms: z.array(
+    z.object({ nicId: z.string(), asg: z.string(), join: z.boolean() }),
+  ),
+  witness: z
+    .object({
+      source: z.string(),
+      destination: z.string(),
+      protocol: z.string(),
+      sourcePort: z.int(),
+      destinationPort: z.int(),
+      tags: z.array(
+        z.object({
+          nsgId: z.string(),
+          endpoint: z.string(),
+          tag: z.string(),
+          inside: z.boolean(),
+        }),
+      ),
+    })
+    .nullable(),
+});
 export const deploymentDetailSchema = summary.extend({
   terraformPullRequests: z
     .array(
@@ -119,6 +145,10 @@ export const deploymentDetailSchema = summary.extend({
   canRetry: z.boolean(),
   retryQueued: z.boolean(),
   planVersion: z.int().nullish(),
+  // The flows of a member step the Deployment could not order, in Scope.
+  memberSteps: z
+    .object({ limit: z.boolean(), flows: z.array(memberStepFlow) })
+    .nullish(),
   writes: z.array(write),
 });
 export const deploymentHistorySchema = z.array(summary);

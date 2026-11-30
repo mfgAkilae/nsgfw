@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MemberStepError,
+  memberStepStates,
   planWrites,
   type ManagedAsgState,
   type NicMembership,
@@ -391,5 +392,81 @@ describe("Member steps (ADR 0024)", () => {
     expect(related.edges.map((e) => [e.before, e.after])).toEqual([
       ["nsg:remote", "nic2:web1"],
     ]);
+  });
+
+  it("takes the Deployed members' addresses from the pinned Version after an adopt moved one to another interface", () => {
+    // web2 joined x at 10.1.1.5 and an adopt moved it to 10.1.1.9. Azure
+    // binds membership to the interface, so web3 brings 10.1.1.5 into x.
+    const workload = (name: string, ip: string) => ({
+      kind: "nic" as const,
+      id: name,
+      name,
+      vnetId: vnet,
+      environmentId: "env",
+      managedAsgId: "x",
+      addresses: [{ subnetId: web.subnetId, address: ip }],
+    });
+    const { deployed, target } = memberStepStates(
+      {
+        asgs: [group("x")],
+        members: [
+          nic("web2", "10.1.1.5", ["x"]),
+          nic("web4", "10.1.1.7", ["x"]),
+        ],
+      },
+      [
+        {
+          kind: "managedAsg",
+          id: "x",
+          name: "x",
+          workloads: [
+            workload("web2", "10.1.1.9"),
+            workload("web3", "10.1.1.5"),
+          ],
+        },
+      ],
+      {
+        subnets: [
+          {
+            id: web.subnetId,
+            vnetId: vnet,
+            prefixes: web.prefixes,
+            region: "westeurope",
+          },
+        ],
+        networkInterfaces: [
+          {
+            id: "web4",
+            name: "web4",
+            ipForwarding: false,
+            privateEndpointId: null,
+            ipConfigurations: [
+              { subnetId: web.subnetId, address: "10.1.1.8" },
+              { subnetId: web.subnetId, address: "2001:db8::8" },
+            ],
+          },
+        ],
+      },
+      new Set(["env"]),
+      new Map(),
+    );
+    expect(deployed.members.map((m) => [m.nicId, m.ips])).toEqual([
+      ["web2", ["10.1.1.9"]],
+      ["web4", ["10.1.1.8"]],
+    ]);
+    const result = plan(
+      {
+        ...state(
+          [...unchanged, nsg("db", [fromAsg("sql", "x", 1433, 100)])],
+          [],
+          [],
+        ),
+        ...deployed,
+      },
+      { ...state([...unchanged, nsg("db")], [], []), ...target },
+    );
+    // Joining web3 opens mssql under the Deployed NSG of db. It waits for
+    // the NSG write that removes the rule.
+    expect(result.steps).toEqual([["nic1:web4"], ["nsg:db"], ["nic2:web3"]]);
   });
 });

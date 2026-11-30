@@ -5,6 +5,8 @@ export const memberStepsRequired = "Managed ASG member steps required.";
 export async function up(db: Kysely<unknown>) {
   // Managed ASGs and IPv4 memberships the tool has written. A 039c replica
   // never reads this table, so its NSG and subnet checkpoints stay unchanged.
+  // A network interface that left every Managed ASG keeps a row without
+  // ASGs: a peer write order edge can wait for that empty membership.
   await sql`create table deployed_member (
     environment_id uuid not null references environment(id), kind text not null check (kind in ('asg','nic')),
     resource_id text not null, value jsonb not null, arm_state jsonb not null, confirmed_at timestamptz,
@@ -22,6 +24,11 @@ export async function up(db: Kysely<unknown>) {
     db,
   );
   await sql`alter table arm_deployment add column member_steps_planned boolean not null default false`.execute(
+    db,
+  );
+  // Like the write order cycle, the flows of a member step that cannot be
+  // ordered stay out of the error and the Audit log (ADR 0023).
+  await sql`alter table arm_deployment add column member_step_flows jsonb`.execute(
     db,
   );
   // A peer write order edge can end at a membership write in another Environment.
@@ -62,6 +69,16 @@ export async function up(db: Kysely<unknown>) {
       then new.managed_asg_takeover_at:=clock_timestamp(); end if;
       return new;
     end $$`.execute(db);
+  // From 042 the hold fences 039c workers only. An Overwrite restores the
+  // Deployed NSG, and member steps keep it consistent with the confirmed
+  // membership. Overwriting membership itself is #202.
+  await sql`create or replace function managed_asg_overwrite_held(env uuid) returns boolean language sql stable security definer as $$
+    select not (${executor} and exists(select from environment where id=env and deployment_mode='ARM'))
+      and (exists(select from managed_asg_hold where id=env::text and end_version is null)
+        or exists(select from arm_resource_write w where w.environment_id=env
+          and w.version=(select max(j.version) from arm_deployment j where j.environment_id=env)
+          and w.status='failed' and w.error=${sql.lit(memberStepsRequired)}))
+    $$`.execute(db);
   await sql`create or replace function hold_managed_asg_write() returns trigger language plpgsql security definer as $$
     begin
       if new.id like 'overwrite/%' and tg_op='INSERT' and managed_asg_overwrite_held(new.environment_id) then return null; end if;
@@ -82,6 +99,7 @@ export async function up(db: Kysely<unknown>) {
     end $$`.execute(db);
   for (const signature of [
     "managed_asg_claim()",
+    "managed_asg_overwrite_held(uuid)",
     "hold_managed_asg_write()",
     "hold_managed_asg_job()",
   ])

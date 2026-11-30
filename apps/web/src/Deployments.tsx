@@ -327,6 +327,38 @@ function Detail({
             {job.planVersion && job.planVersion > job.version && (
               <p>{t("depReplanned", { version: job.planVersion })}</p>
             )}
+            {job.memberSteps && (
+              <>
+                <p>
+                  {t(
+                    job.memberSteps.limit ? "depMemberLimit" : "depMemberSteps",
+                  )}
+                </p>
+                <ul>
+                  {job.memberSteps.flows.map((flow) => (
+                    <li
+                      key={
+                        String(flow.step) + flow.nics.map((n) => n.id).join()
+                      }
+                    >
+                      {t("depMemberStep", { step: flow.step })} ·{" "}
+                      {flow.nics.map((n) => n.id).join(" ↔ ")}
+                      {flow.atoms.map((atom) => (
+                        <div key={atom.nicId + atom.asg}>
+                          {atom.join ? "+" : "−"} {atom.asg}
+                        </div>
+                      ))}
+                      {flow.witness && (
+                        <div>
+                          {flow.witness.source} → {flow.witness.destination} ·{" "}
+                          {flow.witness.protocol}/{flow.witness.destinationPort}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
             {job.canRetry && <Retry job={job} />}
             {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>

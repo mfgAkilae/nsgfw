@@ -34,7 +34,11 @@ import {
   type WriteState,
 } from "./write-plan.js";
 import { MemberStepError } from "./member-steps.js";
-import { memberStepStates, type MemberState } from "./member-state.js";
+import {
+  memberStepFailure,
+  memberStepStates,
+  type MemberState,
+} from "./member-state.js";
 import type {
   FrameRule,
   InventoryVnet,
@@ -637,30 +641,18 @@ export function computeDraftPreview(
           edits,
           preview,
         } as const;
-      if (e instanceof MemberStepError) {
-        const nics = new Map(
-          [
-            ...(steps?.deployed.members ?? []),
-            ...(steps?.target.members ?? []),
-          ].map((m) => [m.nicId.toLowerCase(), m]),
-        );
+      if (e instanceof MemberStepError)
         return {
           ...imported,
           status: "blocked",
           reason: "memberSteps",
-          limit: e.reason === "memberCombinationLimit",
-          flows: e.flows.map((flow) => ({
-            ...flow,
-            nics: flow.nics.map((id) => ({
-              id,
-              environmentId: nics.get(id.toLowerCase())?.environmentId ?? "",
-              vnetId: nics.get(id.toLowerCase())?.vnetId ?? "",
-            })),
-          })),
+          ...memberStepFailure(e, [
+            ...(steps?.deployed.members ?? []),
+            ...(steps?.target.members ?? []),
+          ]),
           edits,
           preview,
         } as const;
-      }
       throw e;
     }
   } catch (e) {

@@ -1,6 +1,10 @@
 import type { RuleBase } from "@nsgfw/model";
 import { managedAsgs } from "./managed-asg.js";
-import type { ManagedAsgState, NicMembership } from "./member-steps.js";
+import type {
+  ManagedAsgState,
+  MemberStepError,
+  NicMembership,
+} from "./member-steps.js";
 import type { PlacementInventory } from "./types.js";
 
 const key = (id: string) => id.toLowerCase();
@@ -72,6 +76,26 @@ export function membershipIn(
   };
 }
 
+/** The flows of a member step that cannot be ordered, with the Environment
+ * and VNet that scope each network interface. */
+export function memberStepFailure(
+  error: MemberStepError,
+  members: readonly NicMembership[],
+) {
+  const nics = new Map(members.map((m) => [key(m.nicId), m]));
+  return {
+    limit: error.reason === "memberCombinationLimit",
+    flows: error.flows.map((flow) => ({
+      ...flow,
+      nics: flow.nics.map((id) => ({
+        id,
+        environmentId: nics.get(key(id))?.environmentId ?? "",
+        vnetId: nics.get(key(id))?.vnetId ?? "",
+      })),
+    })),
+  };
+}
+
 /** ADR 0024: Deployed and target membership of the Environments that run
  * member steps. Terraform Environments keep holding their writes (#201). A
  * Managed ASG that is being deleted is referenced only by Deployed NSGs, so
@@ -79,15 +103,33 @@ export function membershipIn(
 export function memberStepStates(
   deployed: MemberState,
   addresses: RuleBase["addresses"],
-  inventory: Pick<PlacementInventory, "subnets">,
+  inventory: Pick<PlacementInventory, "subnets" | "networkInterfaces">,
   environments: ReadonlySet<string>,
   asgMembers: Map<string, string[]>,
 ) {
-  const before = membershipIn(deployed, environments);
-  const after = membershipIn(
-    targetMembership(addresses, inventory),
+  const desired = targetMembership(addresses, inventory);
+  // Azure binds membership to the network interface, not to the address it
+  // had when the member step was written. An adopt can move that address.
+  const pinned = new Map(desired.members.map((m) => [key(m.nicId), m.ips]));
+  for (const nic of inventory.networkInterfaces ?? [])
+    if (!pinned.has(key(nic.id)))
+      pinned.set(
+        key(nic.id),
+        nic.ipConfigurations
+          .map((c) => c.address)
+          .filter((ip) => !ip.includes(":")),
+      );
+  const before = membershipIn(
+    {
+      asgs: deployed.asgs,
+      members: deployed.members.map((m) => ({
+        ...m,
+        ips: pinned.get(key(m.nicId)) ?? m.ips,
+      })),
+    },
     environments,
   );
+  const after = membershipIn(desired, environments);
   for (const asg of before.asgs)
     if (!asgMembers.has(key(asg.id)))
       asgMembers.set(

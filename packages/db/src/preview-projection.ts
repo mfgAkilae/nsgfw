@@ -14,6 +14,49 @@ import { visibleDraftEdits } from "./draft-visibility.js";
 import { missingEditorScopes } from "./access.js";
 import type { CoverageAccess } from "./coverage-access.js";
 type Db = Kysely<Database>;
+interface ScopedFlow {
+  nics: readonly { environmentId: string; vnetId: string }[];
+  witness: {
+    source: string;
+    destination: string;
+    tags: readonly { nsgId: string }[];
+  } | null;
+}
+
+/** A viewer sees a member-step flow only with every network interface and
+ * both witness addresses in Scope. */
+export function visibleMemberStepFlows<T extends ScopedFlow>(
+  flows: readonly T[],
+  access: Pick<CoverageAccess, "canReadZone">,
+  hiddenPrefixes: readonly string[],
+  resource: (id: string) => boolean,
+): T[] {
+  const hidden = addressUnion(hiddenPrefixes);
+  return flows.flatMap((flow) =>
+    flow.nics.every((nic) =>
+      access.canReadZone({
+        id: "",
+        environmentId: nic.environmentId,
+        vnetId: nic.vnetId,
+      }),
+    ) &&
+    (!flow.witness ||
+      [flow.witness.source, flow.witness.destination].every(
+        (address) => !firstOverlap(addressRange(address), hidden),
+      ))
+      ? [
+          {
+            ...flow,
+            witness: flow.witness && {
+              ...flow.witness,
+              tags: flow.witness.tags.filter((tag) => resource(tag.nsgId)),
+            },
+          },
+        ]
+      : [],
+  );
+}
+
 export async function projectPreview(
   db: Db,
   access: CoverageAccess,
@@ -272,37 +315,18 @@ export async function projectPreview(
       cycle: edges(artifact.cycle, (id) => ids.has(id)),
     };
   }
-  if (artifact.reason === "memberSteps") {
-    const hidden = addressUnion(hiddenPrefixes);
+  if (artifact.reason === "memberSteps")
     return {
       ...artifact,
       edits,
       preview,
-      flows: artifact.flows.flatMap((flow) =>
-        flow.nics.every((nic) =>
-          access.canReadZone({
-            id: "",
-            environmentId: nic.environmentId,
-            vnetId: nic.vnetId,
-          }),
-        ) &&
-        (!flow.witness ||
-          [flow.witness.source, flow.witness.destination].every(
-            (address) => !firstOverlap(addressRange(address), hidden),
-          ))
-          ? [
-              {
-                ...flow,
-                witness: flow.witness && {
-                  ...flow.witness,
-                  tags: flow.witness.tags.filter((tag) => resource(tag.nsgId)),
-                },
-              },
-            ]
-          : [],
+      flows: visibleMemberStepFlows(
+        artifact.flows,
+        access,
+        hiddenPrefixes,
+        resource,
       ),
     };
-  }
   if (!("resources" in artifact)) return { ...artifact, edits, preview };
   return {
     ...artifact,

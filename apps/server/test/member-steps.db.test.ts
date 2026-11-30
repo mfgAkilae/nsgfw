@@ -22,6 +22,7 @@ import {
 } from "../../../packages/db/src/version-values.js";
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
+import { requestOverwrite } from "../../../packages/db/src/drift-overwrite.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { migrate, openDatabase } from "@nsgfw/db";
 import {
@@ -452,6 +453,8 @@ it("creates Managed ASGs empty, leaves first, writes NSGs between the member ste
   ).toEqual([
     { kind: "asg", id: asgId("batch"), asgs: null },
     { kind: "nic", id: nicId("vm-app1"), asgs: [asgId("batch")] },
+    // The row of the leave remains for waits in other Environments.
+    { kind: "nic", id: nicId("vm-web1"), asgs: [] },
     { kind: "nic", id: nicId("vm-web2"), asgs: [asgId("batch")] },
   ]);
 }, 60000);
@@ -586,10 +589,219 @@ it("plans member steps for a Deployment that a worker without them held", async 
   ]);
 }, 60000);
 
-it("blocks a Change set in Preview, Submit and Commit when a member step opens a flow in some combination", async () => {
-  await estate();
-  // Leaving x opens ssh under the Deployed NSG of data, so the leave goes
-  // last. Until it lands, the target NSG lets vm-web1 reach data on port 80.
+it("confirms a wait in another Environment for a network interface that leaves every Managed ASG", async () => {
+  const fake = await estate();
+  const peer = randomUUID(),
+    subscription = randomUUID();
+  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+    values(${peer},${tenantId},'Peer',${JSON.stringify({ kind: "subscriptions", subscriptionIds: [subscription] })}::jsonb,'ARM','test','test','verified',now(),now())`.execute(
+    db,
+  );
+  await sql`insert into environment_member(environment_id,resource) values(${peer},${"/subscriptions/" + subscription})`.execute(
+    db,
+  );
+  const vnet = zone.vnetId
+    .replace(subscriptionId, subscription)
+    .replace("estate", "remote");
+  const remote: Zone = {
+    ...zone,
+    id: "remote",
+    name: "Remote",
+    environmentId: peer,
+    vnetId: vnet,
+    subnetId: vnet + "/subnets/remote",
+    managedNsgId:
+      network.replace(subscriptionId, subscription) +
+      "networksecuritygroups/nsg-remote",
+    prefixes: ["10.1.0.0/24"],
+  };
+  const spread = createTranslationSnapshot(
+    { ...base, zones: [zone, data, remote] },
+    {
+      ...snapshotInventory,
+      subnets: [
+        ...snapshotInventory.subnets,
+        {
+          id: remote.subnetId,
+          vnetId: vnet,
+          prefixes: remote.prefixes,
+          region: "eastus",
+        },
+      ],
+      vnets: [
+        ...inventory.vnets,
+        { id: vnet, addressSpaces: ["10.1.0.0/16"], peerings: [] },
+      ],
+    },
+  );
+  // vm-web1 reaches the remote Zone on ssh until it leaves admins.
+  const ssh = rule("ssh-web1", 110, ips["vm-web1"] ?? "", 22, false);
+  const spanning = (
+    snapshot: TranslationSnapshot,
+    inbound: NsgRule[],
+  ): TranslationSnapshot => ({
+    ...snapshot,
+    base: { ...snapshot.base, zones: spread.base.zones },
+    inventory: spread.inventory,
+    nsgs: [
+      ...snapshot.nsgs,
+      ...spread.nsgs.flatMap((n) =>
+        n.zoneId === remote.id
+          ? [{ ...n, inbound: [...inbound, ...n.inbound] }]
+          : [],
+      ),
+    ],
+  });
+  const before = versionWriteState(spanning(version([], []), [ssh]));
+  const policy = before.nsgs.find((n) => n.zoneId === remote.id);
+  const association = before.subnets.find((s) => s.zoneId === remote.id);
+  if (!policy || !association) throw Error("Missing remote baseline");
+  const baseline = {
+    kind: "nsg",
+    location: "eastus",
+    rules: armSecurityRules(policy),
+    tags: { "nsgfw-zone": remote.id },
+    flushConnection: false,
+  };
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state) values
+    (${peer},'nsg',${remote.managedNsgId},${JSON.stringify(policy)}::jsonb,${JSON.stringify(baseline)}::jsonb),
+    (${peer},'subnet',${remote.subnetId},${JSON.stringify(association)}::jsonb,null)`.execute(
+    db,
+  );
+  fake.resources.set(remote.subnetId, {
+    id: remote.subnetId,
+    etag: '"subnet"',
+    properties: {
+      addressPrefix: remote.prefixes[0],
+      networkSecurityGroup: { id: remote.managedNsgId },
+      provisioningState: "Succeeded",
+    },
+  });
+  fake.resources.set(remote.managedNsgId, {
+    id: remote.managedNsgId,
+    etag: '"before"',
+    location: "eastus",
+    tags: baseline.tags,
+    properties: {
+      securityRules: baseline.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  const peerJob = async () =>
+    (
+      await sql<{
+        status: string;
+        version: number;
+      }>`select status,version from arm_deployment where environment_id=${peer} order by version desc limit 1`.execute(
+        db,
+      )
+    ).rows[0];
+  const jobs = worker(fake);
+  await publish(1, spanning(v1, [ssh]));
+  await deploy(jobs, 1);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, peer);
+        return (await peerJob())?.status ?? "deployed";
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("deployed");
+  fake.history.length = 0;
+  await publish(
+    2,
+    spanning(
+      version(
+        [object("batch", ["vm-web2"])],
+        [rule("sql", 102, asgId("batch"), 1433)],
+      ),
+      [],
+    ),
+  );
+  // The remote NSG plans before vm-web1 leaves its only Managed ASG and
+  // waits for that write in the other Environment.
+  await jobs.deploy(tenantId, peer);
+  expect(await peerJob()).toMatchObject({ version: 2, status: "waiting" });
+  await deploy(jobs, 2);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, peer);
+        return peerJob();
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toMatchObject({ version: 2, status: "deployed" });
+  const sent = methods(fake);
+  expect(sent.indexOf("PUT " + nicId("vm-web1"))).toBeGreaterThanOrEqual(0);
+  expect(sent.indexOf("PUT " + nicId("vm-web1"))).toBeLessThan(
+    sent.indexOf("PUT " + remote.managedNsgId.toLowerCase()),
+  );
+}, 90000);
+
+it("overwrites a drifted NSG in an ARM Environment whose Managed ASG objects have members", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  const nsg = data.managedNsgId.toLowerCase();
+  const {
+    rows: [deployed],
+  } = await sql<{
+    baseline: unknown;
+  }>`select arm_state baseline from deployed_state where environment_id=${envId} and lower(resource_id)=${nsg}`.execute(
+    db,
+  );
+  await sql`insert into drift_check(environment_id,attempted_at,unavailable) values(${envId},now(),false) on conflict do nothing`.execute(
+    db,
+  );
+  await sql`update environment set automatic_overwrite=true where id=${envId}`.execute(
+    db,
+  );
+  // Someone removed the Version tag of the NSG in Azure.
+  const live = fake.resources.get(data.managedNsgId);
+  const tag = live?.tags?.["nsgfw-version"];
+  if (!live?.tags || tag === undefined) throw Error("Missing deployed NSG");
+  delete live.tags["nsgfw-version"];
+  const checkedAt = new Date().toISOString();
+  await sql`insert into resource_drift(environment_id,resource_id,kind,baseline,differences,source,detected_at,checked_at)
+    values(${envId},${nsg},'nsg',${JSON.stringify(deployed?.baseline)}::jsonb,
+      ${JSON.stringify([{ field: "tags/nsgfw-version", azure: "null", deployed: JSON.stringify(tag) }])}::jsonb,'poll',now(),${checkedAt})`.execute(
+    db,
+  );
+  // The Managed ASG hold is a fence for 039c workers only.
+  expect(
+    await requestOverwrite(db, tenantId, null, {
+      environmentId: envId,
+      resourceId: nsg,
+      checkedAt,
+    }),
+  ).toBe(202);
+  fake.history.length = 0;
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (
+          await sql`select status from arm_resource_write where id like 'overwrite/%'`.execute(
+            db,
+          )
+        ).rows;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual([{ status: "confirmed" }]);
+  expect(methods(fake)).toEqual(["PUT " + nsg]);
+  expect(fake.resources.get(data.managedNsgId)?.tags?.["nsgfw-version"]).toBe(
+    tag,
+  );
+}, 60000);
+
+/** Leaving x opens ssh under the Deployed NSG of data, so the leave goes
+ * last. Until it lands, the target NSG lets vm-web1 reach data on port 80. */
+async function memberStepConflict() {
   const denySsh: NsgRule = {
     ...rule("deny-ssh", 100, asgId("x"), 22),
     access: "deny",
@@ -632,10 +844,58 @@ it("blocks a Change set in Preview, Submit and Commit when a member step opens a
       values(${envId},${kind},${resource},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
       db,
     );
-  await publish(
-    1,
-    version([object("x", ["vm-web2"])], [rule("http", 100, asgId("x"), 80)]),
+  return version(
+    [object("x", ["vm-web2"])],
+    [rule("http", 100, asgId("x"), 80)],
   );
+}
+
+it("names the flows of a member step that fails at Deployment time in the scope-filtered Deployment view", async () => {
+  const fake = await estate();
+  await publish(1, await memberStepConflict());
+  await deploy(worker(fake), 1, "failed");
+  expect(await job()).toMatchObject({ error: "Not orderable." });
+  expect(methods(fake)).toEqual([]);
+  const view = await detail(1);
+  expect(view.error).toBe("Not orderable.");
+  expect(view.memberSteps).toMatchObject({
+    limit: false,
+    flows: [
+      {
+        step: 2,
+        nics: [
+          {
+            id: nicId("vm-web1"),
+            environmentId: envId,
+            vnetId: zone.vnetId.toLowerCase(),
+          },
+        ],
+        atoms: [],
+        witness: { source: "10.0.0.4", destinationPort: 80 },
+      },
+    ],
+  });
+  // A Zone Viewer without the network interface's VNet sees no flow.
+  const group = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + data.id},'group',${group},'viewer','test')`.execute(
+    db,
+  );
+  const scoped = await app.inject({
+    url: "/api/deployments/" + envId + "/1",
+    cookies: await session(randomUUID(), false, [group]),
+  });
+  expect(scoped.statusCode).toBe(200);
+  expect(scoped.json<DeploymentDetail>().memberSteps).toEqual({
+    limit: false,
+    flows: [],
+  });
+  expect(scoped.body).not.toContain(nicId("vm-web1"));
+}, 60000);
+
+it("blocks a Change set in Preview, Submit and Commit when a member step opens a flow in some combination", async () => {
+  await estate();
+  await publish(1, await memberStepConflict());
   const ownerId = randomUUID();
   const owner = await session(ownerId);
   const draft = await edit(
