@@ -31,9 +31,9 @@ export type InventoryProposal = {
 export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
-  // Legacy saved polls may have only Import prefix evidence.
   asgCatalogComplete?: true;
-  externalAsgs?: { id: string; addresses: string[] }[];
+  // Pre-catalog publishers consume Import prefix evidence from this array.
+  externalAsgs: { id: string; addresses: string[] }[];
   bindings: Record<string, string | null>;
   members: string[];
   facts: Fact[];
@@ -147,9 +147,23 @@ export function pollFacts(
     )
   )
     throw new Error("Network resource outside observed subscriptions");
+  const importPrefixes = new Map<string, string[]>();
+  for (const nsg of [
+    ...(network.nsgs ?? []),
+    ...(network.managedNsgs?.map((n) => n.snapshot) ?? []),
+  ]) {
+    for (const [id, prefixes] of Object.entries(nsg.asgMembers ?? {})) {
+      if (allowed.includes(subscription(id)))
+        importPrefixes.set(key(id), sorted(prefixes));
+    }
+  }
   return {
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
+    externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
+      id,
+      addresses,
+    })),
     ...(network.externalAsgs && { asgCatalogComplete: true }),
     bindings: Object.fromEntries(
       network.subnets.map((s) => [key(s.id), s.nsgId && key(s.nsgId)]),

@@ -436,7 +436,7 @@ it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding 
   if (!next) throw new Error("Missing candidate");
   const pinned = pinnedInventory(inventory, [zone], [next.pins]);
   expect(
-    pinned.subnets.find((subnet) => subnet.id === candidate.id),
+    pinned.subnets?.find((subnet) => subnet.id === candidate.id),
   ).toMatchObject({ asgUnsupported: true });
 });
 
@@ -527,6 +527,44 @@ it.runIf(!!process.env.NSGFW_040D_ROOT)(
     } finally {
       await connection.destroy();
     }
+  },
+);
+
+it.runIf(!!process.env.NSGFW_040D_ROOT)(
+  "publishes with the compiled 040d API after an empty External ASG poll, until the first ASG is observed",
+  { timeout: 30000, meta: { from040d: true } },
+  async () => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    await migrate(db);
+    const { revision } = await db
+      .selectFrom("environment")
+      .select("revision")
+      .where("id", "=", envId)
+      .executeTakeFirstOrThrow();
+    await saveNetworkRead(db, envId, revision, {
+      ...observed(),
+      externalAsgs: [],
+    });
+    const draft = await edit(admin, "plain", "Ordinary Rule", "create", {
+      enabled: false,
+    });
+    const result = await post(app, admin, draft);
+    expect(result.statusCode, result.body).toBe(201);
+
+    const next = await edit(admin, "next", "Next Rule", "create", {
+      enabled: false,
+    });
+    await saveNetworkRead(db, envId, revision, externalAsgNetwork());
+    const denied = await post(app, admin, next);
+    expect(denied.statusCode).not.toBe(201);
+    await expect(
+      attemptIncompleteOnboarding(next, 2, undefined, true),
+    ).rejects.toThrow(/ASG-capable publisher/);
+    const versions = await sql<{
+      number: number;
+    }>`select number from version_commit order by number`.execute(db);
+    expect(versions.rows).toEqual([{ number: 1 }]);
   },
 );
 
