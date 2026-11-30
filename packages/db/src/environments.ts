@@ -6,11 +6,30 @@ import type {
   EnvironmentScope,
   PermissionCheck,
   RoleCheck,
+  TerraformSettings,
 } from "@nsgfw/model/environments";
 import { auditTransaction } from "./audit-log.js";
 import type { Database } from "./index.js";
 import { hasRole } from "@nsgfw/model/access";
 import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
+
+export interface TerraformBootstrapReceipt {
+  number: number;
+  url: string;
+  headSha: string;
+  state: string;
+}
+
+export interface TerraformBootstrapState {
+  completed: string[];
+  intent?: {
+    repository: Pick<TerraformSettings, "owner" | "name" | "baseBranch">;
+    subscriptions: string[];
+    pathPattern: string;
+    branch: string;
+    files: Record<string, string>;
+  };
+}
 
 export interface EnvironmentTables {
   environment: {
@@ -18,7 +37,24 @@ export interface EnvironmentTables {
     tenant_id: string;
     name: string;
     scope: JSONColumnType<EnvironmentScope>;
-    deployment_mode: "ARM";
+    deployment_mode: Environment["deploymentMode"];
+    terraform_settings: JSONColumnType<
+      TerraformSettings | null,
+      string | TerraformSettings | null | undefined,
+      string | null
+    >;
+    repository_allows_auto_merge: Generated<boolean | null>;
+    terraform_bootstrap_pr: JSONColumnType<
+      TerraformBootstrapReceipt | null,
+      string | TerraformBootstrapReceipt | null | undefined,
+      string | null
+    >;
+    terraform_bootstrapped: Generated<boolean>;
+    terraform_bootstrap_state: JSONColumnType<
+      TerraformBootstrapState | null,
+      string | TerraformBootstrapState | null | undefined,
+      string | null
+    >;
     nsg_pattern: string;
     resource_group_pattern: string;
     inventory: PermissionCheck["inventory"];
@@ -69,6 +105,13 @@ export async function environmentCatalog(
       name: row.name,
       scope: row.scope,
       deploymentMode: row.deployment_mode,
+      ...(row.terraform_bootstrap_pr && {
+        terraformBootstrap: row.terraform_bootstrap_pr,
+      }),
+      ...(row.terraform_settings && { terraform: row.terraform_settings }),
+      ...(row.repository_allows_auto_merge !== null && {
+        repositoryAllowsAutoMerge: row.repository_allows_auto_merge,
+      }),
       nsgPattern: row.nsg_pattern,
       resourceGroupPattern: row.resource_group_pattern,
       driftPollMinutes: row.drift_poll_minutes,
@@ -201,6 +244,10 @@ export async function saveObservations(
           name: env.name,
           scope: JSON.stringify(env.scope),
           deployment_mode: env.deploymentMode,
+          terraform_settings: env.terraform
+            ? JSON.stringify(env.terraform)
+            : null,
+          repository_allows_auto_merge: env.repositoryAllowsAutoMerge ?? null,
           nsg_pattern: env.nsgPattern,
           flush_connection: env.flushConnection ?? false,
           resource_group_pattern: env.resourceGroupPattern,

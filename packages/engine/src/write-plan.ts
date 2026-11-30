@@ -255,6 +255,61 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
   return steps;
 }
 
+/** Terraform batches any remaining plan that can open traffic. Only in-place
+ * NSG changes with known policy inputs can prove a closing-only plan. */
+export function closesOnlyNsgWrites(
+  deployed: WriteState,
+  writes: readonly {
+    resourceId: string;
+    kind: string;
+    policy: PlanPolicy | null;
+  }[],
+  facts: WriteFacts,
+) {
+  const old = indexed(deployed.nsgs, (policy) => policy.managedNsgId);
+  const vnets = pinnedPeerings(facts);
+  let closed = false;
+  for (const { kind, resourceId, policy } of writes) {
+    const id = key(resourceId);
+    const before = old.get(id);
+    if (kind !== "updateNsg" || !before || !policy || before.managed === false)
+      return false;
+    const subnets = deployed.subnets.filter(
+      (subnet) => subnet.nsgId && key(subnet.nsgId) === id,
+    );
+    if (!subnets.length) return false;
+    for (const direction of ["inbound", "outbound"] as const) {
+      if (
+        [...before[direction], ...policy[direction]].some(
+          (rule) =>
+            rule.sourcePartition?.[0] === "asg" ||
+            rule.destinationPartition?.[0] === "asg",
+        )
+      )
+        return false;
+      for (const subnet of subnets) {
+        const local = addressUnion(
+          vnetSpaces(id, {
+            scopes: [{ managedNsgId: id, vnetId: subnet.vnetId }],
+            vnets,
+          }),
+        );
+        const deltas = policyDeltas(
+          before,
+          policy,
+          direction,
+          ["0.0.0.0/0", "::/0"],
+          { local, includeLoadBalancer: true },
+          [],
+        );
+        if (deltas.some((delta) => delta.access === "allow")) return false;
+        if (deltas.length) closed = true;
+      }
+    }
+  }
+  return closed;
+}
+
 /** Plan from what the subnets actually carry. An adopted or Retired NSG is an
  * ordinary policy in these states. A shared legacy NSG has managed: false. */
 export function planWrites(

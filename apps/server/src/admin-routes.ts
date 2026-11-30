@@ -151,6 +151,8 @@ export function adminRoutes(
               actor(req),
               id.data,
               patch.data,
+              options.git?.allowsAutoMerge.bind(options.git),
+              options.git?.cancelAutoMerge?.bind(options.git),
             ),
           )
           .send();

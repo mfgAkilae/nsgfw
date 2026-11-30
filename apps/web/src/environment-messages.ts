@@ -10,7 +10,23 @@ export const environmentMessages = {
     subscriptions: "Subscriptions",
     subscriptionIds: "Subscription IDs (one per line)",
     mode: "Deployment mode",
-    fixedMode: "ARM · fixed at onboarding",
+    fixedMode: "Fixed at onboarding",
+    githubOwner: "GitHub owner",
+    terraformRepository: "GitHub repository",
+    baseBranch: "Base branch",
+    bootstrapPullRequest: "Bootstrap pull request",
+    terraformPathPatternLabel: "Terraform root path pattern",
+    terraformPathPattern:
+      "Use a subscription ID placeholder in the root path for multiple or dynamic subscriptions.",
+    terraformRepositoryInUse:
+      "This repository and base branch already belong to an Environment.",
+    gitRepositoryAccess:
+      "The GitHub App could not access the repository or base branch.",
+    gitUnavailable: "GitHub App access is unavailable.",
+    githubAutoMerge: "Merge pull requests automatically",
+    githubAutoMergeUnavailable:
+      "Repository auto-merge is disabled. Pull requests with pending checks or reviews require a manual merge.",
+    terraformApplyTimeout: "Apply timeout in minutes",
     flushConnection: "Reevaluate existing connections when NSG rules change",
     naming: "Naming patterns",
     nsgPattern: "Managed NSG name pattern",
@@ -54,7 +70,23 @@ export const environmentMessages = {
     subscriptions: "Subscriptions",
     subscriptionIds: "Subscription IDs (eine pro Zeile)",
     mode: "Deployment Mode",
-    fixedMode: "ARM · beim Onboarding festgelegt",
+    fixedMode: "Beim Onboarding festgelegt",
+    githubOwner: "GitHub Owner",
+    terraformRepository: "GitHub Repository",
+    baseBranch: "Base Branch",
+    bootstrapPullRequest: "Bootstrap Pull Request",
+    terraformPathPatternLabel: "Terraform Root Path Pattern",
+    terraformPathPattern:
+      "Verwende einen Subscription-ID-Platzhalter im Root Path für mehrere oder dynamische Subscriptions.",
+    terraformRepositoryInUse:
+      "Repository und Base Branch gehören bereits zu einem Environment.",
+    gitRepositoryAccess:
+      "Der GitHub App Access auf Repository oder Base Branch ist fehlgeschlagen.",
+    gitUnavailable: "Der GitHub App Access ist nicht verfügbar.",
+    githubAutoMerge: "Pull Requests automatisch mergen",
+    githubAutoMergeUnavailable:
+      "Repository Auto-Merge ist deaktiviert. Offene Checks oder Reviews erfordern einen manuellen Merge.",
+    terraformApplyTimeout: "Apply Timeout in Minuten",
     flushConnection:
       "Bestehende Connections bei Änderungen der NSG Rules erneut prüfen",
     naming: "Naming Patterns",

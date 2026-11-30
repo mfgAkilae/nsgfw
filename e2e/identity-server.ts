@@ -964,6 +964,19 @@ const app = await buildAppServer(undefined, {
     },
   },
   azure: offlineAccess,
+  git: {
+    allowsAutoMerge: () => Promise.resolve(false),
+    listFiles: () => Promise.resolve([]),
+    readFile: () => Promise.resolve(null),
+    publish: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    pullRequest: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    close: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    mergeWhenAllowed: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+  },
   accessContact: "access@example.test",
   identityProvider: {
     directory: {

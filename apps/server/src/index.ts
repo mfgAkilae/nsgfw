@@ -82,6 +82,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       writerEvidence,
     } = await import("@nsgfw/azure");
     const credential = identity && armCredential(identity);
+    const { configuredGitHub, terraformGithubJobs } =
+      await import("./terraform-github.js");
+    const git = configuredGitHub(credential || undefined);
     const budget = sharedReadBudget(db);
     const read = credential && azureRead(credential, budget);
     const policies =
@@ -151,6 +154,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
           certificatePath: entra.credential.certificatePath,
         }),
         toolClientId: entra.clientId,
+        ...(git && { git }),
         toolSubnetIds: ownSubnets,
         ...(read && {
           recoveryResources: (subscriptions: string[]) =>
@@ -205,6 +209,17 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       const hits = credential && read && trafficRuleHits(credential, read);
       const { driftJobs } = await import("./drift-worker.js");
       const arm = credential && deploymentArm(credential, budget);
+      const gitJobs =
+        identity &&
+        git &&
+        arm &&
+        terraformGithubJobs(db, identity.tenantId, git, arm);
+      const armJobs =
+        identity &&
+        azure &&
+        arm &&
+        policies &&
+        armDeploymentJobs(db, identity.tenantId, azure, arm, policyGate);
       stopWorker = await startInstanceWorker(config.databaseUrl, {
         ...(identity &&
           hits && {
@@ -301,14 +316,21 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
                 ),
               );
             },
-            deployments: armDeploymentJobs(
-              db,
-              identity.tenantId,
-              azure,
-              arm,
-              policyGate,
-            ),
           }),
+        ...((gitJobs || armJobs) && {
+          deployments: {
+            async due() {
+              return [
+                ...((await armJobs?.due()) || []),
+                ...((await gitJobs?.due()) || []),
+              ];
+            },
+            async deploy(tenant, environment) {
+              await armJobs?.deploy(tenant, environment);
+              await gitJobs?.deploy(tenant, environment);
+            },
+          },
+        }),
         inventory: inventoryJobs(
           db,
           identity && azure
