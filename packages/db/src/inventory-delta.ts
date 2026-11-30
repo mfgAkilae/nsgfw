@@ -8,6 +8,7 @@ import {
   type InventoryVnet,
 } from "@nsgfw/engine";
 import type {
+  ArmMemberEvidence,
   NetworkObservation,
   ObservedExternalAsg,
 } from "@nsgfw/model/inventory";
@@ -45,8 +46,13 @@ export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
   workloadCatalogComplete?: true;
-  /** Members an ARM GET answered with 404. Only these count as deleted. */
+  /** Members ARM answered as not found. Only these count as deleted. */
   deletedMembers?: string[];
+  /** ASGs ARM answered as not found. */
+  deletedAsgs?: string[];
+  /** By network interface ARM returned, the ASGs on its IPv4 IP
+   * configurations. */
+  memberAsgs?: Record<string, string[]>;
   asgCatalogComplete?: true;
   // Pre-catalog publishers consume Import prefix evidence from this array.
   externalAsgs: { id: string; addresses: string[] }[];
@@ -62,7 +68,7 @@ const subscription = (id: string) => key(id).split("/")[2] ?? "";
 export function pollFacts(
   network: NetworkObservation,
   members: readonly string[],
-  deleted: readonly string[] = [],
+  evidence: ArmMemberEvidence = { deleted: [], ipv4Asgs: {} },
 ): PollFacts {
   const endpoint = new Set(network.privateEndpointSubnetIds.map(key));
   const vnetBySubnet = new Map(
@@ -165,7 +171,17 @@ export function pollFacts(
   )
     throw new Error("Network resource outside observed subscriptions");
   const proven = sorted(
-    deleted.map(key).filter((id) => allowed.includes(subscription(id))),
+    evidence.deleted
+      .map(key)
+      .filter((id) => allowed.includes(subscription(id))),
+  );
+  const isAsg = (id: string) =>
+    id.includes("/providers/microsoft.network/applicationsecuritygroups/");
+  const memberAsgs = Object.fromEntries(
+    Object.entries(evidence.ipv4Asgs)
+      .map(([id, asgs]) => [key(id), sorted(asgs.map(key))] as const)
+      .filter(([id]) => allowed.includes(subscription(id)))
+      .sort(([a], [b]) => a.localeCompare(b)),
   );
   const importPrefixes = new Map<string, string[]>();
   for (const nsg of [
@@ -181,7 +197,11 @@ export function pollFacts(
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
     ...(network.workloadCatalogComplete && { workloadCatalogComplete: true }),
-    ...(proven.length && { deletedMembers: proven }),
+    ...(proven.some((id) => !isAsg(id)) && {
+      deletedMembers: proven.filter((id) => !isAsg(id)),
+    }),
+    ...(proven.some(isAsg) && { deletedAsgs: proven.filter(isAsg) }),
+    ...(Object.keys(memberAsgs).length && { memberAsgs }),
     externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
       id,
       addresses,

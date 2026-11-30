@@ -78,7 +78,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       trafficRuleHits,
       deploymentArm,
       azureEnvironmentAccess,
-      deletedResources,
+      armMemberEvidence,
       readNetworkInventory,
       readRecoveryResources,
       writerEvidence,
@@ -367,7 +367,7 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
                 tenantId: identity.tenantId,
                 azure,
                 read: (subs) => readNetworkInventory(read, subs, ownSubnets),
-                deletedMembers: (ids) => deletedResources(read, ids),
+                memberEvidence: (ids) => armMemberEvidence(read, ids),
               }
             : undefined,
         ),

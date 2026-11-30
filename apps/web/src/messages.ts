@@ -223,13 +223,17 @@ const en = {
     "An IPv6-only interface is excluded from IP fallback and may still match an ASG reference.",
   adoptMemberChanges: "Adopt member changes automatically",
   adoptMemberChangesHint:
-    "New members are adopted without Approval. Deleted members and changed member IPs are always adopted.",
+    "New members are adopted without Approval. Deleted members and changed member IPs are always adopted. Approvers of the Zones whose Rules use this Object or that hold its members approve the switch.",
+  adoptMemberChangesManagedHint:
+    "Members join this Object only through an Object edit. Deleted members and changed member IPs are always adopted. Approvers of the Zones whose Rules use this Object or that hold its members approve the switch.",
   asgAutoAdoptDisabled:
     "Automatic adoption is not enabled for this instance yet. An operator enables it once every replica runs this version.",
   asgPrivateEndpoint:
     "This ASG holds a private endpoint and cannot be adopted in place.",
   asgIpv6Configuration:
     "This ASG holds an IPv6 IP configuration and cannot be adopted in place.",
+  asgIpv6Unverified:
+    "The latest inventory read does not show whether this ASG holds an IPv6 IP configuration. Try again after the next inventory poll.",
   asgTagged:
     "Another nsgfw instance manages this ASG. Hand it over before adopting it.",
   asgMemberUnsupported:
@@ -641,13 +645,17 @@ const de: Record<keyof typeof en, string> = {
     "Ein IPv6-only Interface fehlt im IP-Fallback und kann weiterhin auf eine ASG Reference passen.",
   adoptMemberChanges: "Member-Änderungen automatisch übernehmen",
   adoptMemberChangesHint:
-    "Neue Members werden ohne Approval übernommen. Gelöschte Members und geänderte Member-IPs werden immer übernommen.",
+    "Neue Members werden ohne Approval übernommen. Gelöschte Members und geänderte Member-IPs werden immer übernommen. Den Switch genehmigen die Approver der Zones, deren Rules dieses Object verwenden oder die seine Members enthalten.",
+  adoptMemberChangesManagedHint:
+    "Members kommen nur durch einen Object-Edit hinzu. Gelöschte Members und geänderte Member-IPs werden immer übernommen. Den Switch genehmigen die Approver der Zones, deren Rules dieses Object verwenden oder die seine Members enthalten.",
   asgAutoAdoptDisabled:
     "Die automatische Übernahme ist für diese Instanz noch nicht freigeschaltet. Ein Operator schaltet sie frei, sobald alle Replicas diese Version ausführen.",
   asgPrivateEndpoint:
     "Diese ASG enthält einen Private Endpoint und kann nicht in place übernommen werden.",
   asgIpv6Configuration:
     "Diese ASG enthält eine IPv6-IP-Configuration und kann nicht in place übernommen werden.",
+  asgIpv6Unverified:
+    "Der letzte Inventory-Read zeigt nicht, ob diese ASG eine IPv6-IP-Configuration enthält. Versuche es nach dem nächsten Inventory-Poll erneut.",
   asgTagged:
     "Eine andere nsgfw-Instanz verwaltet diese ASG. Übergib sie zuerst per Handover.",
   asgMemberUnsupported:

@@ -25,7 +25,7 @@ function adoptedAsg(row: DeployedMemberRow) {
   return (
     row.kind === "asg" &&
     row.arm_state?.kind === "asg" &&
-    !(marker in row.arm_state.tags)
+    typeof row.arm_state.tags[marker] !== "string"
   );
 }
 
@@ -56,9 +56,11 @@ export async function deployedMembership(db: Kysely<Database>, tenant: string) {
 /** ADR 0006: an ASG adopted in place already holds its IPv4 members. Before
  * the first Deployment plans it, seed it and them as Deployed, so it neither
  * creates the ASG nor joins those members again. An ASG counts as adopted when
- * the Version uses it, the tool holds no row for it, and the latest inventory
- * shows it untagged with one of the Object's members. The deployment worker
- * seeds: Commit roles may not write a Deployed ARM state. */
+ * a pin of the Version marks it so, the tool holds no row for it, and the
+ * latest inventory shows it untagged with one of the Object's members. The
+ * seeded ARM state expects no marker, so the first Deployment checks live
+ * that nobody tagged the ASG before it writes the marker. The deployment
+ * worker seeds: Commit roles may not write a Deployed ARM state. */
 export async function seedAdoptedAsgs(
   db: Kysely<Database>,
   tenant: string,
@@ -85,10 +87,20 @@ export async function seedAdoptedAsgs(
       ]),
     )
     .execute();
-  const target = targetMembership(
-    entities.flatMap((v) => (v.kind === "address" ? [v.value] : [])),
-    stored.inventory,
+  const addresses = entities.flatMap((v) =>
+    v.kind === "address" ? [v.value] : [],
   );
+  const adoptedInPlace = new Set(
+    addresses.flatMap((o) =>
+      o.kind === "managedAsg"
+        ? o.workloads.flatMap((w) =>
+            w.adoptedInPlace && w.managedAsgId ? [key(w.managedAsgId)] : [],
+          )
+        : [],
+    ),
+  );
+  if (!adoptedInPlace.size) return;
+  const target = targetMembership(addresses, stored.inventory);
   if (!target.asgs.length) return;
   const { rows: known } = await sql<{
     id: string;
@@ -104,7 +116,10 @@ export async function seedAdoptedAsgs(
   const held = new Set(known.map((r) => r.id));
   const armEnvironments = new Set(arm.map((r) => r.id));
   const adopting = target.asgs.filter(
-    (a) => !held.has(key(a.id)) && armEnvironments.has(a.environmentId),
+    (a) =>
+      adoptedInPlace.has(key(a.id)) &&
+      !held.has(key(a.id)) &&
+      armEnvironments.has(a.environmentId),
   );
   if (!adopting.length) return;
   const catalog = await workloadCatalog(
@@ -124,6 +139,7 @@ export async function seedAdoptedAsgs(
       !observed ||
       observed.owner !== undefined ||
       observed.ipv6OnlyMemberIds.length ||
+      !observed.dualStackMemberIds ||
       observed.dualStackMemberIds.length ||
       observed.members.some((m) => m.privateEndpoint) ||
       !observed.members.some((m) => pinned.has(key(m.id)))
@@ -131,7 +147,7 @@ export async function seedAdoptedAsgs(
       continue;
     await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
       values(${asg.environmentId},'asg',${asg.id},${JSON.stringify(asg)}::jsonb,
-        ${JSON.stringify({ kind: "asg", location: asg.location, tags: {} })}::jsonb)
+        ${JSON.stringify({ kind: "asg", location: asg.location, tags: { [marker]: null } })}::jsonb)
       on conflict do nothing`.execute(db);
     for (const member of observed.members) {
       const nicId = key(member.id);
@@ -142,7 +158,7 @@ export async function seedAdoptedAsgs(
         value: DeployedNic;
         arm_state: Extract<ArmTarget, { kind: "nic" }>;
       }>`select resource_id,value,arm_state from deployed_member where environment_id=${asg.environmentId}
-        and kind='nic' and lower(resource_id)=${nicId}`.execute(db);
+        and kind='nic' and lower(resource_id)=${nicId} for update`.execute(db);
       const [prior] = rows;
       const union = (ids: readonly string[]) =>
         [...new Set([...ids.map(key), id])].sort();

@@ -10,7 +10,10 @@ import {
   type openDatabase,
 } from "@nsgfw/db";
 import type { Environment } from "@nsgfw/model/environments";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type {
+  ArmMemberEvidence,
+  NetworkObservation,
+} from "@nsgfw/model/inventory";
 
 type Db = ReturnType<typeof openDatabase>;
 export async function verifyInventoryReadAccess(
@@ -60,7 +63,7 @@ export function inventoryJobs(
     tenantId: string;
     azure: EnvironmentAccess;
     read(subscriptions: string[]): Promise<NetworkObservation>;
-    deletedMembers?: (ids: string[]) => Promise<readonly string[]>;
+    memberEvidence?: (ids: string[]) => Promise<ArmMemberEvidence>;
   },
 ) {
   return {
@@ -87,7 +90,7 @@ export function inventoryJobs(
         environmentId,
         revision,
         snapshot,
-        source?.deletedMembers,
+        source?.memberEvidence,
       );
     },
   };

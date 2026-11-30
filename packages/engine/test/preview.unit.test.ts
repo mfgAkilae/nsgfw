@@ -247,6 +247,46 @@ it("skips Rule scope resolution for a disjoint unmanaged prefix and checks both 
   expect(overlappingScope).toHaveBeenCalledTimes(1);
 });
 
+it("counts the Zones that hold an External ASG object's members only when its switch for automatic adoption changes", () => {
+  const base = example();
+  const group =
+    "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg/providers/microsoft.network/";
+  const asgId = group + "applicationsecuritygroups/nodes";
+  const object = {
+    id: "nodes",
+    name: "Nodes",
+    kind: "externalAsg" as const,
+    asgId,
+  };
+  const observed = {
+    ...compact,
+    externalAsgs: [
+      {
+        id: asgId,
+        members: [
+          {
+            id: group + "networkinterfaces/node-1",
+            addresses: [{ subnetId: "subnet-web", address: "10.1.1.10" }],
+          },
+        ],
+        ipv6OnlyMemberIds: [],
+      },
+    ],
+  };
+  const version = (addresses: typeof base.addresses) =>
+    versionContext({ ...base, addresses }, observed);
+  const before = version(base.addresses);
+  const created = version([...base.addresses, object]);
+  const switched = version([
+    ...base.addresses,
+    { ...object, adoptMemberChanges: true },
+  ]);
+  expect([...dependencies(before, created, []).affected]).toEqual([]);
+  expect([...dependencies(before, switched, []).affected]).toEqual(["web"]);
+  expect([...dependencies(created, switched, []).affected]).toEqual(["web"]);
+  expect([...dependencies(switched, created, []).affected]).toEqual(["web"]);
+});
+
 it("restores an elided deny from the unchanged destination NSG and selects the source on loss of endpoint filtering", () => {
   const deny = { ...rule("deny", "web", "nested"), action: "deny" as const };
   const base = example([deny]);

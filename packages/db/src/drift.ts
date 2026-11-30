@@ -1,8 +1,11 @@
 import { storeNetworkRead } from "./network-inventory.js";
 import { pollFacts, type PollFacts } from "./inventory-delta.js";
 import { reconcileInventory } from "./inventory-adopt.js";
-import { memberDeletionCandidates } from "./member-adopt.js";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import { memberEvidenceCandidates } from "./member-adopt.js";
+import type {
+  ArmMemberEvidence,
+  NetworkObservation,
+} from "@nsgfw/model/inventory";
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
@@ -145,8 +148,8 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
 
 export interface DriftReader {
   inventory?(subscriptions: readonly string[]): Promise<NetworkObservation>;
-  /** ARM GETs: the given members Azure answered with 404. */
-  deletedMembers?(ids: readonly string[]): Promise<readonly string[]>;
+  /** ARM GETs: what Azure proves about the given members and ASGs. */
+  memberEvidence?(ids: readonly string[]): Promise<ArmMemberEvidence>;
   authorizeMembership(environment: Environment): Promise<void>;
   authorize(environment: Environment): Promise<void>;
   changes(
@@ -240,12 +243,12 @@ async function checkEnvironment(
   if (authorized && reader.inventory) {
     try {
       network = await reader.inventory(subs);
-      const deleted = reader.deletedMembers
-        ? await reader.deletedMembers(
-            await memberDeletionCandidates(db, env, network, subs),
+      const evidence = reader.memberEvidence
+        ? await reader.memberEvidence(
+            await memberEvidenceCandidates(db, env, network, subs),
           )
-        : [];
-      inventory = pollFacts(network, subs, deleted);
+        : undefined;
+      inventory = pollFacts(network, subs, evidence);
     } catch {
       /* Incomplete inventory cannot establish resource absence. */
     }

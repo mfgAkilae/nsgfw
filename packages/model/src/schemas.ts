@@ -79,6 +79,8 @@ export const workloadSchema = z.strictObject({
     .nonempty(),
   managedAsgId: label.optional(),
   existingIpv4Asgs: z.int().nonnegative().optional(),
+  /** The Managed ASG existed before and was adopted in place (ADR 0006). */
+  adoptedInPlace: z.literal(true).optional(),
 });
 export type Workload = z.infer<typeof workloadSchema>;
 // Absent means off, so Objects stored before the switch keep their value.

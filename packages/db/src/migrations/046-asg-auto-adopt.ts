@@ -21,6 +21,12 @@ export async function up(db: Kysely<unknown>) {
   await sql`alter table inventory_poll add column fallback_adopt uuid references change_set(id) on delete set null`.execute(
     db,
   );
+  // Since when the Environment has had an automatic Adopt open, across newer
+  // observations that replace it, and the one that alerted after an hour.
+  await sql`alter table inventory_poll add column automatic_since timestamptz,
+    add column stalled_adopt uuid references change_set(id) on delete set null`.execute(
+    db,
+  );
   // Also preserve column-scoped INSERT for existing Preview writers.
   await sql`do $$ declare principal record; begin
     for principal in select distinct a.grantee from pg_attribute c, lateral aclexplode(c.attacl) a
@@ -39,9 +45,10 @@ export async function up(db: Kysely<unknown>) {
         or s.inventory_adopt @> '{"facts":[{"kind":"member"}]}'::jsonb
         or exists(select from (select distinct on (object_id) value from object_operation
           where set_id=s.id and kind='addresses' and revision<=new.revision order by object_id,revision desc) latest
-          where latest.value ? 'adoptMemberChanges')
+          where latest.value ? 'adoptMemberChanges' or jsonb_path_exists(latest.value,'$.workloads[*].adoptedInPlace'))
         or exists(select from rule_base_value v where v.kind in ('address','managedAddress')
-          and coalesce(v.managed_asg,v.value) ? 'adoptMemberChanges'
+          and (coalesce(v.managed_asg,v.value) ? 'adoptMemberChanges'
+            or jsonb_path_exists(coalesce(v.managed_asg,v.value),'$.workloads[*].adoptedInPlace'))
           and v.first_version<=s.base_version and (v.end_version is null or v.end_version>s.base_version))
       )) then raise exception 'ASG member adoption requires a capable Preview worker and publisher'; end if;
       return new;
@@ -83,6 +90,15 @@ export async function up(db: Kysely<unknown>) {
         when 'rule_expiry_notice' then
           tenant:=new.tenant_id; subject:=new.rule_id;
           detail:=concat_ws(' ',new.kind,to_char(new.expiry_date,'YYYY-MM-DD'),new.reason);
+        when 'inventory_poll' then
+          -- An automatic Adopt that has hung for an hour. A Tool path hold
+          -- alerted at its Submission already.
+          if exists(select from change_set s join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+              where s.id=new.stalled_adopt and p.result#>>'{toolPaths,hold}' is not null) then
+            return null;
+          end if;
+          select s.tenant_id,s.revision::text into strict tenant,detail from change_set s where s.id=new.stalled_adopt;
+          subject:=new.stalled_adopt; submitted:=new.automatic_since;
       end case;
       insert into alert_delivery(tenant_id,kind,subject,detail,channel,submitted_at)
         select tenant,tg_argv[0],subject,detail,overrides->'alertChannel',submitted from instance_settings
@@ -94,4 +110,7 @@ export async function up(db: Kysely<unknown>) {
     execute format('alter function capture_alert() set search_path to pg_catalog,%I,pg_temp',current_schema());
   end $$`.execute(db);
   await sql`revoke execute on function capture_alert() from public`.execute(db);
+  await sql`create trigger alert_stalled_adopt after update of stalled_adopt on inventory_poll for each row
+    when (new.stalled_adopt is not null and old.stalled_adopt is distinct from new.stalled_adopt)
+    execute function capture_alert('waitingChangeSet')`.execute(db);
 }

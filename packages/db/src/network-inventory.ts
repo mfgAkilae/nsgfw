@@ -3,11 +3,12 @@ import { publicationLock } from "./deployment-plan.js";
 import { uncoveredForgottenZones } from "./inventory-flags.js";
 import { pollFacts } from "./inventory-delta.js";
 import { reconcileInventory } from "./inventory-adopt.js";
-import { memberDeletionCandidates } from "./member-adopt.js";
+import { memberEvidenceCandidates } from "./member-adopt.js";
 import { lockAccess, scopeNodes, committedZonePath } from "./access.js";
 import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import { sql, type JSONColumnType, type Kysely } from "kysely";
 import type {
+  ArmMemberEvidence,
   InventoryState,
   NetworkObservation,
   ZoneOverview,
@@ -56,20 +57,21 @@ export async function saveNetworkRead(
   envId: string,
   revision: number,
   snapshot: NetworkObservation | null,
-  /** Probes with ARM GETs which of the given members Azure deleted. */
-  deletedMembers?: (ids: string[]) => Promise<readonly string[]>,
+  /** Probes with ARM GETs which of the given members and ASGs Azure deleted,
+   * and which ASGs the network interfaces hold. */
+  memberEvidence?: (ids: string[]) => Promise<ArmMemberEvidence>,
 ) {
-  const deleted =
-    snapshot && deletedMembers
-      ? await deletedMembers(
-          await memberDeletionCandidates(
+  const evidence =
+    snapshot && memberEvidence
+      ? await memberEvidence(
+          await memberEvidenceCandidates(
             db,
             envId,
             snapshot,
             await subscriptionMembers(db, envId),
           ),
         )
-      : [];
+      : undefined;
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx);
     await publicationLock.execute(trx);
@@ -86,7 +88,7 @@ export async function saveNetworkRead(
       env.tenant_id,
       envId,
       revision,
-      pollFacts(snapshot, await subscriptionMembers(trx, envId), deleted),
+      pollFacts(snapshot, await subscriptionMembers(trx, envId), evidence),
       record,
     );
   });

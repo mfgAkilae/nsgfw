@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
-import { ruleBaseSchema } from "@nsgfw/model";
+import { adminToolPathsSchema, ruleBaseSchema } from "@nsgfw/model";
 import { hasRole } from "@nsgfw/model/access";
 import {
   closingAdoptEnvironments,
+  evaluateToolPaths,
   translateDraft,
   TranslationValidationError,
   type TranslationSnapshot,
@@ -15,7 +16,9 @@ import {
   applyMemberFacts,
   automaticExternalAsgs,
   memberFacts,
+  provenExternalFacts,
 } from "./member-adopt.js";
+import { readToolPaths } from "./tool-paths.js";
 import { baseline } from "./rule-edits.js";
 import {
   pinnedTranslation,
@@ -138,8 +141,25 @@ export async function reconcileInventory(
       };
     }
   }
+  // A Commit of the tool must not close a Tool path (ADR 0008). Check the
+  // paths the head Version recorded and the current additions, unless the
+  // Rule base already holds one without any observed change.
+  const paths = await automaticToolPaths(db, tenant, head.number);
+  const holdsPath = (translation: ReturnType<typeof translate>) =>
+    evaluateToolPaths(translation.previous, translation.snapshot, paths)
+      .hold !== null;
+  let checkPaths = !!stored && paths.length > 0;
+  if (checkPaths)
+    try {
+      checkPaths = !holdsPath(translate([]));
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      checkPaths = false;
+    }
   // A missing selector must not hold up independent Zones in the same poll.
-  function select(group: Fact[]) {
+  // An automatic Adopt also leaves out a fact that fails validation or holds
+  // a Tool path, so only that fact waits for a person.
+  function select(groups: readonly Fact[][], automatic = false) {
     let eligible: Fact[] = [];
     let reviewed: ReturnType<typeof review> | undefined;
     function include(group: Fact[]) {
@@ -147,7 +167,13 @@ export async function reconcileInventory(
       const facts = eligible.concat(group);
       try {
         const next = review(facts);
-        if (!next.zones.some((id) => held.has(id))) {
+        if (
+          !next.zones.some((id) => held.has(id)) &&
+          !(
+            automatic &&
+            (next.findings || (checkPaths && holdsPath(next.translation)))
+          )
+        ) {
           eligible = facts;
           reviewed = next;
           return;
@@ -161,22 +187,27 @@ export async function reconcileInventory(
         include(group.slice(middle));
       }
     }
-    include(group);
+    for (const group of groups) include(group);
     return { eligible, reviewed };
   }
   // The automatic Adopt cases go first and leave an Adopt that waits for
-  // Approval open, so a deleted member never waits for an approver.
+  // Approval open, so a deleted member never waits for an approver. Deleted
+  // members go ahead of changed IPs, and both ahead of External ASG members.
   const members = memberFacts(base.addresses, environment, poll);
   const external = automaticExternalAsgs(base.addresses);
-  const followed = changes.filter(
-    (f) => f.kind === "externalAsg" && external.has(f.id),
+  const followed = provenExternalFacts(
+    original,
+    poll,
+    changes.filter((f) => f.kind === "externalAsg" && external.has(f.id)),
   );
-  const automatic = select([
-    ...members,
-    ...(followed.length
+  const candidates = [
+    members.filter((f) => f.kind === "member" && !f.value),
+    members.filter((f) => f.kind === "member" && f.value),
+    followed.length
       ? classifyFacts({ baseline: base, stored }, followed).impactful
-      : []),
-  ]);
+      : [],
+  ];
+  const automatic = select(candidates, true);
   const proposal: InventoryProposal | undefined =
     automatic.reviewed &&
     !automatic.reviewed.findings &&
@@ -188,25 +219,51 @@ export async function reconcileInventory(
           zones: automatic.reviewed.zones,
         }
       : undefined;
-  // An automatic Adopt can hang on a tool path hold, missing ASG Writer
-  // evidence or a failing publication. Once it is stalled or escalated, the
-  // other changes go ahead as an Adopt that waits for Approval.
-  const stalled =
-    proposal &&
+  const heldBack = candidates
+    .flat()
+    .some((f) => !automatic.eligible.includes(f));
+  // How long the Environment has had an automatic Adopt open, across the
+  // newer observations that replaced it.
+  const [chain] = (
+    await sql<{
+      since: Date | null;
+      overdue: boolean;
+    }>`select case when o.since is not null then least(p.automatic_since,o.since) end since,
+      coalesce(least(p.automatic_since,o.since)<=clock_timestamp()-${automaticAdoptStall}::interval and o.since is not null,false) overdue
+      from inventory_poll p,lateral (select min(u.submitted_at) since from change_set s join change_set_submission u on u.set_id=s.id
+        where s.tenant_id=${tenant} and s.owner_id=${inventoryActor} and s.inventory_adopt->>'environment'=${environment}
+        and s.inventory_adopt @> '{"automatic":true}'::jsonb and not s.discarded
+        and not exists(select from version_commit c where c.set_id=s.id)) o
+      where p.environment_id=${environment}`.execute(db)
+  ).rows;
+  const dismissed = async (value: InventoryProposal) =>
     (
-      await sql`select from change_set s where s.tenant_id=${tenant} and s.owner_id=${inventoryActor}
-        and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)
-        and s.inventory_adopt=${JSON.stringify(proposal)}::jsonb
-        and (exists(select from change_set_submission u where u.set_id=s.id
-          and u.submitted_at<=clock_timestamp()-${automaticAdoptStall}::interval) or ${escalatedToolSet})`.execute(
+      await sql`select from change_set s
+        where s.tenant_id=${tenant} and s.discarded and s.inventory_adopt=${JSON.stringify(value)}::jsonb
+        and exists(select from audit_entry a where a."setId"=s.id and a.action='dismissToolChangeSet' and a.result='success')`.execute(
         db,
       )
     ).rows.length > 0;
-  const taken = new Set(stalled ? proposal.facts.map((f) => f.id) : []);
+  // An automatic Adopt can hang on a Tool path hold, missing ASG Writer
+  // evidence or a failing publication. Once the Environment has had one open
+  // for an hour, or it is escalated or dismissed, or it leaves a fact out, the
+  // other changes go ahead as an Adopt that waits for Approval.
+  const stalled =
+    !!proposal &&
+    (!!chain?.overdue ||
+      (await dismissed(proposal)) ||
+      (
+        await sql`select from change_set s where s.tenant_id=${tenant} and s.owner_id=${inventoryActor}
+          and not s.discarded and not exists(select from version_commit c where c.set_id=s.id)
+          and s.inventory_adopt=${JSON.stringify(proposal)}::jsonb and ${escalatedToolSet}`.execute(
+          db,
+        )
+      ).rows.length > 0);
+  const taken = new Set(proposal?.facts.map((f) => f.id));
   const { eligible, reviewed } =
-    proposal && !stalled
+    proposal && !stalled && !heldBack
       ? { eligible: [], reviewed: undefined }
-      : select([...changes, ...members].filter((f) => !taken.has(f.id)));
+      : select([[...changes, ...members].filter((f) => !taken.has(f.id))]);
   let ordinary: InventoryProposal | undefined;
   if (
     reviewed &&
@@ -247,7 +304,8 @@ export async function reconcileInventory(
           }),
     };
   }
-  // The current Adopt, and the one that goes ahead of a stalled automatic one.
+  // The current Adopt, and the one that goes ahead of a stalled automatic one
+  // or carries what it left out.
   const proposals = (
     [
       ["current_adopt", proposal ?? ordinary],
@@ -278,21 +336,41 @@ export async function reconcileInventory(
         db,
       );
   }
+  const adopts = new Map<string, string>();
   for (const { column, value } of proposals) {
     let id = matching.get(column);
     if (!id) {
-      const dismissed = await sql`select from change_set s
-        where s.tenant_id=${tenant} and s.discarded and s.inventory_adopt=${JSON.stringify(value)}::jsonb
-        and exists(select from audit_entry a where a."setId"=s.id and a.action='dismissToolChangeSet' and a.result='success')`.execute(
-        db,
-      );
-      if (dismissed.rows.length) continue;
+      if (await dismissed(value)) continue;
       id = await prepareAdopt(db, tenant, head.number, value, record);
     }
+    adopts.set(column, id);
     await sql`update inventory_poll set ${sql.ref(column)}=${id} where environment_id=${environment}`.execute(
       db,
     );
   }
+  // The first hung automatic Adopt of the chain alerts once.
+  const current = proposal && adopts.get("current_adopt");
+  await sql`update inventory_poll set automatic_since=${current ? sql`coalesce(${chain?.since ?? null}::timestamptz,clock_timestamp())` : null},
+    stalled_adopt=${current && chain?.overdue ? sql`coalesce(stalled_adopt,${current}::uuid)` : null}
+    where environment_id=${environment}`.execute(db);
+}
+
+/** The Tool paths a Commit of the tool must keep open: those the Version
+ * recorded from the deployment, with the current additions. */
+async function automaticToolPaths(db: Db, tenant: string, version: number) {
+  const { rows } = await sql<{
+    value: unknown;
+  }>`select value from version_fact where kind='setting' and id='deploymentToolPaths'
+    and first_version<=${version} and (end_version is null or end_version>${version})`.execute(
+    db,
+  );
+  const deployment = adminToolPathsSchema.shape.additions.safeParse(
+    rows[0]?.value,
+  );
+  return [
+    ...(deployment.success ? deployment.data : []),
+    ...(await readToolPaths(db, tenant)).additions,
+  ];
 }
 
 /** How long an automatic Adopt may wait before the other changes go ahead. */
@@ -332,7 +410,7 @@ async function prepareAdopt(
     reason: proposal.validationFindings
       ? "Observed inventory changes blocked NSG translation"
       : proposal.automatic
-        ? "Observed ASG member changes adopted without Approval"
+        ? "Observed ASG member changes proposed for automatic adoption"
         : "Observed inventory changes translated NSGs",
     scopes: proposal.zones.map((id) => "zone:" + id),
   });

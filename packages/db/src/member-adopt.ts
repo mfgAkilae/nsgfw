@@ -1,10 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
-import { closingAdoptEnvironments, type translateDraft } from "@nsgfw/engine";
+import {
+  closingAdoptEnvironments,
+  type PlacementInventory,
+  type translateDraft,
+} from "@nsgfw/engine";
 import type { RuleBase } from "@nsgfw/model";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import type { Fact, InventoryProposal, PollFacts } from "./inventory-delta.js";
+import { pinnedTranslation } from "./pinned-translation.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 
 const key = (s: string) => s.toLowerCase();
@@ -155,16 +160,59 @@ export function automaticAdoptEnvironments(
   return [...environments].sort();
 }
 
-/** The members of the Environment's ASG objects, and the network interfaces
- * still in one of its Managed ASGs, that a complete workload catalog no
- * longer shows. Each needs an ARM GET before it counts as deleted. */
-export async function memberDeletionCandidates(
+/** ADR 0006 with an External ASG object that adopts member changes: a new
+ * member and a proven leave go ahead without Approval. Resource Graph can omit
+ * a network interface, so a member has left only once ARM showed it deleted
+ * or without the ASG on its IPv4 IP configurations, and the ASG is gone only
+ * once ARM showed it deleted. A fact keeps every other member, which waits for
+ * an Adopt with Approval. */
+export function provenExternalFacts(
+  inventory: PlacementInventory,
+  poll: PollFacts,
+  facts: readonly Fact[],
+): Fact[] {
+  const before = new Map(
+    (inventory.externalAsgs ?? []).flatMap((a) =>
+      "members" in a && !a.missing ? [[key(a.id), a] as const] : [],
+    ),
+  );
+  const deleted = new Set(poll.deletedMembers);
+  const deletedAsgs = new Set(poll.deletedAsgs);
+  const held = new Map(Object.entries(poll.memberAsgs ?? {}));
+  return facts.flatMap((fact) => {
+    if (fact.kind !== "externalAsg") return [];
+    if (!fact.value) return deletedAsgs.has(fact.id) ? [fact] : [];
+    const old = before.get(fact.id);
+    if (!old) return [fact];
+    const kept = new Set(fact.value.members.map((m) => key(m.id)));
+    const unproven = old.members.filter((m) => {
+      const id = key(m.id);
+      const asgs = held.get(id);
+      return (
+        !kept.has(id) && !deleted.has(id) && !(asgs && !asgs.includes(fact.id))
+      );
+    });
+    if (!unproven.length) return [fact];
+    const value = {
+      ...fact.value,
+      members: [...fact.value.members, ...unproven].sort((a, b) =>
+        key(a.id).localeCompare(key(b.id)),
+      ),
+    };
+    return isDeepStrictEqual(value, old) ? [] : [{ ...fact, value }];
+  });
+}
+
+/** What a Resource Graph read no longer shows and an ARM GET must prove: the
+ * members of the Environment's ASG objects, and the network interfaces still
+ * in one of its Managed ASGs, that a complete workload catalog lacks; and the
+ * members an External ASG that adopts member changes lost, or that ASG. */
+export async function memberEvidenceCandidates(
   db: Kysely<Database>,
   environment: string,
   network: NetworkObservation,
   subscriptions: readonly string[],
 ) {
-  if (!network.workloadCatalogComplete) return [];
   const observed = new Set(subscriptions.map(key));
   const present = new Set(
     [...network.networkInterfaces, ...network.privateEndpoints].map((r) =>
@@ -176,26 +224,53 @@ export async function memberDeletionCandidates(
     .select("number")
     .orderBy("number", "desc")
     .executeTakeFirst();
-  const pinned = head
+  const addresses = head
     ? (
         await versionEntities(db, head.number, await ruleBaseIntervals(db))
           .where("kind", "=", "address")
-          .where(sql<boolean>`value->>'kind'='managedAsg'`)
+          .where(sql<boolean>`value->>'kind' in ('managedAsg','externalAsg')`)
           .execute()
-      ).flatMap((v) =>
-        v.kind === "address" && v.value.kind === "managedAsg"
-          ? v.value.workloads.flatMap((w) =>
+      ).flatMap((v) => (v.kind === "address" ? [v.value] : []))
+    : [];
+  const candidates: string[] = [];
+  if (network.workloadCatalogComplete) {
+    const { rows } = await sql<{
+      id: string;
+    }>`select resource_id id from deployed_member where environment_id=${environment}
+      and kind='nic' and value->'asgs' is distinct from '[]'::jsonb`.execute(
+      db,
+    );
+    for (const id of [
+      ...addresses.flatMap((o) =>
+        o.kind === "managedAsg"
+          ? o.workloads.flatMap((w) =>
               w.environmentId === environment ? [key(w.id)] : [],
             )
           : [],
-      )
-    : [];
-  const { rows } = await sql<{
-    id: string;
-  }>`select resource_id id from deployed_member where environment_id=${environment}
-    and kind='nic' and value->'asgs' is distinct from '[]'::jsonb`.execute(db);
-  return [...new Set([...pinned, ...rows.map((r) => key(r.id))])]
-    .filter((id) => observed.has(subscription(id)) && !present.has(id))
+      ),
+      ...rows.map((r) => key(r.id)),
+    ])
+      if (!present.has(id)) candidates.push(id);
+  }
+  const automatic = automaticExternalAsgs(addresses);
+  if (head && network.externalAsgs && automatic.size) {
+    const current = new Map(network.externalAsgs.map((a) => [key(a.id), a]));
+    const stored = (await pinnedTranslation(db, head.number))?.stored;
+    for (const asg of stored?.inventory.externalAsgs ?? []) {
+      const id = key(asg.id);
+      if (!("members" in asg) || asg.missing || !automatic.has(id)) continue;
+      const after = current.get(id);
+      if (!after) {
+        candidates.push(id);
+        continue;
+      }
+      const kept = new Set(after.members.map((m) => key(m.id)));
+      for (const member of asg.members)
+        if (!kept.has(key(member.id))) candidates.push(key(member.id));
+    }
+  }
+  return [...new Set(candidates)]
+    .filter((id) => observed.has(subscription(id)))
     .sort();
 }
 

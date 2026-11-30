@@ -71,9 +71,11 @@ export async function workloadCatalog(
   );
   const candidates = new Map<string, Candidate>();
   const occupied = new Set<string>();
+  // An observation made before the reader recorded dual-stack members
+  // cannot show that an ASG has none.
   const asgs = new Map<
     string,
-    ObservedExternalAsg & { dualStackMemberIds: string[] }
+    ObservedExternalAsg & { dualStackMemberIds?: string[] }
   >();
   for (const row of rows) {
     const network = row.snapshot;
@@ -83,7 +85,9 @@ export async function workloadCatalog(
       if (subscriptions.has(scope(asg.id)))
         asgs.set(key(asg.id), {
           ...asg,
-          dualStackMemberIds: network.dualStackAsgMembers?.[asg.id] ?? [],
+          ...(network.dualStackAsgMembers && {
+            dualStackMemberIds: network.dualStackAsgMembers[asg.id] ?? [],
+          }),
         });
     }
     const memberCounts = new Map<string, number>();
@@ -255,6 +259,13 @@ export async function bindWorkloads(
       w.managedAsgId ? [[key(w.vnetId), w.managedAsgId] as const] : [],
     ),
   );
+  // Only a reviewed pin marks an ASG as adopted in place. A member that
+  // joins it later carries the mark too.
+  const adoptedInPlace = new Set(
+    [...retained.values()].flatMap((w) =>
+      w.managedAsgId && w.adoptedInPlace ? [key(w.managedAsgId)] : [],
+    ),
+  );
   const used = new Set(
     base.addresses.flatMap((o) =>
       o.kind === "managedAsg" && o.id !== id
@@ -285,6 +296,7 @@ export async function bindWorkloads(
     if (asg.owner !== undefined) return refused("asgTagged");
     if (asg.members.some((m) => m.privateEndpoint))
       return refused("asgPrivateEndpoint");
+    if (!asg.dualStackMemberIds) return refused("asgIpv6Unverified");
     if (asg.ipv6OnlyMemberIds.length || asg.dualStackMemberIds.length)
       return refused("asgIpv6Configuration");
     if (!asg.members.length) return refused("asgWithoutMembers");
@@ -303,8 +315,10 @@ export async function bindWorkloads(
         ...w,
         ...(others > 0 && { existingIpv4Asgs: others }),
         managedAsgId: asgId,
+        adoptedInPlace: true,
       });
     }
+    adoptedInPlace.add(asgId);
   }
   const adopted = new Set(selected.keys());
   for (const item of input.workloads) {
@@ -345,7 +359,19 @@ export async function bindWorkloads(
         return invalid;
       groups.set(w.vnetId, managedAsgId);
     }
-    selected.set(w.id, w.kind === "nic" ? { ...w, managedAsgId } : w);
+    selected.set(
+      w.id,
+      w.kind === "nic"
+        ? {
+            ...w,
+            managedAsgId,
+            ...(managedAsgId &&
+              adoptedInPlace.has(key(managedAsgId)) && {
+                adoptedInPlace: true as const,
+              }),
+          }
+        : w,
+    );
   }
   const groupOfVnet = new Map<string, string>();
   for (const w of selected.values()) {

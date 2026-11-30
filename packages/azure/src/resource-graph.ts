@@ -192,6 +192,7 @@ export async function readNetworkInventory(
   const result: NetworkObservation = {
     naming,
     externalAsgs: [],
+    dualStackAsgMembers: {},
     nsgs: [],
     vnets: [],
     subnets: [],

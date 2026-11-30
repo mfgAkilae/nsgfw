@@ -351,7 +351,7 @@ export function dependencies(
   for (const id of new Set([...oldSwitches.keys(), ...newSwitches.keys()])) {
     const a = oldSwitches.get(id),
       b = newSwitches.get(id);
-    if (a?.on === b?.on) continue;
+    if (!!a?.on === !!b?.on) continue;
     for (const [entry, version] of [
       [a, before],
       [b, after],

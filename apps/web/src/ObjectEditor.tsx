@@ -8,6 +8,7 @@ import type { LibraryObject, RuleWorkspace, FieldError } from "./rule-api.js";
 const asgErrors = new Set([
   "asgPrivateEndpoint",
   "asgIpv6Configuration",
+  "asgIpv6Unverified",
   "asgTagged",
   "asgMemberUnsupported",
   "asgWithoutMembers",
@@ -298,7 +299,9 @@ export function ObjectEditor({
                 {t(
                   data.asgAutoAdopt === false
                     ? "asgAutoAdoptDisabled"
-                    : "adoptMemberChangesHint",
+                    : value.kind === "managedAsg"
+                      ? "adoptMemberChangesManagedHint"
+                      : "adoptMemberChangesHint",
                 )}
               </small>
             </>
