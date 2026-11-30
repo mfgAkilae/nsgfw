@@ -1,3 +1,4 @@
+import { withFixturePublicationLock } from "./fixture-publication.ts";
 import { writerEvidence } from "../packages/azure/dist/index.js";
 import { environmentWriterEvidence } from "../apps/server/dist/terraform-writer-evidence.js";
 import {
@@ -318,21 +319,23 @@ if (!adminSetup) {
       { ...zone, id: "fixture-second", name: "Second subnet" },
       { ...zone, id: "fixture-hidden", name: "Hidden peer" },
     ];
-    await db
-      .insertInto("rule_base_value")
-      .values(
-        peers.map((peer) => ({
-          kind: "zone",
-          id: peer.id,
-          first_version: 0,
-          value: JSON.stringify({
-            ...peer,
-            subnetId: zone.vnetId + "/subnets/" + peer.id,
-            managedNsgId: network + "networkSecurityGroups/" + peer.id,
-          }),
-        })),
-      )
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values(
+          peers.map((peer) => ({
+            kind: "zone",
+            id: peer.id,
+            first_version: 0,
+            value: JSON.stringify({
+              ...peer,
+              subnetId: zone.vnetId + "/subnets/" + peer.id,
+              managedNsgId: network + "networkSecurityGroups/" + peer.id,
+            }),
+          })),
+        )
+        .execute(),
+    );
     await db
       .insertInto("permission_check")
       .values(
@@ -346,17 +349,21 @@ if (!adminSetup) {
       )
       .execute();
   }
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      kind: "zone",
-      id: zone.id,
-      first_version: 0,
-      end_version: null,
-      value: JSON.stringify(zone),
-    })
-    .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
-    .execute();
+  await withFixturePublicationLock(db, (transaction) =>
+    transaction
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: zone.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(zone),
+      })
+      .onConflict((oc) =>
+        oc.columns(["kind", "id", "first_version"]).doNothing(),
+      )
+      .execute(),
+  );
   if (health) {
     const actor = {
       id: randomUUID(),
@@ -563,16 +570,18 @@ if (!adminSetup) {
       applicationGatewayV2SubnetIds: [],
       outsideZonePrefixes: [],
     });
-    await db
-      .insertInto("rule_base_value")
-      .values({
-        kind: "rule",
-        id: rule.id,
-        value: JSON.stringify(rule),
-        first_version: 0,
-        end_version: null,
-      })
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values({
+          kind: "rule",
+          id: rule.id,
+          value: JSON.stringify(rule),
+          first_version: 0,
+          end_version: null,
+        })
+        .execute(),
+    );
     // Keep the genesis translation aligned with the seeded baseline Rule.
     await db
       .updateTable("legacy_version_translation")

@@ -1,3 +1,4 @@
+import { withFixturePublicationLock } from "./fixture-publication.ts";
 import type { openDatabase } from "../packages/db/dist/index.js";
 import type { Rule, Zone } from "../packages/model/dist/index.js";
 import { ruleBaseSchema } from "../packages/model/dist/index.js";
@@ -35,16 +36,18 @@ export async function seedCoverage(
     })
     .onConflict((c) => c.doNothing())
     .execute();
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      id: remote.id,
-      kind: "zone",
-      first_version: 0,
-      end_version: null,
-      value: JSON.stringify(remote),
-    })
-    .execute();
+  await withFixturePublicationLock(db, (transaction) =>
+    transaction
+      .insertInto("rule_base_value")
+      .values({
+        id: remote.id,
+        kind: "zone",
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(remote),
+      })
+      .execute(),
+  );
   const tag = {
     id: "vnet-tag",
     name: "VirtualNetwork",
@@ -76,18 +79,20 @@ export async function seedCoverage(
     ["address", [tag]],
     ["service", services],
   ] as const) {
-    await db
-      .insertInto("rule_base_value")
-      .values(
-        values.map((o) => ({
-          kind,
-          id: o.id,
-          first_version: 0,
-          end_version: null,
-          value: JSON.stringify(o),
-        })),
-      )
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values(
+          values.map((o) => ({
+            kind,
+            id: o.id,
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify(o),
+          })),
+        )
+        .execute(),
+    );
   }
   const rules: Rule[] = (
     [
@@ -122,25 +127,27 @@ export async function seedCoverage(
       comment: "",
     });
   for (const [i, r] of rules.entries()) {
-    await db
-      .insertInto("rule_base_value")
-      .values([
-        {
-          id: r.id,
-          kind: "rule",
-          first_version: 0,
-          end_version: null,
-          value: JSON.stringify(r),
-        },
-        {
-          id: r.id,
-          kind: "placement",
-          first_version: 0,
-          end_version: null,
-          value: JSON.stringify({ position: i }),
-        },
-      ])
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values([
+          {
+            id: r.id,
+            kind: "rule",
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify(r),
+          },
+          {
+            id: r.id,
+            kind: "placement",
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify({ position: i }),
+          },
+        ])
+        .execute(),
+    );
   }
   const vnets = [home, remote].map((z) => ({
     id: z.vnetId,
