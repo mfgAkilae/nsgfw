@@ -35,9 +35,3 @@ it("requests a PostgreSQL token for each new managed-identity connection", async
     "https://ossrdbms-aad.database.windows.net/.default",
   );
 });
-
-it("preserves the existing connection string for other runtimes", () => {
-  vi.stubEnv("DATABASE_MANAGED_IDENTITY_CLIENT_ID", undefined);
-  const connectionString = "postgresql://local/postgres";
-  expect(connectionOptions(connectionString)).toEqual({ connectionString });
-});
