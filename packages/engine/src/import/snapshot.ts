@@ -95,15 +95,19 @@ export function snapshotRules(snapshot: ObservedNsg): LegacyRule[] {
   });
 }
 
-/** Write planning and traffic comparison use the observed ASG memberships. The
- * importer receives the original selectors so unsupported ASGs are explicit. */
-export function snapshotPolicyRules(snapshot: ObservedNsg): LegacyRule[] {
+/** Import Review compares both policies with the same pinned membership for
+ * known ASGs. Legacy-only groups use the membership captured with the NSG. */
+export function snapshotPolicyRules(
+  snapshot: ObservedNsg,
+  pinnedMembers?: ReadonlyMap<string, readonly string[]>,
+): LegacyRule[] {
   function expand(values: readonly string[]) {
     return values.flatMap((value) => {
       if (!value.startsWith("/")) return [value];
-      const members = snapshot.asgMembers?.[value.toLowerCase()];
-      if (!members) throw new Error("Missing Import ASG membership");
-      return members;
+      const id = value.toLowerCase();
+      const observed = snapshot.asgMembers?.[id];
+      if (!observed) throw new Error("Missing Import ASG membership");
+      return pinnedMembers?.get(id) ?? observed;
     });
   }
   return snapshotRules(snapshot).map((row) => ({
@@ -156,18 +160,21 @@ export function compareImport(
 ) {
   const zone = base.zones.find((z) => z.id === entry.zoneId);
   if (!zone) throw new Error("Missing Import Zone");
+  const members = pinnedAsgMembers(inventory);
   const old = legacyPolicy(
     {
       zoneId: zone.id,
       preserveDefaults: false,
-      nsg: { id: entry.nsgId, rules: snapshotPolicyRules(entry.snapshot) },
+      nsg: {
+        id: entry.nsgId,
+        rules: snapshotPolicyRules(entry.snapshot, members),
+      },
     },
     zone,
     zone.prefixes,
     inventory,
     base.zones,
   );
-  const members = pinnedAsgMembers(inventory);
   const expand = (ids: readonly string[]) =>
     ids.flatMap((id) => {
       const addresses = members.get(id.toLowerCase());

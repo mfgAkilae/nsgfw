@@ -1400,12 +1400,28 @@ it("reuses the verified pinned External ASG Address through the Zone Import REST
   const object = bindingObject("existing-import-binding");
   const created = await putBinding(admin, object);
   expect(created.statusCode, created.body).toBe(200);
-  await commit(admin);
+  const version = await commit(admin);
+  const pinned = await db
+    .selectFrom("version_translation")
+    .select("inventory")
+    .where("version", "=", version)
+    .executeTakeFirstOrThrow();
+  expect(pinned.inventory.externalAsgs).toMatchObject(observed.externalAsgs);
 
+  const group = observed.externalAsgs[0];
   const legacy = observed.nsgs?.[0];
   const allow = legacy?.rules[0];
-  if (!legacy || !allow) throw new Error("Missing legacy Import rule");
-  legacy.asgMembers = { [bindingAsgId]: ["10.26.3.7"] };
+  const deny = legacy?.rules.find((row) => row.name === "Other-Web-Ports");
+  if (!group || !legacy || !allow || !deny)
+    throw new Error("Missing Import fixture");
+  // Make ASG membership decisive for HTTPS before the default AllowVnetInBound.
+  deny.properties.sourceAddressPrefix = "10.26.3.8/32";
+  // The latest poll sees another member before an Inventory Adopt publishes it.
+  group.members.push({
+    id: vnetId.replace(/virtualnetworks\/[^/]+$/i, "networkInterfaces/nic-2"),
+    addresses: [{ subnetId: vnetId + "/subnets/green", address: "10.26.3.8" }],
+  });
+  legacy.asgMembers = { [bindingAsgId]: ["10.26.3.7", "10.26.3.8"] };
   allow.properties.sourceApplicationSecurityGroups = [
     { id: bindingAsgId.toUpperCase() },
   ];
