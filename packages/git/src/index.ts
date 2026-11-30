@@ -16,6 +16,8 @@ export interface PullRequest {
   number: number;
   url: string;
   headSha: string;
+  mergeSha?: string;
+  mergedAt?: string;
   state: "open" | "closed" | "merged";
 }
 
@@ -63,6 +65,8 @@ interface GitHubPull {
   node_id: string;
   state: "open" | "closed";
   merged?: boolean;
+  merge_commit_sha?: string | null;
+  merged_at?: string | null;
   head: { sha: string };
   mergeable_state?: string;
   auto_merge?: object | null;
@@ -73,6 +77,9 @@ function view(pull: GitHubPull): PullRequest {
     number: pull.number,
     url: pull.html_url,
     headSha: pull.head.sha,
+    ...(pull.merged &&
+      pull.merge_commit_sha && { mergeSha: pull.merge_commit_sha }),
+    ...(pull.merged && pull.merged_at && { mergedAt: pull.merged_at }),
     state: pull.merged ? "merged" : pull.state,
   };
 }
