@@ -23,7 +23,28 @@ export async function up(db: Kysely<unknown>) {
   await sql`alter table change_set_preview add column read_managed_asgs boolean not null default false`.execute(
     db,
   );
+  // 039b ignores this Kind in its Rule Base. Its Instance Version Difference
+  // can still serialize value, so keep only the Object ID in that column.
+  await sql`alter table rule_base_value drop constraint rule_base_value_kind_check,
+    add check(kind in ('rule','placement','folder','address','managedAddress','zone','service','serviceGroup')),
+    add column managed_asg jsonb`.execute(db);
+  await sql`update rule_base_value set kind='managedAddress',managed_asg=value,value=jsonb_build_object('id',id)
+    where kind='address' and value->>'kind'='managedAsg'`.execute(db);
+  await sql`alter table rule_base_value add check (
+    case when kind='managedAddress' then managed_asg is not null
+      and managed_asg @> jsonb_build_object('id',id,'kind','managedAsg') and value=jsonb_build_object('id',id)
+    else managed_asg is null and (kind='address' and value->>'kind'='managedAsg') is not true end),
+    add exclude using gist (entity_key_range(id,id,'[]') with &&,int4range(first_version,end_version,'[)') with &&)
+      where (kind in ('address','managedAddress'))`.execute(db);
+  // Existing policies see the storage Kind and the ID-only value. A policy
+  // written for logical Addresses cannot authorize pins on that basis.
+  // Leave the table's RLS setting intact and never add permissive access.
+  await sql`create policy managed_address_pins on rule_base_value as restrictive
+    using (kind<>'managedAddress') with check (kind<>'managedAddress')`.execute(
+    db,
+  );
   for (const [table, previous, field] of [
+    ["rule_base_value", "value", "managed_asg"],
     ["change_set_preview", "read_external_asgs", "read_managed_asgs"],
     ["environment", "nsg_pattern", "asg_pattern"],
     ["permission_check", "missing", "asg_writer"],
@@ -44,11 +65,14 @@ export async function up(db: Kysely<unknown>) {
     end $$`.execute(db);
   await sql`create trigger protect_workload_catalog before update of snapshot on network_observation
     for each row execute function protect_workload_catalog()`.execute(db);
-  await sql`create function require_managed_asg_reader() returns trigger language plpgsql security definer as $$
+  // WHEN runs with the invoker's privileges, before the definer checks the
+  // retained data. row_security=off makes an incomplete definer check fail.
+  const missingPins = sql`pg_catalog.row_security_active('rule_base_value'::regclass)
+    or not pg_catalog.has_column_privilege('rule_base_value'::regclass,'managed_asg','SELECT')`;
+  await sql`create function require_managed_asg_reader() returns trigger language plpgsql security definer set row_security=off as $$
     begin
-      if tg_table_name='version_commit' and current_setting('nsgfw.managed_asg_publication',true)=new.set_id::text then return new; end if;
       if exists(select from change_set s where s.id=new.set_id and (
-        exists(select from rule_base_value v where v.kind='address' and v.value->>'kind'='managedAsg'
+        exists(select from rule_base_value v where v.kind='managedAddress'
           and v.first_version<=s.base_version and (v.end_version is null or v.end_version>s.base_version))
         or exists(select from (select distinct on (object_id) value from object_operation
           where set_id=s.id and kind='addresses' and revision<=new.revision order by object_id,revision desc) latest
@@ -60,12 +84,12 @@ export async function up(db: Kysely<unknown>) {
       return new;
     end $$`.execute(db);
   await sql`create trigger require_managed_asg_reader before insert on change_set_preview for each row
-    when (not new.read_managed_asgs) execute function require_managed_asg_reader()`.execute(
+    when (not new.read_managed_asgs or ${missingPins}) execute function require_managed_asg_reader()`.execute(
     db,
   );
-  await sql`create trigger require_managed_asg_reader before insert on version_commit for each row execute function require_managed_asg_reader()`.execute(
-    db,
-  );
+  await sql`create trigger require_managed_asg_reader before insert on version_commit for each row
+    when (current_setting('nsgfw.managed_asg_publication',true) is distinct from new.set_id::text or ${missingPins})
+    execute function require_managed_asg_reader()`.execute(db);
   // 039b serves the same endpoints but cannot project individual immutable
   // members. Keep its existing grants and unrelated objects available. These
   // tables have distinct migration owners and non-owner API/worker roles.
@@ -73,7 +97,6 @@ export async function up(db: Kysely<unknown>) {
   const previewPayload = sql`coalesce(result->'preview' ?| array['managedAsgs','privateEndpoints'],false)
     or result->>'reason'='managedAsgWriterRequired'`;
   for (const [table, payload] of [
-    ["rule_base_value", sql`value->>'kind'='managedAsg'`],
     ["object_operation", sql`value->>'kind'='managedAsg'`],
     ["superseded_operation", sql`operation#>>'{value,kind}'='managedAsg'`],
     [
@@ -84,24 +107,18 @@ export async function up(db: Kysely<unknown>) {
     ["approved_preview", previewPayload],
   ] as const) {
     const relation = sql.table(table);
-    if (table === "rule_base_value") {
-      await sql`create policy normal_access on ${relation} using(true) with check(true)`.execute(
-        db,
-      );
-    } else {
-      const prior = await sql<{
-        enabled: boolean;
-      }>`select relrowsecurity as enabled from pg_catalog.pg_class
-        where oid=${sql.lit(table)}::regclass`.execute(db);
-      if (!prior.rows[0]?.enabled) {
-        // Preserve the previous GRANT-only default until the operator adds a
-        // policy. An existing RLS default-deny or a future custom policy must
-        // retain its PostgreSQL role/command semantics.
-        await sql`create policy nsgfw_managed_payload_default on ${relation} using(not exists(
-          select from pg_catalog.pg_policy where polrelid=${sql.lit(table)}::regclass
-          and polname not in ('nsgfw_managed_payload_default','managed_asg_payload')
-        ))`.execute(db);
-      }
+    const prior = await sql<{
+      enabled: boolean;
+    }>`select relrowsecurity as enabled from pg_catalog.pg_class
+      where oid=${sql.lit(table)}::regclass`.execute(db);
+    if (!prior.rows[0]?.enabled) {
+      // Preserve the previous GRANT-only default until the operator adds a
+      // policy. An existing RLS default-deny or a future custom policy must
+      // retain its PostgreSQL role/command semantics.
+      await sql`create policy nsgfw_managed_payload_default on ${relation} using(not exists(
+        select from pg_catalog.pg_policy where polrelid=${sql.lit(table)}::regclass
+        and polname not in ('nsgfw_managed_payload_default','managed_asg_payload')
+      ))`.execute(db);
     }
     await sql`alter table ${relation} enable row level security`.execute(db);
     await sql`create policy managed_asg_payload on ${relation} as restrictive for select
@@ -109,21 +126,21 @@ export async function up(db: Kysely<unknown>) {
   }
   // A 039b editor can no longer see this object. A create under the same
   // key, an edit or a delete must never replace the retained evidence.
-  await sql`create function protect_managed_object_edit() returns trigger language plpgsql security definer as $$
+  await sql`create function protect_managed_object_edit() returns trigger language plpgsql security definer set row_security=off as $$
     begin
-      if current_setting('nsgfw.managed_asg_reader',true)='039c' then return new; end if;
       if new.kind='addresses' and (
         new.value->>'kind'='managedAsg' or
         (select value->>'kind' from object_operation where set_id=new.set_id and object_id=new.object_id
           and kind='addresses' order by revision desc limit 1)='managedAsg'
-        or exists(select from change_set s join rule_base_value v on v.kind='address' and v.id=new.object_id
+        or exists(select from change_set s join rule_base_value v on v.kind='managedAddress' and v.id=new.object_id
           and v.first_version<=s.base_version and (v.end_version is null or v.end_version>s.base_version)
-          where s.id=new.set_id and v.value->>'kind'='managedAsg')
+          where s.id=new.set_id)
       ) then raise exception 'Managed Object requires a capable editor'; end if;
       return new;
     end $$`.execute(db);
   await sql`create trigger protect_managed_object_edit before insert or update on object_operation
-    for each row execute function protect_managed_object_edit()`.execute(db);
+    for each row when (current_setting('nsgfw.managed_asg_reader',true) is distinct from '039c' or ${missingPins})
+    execute function protect_managed_object_edit()`.execute(db);
   await sql`do $$ begin execute format('alter function protect_managed_object_edit() set search_path to pg_catalog, %I, pg_temp',current_schema()); end $$`.execute(
     db,
   );

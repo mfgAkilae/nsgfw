@@ -344,12 +344,13 @@ it("publishes pinned Managed ASG memberships and fences ARM execution after a sc
   expect(committed.statusCode, committed.body).toBe(201);
   const retained = await db
     .selectFrom("rule_base_value")
-    .select("value")
-    .where("kind", "=", "address")
+    .select(["value", "managed_asg"])
+    .where("kind", "=", "managedAddress")
     .where("id", "=", "payments")
     .executeTakeFirstOrThrow();
-  expect(JSON.stringify(retained)).toContain("10.26.2.10");
-  expect(JSON.stringify(retained)).not.toContain("10.26.2.99");
+  expect(retained.value).toEqual({ id: "payments" });
+  expect(JSON.stringify(retained.managed_asg)).toContain("10.26.2.10");
+  expect(JSON.stringify(retained.managed_asg)).not.toContain("10.26.2.99");
   const fake = deploymentFixture(zone.subnetId),
     budget = sharedReadBudget(db);
   const read = azureRead(

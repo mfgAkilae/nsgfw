@@ -24,7 +24,7 @@ import {
 } from "./arm-write-waits.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
-import { versionEntities } from "./version-values.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import {
   managedAsgWriteDependencies,
   memberStepsRequired,
@@ -296,7 +296,7 @@ export async function prepareDeployment(
       trx,
     );
     const addresses = (
-      await versionEntities(trx, planVersion)
+      await versionEntities(trx, planVersion, await ruleBaseIntervals(trx))
         .where("kind", "=", "address")
         .where(sql<boolean>`value->>'kind'='managedAsg'`)
         .execute()
