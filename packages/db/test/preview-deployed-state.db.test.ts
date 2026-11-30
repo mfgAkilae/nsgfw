@@ -502,3 +502,92 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["cold", "relname"],
+  ["warm", "relname"],
+  ["cold", "kind_collation"],
+  ["warm", "kind_collation"],
+] as const)(
+  "preserves the ordinary %s read when the schema is renamed after resolving %s",
+  async (temperature, checkpoint) => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("Missing test database");
+    const id = randomUUID().replaceAll("-", "");
+    const first = "preview_first_" + id;
+    const second = "preview_second_" + id;
+    const archived = "preview_archived_" + id;
+    const root = openDatabase(url, "migrate");
+    const address = new URL(url);
+    address.searchParams.set(
+      "options",
+      "-c search_path=" + first + "," + second,
+    );
+    const db = openDatabase(address.href, "migrate");
+    const read = previewDeployedResourcesReader();
+    const load = () =>
+      db
+        .transaction()
+        .setIsolationLevel("repeatable read")
+        .execute((trx) => read(trx, "tenant"));
+    try {
+      for (const schema of [first, second]) {
+        await root.schema.createSchema(schema).execute();
+        await sql`create table ${sql.id(schema, "environment")} (id text, tenant_id text)`.execute(
+          root,
+        );
+        await sql`create table ${sql.id(schema, "deployed_state")} (
+          environment_id text, resource_id text, arm_state jsonb, kind text, value jsonb
+        )`.execute(root);
+        await sql`insert into ${sql.id(schema, "environment")} values ('a','tenant')`.execute(
+          root,
+        );
+        await sql`insert into ${sql.id(schema, "deployed_state")} values ('a',${schema},null,'nsg','{}')`.execute(
+          root,
+        );
+      }
+      if (temperature === "warm") {
+        const cached = await load();
+        expect(cached.map((row) => row.resource_id)).toEqual([first]);
+        expect(await load()).toBe(cached);
+      }
+      let renamed = false;
+      const interleaved = db.withPlugin({
+        transformQuery: ({ node }) => node,
+        async transformResult({ result }) {
+          if (!renamed && Object.hasOwn(result.rows[0] ?? {}, checkpoint)) {
+            await sql`alter schema ${sql.id(first)} rename to ${sql.id(archived)}`.execute(
+              root,
+            );
+            await sql`insert into ${sql.id(second, "deployed_state")} values ('a','later-row',null,'nsg','{}')`.execute(
+              root,
+            );
+            renamed = true;
+          }
+          return result;
+        },
+      });
+      await interleaved
+        .transaction()
+        .setIsolationLevel("repeatable read")
+        .execute(async (trx) => {
+          const actual = await read(trx, "tenant");
+          expect(renamed).toBe(true);
+          expect(actual).toEqual(await deployedResources(trx, "tenant"));
+          expect(actual.map((row) => row.resource_id)).toEqual([second]);
+        });
+      const stable = await load();
+      expect(stable.map((row) => row.resource_id)).toEqual([
+        "later-row",
+        second,
+      ]);
+      expect(await load()).toBe(stable);
+    } finally {
+      await db.destroy();
+      for (const schema of [first, archived, second]) {
+        await root.schema.dropSchema(schema).ifExists().cascade().execute();
+      }
+      await root.destroy();
+    }
+  },
+);

@@ -200,8 +200,7 @@ async function loadResources(trx: Db, tenantId: string, binding: Projection) {
     select * from observed
     where (select count(*) from observed)=(${ordinaryRowCount(tenantId, binding)})
     order by ${sort}`.execute(trx);
-  if (!rows.length)
-    return { resources: await deployedResources(trx, tenantId) };
+  if (!rows.length) return;
   const identities: string[] = [];
   let compatible = rows.length <= maxRows;
   const resources = rows.map(({ identity, eligible, ...resource }) => {
@@ -230,11 +229,11 @@ export function previewDeployedResourcesReader() {
     clearTimeout(expiry);
     retained = undefined;
   }
-  return async (trx: Db, tenant: string) => {
-    const binding = trx.isTransaction && (await projection(trx, tenant));
+  async function readCandidate(trx: Db, tenant: string) {
+    const binding = await projection(trx, tenant);
     if (!binding) {
       clear();
-      return deployedResources(trx, tenant);
+      return;
     }
     const cached = retained;
     if (cached?.tenant === tenant && cached.projection === binding.key) {
@@ -243,7 +242,9 @@ export function previewDeployedResourcesReader() {
         return cached.resources;
     }
     clear();
-    const { resources, signature } = await loadResources(trx, tenant, binding);
+    const loaded = await loadResources(trx, tenant, binding);
+    if (!loaded) return;
+    const { resources, signature } = loaded;
     if (
       signature !== undefined &&
       withinJsonBudget([binding.key, signature, resources], {
@@ -255,5 +256,29 @@ export function previewDeployedResourcesReader() {
       expiry = setTimeout(clear, retentionMs).unref();
     }
     return resources;
+  }
+  return async (trx: Db, tenant: string) => {
+    if (!trx.isTransaction) {
+      clear();
+      return deployedResources(trx, tenant);
+    }
+    // A schema can be renamed while the transaction holds its table locks.
+    // Keep the caller's snapshot usable if a captured name no longer resolves.
+    await sql`savepoint preview_deployed_candidate`.execute(trx);
+    let resources: DeployedResource[] | undefined;
+    try {
+      resources = await readCandidate(trx, tenant);
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "42P01" || error.code === "3F000")
+      ))
+        throw error;
+      clear();
+      await sql`rollback to savepoint preview_deployed_candidate`.execute(trx);
+    }
+    await sql`release savepoint preview_deployed_candidate`.execute(trx);
+    return resources ?? deployedResources(trx, tenant);
   };
 }
