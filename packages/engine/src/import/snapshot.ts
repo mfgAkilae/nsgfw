@@ -160,14 +160,13 @@ export function compareImport(
 ) {
   const zone = base.zones.find((z) => z.id === entry.zoneId);
   if (!zone) throw new Error("Missing Import Zone");
-  const members = pinnedAsgMembers(inventory);
   const old = legacyPolicy(
     {
       zoneId: zone.id,
       preserveDefaults: false,
       nsg: {
         id: entry.nsgId,
-        rules: snapshotPolicyRules(entry.snapshot, members),
+        rules: snapshotPolicyRules(entry.snapshot, pinnedAsgMembers(inventory)),
       },
     },
     zone,
@@ -175,6 +174,8 @@ export function compareImport(
     inventory,
     base.zones,
   );
+  // Draft membership changes describe the translated policy only.
+  const members = pinnedAsgMembers(inventory, base.addresses);
   const expand = (ids: readonly string[]) =>
     ids.flatMap((id) => {
       const addresses = members.get(id.toLowerCase());

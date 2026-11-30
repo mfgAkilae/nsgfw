@@ -2,7 +2,7 @@ import { recordedEnvironment } from "@nsgfw/model/environments";
 import { sql, type Kysely } from "kysely";
 import { versionSettingsSchema } from "@nsgfw/model";
 import type { Database } from "./index.js";
-import { versionEntities } from "./version-values.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import { scopedRead } from "./coverage-access.js";
 import type { AccessActor } from "./access.js";
 import { versionList } from "./versions.js";
@@ -36,7 +36,11 @@ async function exportSnapshot(
 ) {
   const [header] = await versionList(trx, tenant, number);
   if (!header) return;
-  const entities = await versionEntities(trx, number)
+  const entities = await versionEntities(
+    trx,
+    number,
+    await ruleBaseIntervals(trx),
+  )
     .orderBy(sql`id collate "C"`)
     .orderBy("kind")
     .execute();

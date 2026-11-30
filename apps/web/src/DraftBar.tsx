@@ -77,19 +77,21 @@ function Blocker({
             </span>
           ))
         : t(
-            summary.reason === "importSourceChanged"
-              ? "importSourceChanged"
-              : summary.reason === "importBaselineChanged"
-                ? "importBaselineChanged"
-                : summary.reason === "importNotes"
-                  ? "openImport"
-                  : summary.reason === "notOrderable"
-                    ? "previewCycle"
-                    : summary.reason === "missingDeployedState"
-                      ? "previewMissing"
-                      : summary.reason === "handoverRequired"
-                        ? "historyHandover"
-                        : "previewInvalid",
+            summary.reason === "managedAsgWriterRequired"
+              ? "managedWriterMissing"
+              : summary.reason === "importSourceChanged"
+                ? "importSourceChanged"
+                : summary.reason === "importBaselineChanged"
+                  ? "importBaselineChanged"
+                  : summary.reason === "importNotes"
+                    ? "openImport"
+                    : summary.reason === "notOrderable"
+                      ? "previewCycle"
+                      : summary.reason === "missingDeployedState"
+                        ? "previewMissing"
+                        : summary.reason === "handoverRequired"
+                          ? "historyHandover"
+                          : "previewInvalid",
           )}
     </div>
   );
@@ -526,6 +528,92 @@ export function Review({
           </ol>
           {"preview" in artifact && (
             <>
+              {artifact.preview.managedAsgs?.length && (
+                <section>
+                  <h3>{t("managedGroups")}</h3>
+                  <p>{t("managedExecutionHold")}</p>
+                  {artifact.preview.managedAsgs.map((change) => {
+                    const group =
+                      "after" in change ? change.after : change.before;
+                    return (
+                      <section key={group.id}>
+                        <h4>
+                          {t(labels[change.kind])} · {group.id}
+                        </h4>
+                        {(["before", "after"] as const).map((side) => {
+                          const g =
+                            side === "before"
+                              ? "before" in change && change.before
+                              : "after" in change && change.after;
+                          return (
+                            g && (
+                              <div key={side}>
+                                {t(
+                                  side === "before"
+                                    ? "previewBefore"
+                                    : "previewAfter",
+                                )}{" "}
+                                · {g.vnetId}
+                                <ul>
+                                  {g.members.map((w) => (
+                                    <li key={w.id}>
+                                      {w.name} · {w.id} ·{" "}
+                                      {w.addresses
+                                        .filter((c) => !c.address.includes(":"))
+                                        .map((c) => c.address)
+                                        .join(", ")}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )
+                          );
+                        })}
+                      </section>
+                    );
+                  })}
+                </section>
+              )}
+              {!!artifact.preview.privateEndpoints?.length && (
+                <section>
+                  <h3>{t("endpointMembers")}</h3>
+                  <ul>
+                    {artifact.preview.privateEndpoints.map((change) => {
+                      const item =
+                        "after" in change ? change.after : change.before;
+                      return (
+                        <li
+                          key={JSON.stringify([item.objectId, item.member.id])}
+                        >
+                          {t(labels[change.kind])} · {item.objectId} ·{" "}
+                          {item.member.id}
+                          {(["before", "after"] as const).map((side) => {
+                            const value =
+                              side === "before"
+                                ? "before" in change && change.before
+                                : "after" in change && change.after;
+                            return (
+                              value && (
+                                <div key={side}>
+                                  {t(
+                                    side === "before"
+                                      ? "previewBefore"
+                                      : "previewAfter",
+                                  )}{" "}
+                                  ·{" "}
+                                  {value.member.addresses
+                                    .map((c) => c.address)
+                                    .join(", ")}
+                                </div>
+                              )
+                            );
+                          })}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               <h3>{t("previewNsgs")}</h3>
               {!artifact.preview.nsgs.length && <p>{t("previewNoChanges")}</p>}
               {artifact.preview.nsgs.map((n) => (

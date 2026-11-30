@@ -1,3 +1,4 @@
+import { WorkloadPicker } from "./WorkloadPicker.js";
 import { EditWarning } from "./EditWarning.js";
 import { useState, useEffect, useRef } from "react";
 import { useText } from "./Console.js";
@@ -9,6 +10,7 @@ const kinds = [
   "cidr",
   "subnet",
   "vnet",
+  "managedAsg",
   "externalAsg",
   "serviceTag",
   "addressGroup",
@@ -31,6 +33,8 @@ export function blankObject(
       return { ...common, kind, prefix: "" };
     case "subnet":
       return { ...common, kind, subnetId: "" };
+    case "managedAsg":
+      return { ...common, kind, workloads: [] };
     case "externalAsg":
       return { ...common, kind, asgId: "" };
     case "vnet":
@@ -230,6 +234,14 @@ export function ObjectEditor({
                 }}
               />
             </label>
+          )}
+          {value.kind === "managedAsg" && (
+            <WorkloadPicker
+              value={value}
+              onChange={(workloads) => {
+                set({ ...value, workloads });
+              }}
+            />
           )}
           {value.kind === "subnet" &&
             input("Subnet ID", value.subnetId, (subnetId) => {

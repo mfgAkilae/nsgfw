@@ -457,13 +457,25 @@ beforeAll(async () => {
   ).toBe(false);
   expect(
     (
-      await sql<{ can_enable: boolean; can_attribute: boolean }>`select
+      await sql<{
+        can_enable: boolean;
+        can_attribute: boolean;
+        can_mark_close_only: boolean;
+        can_insert_whole_commit: boolean;
+      }>`select
       has_column_privilege(current_user,'instance_commit_policy','sharing_enabled','UPDATE') as can_enable,
-      has_column_privilege(current_user,'version_commit','actor_id','INSERT') as can_attribute`.execute(
+      has_column_privilege(current_user,'version_commit','actor_id','INSERT') as can_attribute,
+      has_column_privilege(current_user,'version_commit','terraform_close_only','INSERT') as can_mark_close_only,
+      has_table_privilege(current_user,'version_commit','INSERT') as can_insert_whole_commit`.execute(
         writer,
       )
     ).rows[0],
-  ).toEqual({ can_enable: false, can_attribute: true });
+  ).toEqual({
+    can_enable: false,
+    can_attribute: true,
+    can_mark_close_only: true,
+    can_insert_whole_commit: false,
+  });
   const upgradedMigrations = [
     "011-audit-log",
     "012-history-zone-operations",

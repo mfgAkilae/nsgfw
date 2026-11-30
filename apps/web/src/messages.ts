@@ -208,6 +208,15 @@ const en = {
   newObject: "New Object",
   editObject: "Edit Object",
   objectKind: "Object type",
+  managedAsg: "Managed ASG",
+  searchWorkloads: "Search by VM, interface, private endpoint, IP or Zone",
+  endpointMembers: "Private endpoints (by IP)",
+  noWorkloads: "No matching workloads",
+  managedGroups: "Managed ASGs and memberships",
+  managedWriterMissing: "ASG Writer permission is missing or unverified.",
+  managedExecutionHold:
+    "Member steps are required before ARM can deploy these changes.",
+  selectedWorkloads: "Selected members",
   ip: "IP address",
   externalAsg: "External ASG",
   externalAsgIpv6Only:
@@ -593,6 +602,15 @@ const de: Record<keyof typeof en, string> = {
   newObject: "Neues Object",
   editObject: "Object bearbeiten",
   objectKind: "Object-Typ",
+  managedAsg: "Managed ASG",
+  searchWorkloads: "VM, Interface, Private Endpoint, IP oder Zone suchen",
+  endpointMembers: "Private Endpoints (per IP)",
+  noWorkloads: "Keine passenden Workloads",
+  managedGroups: "Managed ASGs und Memberships",
+  managedWriterMissing:
+    "Die Permission für ASG Writer fehlt oder ist ungeprüft.",
+  managedExecutionHold: "ARM benötigt Member Steps für dieses Deployment.",
+  selectedWorkloads: "Ausgewählte Members",
   ip: "IP-Adresse",
   externalAsg: "External ASG",
   externalAsgIpv6Only:

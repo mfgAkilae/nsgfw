@@ -62,6 +62,30 @@ const subnet = z.strictObject({
   kind: z.literal("subnet"),
   subnetId: label,
 });
+export const workloadSchema = z.strictObject({
+  id: label,
+  kind: z.enum(["nic", "privateEndpoint"]),
+  name: label,
+  environmentId: label,
+  vnetId: label,
+  vmId: label.optional(),
+  addresses: z
+    .array(
+      z.strictObject({
+        subnetId: label,
+        address: z.union([z.ipv4(), z.ipv6()]),
+      }),
+    )
+    .nonempty(),
+  managedAsgId: label.optional(),
+  existingIpv4Asgs: z.int().nonnegative().optional(),
+});
+export type Workload = z.infer<typeof workloadSchema>;
+const managedAsg = z.strictObject({
+  ...named,
+  kind: z.literal("managedAsg"),
+  workloads: z.array(workloadSchema),
+});
 const externalAsg = z.strictObject({
   ...named,
   kind: z.literal("externalAsg"),
@@ -84,6 +108,7 @@ const storedAddressSchema = z.discriminatedUnion("kind", [
   cidr,
   serviceTag,
   externalAsg,
+  managedAsg,
   subnet,
   vnet,
   addressGroupSchema,

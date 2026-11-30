@@ -142,8 +142,9 @@ export function EnvironmentForm({ env }: { env: Environment }) {
         url={"/api/environments/" + env.id + "/settings"}
         queryKey="environments"
         patch={(f, fields) =>
-          environmentSettingsInput.partial().parse(
-            fields.edited({
+          environmentSettingsInput.partial().parse({
+            ...fields.edited({
+              asgPattern: str(f, "asgPattern"),
               nsgPattern: str(f, "nsgPattern"),
               resourceGroupPattern: str(f, "resourceGroupPattern"),
               driftPollMinutes: Number(f.get("driftPollMinutes")),
@@ -151,15 +152,27 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection: f.has("flushConnection"),
               automaticOverwrite: f.has("automaticOverwrite"),
             }),
-          )
+            ...(env.terraform && {
+              terraform: fields.edited({
+                owner: str(f, "owner"),
+                name: str(f, "name"),
+                baseBranch: str(f, "baseBranch"),
+                pathPattern: str(f, "pathPattern"),
+                applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
+                autoMerge: f.has("autoMerge"),
+              }),
+            }),
+          })
         }
       >
         {(fields) => (
           <>
-            {(["nsgPattern", "resourceGroupPattern"] as const).map((k) => (
+            {(
+              ["asgPattern", "nsgPattern", "resourceGroupPattern"] as const
+            ).map((k) => (
               <label key={k}>
                 {t(k)}
-                <input required {...fields.text(k, env[k])} />
+                <input required {...fields.text(k, env[k] ?? "")} />
               </label>
             ))}
             {(["driftPollMinutes", "hitsWindowDays"] as const).map((k) => (
@@ -184,6 +197,49 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection
             </label>
             <small>{t("flushHelp")}</small>
+            {env.terraform && (
+              <>
+                {(
+                  [
+                    ["owner", "githubOwner"],
+                    ["name", "terraformRepository"],
+                    ["baseBranch", "baseBranch"],
+                    ["pathPattern", "terraformPathPatternLabel"],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label key={field}>
+                    {t(label)}
+                    <input
+                      required
+                      {...fields.text(field, env.terraform?.[field] ?? "")}
+                    />
+                  </label>
+                ))}
+                <label>
+                  {t("terraformApplyTimeout")}
+                  <input
+                    type="number"
+                    min="1"
+                    max="1440"
+                    required
+                    {...fields.text(
+                      "applyTimeoutMinutes",
+                      env.terraform.applyTimeoutMinutes,
+                    )}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    {...fields.checkbox("autoMerge", env.terraform.autoMerge)}
+                  />
+                  {t("githubAutoMerge")}
+                </label>
+                {env.repositoryAllowsAutoMerge === false && (
+                  <p>{t("githubAutoMergeUnavailable")}</p>
+                )}
+              </>
+            )}
             <label>
               <input
                 type="checkbox"

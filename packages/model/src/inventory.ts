@@ -64,6 +64,7 @@ export interface ObservedExternalAsg {
   ipv6OnlyMemberIds: string[];
 }
 export interface NetworkObservation {
+  workloadCatalogComplete?: true;
   /** Absent when the reader did not enumerate ASG resources. */
   externalAsgs?: ObservedExternalAsg[];
   nsgs?: ObservedNsg[];
@@ -91,6 +92,8 @@ export interface NetworkObservation {
   networkInterfaces: {
     id: string;
     name: string;
+    vmId?: string;
+    scaleSet?: true;
     ipForwarding: boolean;
     privateEndpointId: string | null;
     ipConfigurations: { subnetId: string; address: string }[];

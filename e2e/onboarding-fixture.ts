@@ -102,20 +102,6 @@ export function importFixture() {
   return observation;
 }
 
-export const repositoryWriterFixture: import("../packages/model/dist/index.js").ReadRepositoryWriters =
-  (target) =>
-    Promise.resolve({
-      source: "repository",
-      status: "complete",
-      findings: [
-        {
-          resourceId: target.nsgId ?? target.subnetId,
-          value: "network/legacy.tf",
-          operation: "terraform configuration",
-        },
-      ],
-    });
-
 export function writerFixture(
   version: number,
 ): import("../packages/model/dist/index.js").ReadWriterEvidence {
@@ -141,4 +127,79 @@ export function writerFixture(
         ],
       },
     ]);
+}
+
+export function addWorkloads(
+  snapshot: NetworkObservation,
+  subnetId: string,
+  endpointSubnet: string,
+) {
+  snapshot.workloadCatalogComplete = true;
+  snapshot.externalAsgs ??= [];
+  const resource = subnetId.toLowerCase().split("/virtualnetworks/")[0];
+  if (!resource) throw new Error("Missing VNet resource group");
+  const vmId =
+    resource.replace(/microsoft.network$/i, "microsoft.compute") +
+    "/virtualmachines/web-vm";
+  const endpointId = resource + "/privateendpoints/private-db";
+  for (const [name, ip] of [
+    ["web-primary", "10.26.2.10"],
+    ["web-second", "10.26.2.11"],
+    ["endpoint-interface", "10.26.3.4"],
+    ["scale-set-node", "10.26.2.12"],
+  ] as const) {
+    const pe = name === "endpoint-interface";
+    const nic = {
+      id: resource + "/networkinterfaces/" + name,
+      name,
+      ipForwarding: false,
+      privateEndpointId: null,
+      ...(name.startsWith("web") && { vmId }),
+      ...(name === "scale-set-node" && { scaleSet: true as const }),
+      ipConfigurations: [
+        { subnetId: pe ? endpointSubnet : subnetId, address: ip },
+      ],
+    };
+    snapshot.networkInterfaces.push(nic);
+    if (pe)
+      snapshot.privateEndpoints.push({
+        id: endpointId,
+        subnetId: endpointSubnet,
+        networkInterfaceIds: [nic.id],
+      });
+  }
+  if (!snapshot.privateEndpointSubnetIds.includes(endpointSubnet))
+    snapshot.privateEndpointSubnetIds.push(endpointSubnet);
+}
+
+export function addHubWorkload(snapshot: NetworkObservation) {
+  const network = group.toLowerCase() + "/providers/microsoft.network";
+  const hub = network + "/virtualnetworks/hub";
+  const subnetId = hub + "/subnets/payments";
+  snapshot.vnets.push({
+    id: hub,
+    name: "Hub",
+    region: "eastus",
+    addressSpaces: ["10.27.0.0/16"],
+    peerings: [],
+    dnsServers: [],
+  });
+  snapshot.subnets.push({
+    id: subnetId,
+    name: "payments",
+    vnetId: hub,
+    region: "eastus",
+    prefixes: ["10.27.1.0/24"],
+    privateEndpointNetworkPolicies: "Enabled",
+    privateEndpointIps: [],
+    reasons: [],
+    nsgId: null,
+  });
+  snapshot.networkInterfaces.push({
+    id: network + "/networkinterfaces/payments-worker",
+    name: "payments-worker",
+    ipForwarding: false,
+    privateEndpointId: null,
+    ipConfigurations: [{ subnetId, address: "10.27.1.10" }],
+  });
 }

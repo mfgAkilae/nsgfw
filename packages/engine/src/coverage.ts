@@ -1,3 +1,5 @@
+import type { ObservedExternalAsg } from "@nsgfw/model/inventory";
+import { workloadGroups } from "./managed-asg.js";
 import {
   anyAddress,
   anyService,
@@ -118,6 +120,17 @@ export function resolveCoverage(
   const subnets = resources(inventory.subnets ?? []);
   const externalAsgs = resources(inventory.externalAsgs ?? []);
   const localFacts = targetInventory(inventory);
+  const pinnedEndpoints = new Set(
+    base.addresses.flatMap((o) =>
+      o.kind === "managedAsg"
+        ? o.workloads.flatMap((w) =>
+            w.kind === "privateEndpoint"
+              ? w.addresses.map((c) => c.subnetId.toLowerCase())
+              : [],
+          )
+        : [],
+    ),
+  );
   const zoneSubnets = new Set(base.zones.map((z) => z.subnetId.toLowerCase()));
   const zonePrefixes = new Map<string, string[]>();
   const leaves = new Map<string, Member>();
@@ -171,8 +184,70 @@ export function resolveCoverage(
   let outside: Set<string> | undefined;
   const outsideSet = () => (outside ??= outsidePrefixes(zones, inventory));
 
+  function asgMember(
+    objectId: string,
+    asgId: string,
+    members: ObservedExternalAsg["members"],
+  ): Member {
+    const configurations = members.flatMap((member) => member.addresses);
+    const prefixesByZone = new Map<string, string[]>();
+    const referenceFallbackByZone = new Map<string, string[]>();
+    const referenceFallback: string[] = [];
+    const referenceZones = new Set<string>();
+    const memberVnets = new Set<string | undefined>();
+    function addPrefix(
+      index: Map<string, string[]>,
+      zone: string,
+      address: string,
+    ) {
+      const prefixes = index.get(zone) ?? [];
+      prefixes.push(address);
+      index.set(zone, prefixes);
+    }
+    for (const member of members) {
+      for (const { subnetId, address, vnetId } of member.addresses) {
+        const id = subnetId.toLowerCase();
+        const zone = zonesBySubnet.get(id);
+        if (zone) addPrefix(prefixesByZone, zone, address);
+        if (member.privateEndpoint || address.includes(":")) {
+          referenceFallback.push(address);
+          if (zone) addPrefix(referenceFallbackByZone, zone, address);
+        }
+        if (member.privateEndpoint || address.includes(":")) continue;
+        const recorded = subnets.get(id)?.vnetId.toLowerCase();
+        const observed = vnetId?.toLowerCase();
+        memberVnets.add(
+          recorded && observed && recorded !== observed
+            ? undefined
+            : (observed ?? recorded),
+        );
+        if (zone && !address.includes(":")) referenceZones.add(zone);
+      }
+    }
+    const vnetId = memberVnets.size === 1 ? [...memberVnets][0] : undefined;
+    return {
+      zones: new Set(prefixesByZone.keys()),
+      prefixes: prefixList(
+        configurations.map((c) => c.address),
+        read,
+      ),
+      externalAsg: {
+        objectId: objectId,
+        id: asgId,
+        prefixesByZone,
+        referenceZones,
+        referenceFallback,
+        referenceFallbackByZone,
+        ...(vnetId && { vnetId }),
+      },
+    };
+  }
+
   function resolveLeaf(
-    object: Exclude<RuleBase["addresses"][number], { kind: "addressGroup" }>,
+    object: Exclude<
+      RuleBase["addresses"][number],
+      { kind: "addressGroup" | "managedAsg" }
+    >,
   ): Member {
     switch (object.kind) {
       case "vnet": {
@@ -193,59 +268,11 @@ export function resolveCoverage(
       }
       case "externalAsg": {
         const asg = externalAsgs.get(object.asgId.toLowerCase());
-        const members = asg && "members" in asg ? asg.members : [];
-        const configurations = members.flatMap((member) => member.addresses);
-        const prefixesByZone = new Map<string, string[]>();
-        const referenceFallbackByZone = new Map<string, string[]>();
-        const referenceFallback: string[] = [];
-        const referenceZones = new Set<string>();
-        const memberVnets = new Set<string | undefined>();
-        function addPrefix(
-          index: Map<string, string[]>,
-          zone: string,
-          address: string,
-        ) {
-          const prefixes = index.get(zone) ?? [];
-          prefixes.push(address);
-          index.set(zone, prefixes);
-        }
-        for (const member of members) {
-          for (const { subnetId, address, vnetId } of member.addresses) {
-            const id = subnetId.toLowerCase();
-            const zone = zonesBySubnet.get(id);
-            if (zone) addPrefix(prefixesByZone, zone, address);
-            if (member.privateEndpoint || address.includes(":")) {
-              referenceFallback.push(address);
-              if (zone) addPrefix(referenceFallbackByZone, zone, address);
-            }
-            if (member.privateEndpoint) continue;
-            const recorded = subnets.get(id)?.vnetId.toLowerCase();
-            const observed = vnetId?.toLowerCase();
-            memberVnets.add(
-              recorded && observed && recorded !== observed
-                ? undefined
-                : (observed ?? recorded),
-            );
-            if (zone && !address.includes(":")) referenceZones.add(zone);
-          }
-        }
-        const vnetId = memberVnets.size === 1 ? [...memberVnets][0] : undefined;
-        return {
-          zones: new Set(prefixesByZone.keys()),
-          prefixes: prefixList(
-            configurations.map((c) => c.address),
-            read,
-          ),
-          externalAsg: {
-            objectId: object.id,
-            id: object.asgId.toLowerCase(),
-            prefixesByZone,
-            referenceZones,
-            referenceFallback,
-            referenceFallbackByZone,
-            ...(vnetId && { vnetId }),
-          },
-        };
+        return asgMember(
+          object.id,
+          object.asgId.toLowerCase(),
+          asg && "members" in asg ? asg.members : [],
+        );
       }
       case "serviceTag":
         return { tag: object.tag, zones: new Set() };
@@ -271,6 +298,7 @@ export function resolveCoverage(
     }
   }
 
+  const managedLeaves = new Map<string, Member[]>();
   // Shared subgroups are expanded once per selection, even in a deep diamond.
   function flatten(
     ids: readonly string[],
@@ -290,6 +318,30 @@ export function resolveCoverage(
           continue;
         }
         const object = required(addresses, id, "Address object or Zone");
+        if (object.kind === "managedAsg") {
+          let resolved = managedLeaves.get(id);
+          if (!resolved) {
+            resolved = [...workloadGroups(object)].map(([asg, workloads]) =>
+              asgMember(
+                id,
+                asg,
+                workloads.map((w) => ({
+                  id: w.id,
+                  ...(w.kind === "privateEndpoint" && {
+                    privateEndpoint: true as const,
+                  }),
+                  addresses: w.addresses.map((c) => ({
+                    ...c,
+                    vnetId: w.vnetId,
+                  })),
+                })),
+              ),
+            );
+            if (retainAddressMembers) managedLeaves.set(id, resolved);
+          }
+          members.push(...resolved);
+          continue;
+        }
         if (object.kind === "addressGroup") {
           for (const child of object.members) stack.push(child);
           continue;
@@ -372,6 +424,7 @@ export function resolveCoverage(
         const zone = required(byId, zoneId, "Zone");
         const facts = localFacts(zone);
         if (
+          !pinnedEndpoints.has(zone.subnetId.toLowerCase()) &&
           facts.hasPrivateEndpoint === false &&
           facts.asgUnsupported === false
         )
@@ -418,9 +471,11 @@ export function resolveCoverage(
     },
     vnets,
     externalAsgs,
+    pinnedEndpoints,
     subnets,
     zones,
     zonePrefixes,
+    zonesBySubnet,
     outsideZonePrefixes,
     candidates,
     coveredZoneIds,

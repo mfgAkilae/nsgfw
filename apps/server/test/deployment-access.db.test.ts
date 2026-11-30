@@ -46,6 +46,9 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await sql`grant select(id,environment_id,resource_id,actor_name,version,consumed,requested_at,scopes) on drift_overwrite to ${principal}`.execute(
       db,
     );
+    await sql`grant select(environment_id,version,position,pull,status) on terraform_stage to ${principal}`.execute(
+      db,
+    );
     await sql`grant select,insert on arm_deployment_retry to ${principal}`.execute(
       db,
     );
@@ -59,6 +62,11 @@ it("reads and retries a partial Deployment using only the serving role's public 
     await expect(
       sql`select target,operation from arm_resource_write`.execute(serving),
     ).rejects.toMatchObject({ code: "42501" });
+    for (const column of ["files", "write_ids"]) {
+      await expect(
+        sql`select ${sql.id(column)} from terraform_stage`.execute(serving),
+      ).rejects.toMatchObject({ code: "42501" });
+    }
     await expect(
       sql`update arm_resource_write set status='confirmed'`.execute(serving),
     ).rejects.toMatchObject({ code: "42501" });

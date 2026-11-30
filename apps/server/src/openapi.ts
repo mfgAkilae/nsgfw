@@ -1,5 +1,8 @@
 import { adminToolPathsSchema, ruleBaseSchema } from "@nsgfw/model";
-import { environmentInput } from "@nsgfw/model/environments";
+import {
+  environmentInput,
+  flushConnectionInput,
+} from "@nsgfw/model/environments";
 import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
 import {
@@ -337,10 +340,7 @@ export async function registerOpenApi(app: FastifyInstance) {
               body: environmentInput.toJSONSchema({ io: "input" }),
             }),
           ...(url === "/api/environments/:id/flush-connection" && {
-            body: environmentInput
-              .pick({ flushConnection: true })
-              .required()
-              .toJSONSchema({ io: "input" }),
+            body: flushConnectionInput.toJSONSchema({ io: "input" }),
           }),
           ...(url === "/api/preferences" && {
             body: {
