@@ -1,0 +1,2696 @@
+{
+  "source": {
+    "commit": "debffecdea04f297189e94a4c0086558c2ec6f40",
+    "tree": "2733cb122f573df3db650af82a5581c61956a68c",
+    "image": "sha256:e40797b4c635b685cf5111438ca8a44ecfba51ff514d7bce3f43d61ff6218551",
+    "arch": "amd64",
+    "buildRecipe": "Dockerfile.offline",
+    "lock": "C:\\Users\\Stephan\\AppData\\Local\\Temp\\nsgfw-heavy-test.lock"
+  },
+  "dockerVm": {
+    "logicalCPUs": 32,
+    "memoryBytes": 130665095168
+  },
+  "windows": {
+    "processor": "AMD Ryzen 9 9950X3D",
+    "physicalCores": 16,
+    "logicalCPUs": 32,
+    "memoryBytes": 265933295616
+  },
+  "runs": {
+    "baseline": {
+      "run": "baseline-d1977172",
+      "image": [
+        "npipe:////./pipe/dockerDesktopLinuxEngine",
+        "linux 32 130665095168",
+        "sha256:e40797b4c635b685cf5111438ca8a44ecfba51ff514d7bce3f43d61ff6218551 amd64 [\"nsgfw@sha256:e40797b4c635b685cf5111438ca8a44ecfba51ff514d7bce3f43d61ff6218551\"]",
+        "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+      ],
+      "result": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 17042.288237999997,
+        "errors": 0,
+        "passed": false
+      },
+      "verifiedArtifacts": 20,
+      "statementTimeout": "3s",
+      "waveSpanSeconds": 17.334332763671874,
+      "clientMs": {
+        "editMs": {
+          "p50": 1498.986,
+          "p95": 2208.106,
+          "max": 2279.52
+        },
+        "ms": {
+          "p50": 13668.985,
+          "p95": 17042.288,
+          "max": 17327.009
+        },
+        "postPutMs": {
+          "p50": 12169.999,
+          "p95": 14911.441,
+          "max": 15047.489
+        },
+        "firstDispatchMs": {
+          "p50": 12882.251,
+          "p95": 16189.355,
+          "max": 16590.209
+        },
+        "pending": {
+          "p50": 93,
+          "p95": 125,
+          "max": 130
+        }
+      },
+      "putStagesMs": {
+        "admission": {
+          "p50": 751.948,
+          "p95": 1428.535,
+          "max": 1449.254
+        },
+        "slotHold": {
+          "p50": 396.846,
+          "p95": 550.006,
+          "max": 570.558
+        },
+        "projection": {
+          "p50": 6.772,
+          "p95": 13.897,
+          "max": 49.51
+        },
+        "releaseToWrite": {
+          "p50": 16.964,
+          "p95": 65.13,
+          "max": 77.081
+        },
+        "serverWriteToFinish": {
+          "p50": 228.855,
+          "p95": 407.685,
+          "max": 416.373
+        },
+        "releaseToWriteThreadCpu": {
+          "p50": 15.902,
+          "p95": 20.002,
+          "max": 30.454
+        }
+      },
+      "responseBytes": {
+        "p50": 11971653,
+        "p95": 11971658,
+        "max": 11971658
+      },
+      "workers": {
+        "distinctThreads": 4,
+        "peakConcurrentDispatchToPersist": 2,
+        "observedAckCount": 20,
+        "smallest19EngineCpuSeconds": 8.660311999999998,
+        "distinctSets": 20,
+        "dispatches": 20,
+        "repeatedDispatches": 0,
+        "releaseOnFailure": 0,
+        "stagesMs": {
+          "startWorker": {
+            "p50": 0.272,
+            "p95": 590.658,
+            "max": 591.146
+          },
+          "load": {
+            "p50": 95.595,
+            "p95": 2655.29,
+            "max": 2896.739
+          },
+          "loadThreadCpu": {
+            "p50": 9.196,
+            "p95": 1088.296,
+            "max": 1089.593
+          },
+          "renew": {
+            "p50": 0.778,
+            "p95": 1.5,
+            "max": 1.883
+          },
+          "renewThreadCpu": {
+            "p50": 0.49,
+            "p95": 0.887,
+            "max": 1.056
+          },
+          "materialize": {
+            "p50": 49.265,
+            "p95": 638.333,
+            "max": 804.931
+          },
+          "materializeThreadCpu": {
+            "p50": 47.809,
+            "p95": 386.793,
+            "max": 426.193
+          },
+          "engine": {
+            "p50": 567.535,
+            "p95": 900.604,
+            "max": 1028.224
+          },
+          "engineThreadCpu": {
+            "p50": 447.349,
+            "p95": 524.344,
+            "max": 586.117
+          },
+          "persist": {
+            "p50": 60.676,
+            "p95": 126.906,
+            "max": 159.564
+          },
+          "persistThreadCpu": {
+            "p50": 7.584,
+            "p95": 28.723,
+            "max": 56.453
+          },
+          "dispatchToPersist": {
+            "p50": 731.178,
+            "p95": 4981.287,
+            "max": 4991.832
+          },
+          "activeSlot": {
+            "p50": 793.408,
+            "p95": 5041.501,
+            "max": 5064.599
+          }
+        },
+        "totalStageSeconds": {
+          "startWorker": 2.086092529296875,
+          "load": 12.661404296875,
+          "loadThreadCpu": 4.20915,
+          "renew": 0.0183447265625,
+          "renewThreadCpu": 0.010131,
+          "materialize": 3.318000732421875,
+          "materializeThreadCpu": 2.247466,
+          "engine": 11.8739150390625,
+          "engineThreadCpu": 9.246429000000001,
+          "persist": 1.460633056640625,
+          "persistThreadCpu": 0.229875,
+          "dispatchToPersist": 29.95775732421875,
+          "activeSlot": 31.418390380859375
+        }
+      },
+      "dbStatements": {
+        "deployedFull": {
+          "calls": 4,
+          "rows": 160000,
+          "ms": 2677.197,
+          "temp_blks_read": 43416,
+          "temp_blks_written": 43492
+        },
+        "deployedSignature": {
+          "calls": 16,
+          "rows": 16,
+          "ms": 2327.601,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "claim": {
+          "calls": 31,
+          "rows": 20,
+          "ms": 44.01,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "renew": {
+          "calls": 316,
+          "rows": 314,
+          "ms": 78.92,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "release": {
+          "calls": 2,
+          "rows": 0,
+          "ms": 0.041,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "finish": {
+          "calls": 20,
+          "rows": 20,
+          "ms": 286.435,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "pinnedFacts": {
+          "calls": 4,
+          "rows": 720008,
+          "ms": 3106.148,
+          "temp_blks_read": 52108,
+          "temp_blks_written": 52172
+        },
+        "ruleBase": {
+          "calls": 44,
+          "rows": 200000,
+          "ms": 701.08,
+          "temp_blks_read": 6408,
+          "temp_blks_written": 6424
+        }
+      },
+      "dbWaveTimeouts": [],
+      "resources": {
+        "api": {
+          "waveWallSeconds": 17.334332763671874,
+          "waveCpuSeconds": 29.75126,
+          "waveMeanCores": 1.7163198841059912,
+          "waveThrottledSeconds": 11.383788,
+          "waveCgroupCpuDiff": {
+            "usage_usec": 29751260,
+            "user_usec": 26246749,
+            "system_usec": 3504511,
+            "nr_periods": 173,
+            "nr_throttled": 103,
+            "throttled_usec": 11383788,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpuMax": "200000 100000",
+          "memMax": 4294967296,
+          "swapMax": 0,
+          "waveEndAnonBytes": 1963302912,
+          "waveEndShmemBytes": 0,
+          "lifetimeCgroupPeakBytes": 2214096896,
+          "lifetimeCgroupCpuSeconds": 33.06045,
+          "oom": 0,
+          "oomKill": 0,
+          "nodeLifetimePeakRssKiB": 2156156,
+          "nodeRssAtWaveEndBytes": 2015059968,
+          "availableParallelism": 2
+        },
+        "db": {
+          "waveWallSeconds": 17.33823388671875,
+          "waveCpuSeconds": 27.474134,
+          "waveMeanCores": 1.5845981879991504,
+          "waveThrottledSeconds": 26.594789,
+          "waveCgroupCpuDiff": {
+            "usage_usec": 27474134,
+            "user_usec": 18765321,
+            "system_usec": 8708813,
+            "nr_periods": 174,
+            "nr_throttled": 77,
+            "throttled_usec": 26594789,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpuMax": "200000 100000",
+          "memMax": 4294967296,
+          "swapMax": 0,
+          "waveEndAnonBytes": 53977088,
+          "waveEndShmemBytes": 618135552,
+          "lifetimeCgroupPeakBytes": 921931776,
+          "lifetimeCgroupCpuSeconds": 115.818421,
+          "oom": 0,
+          "oomKill": 0,
+          "endPostgresProcesses": 0,
+          "endPostgresSumPssKiB": null,
+          "endPostgresSumRssKiBDoubleCountsShared": null
+        },
+        "seed": {
+          "cpuMax": "200000 100000",
+          "memMax": 6442450944,
+          "swapMax": 0,
+          "lifetimeCgroupPeakBytes": 457940992,
+          "lifetimeCgroupCpuSeconds": 6.481128,
+          "oom": 0,
+          "oomKill": 0
+        },
+        "client": {
+          "cpuMax": "200000 100000",
+          "memMax": 3221225472,
+          "swapMax": 0,
+          "lifetimeCgroupPeakBytes": 350531584,
+          "lifetimeCgroupCpuSeconds": 6.347977,
+          "oom": 0,
+          "oomKill": 0
+        }
+      },
+      "host": {
+        "waveWindowsCpuPctSamples": [
+          25.54,
+          31.79,
+          35.1,
+          41.8,
+          41.5,
+          39.94,
+          40.24,
+          41.3,
+          51.63,
+          49.95,
+          29.05,
+          29.3,
+          30.19,
+          38.8,
+          47.71,
+          39.6,
+          36.35
+        ],
+        "waveWindowsCpuMeanPct": 38.22294117647059,
+        "waveVmNonIdlePct": 16.28458924429581,
+        "lifetimeVmAvailableMinKiB": 117716432,
+        "lifetimeMinBytes": {
+          "available": 124759179264,
+          "commitFree": 71042215936,
+          "freeC": 29114646528,
+          "freeE": 1164586373120
+        }
+      },
+      "timeBoundsUtcMs": [
+        1796015791861.3042,
+        1796015809195.637
+      ],
+      "pgSettings": {
+        "statement_timeout": "3s"
+      },
+      "samples": [
+        {
+          "size": 1,
+          "id": "e-1-0-0",
+          "ms": 7540.113684,
+          "editMs": 720.3350129999999,
+          "setId": "7a3ea446-bdd4-40cf-918e-761fa1e84ba5",
+          "pending": 40,
+          "claims": [
+            {
+              "setId": "7a3ea446-bdd4-40cf-918e-761fa1e84ba5",
+              "claim": "919d534b-e32c-4996-ad9f-dfb8141aef29",
+              "thread": 1,
+              "dispatchMs": 6120.394775390625,
+              "ackMs": 7432.2978515625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.303466796875,
+              "loadMs": 316.26513671875,
+              "loadThreadCpuMs": 9.265,
+              "renewMs": 0.625244140625,
+              "renewThreadCpuMs": 0.477,
+              "materializeMs": 62.511474609375,
+              "materializeThreadCpuMs": 57.017,
+              "engineMs": 805.292236328125,
+              "engineThreadCpuMs": 524.344,
+              "persistMs": 126.905517578125,
+              "persistThreadCpuMs": 5.574,
+              "dispatchToPersistMs": 1184.99755859375,
+              "activeSlotMs": 1311.903076171875
+            }
+          ],
+          "postPutMs": 6819.778671,
+          "firstDispatchMs": 6120.394775390625,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 0.011,
+            "slotHold": 528.536,
+            "releaseToWrite": 16.539,
+            "serverWriteToFinish": 59.796
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-1",
+          "ms": 6142.684771,
+          "editMs": 937.9133580000002,
+          "setId": "f114d9e8-5918-4ff9-a533-c02aac42c5b8",
+          "pending": 29,
+          "claims": [
+            {
+              "setId": "f114d9e8-5918-4ff9-a533-c02aac42c5b8",
+              "claim": "a54c0f26-5be2-4ef1-9a4b-65e5377e1118",
+              "thread": 1,
+              "dispatchMs": 995.96044921875,
+              "ackMs": 6060.55908203125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 590.657958984375,
+              "loadMs": 2566.51953125,
+              "loadThreadCpuMs": 1089.593,
+              "renewMs": 1.49951171875,
+              "renewThreadCpuMs": 0.0,
+              "materializeMs": 804.930908203125,
+              "materializeThreadCpuMs": 426.193,
+              "engineMs": 1028.22412109375,
+              "engineThreadCpuMs": 586.117,
+              "persistMs": 72.7666015625,
+              "persistThreadCpuMs": 9.039,
+              "dispatchToPersistMs": 4991.83203125,
+              "activeSlotMs": 5064.5986328125
+            }
+          ],
+          "postPutMs": 5204.771413,
+          "firstDispatchMs": 995.96044921875,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 0.043,
+            "slotHold": 570.558,
+            "releaseToWrite": 17.39,
+            "serverWriteToFinish": 176.574
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-2",
+          "ms": 9658.537858,
+          "editMs": 1305.5989429999995,
+          "setId": "2d143774-2d3d-4290-ac05-37d03f74c9f2",
+          "pending": 53,
+          "claims": [
+            {
+              "setId": "2d143774-2d3d-4290-ac05-37d03f74c9f2",
+              "claim": "7cdb3d03-34c1-4d52-bc44-c81c151e96f3",
+              "thread": 2,
+              "dispatchMs": 8618.461669921875,
+              "ackMs": 9618.007568359375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.311279296875,
+              "loadMs": 417.944091796875,
+              "loadThreadCpuMs": 9.744,
+              "renewMs": 0.7802734375,
+              "renewThreadCpuMs": 0.573,
+              "materializeMs": 33.161376953125,
+              "materializeThreadCpuMs": 30.04,
+              "engineMs": 432.10791015625,
+              "engineThreadCpuMs": 420.847,
+              "persistMs": 115.240966796875,
+              "persistThreadCpuMs": 56.453,
+              "dispatchToPersistMs": 884.304931640625,
+              "activeSlotMs": 999.5458984375
+            }
+          ],
+          "postPutMs": 8352.938915,
+          "firstDispatchMs": 8618.461669921875,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 564.794,
+            "slotHold": 218.672,
+            "releaseToWrite": 17.324,
+            "serverWriteToFinish": 322.039
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-3",
+          "ms": 11968.753394,
+          "editMs": 1032.027528,
+          "setId": "6a91ae2e-47eb-44c0-9c60-a36637bb923f",
+          "pending": 75,
+          "claims": [
+            {
+              "setId": "6a91ae2e-47eb-44c0-9c60-a36637bb923f",
+              "claim": "f5c2472c-066f-4d43-a25e-5919c2dc3e8b",
+              "thread": 3,
+              "dispatchMs": 7471.92578125,
+              "ackMs": 11897.828369140625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 426.710693359375,
+              "loadMs": 2655.2900390625,
+              "loadThreadCpuMs": 1001.025,
+              "renewMs": 1.408203125,
+              "renewThreadCpuMs": 0.0,
+              "materializeMs": 638.33251953125,
+              "materializeThreadCpuMs": 386.793,
+              "engineMs": 601.75732421875,
+              "engineThreadCpuMs": 446.291,
+              "persistMs": 102.40380859375,
+              "persistThreadCpuMs": 8.876,
+              "dispatchToPersistMs": 4323.498779296875,
+              "activeSlotMs": 4425.902587890625
+            }
+          ],
+          "postPutMs": 10936.725865999999,
+          "firstDispatchMs": 7471.92578125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 544.24,
+            "slotHold": 192.556,
+            "releaseToWrite": 16.679,
+            "serverWriteToFinish": 102.104
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-4",
+          "ms": 8618.786052,
+          "editMs": 882.1440459999994,
+          "setId": "1fe8b113-206a-46df-abf9-ff10fe8b537d",
+          "pending": 49,
+          "claims": [
+            {
+              "setId": "1fe8b113-206a-46df-abf9-ff10fe8b537d",
+              "claim": "ca2c93c6-7db8-4689-81c6-71a129714dc9",
+              "thread": 2,
+              "dispatchMs": 7277.376220703125,
+              "ackMs": 8530.9560546875,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.23291015625,
+              "loadMs": 442.23583984375,
+              "loadThreadCpuMs": 9.516,
+              "renewMs": 0.721923828125,
+              "renewThreadCpuMs": 0.509,
+              "materializeMs": 49.265380859375,
+              "materializeThreadCpuMs": 40.457,
+              "engineMs": 601.559814453125,
+              "engineThreadCpuMs": 441.506,
+              "persistMs": 159.56396484375,
+              "persistThreadCpuMs": 12.129,
+              "dispatchToPersistMs": 1094.015869140625,
+              "activeSlotMs": 1253.579833984375
+            }
+          ],
+          "postPutMs": 7736.642006,
+          "firstDispatchMs": 7277.376220703125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 514.924,
+            "slotHold": 175.489,
+            "releaseToWrite": 14.09,
+            "serverWriteToFinish": 55.183
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-5",
+          "ms": 14060.406824999998,
+          "editMs": 1416.6362760000002,
+          "setId": "79a6fdc6-6bfa-425a-be7a-f0328ac42768",
+          "pending": 98,
+          "claims": [
+            {
+              "setId": "79a6fdc6-6bfa-425a-be7a-f0328ac42768",
+              "claim": "faad6c53-f33a-45fe-9dbf-af338cbc215b",
+              "thread": 4,
+              "dispatchMs": 13183.253662109375,
+              "ackMs": 14034.606201171875,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.3232421875,
+              "loadMs": 148.788818359375,
+              "loadThreadCpuMs": 9.397,
+              "renewMs": 1.114501953125,
+              "renewThreadCpuMs": 0.547,
+              "materializeMs": 78.357177734375,
+              "materializeThreadCpuMs": 73.999,
+              "engineMs": 567.534912109375,
+              "engineThreadCpuMs": 492.998,
+              "persistMs": 55.23388671875,
+              "persistThreadCpuMs": 12.683,
+              "dispatchToPersistMs": 796.11865234375,
+              "activeSlotMs": 851.3525390625
+            }
+          ],
+          "postPutMs": 12643.770548999997,
+          "firstDispatchMs": 13183.253662109375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 798.651,
+            "slotHold": 155.126,
+            "releaseToWrite": 18.247,
+            "serverWriteToFinish": 345.776
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-6",
+          "ms": 13668.984913000002,
+          "editMs": 1498.9860080000003,
+          "setId": "efdfed03-3f14-4566-bc92-862cc56975a4",
+          "pending": 93,
+          "claims": [
+            {
+              "setId": "efdfed03-3f14-4566-bc92-862cc56975a4",
+              "claim": "d777cb12-a585-4409-96f9-1c901a9d342b",
+              "thread": 3,
+              "dispatchMs": 12882.2509765625,
+              "ackMs": 13635.228515625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.25732421875,
+              "loadMs": 80.224853515625,
+              "loadThreadCpuMs": 7.643,
+              "renewMs": 0.58837890625,
+              "renewThreadCpuMs": 0.423,
+              "materializeMs": 44.6435546875,
+              "materializeThreadCpuMs": 41.055,
+              "engineMs": 567.8017578125,
+              "engineThreadCpuMs": 505.25,
+              "persistMs": 59.461669921875,
+              "persistThreadCpuMs": 12.558,
+              "dispatchToPersistMs": 693.515869140625,
+              "activeSlotMs": 752.9775390625
+            }
+          ],
+          "postPutMs": 12169.998905000002,
+          "firstDispatchMs": 12882.2509765625,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 751.948,
+            "slotHold": 169.221,
+            "releaseToWrite": 14.547,
+            "serverWriteToFinish": 383.333
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-7",
+          "ms": 13173.709524000002,
+          "editMs": 1243.6137400000002,
+          "setId": "5509443f-149c-42dc-ab86-f08076d0aece",
+          "pending": 88,
+          "claims": [
+            {
+              "setId": "5509443f-149c-42dc-ab86-f08076d0aece",
+              "claim": "3d0ba9ac-4529-4747-9455-9fef9fd64b28",
+              "thread": 4,
+              "dispatchMs": 9678.55859375,
+              "ackMs": 13151.88037109375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 407.784423828125,
+              "loadMs": 1923.925048828125,
+              "loadThreadCpuMs": 896.227,
+              "renewMs": 1.473876953125,
+              "renewThreadCpuMs": 0.887,
+              "materializeMs": 457.480712890625,
+              "materializeThreadCpuMs": 317.525,
+              "engineMs": 628.408935546875,
+              "engineThreadCpuMs": 464.343,
+              "persistMs": 54.248779296875,
+              "persistThreadCpuMs": 8.412,
+              "dispatchToPersistMs": 3419.072998046875,
+              "activeSlotMs": 3473.32177734375
+            }
+          ],
+          "postPutMs": 11930.095784000001,
+          "firstDispatchMs": 9678.55859375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 584.88,
+            "slotHold": 178.518,
+            "releaseToWrite": 16.37,
+            "serverWriteToFinish": 341.288
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-8",
+          "ms": 12872.714688,
+          "editMs": 1552.1971089999997,
+          "setId": "f58916c9-f59b-472b-8fc1-ce46535a4af7",
+          "pending": 84,
+          "claims": [
+            {
+              "setId": "f58916c9-f59b-472b-8fc1-ce46535a4af7",
+              "claim": "16ed1037-ecce-4ab4-9bb4-67bc17fd0125",
+              "thread": 3,
+              "dispatchMs": 11981.7626953125,
+              "ackMs": 12832.121337890625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.27197265625,
+              "loadMs": 77.71337890625,
+              "loadThreadCpuMs": 6.681,
+              "renewMs": 0.882080078125,
+              "renewThreadCpuMs": 0.754,
+              "materializeMs": 48.760009765625,
+              "materializeThreadCpuMs": 47.809,
+              "engineMs": 676.81201171875,
+              "engineThreadCpuMs": 436.005,
+              "persistMs": 45.919189453125,
+              "persistThreadCpuMs": 7.019,
+              "dispatchToPersistMs": 804.439453125,
+              "activeSlotMs": 850.358642578125
+            }
+          ],
+          "postPutMs": 11320.517579,
+          "firstDispatchMs": 11981.7626953125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 702.949,
+            "slotHold": 192.453,
+            "releaseToWrite": 16.964,
+            "serverWriteToFinish": 407.685
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-9",
+          "ms": 14555.498509000001,
+          "editMs": 1645.1728549999998,
+          "setId": "6512f76b-7102-4eac-83fd-0152acde6d89",
+          "pending": 101,
+          "claims": [
+            {
+              "setId": "6512f76b-7102-4eac-83fd-0152acde6d89",
+              "claim": "d9cf657c-2992-43cc-bf8c-171d5d0b3dbc",
+              "thread": 3,
+              "dispatchMs": 13683.831298828125,
+              "ackMs": 14477.239501953125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.40869140625,
+              "loadMs": 143.134521484375,
+              "loadThreadCpuMs": 9.6,
+              "renewMs": 0.7783203125,
+              "renewThreadCpuMs": 0.647,
+              "materializeMs": 64.06689453125,
+              "materializeThreadCpuMs": 60.32,
+              "engineMs": 519.987548828125,
+              "engineThreadCpuMs": 475.269,
+              "persistMs": 65.0322265625,
+              "persistThreadCpuMs": 9.245,
+              "dispatchToPersistMs": 728.3759765625,
+              "activeSlotMs": 793.408203125
+            }
+          ],
+          "postPutMs": 12910.325654,
+          "firstDispatchMs": 13683.831298828125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 778.573,
+            "slotHold": 242.922,
+            "releaseToWrite": 17.181,
+            "serverWriteToFinish": 416.373
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-10",
+          "ms": 6141.591526,
+          "editMs": 779.4099369999999,
+          "setId": "e3d628ae-c2e6-46f4-9a51-290eea5da50b",
+          "pending": 29,
+          "claims": [
+            {
+              "setId": "e3d628ae-c2e6-46f4-9a51-290eea5da50b",
+              "claim": "d2c1e1f7-f06b-4650-9fff-37564381430f",
+              "thread": 2,
+              "dispatchMs": 1019.07666015625,
+              "ackMs": 6060.578125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 591.1455078125,
+              "loadMs": 2896.7392578125,
+              "loadThreadCpuMs": 1088.296,
+              "renewMs": 1.8828125,
+              "renewThreadCpuMs": 1.056,
+              "materializeMs": 590.915771484375,
+              "materializeThreadCpuMs": 337.088,
+              "engineMs": 900.60400390625,
+              "engineThreadCpuMs": 509.431,
+              "persistMs": 60.214111328125,
+              "persistThreadCpuMs": 5.408,
+              "dispatchToPersistMs": 4981.287353515625,
+              "activeSlotMs": 5041.50146484375
+            }
+          ],
+          "postPutMs": 5362.181589,
+          "firstDispatchMs": 1019.07666015625,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 0.016,
+            "slotHold": 550.006,
+            "releaseToWrite": 16.786,
+            "serverWriteToFinish": 100.31
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-11",
+          "ms": 7336.021444,
+          "editMs": 627.5015130000002,
+          "setId": "67a96e62-805c-4937-8b4c-adf4a05c09d9",
+          "pending": 40,
+          "claims": [
+            {
+              "setId": "67a96e62-805c-4937-8b4c-adf4a05c09d9",
+              "claim": "75e12b38-ca16-44b3-a287-2ddcea0b8e26",
+              "thread": 2,
+              "dispatchMs": 6127.722412109375,
+              "ackMs": 7269.683837890625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.34619140625,
+              "loadMs": 308.707275390625,
+              "loadThreadCpuMs": 8.967,
+              "renewMs": 0.853759765625,
+              "renewThreadCpuMs": 0.403,
+              "materializeMs": 48.741455078125,
+              "materializeThreadCpuMs": 46.751,
+              "engineMs": 722.636962890625,
+              "engineThreadCpuMs": 467.568,
+              "persistMs": 60.67578125,
+              "persistThreadCpuMs": 6.515,
+              "dispatchToPersistMs": 1081.28564453125,
+              "activeSlotMs": 1141.96142578125
+            }
+          ],
+          "postPutMs": 6708.519931,
+          "firstDispatchMs": 6127.722412109375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 0.012,
+            "slotHold": 484.885,
+            "releaseToWrite": 30.969,
+            "serverWriteToFinish": 12.396
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-12",
+          "ms": 14771.12077,
+          "editMs": 1811.2844790000004,
+          "setId": "997392d8-16d2-41af-94bc-5df314d7ce17",
+          "pending": 102,
+          "claims": [
+            {
+              "setId": "997392d8-16d2-41af-94bc-5df314d7ce17",
+              "claim": "c2b060e6-ba43-4851-8f70-79e4c2852e52",
+              "thread": 4,
+              "dispatchMs": 14084.54541015625,
+              "ackMs": 14742.43505859375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.25927734375,
+              "loadMs": 84.859130859375,
+              "loadThreadCpuMs": 6.938,
+              "renewMs": 0.78076171875,
+              "renewThreadCpuMs": 0.347,
+              "materializeMs": 46.68798828125,
+              "materializeThreadCpuMs": 46.068,
+              "engineMs": 467.730224609375,
+              "engineThreadCpuMs": 415.717,
+              "persistMs": 57.572265625,
+              "persistThreadCpuMs": 6.827,
+              "dispatchToPersistMs": 600.3173828125,
+              "activeSlotMs": 657.8896484375
+            }
+          ],
+          "postPutMs": 12959.836291,
+          "firstDispatchMs": 14084.54541015625,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 911.163,
+            "slotHold": 408.932,
+            "releaseToWrite": 15.803,
+            "serverWriteToFinish": 288.674
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-13",
+          "ms": 15198.682472000002,
+          "editMs": 1743.373473,
+          "setId": "1411b51f-81ec-442a-9be3-203e20c157e6",
+          "pending": 108,
+          "claims": [
+            {
+              "setId": "1411b51f-81ec-442a-9be3-203e20c157e6",
+              "claim": "958881ad-d3d5-4bc5-971b-597270fcea87",
+              "thread": 3,
+              "dispatchMs": 14485.968017578125,
+              "ackMs": 15167.66943359375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.169677734375,
+              "loadMs": 81.223388671875,
+              "loadThreadCpuMs": 7.088,
+              "renewMs": 0.662841796875,
+              "renewThreadCpuMs": 0.453,
+              "materializeMs": 50.399169921875,
+              "materializeThreadCpuMs": 48.116,
+              "engineMs": 482.81494140625,
+              "engineThreadCpuMs": 447.349,
+              "persistMs": 66.431396484375,
+              "persistThreadCpuMs": 7.335,
+              "dispatchToPersistMs": 615.27001953125,
+              "activeSlotMs": 681.701416015625
+            }
+          ],
+          "postPutMs": 13455.308999000003,
+          "firstDispatchMs": 14485.968017578125,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 934.411,
+            "slotHold": 313.948,
+            "releaseToWrite": 65.13,
+            "serverWriteToFinish": 305.325
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-14",
+          "ms": 15856.561804,
+          "editMs": 1879.561787,
+          "setId": "416787fc-a885-4aad-919f-8aa5e97837cd",
+          "pending": 114,
+          "claims": [
+            {
+              "setId": "416787fc-a885-4aad-919f-8aa5e97837cd",
+              "claim": "ea25b50e-9629-4974-ba93-71bd0bdc768d",
+              "thread": 3,
+              "dispatchMs": 15185.763671875,
+              "ackMs": 15856.1787109375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.2490234375,
+              "loadMs": 95.595458984375,
+              "loadThreadCpuMs": 10.166,
+              "renewMs": 0.7421875,
+              "renewThreadCpuMs": 0.485,
+              "materializeMs": 49.1494140625,
+              "materializeThreadCpuMs": 45.717,
+              "engineMs": 453.391845703125,
+              "engineThreadCpuMs": 443.122,
+              "persistMs": 71.287109375,
+              "persistThreadCpuMs": 6.69,
+              "dispatchToPersistMs": 599.1279296875,
+              "activeSlotMs": 670.4150390625
+            }
+          ],
+          "postPutMs": 13977.000017,
+          "firstDispatchMs": 15185.763671875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1036.509,
+            "slotHold": 396.846,
+            "releaseToWrite": 16.587,
+            "serverWriteToFinish": 267.016
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-15",
+          "ms": 16126.270622,
+          "editMs": 2015.5854529999997,
+          "setId": "fee705e5-065e-4d90-83df-744200345cbc",
+          "pending": 120,
+          "claims": [
+            {
+              "setId": "fee705e5-065e-4d90-83df-744200345cbc",
+              "claim": "2bf58bd1-ecaf-43fa-ac20-88a98b4b92d6",
+              "thread": 4,
+              "dispatchMs": 15486.27490234375,
+              "ackMs": 16116.843017578125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.187744140625,
+              "loadMs": 90.616455078125,
+              "loadThreadCpuMs": 8.109,
+              "renewMs": 0.826171875,
+              "renewThreadCpuMs": 0.538,
+              "materializeMs": 44.041748046875,
+              "materializeThreadCpuMs": 42.338,
+              "engineMs": 437.687744140625,
+              "engineThreadCpuMs": 419.137,
+              "persistMs": 57.208251953125,
+              "persistThreadCpuMs": 7.922,
+              "dispatchToPersistMs": 573.35986328125,
+              "activeSlotMs": 630.568115234375
+            }
+          ],
+          "postPutMs": 14110.685169,
+          "firstDispatchMs": 15486.27490234375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1312.342,
+            "slotHold": 424.736,
+            "releaseToWrite": 77.081,
+            "serverWriteToFinish": 100.619
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-16",
+          "ms": 15477.709923999999,
+          "editMs": 1937.0259729999993,
+          "setId": "28cadf5e-5abb-4a2b-944d-a38c270c5b1a",
+          "pending": 113,
+          "claims": [
+            {
+              "setId": "28cadf5e-5abb-4a2b-944d-a38c270c5b1a",
+              "claim": "9b9b6281-bf65-4c44-9fe0-5b0930a86cfd",
+              "thread": 4,
+              "dispatchMs": 14785.991943359375,
+              "ackMs": 15427.1552734375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.2705078125,
+              "loadMs": 79.468505859375,
+              "loadThreadCpuMs": 6.531,
+              "renewMs": 0.69189453125,
+              "renewThreadCpuMs": 0.549,
+              "materializeMs": 54.55126953125,
+              "materializeThreadCpuMs": 53.982,
+              "engineMs": 443.90625,
+              "engineThreadCpuMs": 411.037,
+              "persistMs": 62.27490234375,
+              "persistThreadCpuMs": 6.364,
+              "dispatchToPersistMs": 578.888427734375,
+              "activeSlotMs": 641.163330078125
+            }
+          ],
+          "postPutMs": 13540.683950999999,
+          "firstDispatchMs": 14785.991943359375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 970.816,
+            "slotHold": 444.926,
+            "releaseToWrite": 14.086,
+            "serverWriteToFinish": 288.355
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-17",
+          "ms": 16652.527077,
+          "editMs": 2208.105989,
+          "setId": "27d6a54c-39ea-471b-8563-d28d628f741d",
+          "pending": 122,
+          "claims": [
+            {
+              "setId": "27d6a54c-39ea-471b-8563-d28d628f741d",
+              "claim": "8e91a226-1ad8-4b09-8f10-d3e4f49e7f58",
+              "thread": 3,
+              "dispatchMs": 15887.076171875,
+              "ackMs": 16552.97314453125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.23583984375,
+              "loadMs": 80.06787109375,
+              "loadThreadCpuMs": 7.874,
+              "renewMs": 0.690673828125,
+              "renewThreadCpuMs": 0.49,
+              "materializeMs": 44.150146484375,
+              "materializeThreadCpuMs": 40.337,
+              "engineMs": 468.743896484375,
+              "engineThreadCpuMs": 451.82,
+              "persistMs": 72.008544921875,
+              "persistThreadCpuMs": 28.723,
+              "dispatchToPersistMs": 593.888427734375,
+              "activeSlotMs": 665.89697265625
+            }
+          ],
+          "postPutMs": 14444.421088,
+          "firstDispatchMs": 15887.076171875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1333.948,
+            "slotHold": 487.569,
+            "releaseToWrite": 18.181,
+            "serverWriteToFinish": 178.506
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-18",
+          "ms": 17327.008586,
+          "editMs": 2279.519743,
+          "setId": "4127ec2d-325c-4420-a4c5-6b9ea1eba8ea",
+          "pending": 130,
+          "claims": [
+            {
+              "setId": "4127ec2d-325c-4420-a4c5-6b9ea1eba8ea",
+              "claim": "587cf93d-5388-4bcb-b8f3-0d2e5d8b43ae",
+              "thread": 3,
+              "dispatchMs": 16590.209228515625,
+              "ackMs": 17322.2353515625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 65.761474609375,
+              "loadMs": 86.737060546875,
+              "loadThreadCpuMs": 9.196,
+              "renewMs": 0.566162109375,
+              "renewThreadCpuMs": 0.429,
+              "materializeMs": 61.783935546875,
+              "materializeThreadCpuMs": 61.119,
+              "engineMs": 468.13330078125,
+              "engineThreadCpuMs": 439.326,
+              "persistMs": 49.044189453125,
+              "persistThreadCpuMs": 7.584,
+              "dispatchToPersistMs": 682.98193359375,
+              "activeSlotMs": 732.026123046875
+            }
+          ],
+          "postPutMs": 15047.488843,
+          "firstDispatchMs": 16590.209228515625,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1449.254,
+            "slotHold": 469.514,
+            "releaseToWrite": 19.241,
+            "serverWriteToFinish": 228.855
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-19",
+          "ms": 17042.288237999997,
+          "editMs": 2130.8473820000004,
+          "setId": "2771031c-1927-4d37-91cd-831c8a31f094",
+          "pending": 125,
+          "claims": [
+            {
+              "setId": "2771031c-1927-4d37-91cd-831c8a31f094",
+              "claim": "a6cc972d-4941-44cf-b945-ef16c556549f",
+              "thread": 4,
+              "dispatchMs": 16189.35498046875,
+              "ackMs": 16967.673095703125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.205322265625,
+              "loadMs": 85.3486328125,
+              "loadThreadCpuMs": 7.294,
+              "renewMs": 0.775146484375,
+              "renewThreadCpuMs": 0.564,
+              "materializeMs": 46.06982421875,
+              "materializeThreadCpuMs": 44.742,
+              "engineMs": 598.779296875,
+              "engineThreadCpuMs": 448.952,
+              "persistMs": 47.139892578125,
+              "persistThreadCpuMs": 4.519,
+              "dispatchToPersistMs": 731.17822265625,
+              "activeSlotMs": 778.318115234375
+            }
+          ],
+          "postPutMs": 14911.440855999997,
+          "firstDispatchMs": 16189.35498046875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1428.535,
+            "slotHold": 415.284,
+            "releaseToWrite": 63.444,
+            "serverWriteToFinish": 109.42
+          }
+        }
+      ],
+      "rawFileSha256": {
+        "api.log": "adac9b5954fd3790c00a764b3960abe66ad8a476d0e9a081246d7820dbdbd37c",
+        "cleanup.log": "5b3331b7479727c26776f2058f9e0ae214c6369ede904458c42c5ac117fcf8b6",
+        "client.log": "6aaf7f40e9b0e13033fc8548aec844f73621a78f020bf4aff692d1da8455abb2",
+        "db.log": "e33347794c59b5602810e59be79651458cd125292687711f5510addcd7545e03",
+        "final-api.log": "3b01c246b8327e19126064ec28336f2124af8cea5573f94f05c0405f2cac344a",
+        "final-db.log": "8b824168dfae13dc642c8d14efbbcdfda3bda5ccfaebe2fab175e88423c81d34",
+        "headroom.log": "b65518fee01f5aa45271e1930c6362901da65655863323505a7789fe40f8d97c",
+        "launch-api.log": "c4fb94c870acaa3e1d4a56c7ea63cc0ae48c3394d49b5b842bc3aedc9bc2fdc5",
+        "launch-client.log": "badd88a2ee8164fd3ced2c0f774c2e003b75b68969f25aa81d43dde7a203c37a",
+        "launch-db.log": "f604d2350608c1b496bfcae93135232a72adf851086e52201130b06d2df2a80c",
+        "launch-seed.log": "7ee4fc0cc4100d403f6400c4e5725a1e6498bd0d8dc6ab0310281d9251e11c1b",
+        "lock.log": "e8fe16689480ef805db0ba6a208fffe451babba1c5d880966e5e6da3b6212748",
+        "metrics-nsgfw-128-baseline-d1977172-api.log": "8f3542757956c4b14c7f6ab573bf5ad98602e2883c090a5e1b82cf83e621abc9",
+        "metrics-nsgfw-128-baseline-d1977172-client.log": "d31d26e0062595efceb7a90c6dcc6bba46e3ac9fca9471597cf36323c9e48382",
+        "metrics-nsgfw-128-baseline-d1977172-db.log": "e6912016463ad0146552a2fc12ec583ef158c1037a7baac7050618eaed2f83e4",
+        "metrics-nsgfw-128-baseline-d1977172-seed.log": "b5e55a91d4f3e28ee494ee914b68938c54d1effcd1f341e8623cea6f75b9a5c4",
+        "network.log": "5b28f1adb34ab79a3bf0c8a34c11d3d19118c00fd0ae19793779d4640baf25c1",
+        "pg-waits.log": "10ddec2c49138e0832ca3806607cef525c49a253413ad9dbe52171c858b13cfa",
+        "preflight.log": "2ae9af94eb1e3c6e0b5d57c231fda98fc841399dff12994b543e15e5833e1cf2",
+        "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+        "rss-db.log": "184dc849d11660e50377817d340bdbeb1ea2b92e6c17b51e5b749c2e81fac832",
+        "seed.log": "294711d9dc67564e04c08c2ee7ff2e7d625fbc041fc0385560fc39e499e586e7",
+        "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+        "state-api.log": "d8aeba2141dffe7323942bbbfb8e11429346bd08fcfb897870291fe0112bbad9",
+        "state-client.log": "8ecc882a22561143172abda19b6ef7fe849085c411f65b5c3bef6e6debf65fd8",
+        "state-db.log": "66be983fd58cf83fac1e5da6b46e8887ea6ade2780584bf1d7f4db263f7bbeaf",
+        "state-seed.log": "6808824f97132a14da985cee3d99b987309805539e4ec8daeaa6fc8dccbf342e",
+        "windows.ndjson": "a29f465832e806a100b8e2f4ef4f228ea1b6d3e0201f2fbf6f6988a627268211"
+      },
+      "lockLog": [
+        "1796015691.7973266 acquired C:\\Users\\Stephan\\AppData\\Local\\Temp\\nsgfw-heavy-test.lock",
+        "1796015813.7804894 released"
+      ],
+      "localExpandedReportSha256": "eba180c94c98b5dd1f19b734c8e1b241d85afbaf11d2e97767d2adebb8ed6239"
+    },
+    "larger": {
+      "run": "larger-8a7355d3",
+      "image": [
+        "npipe:////./pipe/dockerDesktopLinuxEngine",
+        "linux 32 130665095168",
+        "sha256:e40797b4c635b685cf5111438ca8a44ecfba51ff514d7bce3f43d61ff6218551 amd64 [\"nsgfw@sha256:e40797b4c635b685cf5111438ca8a44ecfba51ff514d7bce3f43d61ff6218551\"]",
+        "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+      ],
+      "result": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 13436.437179,
+        "errors": 0,
+        "passed": false
+      },
+      "verifiedArtifacts": 20,
+      "statementTimeout": "3s",
+      "waveSpanSeconds": 15.09816748046875,
+      "clientMs": {
+        "editMs": {
+          "p50": 1349.539,
+          "p95": 2081.322,
+          "max": 2128.349
+        },
+        "ms": {
+          "p50": 9927.823,
+          "p95": 13436.437,
+          "max": 15086.218
+        },
+        "postPutMs": {
+          "p50": 8406.086,
+          "p95": 11355.115,
+          "max": 12957.869
+        },
+        "firstDispatchMs": {
+          "p50": 8440.125,
+          "p95": 12643.064,
+          "max": 12743.48
+        },
+        "pending": {
+          "p50": 82,
+          "p95": 119,
+          "max": 136
+        }
+      },
+      "putStagesMs": {
+        "admission": {
+          "p50": 760.773,
+          "p95": 1242.927,
+          "max": 1274.418
+        },
+        "slotHold": {
+          "p50": 222.963,
+          "p95": 569.678,
+          "max": 587.496
+        },
+        "projection": {
+          "p50": 6.38,
+          "p95": 11.202,
+          "max": 13.565
+        },
+        "releaseToWrite": {
+          "p50": 15.846,
+          "p95": 20.272,
+          "max": 33.599
+        },
+        "serverWriteToFinish": {
+          "p50": 220.714,
+          "p95": 324.97,
+          "max": 337.801
+        },
+        "releaseToWriteThreadCpu": {
+          "p50": 15.989,
+          "p95": 20.312,
+          "max": 32.479
+        }
+      },
+      "responseBytes": {
+        "p50": 11971653,
+        "p95": 11971658,
+        "max": 11971658
+      },
+      "workers": {
+        "distinctThreads": 5,
+        "peakConcurrentDispatchToPersist": 2,
+        "observedAckCount": 16,
+        "smallest19EngineCpuSeconds": 9.363812999999999,
+        "distinctSets": 20,
+        "dispatches": 20,
+        "repeatedDispatches": 0,
+        "releaseOnFailure": 0,
+        "stagesMs": {
+          "startWorker": {
+            "p50": 0.273,
+            "p95": 410.186,
+            "max": 488.08
+          },
+          "load": {
+            "p50": 87.779,
+            "p95": 1665.796,
+            "max": 1889.986
+          },
+          "loadThreadCpu": {
+            "p50": 8.388,
+            "p95": 1199.233,
+            "max": 1421.635
+          },
+          "renew": {
+            "p50": 0.768,
+            "p95": 1.661,
+            "max": 1.989
+          },
+          "renewThreadCpu": {
+            "p50": 0.428,
+            "p95": 3.989,
+            "max": 4.0
+          },
+          "materialize": {
+            "p50": 53.277,
+            "p95": 441.766,
+            "max": 451.695
+          },
+          "materializeThreadCpu": {
+            "p50": 50.503,
+            "p95": 438.919,
+            "max": 449.743
+          },
+          "engine": {
+            "p50": 484.509,
+            "p95": 638.985,
+            "max": 678.753
+          },
+          "engineThreadCpu": {
+            "p50": 481.115,
+            "p95": 634.451,
+            "max": 676.232
+          },
+          "persist": {
+            "p50": 62.619,
+            "p95": 86.548,
+            "max": 86.548
+          },
+          "persistThreadCpu": {
+            "p50": 8.768,
+            "p95": 54.025,
+            "max": 54.025
+          },
+          "dispatchToPersist": {
+            "p50": 630.236,
+            "p95": 3040.269,
+            "max": 3415.167
+          },
+          "activeSlot": {
+            "p50": 677.349,
+            "p95": 3479.915,
+            "max": 3479.915
+          }
+        },
+        "totalStageSeconds": {
+          "startWorker": 2.02496337890625,
+          "load": 9.2122431640625,
+          "loadThreadCpu": 5.866885000000001,
+          "renew": 0.018989990234375,
+          "renewThreadCpu": 0.01508,
+          "materialize": 2.82479345703125,
+          "materializeThreadCpu": 2.7772020000000004,
+          "engine": 10.0849150390625,
+          "engineThreadCpu": 10.040045000000003,
+          "persist": 0.985405029296875,
+          "persistThreadCpu": 0.18200999999999998,
+          "dispatchToPersist": 24.165905029296876,
+          "activeSlot": 20.75812841796875
+        }
+      },
+      "dbStatements": {
+        "deployedFull": {
+          "calls": 5,
+          "rows": 200000,
+          "ms": 1717.6,
+          "temp_blks_read": 54270,
+          "temp_blks_written": 54365
+        },
+        "deployedSignature": {
+          "calls": 15,
+          "rows": 15,
+          "ms": 1074.876,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "claim": {
+          "calls": 44,
+          "rows": 20,
+          "ms": 3.433,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "renew": {
+          "calls": 265,
+          "rows": 261,
+          "ms": 42.536,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "release": {
+          "calls": 4,
+          "rows": 0,
+          "ms": 0.112,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "finish": {
+          "calls": 20,
+          "rows": 20,
+          "ms": 230.736,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0
+        },
+        "pinnedFacts": {
+          "calls": 5,
+          "rows": 900010,
+          "ms": 2408.589,
+          "temp_blks_read": 65135,
+          "temp_blks_written": 65215
+        },
+        "ruleBase": {
+          "calls": 45,
+          "rows": 250000,
+          "ms": 673.853,
+          "temp_blks_read": 8010,
+          "temp_blks_written": 8030
+        }
+      },
+      "dbWaveTimeouts": [],
+      "resources": {
+        "api": {
+          "waveWallSeconds": 15.09816748046875,
+          "waveCpuSeconds": 34.886129,
+          "waveMeanCores": 2.3106200832074024,
+          "waveThrottledSeconds": 0.0,
+          "waveCgroupCpuDiff": {
+            "usage_usec": 34886129,
+            "user_usec": 30957308,
+            "system_usec": 3928820,
+            "nr_periods": 151,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpuMax": "600000 100000",
+          "memMax": 4294967296,
+          "swapMax": 0,
+          "waveEndAnonBytes": 1698295808,
+          "waveEndShmemBytes": 0,
+          "lifetimeCgroupPeakBytes": 2124414976,
+          "lifetimeCgroupCpuSeconds": 38.547573,
+          "oom": 0,
+          "oomKill": 0,
+          "nodeLifetimePeakRssKiB": 2067528,
+          "nodeRssAtWaveEndBytes": 1750368256,
+          "availableParallelism": 6
+        },
+        "db": {
+          "waveWallSeconds": 15.099968994140625,
+          "waveCpuSeconds": 28.187074,
+          "waveMeanCores": 1.866697475401286,
+          "waveThrottledSeconds": 0.45284,
+          "waveCgroupCpuDiff": {
+            "usage_usec": 28187074,
+            "user_usec": 19230296,
+            "system_usec": 8956777,
+            "nr_periods": 151,
+            "nr_throttled": 7,
+            "throttled_usec": 452840,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpuMax": "400000 100000",
+          "memMax": 4294967296,
+          "swapMax": 0,
+          "waveEndAnonBytes": 50597888,
+          "waveEndShmemBytes": 618143744,
+          "lifetimeCgroupPeakBytes": 821981184,
+          "lifetimeCgroupCpuSeconds": 116.907657,
+          "oom": 0,
+          "oomKill": 0,
+          "endPostgresProcesses": 17,
+          "endPostgresSumPssKiB": 95586,
+          "endPostgresSumRssKiBDoubleCountsShared": 518184
+        },
+        "seed": {
+          "cpuMax": "200000 100000",
+          "memMax": 6442450944,
+          "swapMax": 0,
+          "lifetimeCgroupPeakBytes": 463065088,
+          "lifetimeCgroupCpuSeconds": 6.262495,
+          "oom": 0,
+          "oomKill": 0
+        },
+        "client": {
+          "cpuMax": "200000 100000",
+          "memMax": 3221225472,
+          "swapMax": 0,
+          "lifetimeCgroupPeakBytes": 372011008,
+          "lifetimeCgroupCpuSeconds": 6.754768,
+          "oom": 0,
+          "oomKill": 0
+        }
+      },
+      "host": {
+        "waveWindowsCpuPctSamples": [
+          44.18,
+          49.41,
+          59.71,
+          62.69,
+          50.1,
+          63.82,
+          78.99,
+          81.01,
+          60.5,
+          53.27,
+          50.24,
+          34.93,
+          38.7,
+          38.99,
+          33.03
+        ],
+        "waveWindowsCpuMeanPct": 53.30466666666667,
+        "waveVmNonIdlePct": 28.842179232804234,
+        "lifetimeVmAvailableMinKiB": 119096076,
+        "lifetimeMinBytes": {
+          "available": 125097869312,
+          "commitFree": 70599553024,
+          "freeC": 29084508160,
+          "freeE": 1164515598336
+        }
+      },
+      "timeBoundsUtcMs": [
+        1796015960865.7607,
+        1796015975963.9282
+      ],
+      "pgSettings": {
+        "statement_timeout": "3s"
+      },
+      "samples": [
+        {
+          "size": 1,
+          "id": "e-1-0-0",
+          "ms": 4113.595058999999,
+          "editMs": 741.2386229999997,
+          "setId": "4459cf84-497c-4be5-a2d7-b71fc831c88e",
+          "pending": 23,
+          "claims": [
+            {
+              "setId": "4459cf84-497c-4be5-a2d7-b71fc831c88e",
+              "claim": "31c7c905-ff87-4e43-aa20-223ed9c3addf",
+              "thread": 1,
+              "dispatchMs": 1010.058349609375,
+              "ackMs": 4112.9462890625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 410.186279296875,
+              "loadMs": 1645.3525390625,
+              "loadThreadCpuMs": 1199.233,
+              "renewMs": 1.453369140625,
+              "renewThreadCpuMs": 4.0,
+              "materializeMs": 441.765869140625,
+              "materializeThreadCpuMs": 438.919,
+              "engineMs": 541.5107421875,
+              "engineThreadCpuMs": 537.31,
+              "persistMs": 62.619140625,
+              "persistThreadCpuMs": 10.157,
+              "dispatchToPersistMs": 3040.268798828125,
+              "activeSlotMs": 3102.887939453125
+            }
+          ],
+          "postPutMs": 3372.3564359999996,
+          "firstDispatchMs": 1010.058349609375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 0.043,
+            "slotHold": 549.517,
+            "releaseToWrite": 17.746,
+            "serverWriteToFinish": 68.291
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-1",
+          "ms": 4164.724172,
+          "editMs": 653.5674849999996,
+          "setId": "30d67c39-0d26-4968-b955-2b9299c2e523",
+          "pending": 25,
+          "claims": [
+            {
+              "setId": "30d67c39-0d26-4968-b955-2b9299c2e523",
+              "claim": "7698d9d9-b25b-4054-a01d-f255391c86f5",
+              "thread": 2,
+              "dispatchMs": 1036.891845703125,
+              "ackMs": 4103.16015625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 400.469482421875,
+              "loadMs": 1665.796142578125,
+              "loadThreadCpuMs": 1192.364,
+              "renewMs": 1.3974609375,
+              "renewThreadCpuMs": 0.0,
+              "materializeMs": 429.095458984375,
+              "materializeThreadCpuMs": 426.0,
+              "engineMs": 505.545654296875,
+              "engineThreadCpuMs": 503.868,
+              "persistMs": 63.964111328125,
+              "persistThreadCpuMs": 5.257,
+              "dispatchToPersistMs": 3002.30419921875,
+              "activeSlotMs": 3066.268310546875
+            }
+          ],
+          "postPutMs": 3511.1566870000006,
+          "firstDispatchMs": 1036.891845703125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 0.033,
+            "slotHold": 508.815,
+            "releaseToWrite": 33.599,
+            "serverWriteToFinish": 4.72
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-2",
+          "ms": 8509.491999,
+          "editMs": 1000.8927529999996,
+          "setId": "9822a92e-0fce-4951-a6dc-dafd3a013f2e",
+          "pending": 68,
+          "claims": [
+            {
+              "setId": "9822a92e-0fce-4951-a6dc-dafd3a013f2e",
+              "claim": "66d6899d-a8bc-49e2-98d3-51903450fb00",
+              "thread": 3,
+              "dispatchMs": 4939.74365234375,
+              "ackMs": 8419.658447265625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 488.080078125,
+              "loadMs": 1889.986328125,
+              "loadThreadCpuMs": 1421.635,
+              "renewMs": 1.989013671875,
+              "renewThreadCpuMs": 3.989,
+              "materializeMs": 451.694580078125,
+              "materializeThreadCpuMs": 449.743,
+              "engineMs": 583.41650390625,
+              "engineThreadCpuMs": 582.383,
+              "persistMs": 64.748291015625,
+              "persistThreadCpuMs": 8.891,
+              "dispatchToPersistMs": 3415.16650390625,
+              "activeSlotMs": 3479.914794921875
+            }
+          ],
+          "postPutMs": 7508.599246,
+          "firstDispatchMs": 4939.74365234375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 564.11,
+            "slotHold": 184.773,
+            "releaseToWrite": 13.19,
+            "serverWriteToFinish": 146.505
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-3",
+          "ms": 10587.599363,
+          "editMs": 1349.5393390000004,
+          "setId": "e625b5ec-0a0f-4f1a-97a7-0277e384f42a",
+          "pending": 90,
+          "claims": [
+            {
+              "setId": "e625b5ec-0a0f-4f1a-97a7-0277e384f42a",
+              "claim": "b1b6e24d-30d9-42f8-bd33-f77d6c3da29d",
+              "thread": 3,
+              "dispatchMs": 9939.600341796875,
+              "ackMs": 10556.387939453125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.215576171875,
+              "loadMs": 80.794921875,
+              "loadThreadCpuMs": 6.844,
+              "renewMs": 0.768310546875,
+              "renewThreadCpuMs": 0.349,
+              "materializeMs": 36.95947265625,
+              "materializeThreadCpuMs": 33.257,
+              "engineMs": 451.44189453125,
+              "engineThreadCpuMs": 450.579,
+              "persistMs": 46.607421875,
+              "persistThreadCpuMs": 7.913,
+              "dispatchToPersistMs": 570.18017578125,
+              "activeSlotMs": 616.78759765625
+            }
+          ],
+          "postPutMs": 9238.060023999999,
+          "firstDispatchMs": 9939.600341796875,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 798.276,
+            "slotHold": 202.61,
+            "releaseToWrite": 18.679,
+            "serverWriteToFinish": 228.16
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-4",
+          "ms": 9212.435192,
+          "editMs": 1273.6903739999998,
+          "setId": "f9af9e69-e8ac-4ce0-83c1-d6b38509232f",
+          "pending": 75,
+          "claims": [
+            {
+              "setId": "f9af9e69-e8ac-4ce0-83c1-d6b38509232f",
+              "claim": "e58321c5-da0a-42d3-9b12-4e79a417241b",
+              "thread": 3,
+              "dispatchMs": 8440.125244140625,
+              "ackMs": 9159.169189453125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.232421875,
+              "loadMs": 92.52783203125,
+              "loadThreadCpuMs": 7.834,
+              "renewMs": 0.782958984375,
+              "renewThreadCpuMs": 0.492,
+              "materializeMs": 69.8564453125,
+              "materializeThreadCpuMs": 68.582,
+              "engineMs": 499.1640625,
+              "engineThreadCpuMs": 496.25,
+              "persistMs": 56.480224609375,
+              "persistThreadCpuMs": 6.521,
+              "dispatchToPersistMs": 662.563720703125,
+              "activeSlotMs": 719.0439453125
+            }
+          ],
+          "postPutMs": 7938.744818000001,
+          "firstDispatchMs": 8440.125244140625,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 760.773,
+            "slotHold": 149.212,
+            "releaseToWrite": 15.439,
+            "serverWriteToFinish": 220.987
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-5",
+          "ms": 7621.134760000001,
+          "editMs": 1173.4323749999999,
+          "setId": "c16465ca-b7a3-4ee7-94b0-f8101c1eebf3",
+          "pending": 59,
+          "claims": [
+            {
+              "setId": "c16465ca-b7a3-4ee7-94b0-f8101c1eebf3",
+              "claim": "1d82d80c-334f-4fc4-bc3a-ab4a62e1d96b",
+              "thread": 1,
+              "dispatchMs": 6638.04638671875,
+              "ackMs": null,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist"
+              ],
+              "startWorkerMs": 0.264404296875,
+              "loadMs": 93.38818359375,
+              "loadThreadCpuMs": 10.352,
+              "renewMs": 0.898681640625,
+              "renewThreadCpuMs": 0.655,
+              "materializeMs": 65.569580078125,
+              "materializeThreadCpuMs": 61.456,
+              "engineMs": 678.753173828125,
+              "engineThreadCpuMs": 676.232,
+              "dispatchToPersistMs": 838.8740234375
+            }
+          ],
+          "postPutMs": 6447.7023850000005,
+          "firstDispatchMs": 6638.04638671875,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 598.457,
+            "slotHold": 184.737,
+            "releaseToWrite": 16.391,
+            "serverWriteToFinish": 110.492
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-6",
+          "ms": 10487.832594,
+          "editMs": 1438.161635,
+          "setId": "67280767-4366-472f-be4c-20cad66470ec",
+          "pending": 88,
+          "claims": [
+            {
+              "setId": "67280767-4366-472f-be4c-20cad66470ec",
+              "claim": "068f1b88-dcbf-43dc-8bec-bbf5ea61e432",
+              "thread": 4,
+              "dispatchMs": 7638.829833984375,
+              "ackMs": 10453.563720703125,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 379.943115234375,
+              "loadMs": 1481.722900390625,
+              "loadThreadCpuMs": 1064.676,
+              "renewMs": 1.661376953125,
+              "renewThreadCpuMs": 0.0,
+              "materializeMs": 380.09716796875,
+              "materializeThreadCpuMs": 378.066,
+              "engineMs": 503.7431640625,
+              "engineThreadCpuMs": 500.759,
+              "persistMs": 67.566162109375,
+              "persistThreadCpuMs": 10.527,
+              "dispatchToPersistMs": 2747.167724609375,
+              "activeSlotMs": 2814.73388671875
+            }
+          ],
+          "postPutMs": 9049.670959,
+          "firstDispatchMs": 7638.829833984375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 736.723,
+            "slotHold": 203.996,
+            "releaseToWrite": 16.29,
+            "serverWriteToFinish": 291.817
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-7",
+          "ms": 11234.179438000001,
+          "editMs": 1645.9477110000003,
+          "setId": "40f14501-96b4-447a-9304-1fe98702cd4e",
+          "pending": 96,
+          "claims": [
+            {
+              "setId": "40f14501-96b4-447a-9304-1fe98702cd4e",
+              "claim": "5cc0bfb5-8d4d-4ee0-8240-ff331c86f9bd",
+              "thread": 4,
+              "dispatchMs": 10539.341796875,
+              "ackMs": 11200.023681640625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.281982421875,
+              "loadMs": 84.24072265625,
+              "loadThreadCpuMs": 7.828,
+              "renewMs": 0.764892578125,
+              "renewThreadCpuMs": 0.409,
+              "materializeMs": 55.4482421875,
+              "materializeThreadCpuMs": 53.882,
+              "engineMs": 452.14794921875,
+              "engineThreadCpuMs": 450.117,
+              "persistMs": 67.798095703125,
+              "persistThreadCpuMs": 8.959,
+              "dispatchToPersistMs": 592.8837890625,
+              "activeSlotMs": 660.681884765625
+            }
+          ],
+          "postPutMs": 9588.231727,
+          "firstDispatchMs": 10539.341796875,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 924.955,
+            "slotHold": 257.827,
+            "releaseToWrite": 15.058,
+            "serverWriteToFinish": 220.714
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-8",
+          "ms": 9927.822881999999,
+          "editMs": 1521.7369830000002,
+          "setId": "7321d9c7-9ef3-413c-a98c-a4f83f99d29b",
+          "pending": 82,
+          "claims": [
+            {
+              "setId": "7321d9c7-9ef3-413c-a98c-a4f83f99d29b",
+              "claim": "7a701d12-86a2-4031-92bf-2837a6707cc8",
+              "thread": 3,
+              "dispatchMs": 9241.493408203125,
+              "ackMs": 9882.99560546875,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.273193359375,
+              "loadMs": 88.344970703125,
+              "loadThreadCpuMs": 7.318,
+              "renewMs": 0.66650390625,
+              "renewThreadCpuMs": 0.417,
+              "materializeMs": 46.674072265625,
+              "materializeThreadCpuMs": 43.785,
+              "engineMs": 454.12158203125,
+              "engineThreadCpuMs": 455.076,
+              "persistMs": 51.421875,
+              "persistThreadCpuMs": 10.595,
+              "dispatchToPersistMs": 590.080322265625,
+              "activeSlotMs": 641.502197265625
+            }
+          ],
+          "postPutMs": 8406.085898999998,
+          "firstDispatchMs": 9241.493408203125,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 777.518,
+            "slotHold": 189.161,
+            "releaseToWrite": 20.272,
+            "serverWriteToFinish": 263.192
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-9",
+          "ms": 11328.530076000001,
+          "editMs": 1716.2600559999996,
+          "setId": "43135538-9c15-4fa8-9340-4160586cd683",
+          "pending": 96,
+          "claims": [
+            {
+              "setId": "43135538-9c15-4fa8-9340-4160586cd683",
+              "claim": "d9e47031-4f63-4fbb-85dd-cf105688b0bf",
+              "thread": 3,
+              "dispatchMs": 10640.198974609375,
+              "ackMs": 11265.031005859375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.17578125,
+              "loadMs": 86.670654296875,
+              "loadThreadCpuMs": 7.626,
+              "renewMs": 0.796875,
+              "renewThreadCpuMs": 0.428,
+              "materializeMs": 53.166748046875,
+              "materializeThreadCpuMs": 50.503,
+              "engineMs": 435.510009765625,
+              "engineThreadCpuMs": 434.563,
+              "persistMs": 48.511962890625,
+              "persistThreadCpuMs": 6.699,
+              "dispatchToPersistMs": 576.320068359375,
+              "activeSlotMs": 624.83203125
+            }
+          ],
+          "postPutMs": 9612.270020000002,
+          "firstDispatchMs": 10640.198974609375,
+          "responseBytes": 11971653,
+          "putStageMs": {
+            "admission": 955.309,
+            "slotHold": 247.436,
+            "releaseToWrite": 12.525,
+            "serverWriteToFinish": 202.967
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-10",
+          "ms": 4904.62422,
+          "editMs": 793.1097669999999,
+          "setId": "9604c5db-f0d4-440c-865d-41d2050b13dd",
+          "pending": 32,
+          "claims": [
+            {
+              "setId": "9604c5db-f0d4-440c-865d-41d2050b13dd",
+              "claim": "8ea07a64-a8fa-4365-a758-c2ffb5a39967",
+              "thread": 1,
+              "dispatchMs": 4137.9443359375,
+              "ackMs": 4828.841552734375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.2451171875,
+              "loadMs": 81.947509765625,
+              "loadThreadCpuMs": 8.388,
+              "renewMs": 0.6142578125,
+              "renewThreadCpuMs": 0.444,
+              "materializeMs": 55.143310546875,
+              "materializeThreadCpuMs": 53.4,
+              "engineMs": 484.509033203125,
+              "engineThreadCpuMs": 481.115,
+              "persistMs": 68.43798828125,
+              "persistThreadCpuMs": 6.885,
+              "dispatchToPersistMs": 622.459228515625,
+              "activeSlotMs": 690.897216796875
+            }
+          ],
+          "postPutMs": 4111.514453,
+          "firstDispatchMs": 4137.9443359375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 0.012,
+            "slotHold": 569.678,
+            "releaseToWrite": 14.365,
+            "serverWriteToFinish": 116.04
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-11",
+          "ms": 4888.980998000001,
+          "editMs": 871.076783,
+          "setId": "4f4afb4f-1871-4f29-8e63-956df48b4f58",
+          "pending": 32,
+          "claims": [
+            {
+              "setId": "4f4afb4f-1871-4f29-8e63-956df48b4f58",
+              "claim": "93a789d4-ceb3-4284-bb3f-876eb2c9dea2",
+              "thread": 2,
+              "dispatchMs": 4138.883544921875,
+              "ackMs": null,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist"
+              ],
+              "startWorkerMs": 0.240234375,
+              "loadMs": 91.3916015625,
+              "loadThreadCpuMs": 9.676,
+              "renewMs": 0.74609375,
+              "renewThreadCpuMs": 0.505,
+              "materializeMs": 50.98876953125,
+              "materializeThreadCpuMs": 47.24,
+              "engineMs": 506.2548828125,
+              "engineThreadCpuMs": 506.23,
+              "dispatchToPersistMs": 649.62158203125
+            }
+          ],
+          "postPutMs": 4017.904215000001,
+          "firstDispatchMs": 4138.883544921875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 0.015,
+            "slotHold": 587.496,
+            "releaseToWrite": 14.504,
+            "serverWriteToFinish": 107.872
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-12",
+          "ms": 5753.838188,
+          "editMs": 1093.5139950000003,
+          "setId": "5aec5d86-350e-4945-8a7d-15cf178d98fd",
+          "pending": 40,
+          "claims": [
+            {
+              "setId": "5aec5d86-350e-4945-8a7d-15cf178d98fd",
+              "claim": "78e2a160-caae-4dfc-98c6-68e8c92e2c4f",
+              "thread": 1,
+              "dispatchMs": 4839.2216796875,
+              "ackMs": 5671.322021484375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.18359375,
+              "loadMs": 87.77880859375,
+              "loadThreadCpuMs": 9.061,
+              "renewMs": 1.244873046875,
+              "renewThreadCpuMs": 0.83,
+              "materializeMs": 59.18212890625,
+              "materializeThreadCpuMs": 57.779,
+              "engineMs": 612.16455078125,
+              "engineThreadCpuMs": 611.01,
+              "persistMs": 71.54638671875,
+              "persistThreadCpuMs": 8.768,
+              "dispatchToPersistMs": 760.553955078125,
+              "activeSlotMs": 832.100341796875
+            }
+          ],
+          "postPutMs": 4660.3241929999995,
+          "firstDispatchMs": 4839.2216796875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 541.301,
+            "slotHold": 184.172,
+            "releaseToWrite": 12.738,
+            "serverWriteToFinish": 161.456
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-13",
+          "ms": 6649.430504,
+          "editMs": 933.515648,
+          "setId": "00b6bacc-ab16-4845-adbf-976981473f33",
+          "pending": 49,
+          "claims": [
+            {
+              "setId": "00b6bacc-ab16-4845-adbf-976981473f33",
+              "claim": "9f0216e7-e21f-4a40-9a3e-98c97befcca8",
+              "thread": 1,
+              "dispatchMs": 5738.718505859375,
+              "ackMs": 6624.3271484375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.35595703125,
+              "loadMs": 115.799560546875,
+              "loadThreadCpuMs": 9.958,
+              "renewMs": 0.642333984375,
+              "renewThreadCpuMs": 0.542,
+              "materializeMs": 43.277587890625,
+              "materializeThreadCpuMs": 42.975,
+              "engineMs": 638.98486328125,
+              "engineThreadCpuMs": 634.451,
+              "persistMs": 86.54833984375,
+              "persistThreadCpuMs": 13.157,
+              "dispatchToPersistMs": 799.060302734375,
+              "activeSlotMs": 885.608642578125
+            }
+          ],
+          "postPutMs": 5715.914855999999,
+          "firstDispatchMs": 5738.718505859375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 581.155,
+            "slotHold": 183.842,
+            "releaseToWrite": 13.598,
+            "serverWriteToFinish": 66.368
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-14",
+          "ms": 12607.050701999999,
+          "editMs": 1958.219048,
+          "setId": "4149b634-0b74-4454-ab9e-85cfa47c0582",
+          "pending": 110,
+          "claims": [
+            {
+              "setId": "4149b634-0b74-4454-ab9e-85cfa47c0582",
+              "claim": "972c3a7a-773d-47b8-aad4-4b9e748f4619",
+              "thread": 4,
+              "dispatchMs": 11942.759765625,
+              "ackMs": null,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist"
+              ],
+              "startWorkerMs": 0.335205078125,
+              "loadMs": 80.0419921875,
+              "loadThreadCpuMs": 7.017,
+              "renewMs": 0.79248046875,
+              "renewThreadCpuMs": 0.433,
+              "materializeMs": 48.7822265625,
+              "materializeThreadCpuMs": 46.016,
+              "engineMs": 412.02099609375,
+              "engineThreadCpuMs": 410.216,
+              "dispatchToPersistMs": 541.972900390625
+            }
+          ],
+          "postPutMs": 10648.831653999998,
+          "firstDispatchMs": 11942.759765625,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1195.762,
+            "slotHold": 197.025,
+            "releaseToWrite": 16.608,
+            "serverWriteToFinish": 337.801
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-15",
+          "ms": 11965.461108,
+          "editMs": 1788.5637720000004,
+          "setId": "cbaf4a41-8705-4b4a-8ca7-be18ead68fe4",
+          "pending": 104,
+          "claims": [
+            {
+              "setId": "cbaf4a41-8705-4b4a-8ca7-be18ead68fe4",
+              "claim": "925a7c08-67c4-4d55-b028-2872120eea6e",
+              "thread": 4,
+              "dispatchMs": 11239.13623046875,
+              "ackMs": 11892.87109375,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.57666015625,
+              "loadMs": 84.57275390625,
+              "loadThreadCpuMs": 9.581,
+              "renewMs": 0.62548828125,
+              "renewThreadCpuMs": 0.45,
+              "materializeMs": 39.690185546875,
+              "materializeThreadCpuMs": 37.612,
+              "engineMs": 452.89404296875,
+              "engineThreadCpuMs": 448.747,
+              "persistMs": 75.375732421875,
+              "persistThreadCpuMs": 7.51,
+              "dispatchToPersistMs": 578.359130859375,
+              "activeSlotMs": 653.73486328125
+            }
+          ],
+          "postPutMs": 10176.897335999998,
+          "firstDispatchMs": 11239.13623046875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 985.235,
+            "slotHold": 241.67,
+            "releaseToWrite": 16.766,
+            "serverWriteToFinish": 252.064
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-16",
+          "ms": 12698.078549000002,
+          "editMs": 2017.3596780000003,
+          "setId": "c1705eaa-0996-4248-9235-69f4490930ff",
+          "pending": 110,
+          "claims": [
+            {
+              "setId": "c1705eaa-0996-4248-9235-69f4490930ff",
+              "claim": "6af3419c-17da-46d8-8048-36d7637b0b2f",
+              "thread": 3,
+              "dispatchMs": 12043.979736328125,
+              "ackMs": 12685.867919921875,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.314697265625,
+              "loadMs": 82.489013671875,
+              "loadThreadCpuMs": 6.992,
+              "renewMs": 0.72119140625,
+              "renewThreadCpuMs": 0.414,
+              "materializeMs": 41.875732421875,
+              "materializeThreadCpuMs": 38.739,
+              "engineMs": 458.542724609375,
+              "engineThreadCpuMs": 458.288,
+              "persistMs": 57.94482421875,
+              "persistThreadCpuMs": 54.025,
+              "dispatchToPersistMs": 583.943359375,
+              "activeSlotMs": 641.88818359375
+            }
+          ],
+          "postPutMs": 10680.718871000001,
+          "firstDispatchMs": 12043.979736328125,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1214.22,
+            "slotHold": 224.763,
+            "releaseToWrite": 16.942,
+            "serverWriteToFinish": 292.38
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-17",
+          "ms": 12057.28033,
+          "editMs": 1885.4030820000003,
+          "setId": "5d3fd1fd-9a8a-45ca-a16b-c7292337ceea",
+          "pending": 104,
+          "claims": [
+            {
+              "setId": "5d3fd1fd-9a8a-45ca-a16b-c7292337ceea",
+              "claim": "865fea35-2cb3-4aef-a017-a2e4d122a76c",
+              "thread": 3,
+              "dispatchMs": 11339.55615234375,
+              "ackMs": 11989.4541015625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.1982421875,
+              "loadMs": 79.86376953125,
+              "loadThreadCpuMs": 6.965,
+              "renewMs": 0.611083984375,
+              "renewThreadCpuMs": 0.392,
+              "materializeMs": 44.34375,
+              "materializeThreadCpuMs": 42.262,
+              "engineMs": 476.158935546875,
+              "engineThreadCpuMs": 474.436,
+              "persistMs": 48.72216796875,
+              "persistThreadCpuMs": 6.48,
+              "dispatchToPersistMs": 601.17578125,
+              "activeSlotMs": 649.89794921875
+            }
+          ],
+          "postPutMs": 10171.877247999999,
+          "firstDispatchMs": 11339.55615234375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1017.634,
+            "slotHold": 241.864,
+            "releaseToWrite": 15.846,
+            "serverWriteToFinish": 223.538
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-18",
+          "ms": 15086.217914,
+          "editMs": 2128.34883,
+          "setId": "7c91bc2c-35e8-4d4b-aaa6-e3e2c9817585",
+          "pending": 136,
+          "claims": [
+            {
+              "setId": "7c91bc2c-35e8-4d4b-aaa6-e3e2c9817585",
+              "claim": "0f753196-a967-48a6-9fb4-f7b2cdde90bb",
+              "thread": 5,
+              "dispatchMs": 12643.06396484375,
+              "ackMs": null,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist"
+              ],
+              "startWorkerMs": 342.12890625,
+              "loadMs": 1219.576171875,
+              "loadThreadCpuMs": 866.022,
+              "renewMs": 1.20263671875,
+              "renewThreadCpuMs": 0.0,
+              "materializeMs": 357.905029296875,
+              "materializeThreadCpuMs": 356.538,
+              "engineMs": 441.900390625,
+              "engineThreadCpuMs": 435.118,
+              "dispatchToPersistMs": 2362.713134765625
+            }
+          ],
+          "postPutMs": 12957.869084000002,
+          "firstDispatchMs": 12643.06396484375,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1242.927,
+            "slotHold": 222.963,
+            "releaseToWrite": 15.324,
+            "serverWriteToFinish": 284.604
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-19",
+          "ms": 13436.437179,
+          "editMs": 2081.321729,
+          "setId": "5a26be7e-d469-47c1-9a5c-6ad767d2ac7c",
+          "pending": 119,
+          "claims": [
+            {
+              "setId": "5a26be7e-d469-47c1-9a5c-6ad767d2ac7c",
+              "claim": "08349c75-ff34-42bb-baee-5c01d385bd9f",
+              "thread": 3,
+              "dispatchMs": 12743.48046875,
+              "ackMs": 13420.8291015625,
+              "events": [
+                "dispatch",
+                "load",
+                "loaded",
+                "materialize",
+                "engine",
+                "persist",
+                "ack"
+              ],
+              "startWorkerMs": 0.262451171875,
+              "loadMs": 79.956787109375,
+              "loadThreadCpuMs": 7.515,
+              "renewMs": 0.610107421875,
+              "renewThreadCpuMs": 0.331,
+              "materializeMs": 53.277099609375,
+              "materializeThreadCpuMs": 50.448,
+              "engineMs": 496.1298828125,
+              "engineThreadCpuMs": 493.297,
+              "persistMs": 47.1123046875,
+              "persistThreadCpuMs": 9.666,
+              "dispatchToPersistMs": 630.236328125,
+              "activeSlotMs": 677.3486328125
+            }
+          ],
+          "postPutMs": 11355.115450000001,
+          "firstDispatchMs": 12743.48046875,
+          "responseBytes": 11971658,
+          "putStageMs": {
+            "admission": 1274.418,
+            "slotHold": 229.821,
+            "releaseToWrite": 17.083,
+            "serverWriteToFinish": 324.97
+          }
+        }
+      ],
+      "rawFileSha256": {
+        "api.log": "693fbd808178f9f2092486374ab7f4605f46c6bdea7964e77e984af0063377bc",
+        "cleanup.log": "14b9e0140051b014a35fc520a3c40761bdef3f72dd77a615b17e98571cdde7f3",
+        "client.log": "bf81e222aafe072cc05f416252c734d44d0990674f8c0965a0666fb693078762",
+        "db.log": "d1289815e0747fd1d2e79e464fe4e7cfa555af0c80918c303495bdbae8c3dafb",
+        "final-api.log": "b6428ce68bd0d06921b80b6218c5ec366f0e4ed6dab0455dadff321b7fec4dbb",
+        "final-db.log": "2b4c50d94835e99613091563bfee3aa12f4f541eed7910d7364e0cb30b95dd56",
+        "headroom.log": "f1d428bbfe94c1ece2b1821c9a8228c9061662ec12a025546be6e8da62d2ad8e",
+        "launch-api.log": "01c058c0191e0c002c3cacb915c3591a51ae95951565361f2ebd780823f8fbda",
+        "launch-client.log": "04bc41a939dbe2ee09624d78422024b760cbd753b7d017b127221cd3487f3340",
+        "launch-db.log": "03e87d38da77f3a63cc47e9c50c7173fe3e9ece77ffff841123b75a24290ea58",
+        "launch-seed.log": "9cafcd0474fa485dfa14e2fa7693b4c63424634b606cbcc9201c097c136874e8",
+        "lock.log": "1a08a6b01bba4bfc871d7d370397c98e98affcac1c47e7dbe228858516d167e2",
+        "metrics-nsgfw-128-larger-8a7355d3-api.log": "7177da24aa90bac3603ecc8e154c1ab01d2e6eccc82b0db5239d704359b18889",
+        "metrics-nsgfw-128-larger-8a7355d3-client.log": "9c03571cfd490554cb84776932d4755c0a3a3c2b13f1bb5af87d796ffa3ab681",
+        "metrics-nsgfw-128-larger-8a7355d3-db.log": "4c2c44c03a230ca44abebdfc81cb39f4cd67cbb5c0638e50ac9e6bf35457c7fc",
+        "metrics-nsgfw-128-larger-8a7355d3-seed.log": "b224307c2d8d92f7273b5edaddf3acebc383b6aafe21bfe4c4431bc33c382464",
+        "network.log": "ee70edd90c2c6685471624915743814de93ff7b200fef18ec2911584a4693a30",
+        "pg-waits.log": "e44e379baac7af94f230d328fd0c7a67ce2b151b61ddc013ef21c6a32733ac05",
+        "preflight.log": "2ae9af94eb1e3c6e0b5d57c231fda98fc841399dff12994b543e15e5833e1cf2",
+        "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+        "rss-db.log": "f104d52b926c25269743433ba0b8929b5d06b02dc3f546681df9d00c81871900",
+        "seed.log": "598874d7d4196c421d9e812ec97860612b15712118c07e150015f6b2cb839079",
+        "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+        "state-api.log": "e3f99d2f5908d7320700689e8945aa562a4599f096dfcb69c8ac357f68a8b5b2",
+        "state-client.log": "ecd0a8788593ed281d5f1bb02fda0927c18c0d7672f27ac968e14a885f431b68",
+        "state-db.log": "b78897808c663696ab7e1bad695c47b35751ce4e77c7ac1177a2859da6f86665",
+        "state-seed.log": "df06c2821a58eb2645a3ad024b0539d9678647ee94fee4ba3687faa088e26ffa",
+        "windows.ndjson": "2ffbc8fb3dce67f0aeb4f6d2cf334446b5937facb357481f6323eb8083e8361d"
+      },
+      "lockLog": [
+        "1796015861.493323 acquired C:\\Users\\Stephan\\AppData\\Local\\Temp\\nsgfw-heavy-test.lock",
+        "1796015981.8284178 released"
+      ],
+      "localExpandedReportSha256": "5a377c59cd3fbafca6746233a83454fe848ce39c05aaf2a643006e7e67f38f6a"
+    }
+  }
+}

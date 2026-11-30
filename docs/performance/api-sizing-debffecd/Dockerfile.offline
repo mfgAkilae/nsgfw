@@ -1,0 +1,17 @@
+FROM nsgfw:128-windows-api-snapshot-test AS build
+WORKDIR /workspace
+COPY . /sizing-input
+RUN cmp /workspace/pnpm-lock.yaml /sizing-input/pnpm-lock.yaml && find /workspace -mindepth 1 -maxdepth 1 ! -name node_modules ! -name apps ! -name packages -exec rm -rf -- {} + && for dir in /workspace/apps/* /workspace/packages/*; do find "$dir" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf -- {} + || exit 1; done && cp -a /sizing-input/. /workspace/
+RUN pnpm install --offline --frozen-lockfile && pnpm build
+RUN pnpm --filter @nsgfw/server --prod deploy --legacy /sizing-runtime/apps/server
+
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /sizing-runtime/apps/server ./apps/server
+COPY --from=build /workspace/apps/web/dist ./apps/web/dist
+COPY LICENSE ./
+USER node
+EXPOSE 8080 8081
+ENTRYPOINT ["node", "apps/server/dist/index.js"]
+CMD ["--role", "all"]
