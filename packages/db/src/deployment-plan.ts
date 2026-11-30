@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
+  closesOnlyNsgWrites,
   planWrites,
   remainingSettleDependencies,
   type WriteEdge,
@@ -55,6 +56,144 @@ export function plannedArmTarget(
     },
     flushConnection,
   };
+}
+
+async function deploymentInputs(
+  trx: Kysely<Database>,
+  tenant: string,
+  planVersion: number,
+) {
+  const stored = await trx
+    .selectFrom("version_translation")
+    .select(["inventory", "nsgs"])
+    .where("version", "=", planVersion)
+    .executeTakeFirstOrThrow();
+  const catalog = await trx
+    .selectFrom("environment")
+    .select(["id", "flush_connection"])
+    .where("tenant_id", "=", tenant)
+    .execute();
+  const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
+  const zones = (
+    await versionEntities(trx, planVersion).where("kind", "=", "zone").execute()
+  ).flatMap((z) =>
+    z.kind === "zone" && envs.has(z.value.environmentId) ? [z.value] : [],
+  );
+  // Retirement removes the active Zone, while its NSG and subnet remain managed.
+  // Resolve the historical association inside this tenant before planning from it.
+  const history = stored.nsgs.some((n) => n.retiredSubnet)
+    ? await retiredZones(trx, tenant, planVersion)
+    : [];
+  const managed = [...history, ...zones];
+  const byNsg = new Map(managed.map((z) => [z.managedNsgId.toLowerCase(), z]));
+  const bySubnet = new Map(managed.map((z) => [z.subnetId.toLowerCase(), z]));
+  const nsgs = stored.nsgs.filter((n) =>
+    byNsg.has(n.managedNsgId.toLowerCase()),
+  );
+  const target = versionWriteState({
+    base: { zones },
+    inventory: stored.inventory,
+    nsgs,
+  });
+  const resources = await trx
+    .selectFrom("deployed_state")
+    .selectAll()
+    .where("environment_id", "in", [...envs.keys()])
+    .execute();
+  const deployed: WriteState = {
+    nsgs: resources.flatMap((r) =>
+      "managedNsgId" in r.value ? [r.value] : [],
+    ),
+    subnets: resources.flatMap((r) => ("subnetId" in r.value ? [r.value] : [])),
+  };
+  const { rows: observed } = await sql<{
+    vnets: NetworkObservation["vnets"];
+  }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
+    trx,
+  );
+  const facts = {
+    pinnedVnets: stored.inventory.vnets ?? [],
+    observedVnets: observed.flatMap((o) => o.vnets),
+  };
+  return {
+    stored,
+    nsgs,
+    envs,
+    byNsg,
+    bySubnet,
+    target,
+    resources,
+    deployed,
+    facts,
+  };
+}
+
+// Called under the publication lock. An open older Terraform PR may still be
+// merged, so only inspect the successor here. The stage lifecycle owns closing
+// the older PR and observation can change the baseline before the next sweep.
+export async function terraformPlanClosesOnly(
+  trx: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+  planVersion: number | null,
+) {
+  const {
+    rows: [head],
+  } = await sql<{ version: number }>`select max(c.number) as version
+    from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}`.execute(
+    trx,
+  );
+  if (!head) return false;
+  const latest = planVersion ?? head.version;
+  try {
+    const { byNsg, bySubnet, target, resources, deployed, facts } =
+      await deploymentInputs(trx, tenant, latest);
+    if (planVersion !== null) {
+      const { rows } = await sql<{
+        resourceId: string;
+        kind: string;
+        value: WriteState["nsgs"][number] | null;
+      }>`
+        select resource_id as "resourceId",kind,engine_value as value from arm_resource_write
+        where environment_id=${env} and version=${version}
+        and status not in ('confirmed','superseded')`.execute(trx);
+      return closesOnlyNsgWrites(
+        deployed,
+        rows.map((row) => ({ ...row, policy: row.value })),
+        facts,
+      );
+    }
+    const owners = new Map(
+      resources.map((row) => [
+        row.resource_id.toLowerCase(),
+        row.environment_id,
+      ]),
+    );
+    const desired = new Map(
+      target.nsgs.map((nsg) => [nsg.managedNsgId.toLowerCase(), nsg]),
+    );
+    const writes = planWrites(deployed, target, facts).writes.filter(
+      (write) => {
+        const id = write.resourceId.toLowerCase();
+        return (
+          ((write.kind === "associateSubnet" ? bySubnet : byNsg).get(id)
+            ?.environmentId ?? owners.get(id)) === env
+        );
+      },
+    );
+    return closesOnlyNsgWrites(
+      deployed,
+      writes.map((write) => ({
+        ...write,
+        policy: desired.get(write.resourceId.toLowerCase()) ?? null,
+      })),
+      facts,
+    );
+  } catch {
+    // Missing or ambiguous policy inputs cannot earn a batching exemption.
+    return false;
+  }
 }
 
 export async function prepareDeployment(
@@ -235,64 +374,17 @@ export async function prepareDeployment(
     }
     const version = job.version;
     const planVersion = job.latest;
-    const stored = await trx
-      .selectFrom("version_translation")
-      .select(["inventory", "nsgs"])
-      .where("version", "=", planVersion)
-      .executeTakeFirstOrThrow();
-    const catalog = await trx
-      .selectFrom("environment")
-      .select(["id", "flush_connection"])
-      .where("tenant_id", "=", tenant)
-      .execute();
-    const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-    const zones = (
-      await versionEntities(trx, planVersion)
-        .where("kind", "=", "zone")
-        .execute()
-    ).flatMap((z) =>
-      z.kind === "zone" && envs.has(z.value.environmentId) ? [z.value] : [],
-    );
-    // Retirement removes the active Zone, while its NSG and subnet remain managed.
-    // Resolve the historical association inside this tenant before planning from it.
-    const history = stored.nsgs.some((n) => n.retiredSubnet)
-      ? await retiredZones(trx, tenant, planVersion)
-      : [];
-    const managed = [...history, ...zones];
-    const byNsg = new Map(
-      managed.map((z) => [z.managedNsgId.toLowerCase(), z]),
-    );
-    const bySubnet = new Map(managed.map((z) => [z.subnetId.toLowerCase(), z]));
-    const nsgs = stored.nsgs.filter((n) =>
-      byNsg.has(n.managedNsgId.toLowerCase()),
-    );
-    const target = versionWriteState({
-      base: { zones },
-      inventory: stored.inventory,
+    const {
+      stored,
       nsgs,
-    });
-    const resources = await trx
-      .selectFrom("deployed_state")
-      .selectAll()
-      .where("environment_id", "in", [...envs.keys()])
-      .execute();
-    const deployed: WriteState = {
-      nsgs: resources.flatMap((r) =>
-        "managedNsgId" in r.value ? [r.value] : [],
-      ),
-      subnets: resources.flatMap((r) =>
-        "subnetId" in r.value ? [r.value] : [],
-      ),
-    };
-    const { rows: observed } = await sql<{
-      vnets: NetworkObservation["vnets"];
-    }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
-      trx,
-    );
-    const facts = {
-      pinnedVnets: stored.inventory.vnets ?? [],
-      observedVnets: observed.flatMap((o) => o.vnets),
-    };
+      envs,
+      byNsg,
+      bySubnet,
+      target,
+      resources,
+      deployed,
+      facts,
+    } = await deploymentInputs(trx, tenant, planVersion);
     let plan: ReturnType<typeof planWrites>;
     try {
       plan = planWrites(deployed, target, facts);

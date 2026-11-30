@@ -10848,100 +10848,158 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   expect(fake.writes).toEqual([]);
 });
 
-it("publishes Versions immediately and batches only non-close-only Terraform Deployment PRs", async () => {
-  const { git, pulls } = terraformGitFixture();
-  const { owner, request, fake, closingId, openingId } =
-    await crossingDeployment();
-  await db
-    .updateTable("environment")
-    .set({
-      deployment_mode: "Terraform",
-      terraform_bootstrapped: true,
-      terraform_settings: JSON.stringify({
-        owner: "test",
-        name: "terraform",
-        baseBranch: "main",
-        pathPattern: ".",
-        autoMerge: false,
-        contractVersion: 1,
-        applyTimeoutMinutes: 120,
-      }),
-    })
-    .where("id", "=", envId)
-    .execute();
-  for (const id of [closingId, openingId]) {
-    const actual = fake.resources.get(id);
-    if (!actual) throw new Error("Missing Azure fixture");
-    actual.tags = { "nsgfw-version": "0" };
+it.each([false, true])(
+  "batches carried openings but permits a proven closing remainder (pure closing: %s)",
+  async (pureClosing) => {
+    const { git, pulls } = terraformGitFixture();
+    const { owner, request, fake, closingId, openingId } =
+      await crossingDeployment();
     await db
-      .updateTable("deployed_state")
+      .updateTable("environment")
       .set({
-        arm_state: JSON.stringify({
-          kind: "nsg",
-          location: "eastus",
-          flushConnection: false,
-          rules: actual.properties.securityRules,
-          tags: actual.tags,
+        deployment_mode: "Terraform",
+        terraform_bootstrapped: true,
+        terraform_settings: JSON.stringify({
+          owner: "test",
+          name: "terraform",
+          baseBranch: "main",
+          pathPattern: ".",
+          autoMerge: false,
+          contractVersion: 1,
+          applyTimeoutMinutes: 120,
         }),
       })
-      .where("resource_id", "=", id)
+      .where("id", "=", envId)
       .execute();
-  }
-  expect((await post(app, owner, request)).statusCode).toBe(201);
-  // Reuse the normal Commit entry point and supply Tool attribution as fixture data.
-  const automatic = (version: number, closeOnly = false) =>
-    sql`update version_commit set actor_id='tool:fixture',terraform_close_only=${closeOnly}
+    for (const id of [closingId, openingId]) {
+      const actual = fake.resources.get(id);
+      if (!actual) throw new Error("Missing Azure fixture");
+      actual.tags = { "nsgfw-version": "0" };
+      await db
+        .updateTable("deployed_state")
+        .set({
+          arm_state: JSON.stringify({
+            kind: "nsg",
+            location: "eastus",
+            flushConnection: false,
+            rules: actual.properties.securityRules,
+            tags: actual.tags,
+          }),
+        })
+        .where("resource_id", "=", id)
+        .execute();
+    }
+    expect((await post(app, owner, request)).statusCode).toBe(201);
+    // Reuse the normal Commit entry point and supply Tool attribution as fixture data.
+    const automatic = (version: number, closeOnly = false) =>
+      sql`update version_commit set actor_id='tool:fixture',terraform_close_only=${closeOnly}
       where number=${version}`.execute(db);
-  await automatic(1);
-  const makeWorker = () =>
-    terraformGithubJobs(db, tenantId, git, {
-      get: (id) => Promise.resolve(fake.resources.get(id) ?? null),
+    await automatic(1);
+    const makeWorker = () =>
+      terraformGithubJobs(db, tenantId, git, {
+        get: (id) => Promise.resolve(fake.resources.get(id) ?? null),
+      });
+    const worker = makeWorker();
+    await worker.deploy(tenantId, envId);
+    await worker.deploy(tenantId, envId);
+    expect(pulls.get(1)?.state).toBe("open");
+
+    const second = await edit(
+      owner,
+      "batch-second",
+      "Second change",
+      "create",
+      {
+        source: ["api"],
+        destination: ["web"],
+        action: "allow",
+      },
+    );
+    expect((await post(app, owner, second)).statusCode).toBe(201);
+    await automatic(2);
+    const version = await app.inject({
+      url: "/api/versions/2/export",
+      cookies: owner,
     });
-  const worker = makeWorker();
-  await worker.deploy(tenantId, envId);
-  await worker.deploy(tenantId, envId);
-  expect(pulls.get(1)?.state).toBe("open");
+    expect(version.statusCode).toBe(200);
+    const restarted = makeWorker();
+    await restarted.deploy(tenantId, envId);
+    expect(pulls.get(1)?.state).toBe("open");
+    expect(pulls.size).toBe(1);
+    expect(await jobFor(envId)).toMatchObject({ version: 2, status: "queued" });
 
-  const second = await edit(owner, "batch-second", "Second change", "create", {
-    source: ["web"],
-    destination: ["api"],
-  });
-  expect((await post(app, owner, second)).statusCode).toBe(201);
-  await automatic(2);
-  const version = await app.inject({
-    url: "/api/versions/2/export",
-    cookies: owner,
-  });
-  expect(version.statusCode).toBe(200);
-  const restarted = makeWorker();
-  await restarted.deploy(tenantId, envId);
-  expect(pulls.get(1)?.state).toBe("open");
-  expect(pulls.size).toBe(1);
-  expect(await jobFor(envId)).toMatchObject({ version: 2, status: "queued" });
-
-  await sql`update terraform_stage set opened_at=clock_timestamp()-interval '31 minutes'
-    where environment_id=${envId} and version=1`.execute(db);
-  await restarted.deploy(tenantId, envId);
-  await restarted.deploy(tenantId, envId);
-  await restarted.deploy(tenantId, envId);
-  expect(pulls.get(1)?.state).toBe("closed");
-  expect(pulls.get(2)?.state).toBe("open");
-
-  const third = await edit(
-    owner,
-    "batch-close",
-    "Close-only change",
-    "create",
-    {
-      source: ["api"],
-      destination: ["web"],
-    },
-  );
-  expect((await post(app, owner, third)).statusCode).toBe(201);
-  await automatic(3, true);
-  await restarted.deploy(tenantId, envId);
-  await restarted.deploy(tenantId, envId);
-  await restarted.deploy(tenantId, envId);
-  expect(pulls.get(2)?.state).toBe("closed");
-  expect(pulls.get(3)?.state).toBe("open");
-});
+    let third = await edit(
+      owner,
+      "batch-close",
+      "Close-only change",
+      "create",
+      {
+        source: ["web"],
+        destination: ["api"],
+        service: ["rdp"],
+      },
+    );
+    if (pureClosing) {
+      await edit(owner, "batch-second", "Remove staged opening", "edit", {
+        enabled: false,
+        source: ["api"],
+        destination: ["web"],
+        action: "allow",
+      });
+      third = await edit(owner, "ssh", "Close existing SSH", "edit", {
+        enabled: false,
+        source: ["vnet"],
+        destination: ["api"],
+        action: "allow",
+        service: ["ssh"],
+      });
+    }
+    expect((await post(app, owner, third)).statusCode).toBe(201);
+    await automatic(3, true);
+    await restarted.deploy(tenantId, envId);
+    if (!pureClosing) {
+      expect(pulls.get(1)?.state).toBe("open");
+      expect(await jobFor(envId)).toMatchObject({
+        version: 3,
+        status: "queued",
+      });
+      expect(pulls.size).toBe(1);
+      await sql`update terraform_stage set opened_at=clock_timestamp()-interval '31 minutes'
+      where environment_id=${envId} and version=1`.execute(db);
+      await restarted.deploy(tenantId, envId);
+    }
+    await restarted.deploy(tenantId, envId);
+    if (!pureClosing) {
+      const untouched = fake.resources.get(openingId);
+      if (!untouched) throw new Error("Missing Azure NSG fixture");
+      untouched.tags = { "nsgfw-version": "drift" };
+      await restarted.deploy(tenantId, envId);
+      expect(pulls.size).toBe(1);
+      expect(await jobFor(envId)).toMatchObject({
+        status: "failed",
+        error: "Drift: " + openingId,
+      });
+      untouched.tags = { "nsgfw-version": "0" };
+      const retry = await app.inject({
+        method: "POST",
+        url: "/api/deployments/" + envId + "/3/retry",
+        headers: { origin },
+        cookies: owner,
+      });
+      expect(retry.statusCode).toBe(202);
+      await restarted.deploy(tenantId, envId);
+    }
+    await restarted.deploy(tenantId, envId);
+    expect(pulls.get(1)?.state).toBe("closed");
+    expect(pulls.get(2)?.state).toBe("open");
+    const opened = await sql<{
+      version: number;
+      exempt: boolean;
+    }>`select version,opened_at is null as exempt
+    from terraform_stage where environment_id=${envId} and status='open'`.execute(
+      db,
+    );
+    expect(opened.rows).toEqual([{ version: 3, exempt: pureClosing }]);
+  },
+  20_000,
+);

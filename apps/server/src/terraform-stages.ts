@@ -3,7 +3,12 @@ import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
 import type { PullRequest, RepositoryWriter } from "@nsgfw/git";
-import { armWriteWaits, deployedBaseline, type openDatabase } from "@nsgfw/db";
+import {
+  armWriteWaits,
+  deployedBaseline,
+  terraformPlanClosesOnly,
+  type openDatabase,
+} from "@nsgfw/db";
 import {
   terraformRoot,
   type ArmTarget,
@@ -198,16 +203,22 @@ export async function terraformStep(
   armReader: ArmReader,
 ) {
   const job = (
-    await sql<{ version: number; status: string; batched: boolean }>`
-    select d.version,d.status,coalesce(c.actor_id like 'tool:%',s.owner_id like 'tool:%') and
-      not c.terraform_close_only and not coalesce(s.inventory_adopt @> '{"closesOnly":true}'::jsonb,false) and exists(
+    await sql<{
+      version: number;
+      status: string;
+      planVersion: number | null;
+      automatic: boolean;
+      inWindow: boolean;
+    }>`
+    select d.version,d.status,case when d.write_order_recorded then d.plan_version end as "planVersion",
+      coalesce(c.actor_id like 'tool:%',s.owner_id like 'tool:%') as automatic,
+      exists(
         select from terraform_stage prior join version_commit pv on pv.number=prior.version
         join change_set ps on ps.id=pv.set_id
-        where prior.environment_id=d.environment_id and prior.version<d.version
+        where prior.environment_id=d.environment_id and prior.version<d.version and prior.opened_at is not null
         and coalesce(pv.actor_id like 'tool:%',ps.owner_id like 'tool:%')
-        and not pv.terraform_close_only and not coalesce(ps.inventory_adopt @> '{"closesOnly":true}'::jsonb,false)
         group by prior.version having min(prior.opened_at)>clock_timestamp()-interval '30 minutes'
-      ) as batched
+      ) as "inWindow"
       from arm_deployment d join version_commit c on c.number=d.version join change_set s on s.id=c.set_id
       where d.environment_id=${env} order by d.version desc limit 1
   `.execute(trx)
@@ -220,8 +231,19 @@ export async function terraformStep(
   `.execute(trx)
   ).rows[0];
   if (active?.status === "merged") return; // #111 owns observation and confirmation.
+  const batchExempt =
+    job.automatic &&
+    !(active?.version === job.version && active.pull) &&
+    (await terraformPlanClosesOnly(
+      trx,
+      tenant,
+      env,
+      job.version,
+      job.planVersion,
+    ));
+  const batched = job.automatic && job.inWindow && !batchExempt;
   if (!active) {
-    if (job.status !== "running" || job.batched) return;
+    if (job.status !== "running" || batched) return;
     const { rows } = await sql<PlannedWrite & { status: string }>`
       select id,position,terraform_step,resource_id,target,engine_value,dependencies,status,due_at<=statement_timestamp() as ready
       from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
@@ -309,7 +331,7 @@ export async function terraformStep(
     return;
   }
 
-  const superseded = active.version < job.version && !job.batched;
+  const superseded = active.version < job.version && !batched;
   let pull = active.pull;
   const branch =
     "nsgfw/" +
@@ -375,8 +397,12 @@ export async function terraformStep(
       await git.mergeWhenAllowed(settings, observed.number, expectedHead);
     }
   }
+  // opened_at records a charged admission. Keep pure closing PRs out of
+  // the window without adding metadata to the observation watcher's receipt.
+  const chargeWindow =
+    !active.pull && !(active.version === job.version && batchExempt);
   await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
-    opened_at=coalesce(opened_at,clock_timestamp()), status=${observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
+    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );

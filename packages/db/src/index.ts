@@ -302,4 +302,8 @@ export {
 export * from "./emergency-reviews.js";
 
 export { withDeploymentLease } from "./deployment-lease.js";
-export { prepareDeployment, publicationLock } from "./deployment-plan.js";
+export {
+  prepareDeployment,
+  publicationLock,
+  terraformPlanClosesOnly,
+} from "./deployment-plan.js";
