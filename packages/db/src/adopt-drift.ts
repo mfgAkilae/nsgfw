@@ -135,7 +135,7 @@ export async function adoptDrift(
       const confirmed = armBaseline(checkpoint.rows[0]?.state ?? null);
       if (
         !confirmed ||
-        confirmed.kind === "subnet" ||
+        !("rules" in confirmed) ||
         !isDeepStrictEqual(confirmed.rules, armSecurityRules(nsg))
       )
         return 409;

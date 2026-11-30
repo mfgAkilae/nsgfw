@@ -11,6 +11,7 @@ import {
   versionWriteState,
   type WriteState,
   type TranslationSnapshot,
+  MemberStepError,
 } from "@nsgfw/engine";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { ArmTarget } from "@nsgfw/model/environments";
@@ -25,11 +26,13 @@ import {
 import { auditTransaction, zoneScopes } from "./audit-log.js";
 import { retiredZones } from "./retired-zones.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
+import { memberStepsRequired } from "./deployment-managed-asg.js";
 import {
-  managedAsgWriteDependencies,
-  memberStepsRequired,
-  pendingManagedAsgMembers,
-} from "./deployment-managed-asg.js";
+  deployedMembership,
+  memberWrite,
+  memberWriteKinds,
+  targetMembership,
+} from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
 
@@ -83,7 +86,9 @@ export async function prepareDeployment(
       latest: number;
       held: boolean;
       plan_version: number | null;
-    }>`select version,status,write_order_recorded,plan_version,
+      member_steps_planned: boolean;
+      error: string | null;
+    }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -192,9 +197,26 @@ export async function prepareDeployment(
         returning version`.execute(trx);
       if (kept.rows.length) job.plan_version = job.version;
     }
+    // A plan materialized by a worker without member steps held its
+    // dependent writes. Plan it again with the member steps (ADR 0024).
+    const rematerialize =
+      job.has_plan &&
+      !job.member_steps_planned &&
+      (["running", "waiting"].includes(job.status) ||
+        (job.status === "failed" && job.error === memberStepsRequired));
+    if (rematerialize && job.status === "failed") {
+      const resumed =
+        await sql<DeploymentChange>`update arm_deployment set status='running',error=null
+        where environment_id=${env} and version=${job.version} and status='failed' returning environment_id,version,status`.execute(
+          trx,
+        );
+      await auditDeployment(trx, record, tenant, resumed.rows);
+      job.status = "running";
+    }
     const replan =
-      ["running", "waiting"].includes(job.status) &&
-      (job.plan_version === null || job.plan_version < job.latest);
+      rematerialize ||
+      (["running", "waiting"].includes(job.status) &&
+        (job.plan_version === null || job.plan_version < job.latest));
     if (job.status !== "queued" && !replan) {
       // 013c marked unsent local descendants failed. Repair them while holding
       // the worker lease; schema migration itself never mutates leased rows.
@@ -272,7 +294,9 @@ export async function prepareDeployment(
     const nsgs = stored.nsgs.filter((n) =>
       byNsg.has(n.managedNsgId.toLowerCase()),
     );
-    const target = versionWriteState({
+    const target: {
+      -readonly [K in keyof WriteState]: WriteState[K];
+    } = versionWriteState({
       base: { zones },
       inventory: stored.inventory,
       nsgs,
@@ -282,7 +306,9 @@ export async function prepareDeployment(
       .selectAll()
       .where("environment_id", "in", [...envs.keys()])
       .execute();
-    const deployed: WriteState = {
+    const deployed: {
+      -readonly [K in keyof WriteState]: WriteState[K];
+    } = {
       nsgs: resources.flatMap((r) =>
         "managedNsgId" in r.value ? [r.value] : [],
       ),
@@ -301,10 +327,24 @@ export async function prepareDeployment(
         .where(sql<boolean>`value->>'kind'='managedAsg'`)
         .execute()
     ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
-    const members = await pendingManagedAsgMembers(trx, tenant, addresses);
+    const confirmedMembers = await deployedMembership(trx, tenant);
+    const desiredMembers = targetMembership(addresses, stored.inventory);
+    deployed.asgs = confirmedMembers.asgs;
+    deployed.members = confirmedMembers.members;
+    target.asgs = desiredMembers.asgs;
+    target.members = desiredMembers.members;
     const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
-    for (const member of members)
-      if (!asgMembers.has(member.asg)) asgMembers.set(member.asg, []);
+    // A Managed ASG that is being deleted is referenced only by Deployed NSGs.
+    for (const asg of confirmedMembers.asgs)
+      if (!asgMembers.has(asg.id.toLowerCase()))
+        asgMembers.set(
+          asg.id.toLowerCase(),
+          confirmedMembers.members.flatMap((m) =>
+            m.asgs.some((g) => g.toLowerCase() === asg.id.toLowerCase())
+              ? m.ips
+              : [],
+          ),
+        );
     const facts = {
       pinnedVnets: stored.inventory.vnets ?? [],
       asgMembers,
@@ -317,7 +357,10 @@ export async function prepareDeployment(
       // This error also goes to the Environment Audit log. Peer Zones and
       // packet witnesses belong only in a separately scope-filtered projection.
       const cycle = error instanceof WriteOrderError ? error.cycle : null;
-      const reason = cycle ? "Not orderable." : "Incomplete write plan inputs.";
+      const reason =
+        cycle || error instanceof MemberStepError
+          ? "Not orderable."
+          : "Incomplete write plan inputs.";
       const failed =
         await sql<DeploymentChange>`update arm_deployment set status='failed',error=${reason},
           write_order_cycle=${cycle ? JSON.stringify(cycle) : null}::jsonb
@@ -457,15 +500,33 @@ export async function prepareDeployment(
         confirmedAt: new Date(until - barrier.seconds * 1000).toISOString(),
       });
     }
+    const deployedNics = new Map(
+      confirmedMembers.members.map((m) => [m.nicId.toLowerCase(), m]),
+    );
+    const desiredNics = new Map(
+      desiredMembers.members.map((m) => [m.nicId.toLowerCase(), m]),
+    );
+    const members = new Map(
+      plan.writes
+        .filter((w) => memberWriteKinds.includes(w.kind))
+        .map((w) => [
+          w.id,
+          memberWrite(w, instance.id, version, deployedNics, desiredNics),
+        ]),
+    );
     for (const { before, after, wait, crossings } of plan.edges) {
       const seconds =
         wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
       const resource = before.slice(before.indexOf(":") + 1);
-      const peer =
-        byNsg.get(resource)?.environmentId ??
-        bySubnet.get(resource)?.environmentId ??
-        owners.get(resource)?.environment_id;
-      const peerTarget = policies.get(resource) ?? associations.get(resource);
+      const member = members.get(before);
+      const peer = member
+        ? member.environmentId
+        : (byNsg.get(resource)?.environmentId ??
+          bySubnet.get(resource)?.environmentId ??
+          owners.get(resource)?.environment_id);
+      const peerTarget = member
+        ? (member.value ?? undefined)
+        : (policies.get(resource) ?? associations.get(resource));
       addDependency(after, {
         id: before,
         wait,
@@ -481,6 +542,31 @@ export async function prepareDeployment(
       });
     }
     const writes = plan.writes.map((write, position) => {
+      const member = members.get(write.id);
+      if (member)
+        return {
+          region: member.region,
+          previous_value:
+            write.kind === "updateNic"
+              ? (deployedNics.get(write.resourceId.toLowerCase()) ?? null)
+              : write.kind === "deleteAsg"
+                ? (write.asg ?? null)
+                : null,
+          due_at: due.has(write.id)
+            ? new Date(due.get(write.id) ?? 0).toISOString()
+            : null,
+          legacy_settle: legacy.get(write.id) ?? null,
+          scopes: ["environment:" + member.environmentId],
+          environment_id: member.environmentId,
+          id: write.id,
+          position,
+          resource_id: write.resourceId,
+          kind: write.kind,
+          target: member.target,
+          engine_value: member.value,
+          member_baseline: member.baseline,
+          dependencies: dependencies.get(write.id) ?? [],
+        };
       const id = write.resourceId.toLowerCase(),
         subnet = write.kind === "associateSubnet";
       const zone = (subnet ? bySubnet : byNsg).get(id);
@@ -514,6 +600,7 @@ export async function prepareDeployment(
         kind: write.kind,
         target: arm,
         engine_value: value ?? null,
+        member_baseline: null,
         dependencies: dependencies.get(write.id) ?? [],
       };
     });
@@ -601,26 +688,7 @@ export async function prepareDeployment(
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
     const local = writes.filter((w) => w.environment_id === env);
-    // Publication can precede an Import baseline or an inflight readback.
-    // Check this actual planning baseline too, including a retained older job.
-    const held = managedAsgWriteDependencies(
-      deployed,
-      target,
-      members,
-      asgMembers,
-      facts.pinnedVnets,
-    );
-    const heldResources = local
-      .filter((w) => held.has(w.resource_id.toLowerCase()))
-      .map((w) => w.resource_id.toLowerCase());
-    const failHeldWrites = async () => {
-      if (heldResources.length)
-        await sql`update arm_resource_write set status='failed',error=${memberStepsRequired}
-          where environment_id=${env} and version=${version} and status='pending'
-          and lower(resource_id)=any(${heldResources}::text[])`.execute(trx);
-    };
-    if (replan) {
-      await failHeldWrites();
+    if (replan && !rematerialize) {
       // The new Commit changes ordering only. Keep this Deployment's local
       // payloads, Version, retry history and original local Settle barriers.
       const updated = local.map(({ id, dependencies }) => ({
@@ -676,20 +744,31 @@ export async function prepareDeployment(
       return;
     }
     for (let offset = 0; offset < local.length; offset += 100) {
-      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region)
-        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region
+      // Replanning a held plan replaces its unsent rows in place.
+      await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,dependencies,previous_value,due_at,scopes,legacy_settle,region,member_baseline)
+        select environment_id,${version},id,position,resource_id,kind,target,engine_value,dependencies,previous_value,coalesce(due_at,clock_timestamp()),scopes,legacy_settle,region,member_baseline
         from jsonb_to_recordset(${JSON.stringify(local.slice(offset, offset + 100))}::jsonb)
-          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text)`.execute(
+          as w(environment_id uuid,id text,position int,resource_id text,kind text,target jsonb,engine_value jsonb,dependencies jsonb,previous_value jsonb,due_at timestamptz,scopes jsonb,legacy_settle jsonb,region text,member_baseline jsonb)
+        on conflict(version,id) do update set position=excluded.position,resource_id=excluded.resource_id,kind=excluded.kind,
+          target=excluded.target,engine_value=excluded.engine_value,dependencies=excluded.dependencies,previous_value=excluded.previous_value,
+          due_at=excluded.due_at,scopes=excluded.scopes,legacy_settle=excluded.legacy_settle,region=excluded.region,member_baseline=excluded.member_baseline,
+          status='pending',error=null,attempts=0,retry_started_at=null,operation=null,accepted=false
+        where ${rematerialize} and arm_resource_write.environment_id=excluded.environment_id
+          and arm_resource_write.status in ('pending','failed','superseded')`.execute(
         trx,
       );
     }
-    await failHeldWrites();
-    const started =
-      await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
-        settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
-          ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and status='queued' returning environment_id,version,status`.execute(
+    if (rematerialize)
+      await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version=${version}
+        and id not like 'overwrite/%' and not (id=any(${local.map((w) => w.id)}::text[]))
+        and (status='pending' or (status='failed' and error in (${memberStepsRequired},'Dependency failed.')))`.execute(
         trx,
       );
+    const started =
+      await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
+        member_steps_planned=true,error=null,settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
+          ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and (status='queued' or ${rematerialize})
+          returning environment_id,version,status`.execute(trx);
     await auditDeployment(trx, record, tenant, started.rows);
   });
 }

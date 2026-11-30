@@ -138,7 +138,7 @@ export function driftFlowPreview(
       after = next;
     } else {
       const current = observed(nsgId);
-      if (attachment !== nsgId || !current) return;
+      if (attachment !== nsgId || !current || !("rules" in target)) return;
       if (
         differences.some(
           (d) =>

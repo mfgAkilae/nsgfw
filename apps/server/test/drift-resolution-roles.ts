@@ -31,7 +31,7 @@ export async function withDriftRoles(
       await sql`grant ${role} to current_user`.execute(db);
       await sql`grant usage on schema ${sql.id(schema)} to ${role}`.execute(db);
       await sql`grant select on recovery_handover,instance_recovery,auth_session,scope_assignment,access_scope,environment,environment_member,permission_check,
-      security_layer_read,resource_drift,drift_check,deployed_state,arm_deployment,rule_base_value,version_translation,version_fact,version_commit,
+      security_layer_read,resource_drift,drift_check,deployed_state,deployed_member,arm_deployment,rule_base_value,version_translation,version_fact,version_commit,
       change_set,user_preferences,audit_entry,audit_stdout,bearer_membership to ${role}`.execute(
         db,
       );
@@ -74,7 +74,7 @@ export async function withDriftRoles(
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(
       db,
     );
-    await sql`grant insert,update,delete on security_layer_read,deployed_state,resource_drift to ${worker}`.execute(
+    await sql`grant insert,update,delete on security_layer_read,deployed_state,deployed_member,resource_drift to ${worker}`.execute(
       db,
     );
     await sql`grant select on network_observation to ${api}, ${worker}`.execute(

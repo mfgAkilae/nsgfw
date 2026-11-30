@@ -471,8 +471,11 @@ export function armDeploymentJobs(
       if (!entry) return;
       const { environment } = entry;
       const checked = new Map<string, boolean>();
+      // Membership writes need the optional ASG Writer role (ADR 0024).
+      const members = new Set(["createAsg", "deleteAsg", "updateNic"]);
       async function access(
         resourceId: string,
+        kind?: string,
       ): Promise<WriteResult | undefined> {
         const scope = resourceId.split("/").slice(0, 3).join("/").toLowerCase();
         if (
@@ -485,11 +488,13 @@ export function armDeploymentJobs(
             status: "failed",
             reason: "Resource outside verified Environment.",
           };
-        if (!checked.has(scope)) {
+        const asgWriter = kind !== undefined && members.has(kind);
+        const entry = (asgWriter ? "asg|" : "") + scope;
+        if (!checked.has(entry)) {
           const roles = await checkScope(
             azure,
             scope,
-            ["Reader", "Writer"],
+            asgWriter ? ["Reader", "ASG Writer"] : ["Reader", "Writer"],
             true,
           ).catch((error: unknown) => {
             if (error instanceof AzureReadDeferred) return error;
@@ -503,14 +508,16 @@ export function armDeploymentJobs(
               reason: roles.message,
             };
           checked.set(
-            scope,
+            entry,
             roles.every((r) => !r.missing.length && !r.unverified.length),
           );
         }
-        if (!checked.get(scope))
+        if (!checked.get(entry))
           return {
             status: "failed",
-            reason: "Deployment permissions unavailable.",
+            reason: asgWriter
+              ? "ASG Writer permissions unavailable."
+              : "Deployment permissions unavailable.",
           };
       }
       await runArmDeployment(
@@ -524,7 +531,10 @@ export function armDeploymentJobs(
             step.sourcePolicy?.id,
           ]) {
             if (!id) continue;
-            const denied = await access(id);
+            const denied = await access(
+              id,
+              id === step.resource_id ? step.kind : undefined,
+            );
             if (denied) return denied;
           }
           if (step.overwrite && step.status === "pending") {
@@ -589,7 +599,7 @@ export function armDeploymentJobs(
           const denied = new Map<string, string>();
           const eligible = [];
           for (const item of resources) {
-            const failure = await access(item.resourceId);
+            const failure = await access(item.resourceId, item.kind);
             if (failure?.status === "retry")
               return {
                 retryMs: failure.delay,

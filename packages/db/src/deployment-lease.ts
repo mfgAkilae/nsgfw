@@ -34,7 +34,7 @@ export async function withDeploymentLease(
     try {
       const acquired = await conn.transaction().execute(async (trx) => {
         await publicationLock.execute(trx);
-        await sql`select set_config('nsgfw.managed_asg_planner',case when may_read_managed_asg_holds() then '039c' else '' end,true)`.execute(
+        await sql`select set_config('nsgfw.managed_asg_planner',case when may_read_managed_asg_holds() then '042' else '' end,true)`.execute(
           trx,
         );
         await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(

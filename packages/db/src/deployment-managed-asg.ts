@@ -17,8 +17,8 @@ export {
 } from "@nsgfw/engine";
 export const memberStepsRequired = "Managed ASG member steps required.";
 
-// A Version is desired state. Only a future member-step executor can confirm a
-// leave. Keep its old IPv4 pins across subsequent commits and supersession.
+// A Version is desired state. Keep the old IPv4 pins of a leave across
+// subsequent commits until a member step confirms it (ADR 0024).
 export async function pendingManagedAsgMembers(
   db: Kysely<Database>,
   tenant: string,
@@ -31,7 +31,10 @@ export async function pendingManagedAsgMembers(
   const prior =
     await sql<ManagedAsgBoundaryMember>`select m.* from managed_asg_hold f join environment e on e.id::text=f.id,
     lateral jsonb_to_recordset(f.value->'members') m(nic text,asg text,vnet text,owner text,ips jsonb,desired boolean)
-    where e.tenant_id=${tenant} and f.end_version is null`.execute(db);
+    where e.tenant_id=${tenant} and f.end_version is null and exists(select from deployed_member d
+      where d.environment_id=e.id and d.kind='nic' and lower(d.resource_id)=m.nic and d.value->'asgs' ? m.asg)`.execute(
+      db,
+    );
   return managedAsgBoundaryMembers(prior.rows, addresses);
 }
 
@@ -46,8 +49,15 @@ export async function storeManagedAsgHolds(
     tenant,
     snapshot.base.addresses,
   );
-  // Unconfirmed Leaves remain in members. An empty set has no prior holds to close.
-  if (!members.length) return;
+  // Unconfirmed Leaves remain in members. Without members only a 039c
+  // worker's fence can remain open.
+  if (!members.length) {
+    await sql`update managed_asg_hold h set end_version=${version} where h.end_version is null
+      and exists(select from environment e where e.id::text=h.id and e.tenant_id=${tenant})`.execute(
+      db,
+    );
+    return;
+  }
   const rows = await db
     .selectFrom("deployed_state as d")
     .innerJoin("environment as e", "e.id", "d.environment_id")

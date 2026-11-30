@@ -46,6 +46,8 @@ grant select, insert on arm_deployment_retry to :"api_role";
 grant select on nsgfw_instance to :"worker_role";
 grant select(id) on nsgfw_instance to :"api_role";
 grant update, delete on deployed_state to :"worker_role";
+grant select on deployed_member to :"worker_role", :"api_role";
+grant insert, update, delete on deployed_member to :"worker_role";
 grant select on access_scope to :"worker_role", :"api_role";
 grant select, insert, update, delete on scope_assignment to :"worker_role", :"api_role";
 grant select, insert, update(generation) on scope_assignment_generation to :"worker_role", :"api_role";

@@ -16,6 +16,12 @@ import {
 } from "./flow-space.js";
 import { addressRange, addressUnion, zoneRangeIndex } from "./prefixes.js";
 import type { InventoryVnet } from "./types.js";
+import {
+  planMemberSteps,
+  type ManagedAsgState,
+  type MemberStepWrite,
+  type NicMembership,
+} from "./member-steps.js";
 
 export type { CrossingWitness, PlanPolicy, PolicyRow } from "./flow-space.js";
 
@@ -34,6 +40,10 @@ export interface WriteState {
   /** Unmanaged policies supply existing content for swaps and are never deleted. */
   nsgs: readonly (PlanPolicy & { managed?: boolean; zoneId?: string })[];
   subnets: readonly PlanSubnet[];
+  /** Member steps are planned only when both states carry Managed ASGs
+   * and their IPv4 members (ADR 0024). */
+  asgs?: readonly ManagedAsgState[];
+  members?: readonly NicMembership[];
 }
 /** Resource targets from a translated Version. For deployment, supply the
  * separately persisted Deployed state, including pre-onboarding associations. */
@@ -122,8 +132,19 @@ export interface WriteFacts {
 }
 export interface ResourceWrite {
   id: string;
-  kind: "createNsg" | "updateNsg" | "associateSubnet" | "deleteNsg";
+  kind:
+    | "createNsg"
+    | "updateNsg"
+    | "associateSubnet"
+    | "deleteNsg"
+    | "createAsg"
+    | "deleteAsg"
+    | "updateNic";
   resourceId: string;
+  /** The member step of an updateNic write. */
+  step?: 1 | 2;
+  member?: Omit<MemberStepWrite, "step">;
+  asg?: ManagedAsgState;
 }
 interface Crossing {
   sourceZone: string;
@@ -140,6 +161,10 @@ export interface WriteEdge {
 const key = (id: string) => id.toLowerCase();
 const nsgWrite = (id: string) => "nsg:" + key(id);
 const subnetWrite = (id: string) => "subnet:" + key(id);
+const asgWrite = (id: string) => "asg:" + key(id);
+const nicWrite = (id: string, step: 1 | 2) =>
+  "nic" + String(step) + ":" + key(id);
+const deferred = new Set<ResourceWrite["kind"]>(["deleteNsg", "deleteAsg"]);
 function indexed<T>(items: readonly T[], id: (item: T) => string) {
   const map = new Map<string, T>();
   for (const item of items) {
@@ -245,7 +270,9 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
   const deletions: string[] = [];
   let ready = [...incoming].filter(([, deps]) => !deps.size).map(([id]) => id);
   while (ready.length) {
-    const active = ready.filter((id) => writes.get(id)?.kind !== "deleteNsg");
+    const active = ready.filter(
+      (id) => !deferred.has(writes.get(id)?.kind ?? "updateNsg"),
+    );
     if (active.length)
       steps.push(
         active.sort(
@@ -256,7 +283,9 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
         ),
       );
     deletions.push(
-      ...ready.filter((id) => writes.get(id)?.kind === "deleteNsg"),
+      ...ready.filter((id) =>
+        deferred.has(writes.get(id)?.kind ?? "updateNsg"),
+      ),
     );
     const next: string[] = [];
     for (const id of ready) {
@@ -287,6 +316,137 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
   return steps;
 }
 
+function memberSteps(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts,
+  vnets: readonly InventoryVnet[],
+) {
+  if (!deployed.members || !target.members) return;
+  const asgs = new Map(facts.asgMembers);
+  for (const asg of [...(deployed.asgs ?? []), ...(target.asgs ?? [])])
+    if (!asgs.has(key(asg.id))) asgs.set(key(asg.id), []);
+  const local = new Map<string, ReturnType<typeof addressUnion>>();
+  const plan = planMemberSteps({
+    deployed,
+    target,
+    deployedMembers: deployed.members,
+    targetMembers: target.members,
+    asgs,
+    local: (vnetId) => {
+      let spaces = local.get(key(vnetId));
+      if (!spaces) {
+        spaces = addressUnion(
+          vnetSpaces("", { scopes: [{ managedNsgId: "", vnetId }], vnets }),
+        );
+        local.set(key(vnetId), spaces);
+      }
+      return spaces;
+    },
+  });
+  return {
+    ...plan,
+    asgs: {
+      before: indexed(deployed.asgs ?? [], (a) => a.id),
+      after: indexed(target.asgs ?? [], (a) => a.id),
+    },
+  };
+}
+
+function policyAsgs(policy: PlanPolicy | undefined) {
+  const result = new Set<string>();
+  for (const row of policy ? [...policy.inbound, ...policy.outbound] : [])
+    for (const side of ["source", "destination"] as const)
+      if (row[`${side}Partition`]?.[0] === "asg")
+        for (const id of row[side]) result.add(key(id));
+  return result;
+}
+
+/** ADR 0024. A member step holds back an NSG write in the VNet of one of its
+ * network interfaces, or one that changes a flow to or from its IPs. */
+function addMemberWrites(
+  members: NonNullable<ReturnType<typeof memberSteps>>,
+  writes: Map<string, ResourceWrite>,
+  changes: readonly Change[],
+  old: ReadonlyMap<string, WriteState["nsgs"][number]>,
+  desired: ReadonlyMap<string, WriteState["nsgs"][number]>,
+  addEdge: (before: string, after: string, wait: WriteEdge["wait"]) => void,
+) {
+  const { before, after } = members.asgs;
+  for (const [id, asg] of after)
+    if (!before.has(id))
+      writes.set(asgWrite(id), {
+        id: asgWrite(id),
+        kind: "createAsg",
+        resourceId: asg.id,
+        asg,
+      });
+  for (const [id, asg] of before)
+    if (!after.has(id))
+      writes.set(asgWrite(id), {
+        id: asgWrite(id),
+        kind: "deleteAsg",
+        resourceId: asg.id,
+        asg,
+      });
+  const nics = new Map<string, Set<1 | 2>>();
+  for (const { step, ...member } of members.writes) {
+    const id = nicWrite(member.value.nicId, step);
+    writes.set(id, {
+      id,
+      kind: "updateNic",
+      resourceId: member.value.nicId,
+      step,
+      member,
+    });
+    nics.set(
+      key(member.value.nicId),
+      (nics.get(key(member.value.nicId)) ?? new Set<1 | 2>()).add(step),
+    );
+    for (const asg of member.join)
+      if (writes.get(asgWrite(asg))?.kind === "createAsg")
+        addEdge(asgWrite(asg), id, "succeeded");
+    for (const asg of member.leave)
+      if (writes.get(asgWrite(asg))?.kind === "deleteAsg")
+        addEdge(id, asgWrite(asg), "succeeded");
+  }
+  for (const write of writes.values()) {
+    if (!write.id.startsWith("nsg:")) continue;
+    const id = write.id.slice(4);
+    for (const asg of policyAsgs(desired.get(id)))
+      if (writes.get(asgWrite(asg))?.kind === "createAsg")
+        addEdge(asgWrite(asg), write.id, "succeeded");
+    for (const asg of policyAsgs(old.get(id)))
+      if (writes.get(asgWrite(asg))?.kind === "deleteAsg")
+        addEdge(write.id, asgWrite(asg), "succeeded");
+  }
+  for (const change of changes)
+    for (const [nic, steps] of nics) {
+      const value = members.nics.get(nic);
+      if (!value) continue;
+      const points = value.ips.map((ip) => addressRange(ip).first);
+      const held =
+        key(change.subnet.vnetId) === key(value.vnetId) ||
+        [...change.inbound, ...change.outbound].some(
+          ({ box }) =>
+            box.family === "ipv4" &&
+            [...box.source, ...box.destination].some((r) =>
+              points.some((p) => r.first <= p && p <= r.last),
+            ),
+        );
+      if (!held) continue;
+      if (steps.has(1)) addEdge(nicWrite(nic, 1), change.write, "settle");
+      if (steps.has(2))
+        addEdge(
+          change.write,
+          nicWrite(nic, 2),
+          change.subnet.hasPrivateEndpoint ? "privateEndpointSettle" : "settle",
+        );
+    }
+  for (const [a, b] of members.boundaries)
+    addEdge(nicWrite(a, 1), nicWrite(b, 2), "settle");
+}
+
 export function equalPolicyRules(observed: PlanPolicy, desired: PlanPolicy) {
   return (
     isDeepStrictEqual(observed.inbound, desired.inbound) &&
@@ -311,6 +471,9 @@ export function planWrites(
   const writes = new Map<string, ResourceWrite>();
   const edges = new Map<string, WriteEdge>();
   const changes: Change[] = [];
+  const members = memberSteps(deployed, target, facts, vnets);
+  // Crossing flows see the members as they are after the first step.
+  const asgMembers = members?.afterFirst ?? facts.asgMembers;
   function addEdge(
     before: string,
     after: string,
@@ -379,7 +542,7 @@ export function planWrites(
     );
     const context = {
       local,
-      ...(facts.asgMembers && { asgs: facts.asgMembers }),
+      ...(asgMembers && { asgs: asgMembers }),
     };
     const prefixes = [...prior.prefixes, ...subnet.prefixes];
     const effective = {
@@ -423,6 +586,7 @@ export function planWrites(
       c,
     );
   });
+  if (members) addMemberWrites(members, writes, changes, old, desired, addEdge);
   const dependencies = [...edges.values()];
   const steps = order(writes, dependencies);
   return {
@@ -443,6 +607,44 @@ export interface RecentWrite {
  * Reconstruct those transitions to find crossings no longer visible in the
  * current Deployed state. The caller supplies only the unexpired time window. */
 export function remainingSettleDependencies<T extends RecentWrite>(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts,
+  recent: readonly T[],
+  settle: number,
+  privateSettle: number,
+) {
+  const ordinary = recent.filter((w) => /^(nsg|subnet):/.test(w.id));
+  const barriers = nsgSettleDependencies(
+    deployed,
+    target,
+    facts,
+    ordinary,
+    settle,
+    privateSettle,
+  );
+  // The preimage of a membership write is not reconstructed. Every write
+  // waits a Settle time after the latest one, like a member-step boundary.
+  // Creating or deleting a Managed ASG changes no traffic.
+  const members = recent.filter((w) => /^nic[12]:/.test(w.id));
+  if (!members.length) return barriers;
+  const latest = members.reduce((a, b) =>
+    (a.succeededAt ?? a.confirmedAt) >= (b.succeededAt ?? b.confirmedAt)
+      ? a
+      : b,
+  );
+  for (const { id } of planWrites(deployed, target, facts).writes)
+    barriers.push({
+      after: id,
+      predecessor: latest,
+      wait: "settle",
+      seconds: settle,
+      crossings: [],
+    });
+  return barriers;
+}
+
+function nsgSettleDependencies<T extends RecentWrite>(
   deployed: WriteState,
   target: WriteState,
   facts: WriteFacts,

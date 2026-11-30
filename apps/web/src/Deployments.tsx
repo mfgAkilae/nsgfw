@@ -35,6 +35,9 @@ const operations = {
   updateNsg: "depUpdateNsg",
   deleteNsg: "depDeleteNsg",
   associateSubnet: "depAssociate",
+  createAsg: "depCreateAsg",
+  deleteAsg: "depDeleteAsg",
+  updateNic: "depUpdateNic",
 } as const;
 
 export function VersionDeploymentBadges({
