@@ -1,0 +1,1 @@
+{"Dead":false,"Error":"","ExitCode":0,"FinishedAt":"0001-01-01T00:00:00Z","OOMKilled":false,"Paused":false,"Pid":437985,"Restarting":false,"Running":true,"StartedAt":"2026-11-29T22:22:36.795801092Z","Status":"running"} 2000000000 4294967296 {"/tmp":"size=32m","/var/lib/postgresql/data":"size=2g","/var/run/postgresql":"size=8m"}

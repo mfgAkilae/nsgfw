@@ -1,3 +1,4 @@
+import { publishedCatalogRules } from "./rule-base-validation.js";
 import {
   flagOptions,
   uncoveredForgottenZones,
@@ -16,13 +17,17 @@ import {
   anyAddress,
   anyService,
   defaultInternalAddressSpace,
-  type Rule,
   type RuleBase,
   type TableAction,
   type TrafficFlow,
 } from "@nsgfw/model";
 import { sql, type Kysely } from "kysely";
-import { versionEntities } from "./version-values.js";
+import {
+  isRetainedRuleBase,
+  publishedRuleBaseReader,
+} from "./published-rule-base.js";
+import { baseline } from "./version-values.js";
+export { baseline } from "./version-values.js";
 import { visibleRuleHits } from "./rule-hits.js";
 import type { Database } from "./index.js";
 import {
@@ -32,6 +37,11 @@ import {
   archiveOperations,
 } from "./effective-operations.js";
 
+import {
+  externalAsgPins,
+  newExternalAsgBinding,
+  observedExternalAsg,
+} from "./external-asg.js";
 import { applyObject, prepareObject, type ObjectEdit } from "./object-edits.js";
 import type {
   ZoneOnboardingInput,
@@ -68,7 +78,11 @@ import {
   selectDraft,
   selectRemainingDraft,
 } from "./change-sets.js";
-import { editScopes, usersOfObjects } from "./edit-audit-scopes.js";
+import {
+  editScopes,
+  publishedEditScopeResolver,
+  usersOfObjects,
+} from "./edit-audit-scopes.js";
 import {
   policySettings,
   type PolicySettingsRequest,
@@ -137,57 +151,6 @@ type Edit =
       >)
   | { verb: "warnings"; token: string; id: string; accessContact: string };
 
-export async function baseline(
-  db: Kysely<Database>,
-  version: number,
-  keys?: { ids: string[]; ruleOrder: boolean; kinds?: string[] },
-) {
-  let query = versionEntities(db, version);
-  if (keys) {
-    const kinds = [
-      ...(keys.kinds ?? []),
-      ...(keys.ruleOrder ? ["rule", "placement"] : []),
-    ];
-    query = query.where(
-      sql<boolean>`(id=any(${keys.ids}::text[]) or kind=any(${kinds}::text[]))`,
-    );
-  }
-  const rows = await query.orderBy("kind").orderBy("id").execute();
-  const rules: Rule[] = [],
-    zones: RuleBase["zones"] = [],
-    addresses: RuleBase["addresses"] = [],
-    services: RuleBase["services"] = [],
-    serviceGroups: RuleBase["serviceGroups"] = [];
-  const positions = new Map<string, number>();
-  for (const row of rows) {
-    switch (row.kind) {
-      case "rule":
-        rules.push(row.value);
-        break;
-      case "placement":
-        positions.set(row.id, row.value.position);
-        break;
-      case "zone":
-        zones.push(row.value);
-        break;
-      case "address":
-        addresses.push(row.value);
-        break;
-      case "service":
-        services.push(row.value);
-        break;
-      case "serviceGroup":
-        serviceGroups.push(row.value);
-        break;
-    }
-  }
-  rules.sort(
-    (a, b) =>
-      (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
-  );
-  return { rules, zones, addresses, services, serviceGroups };
-}
-
 export async function appendRuleOperations(
   trx: Kysely<Database>,
   active: { id: string; revision: number },
@@ -231,6 +194,11 @@ export async function setCurrentRevision(
     active.id,
   );
 }
+
+const workspaceBaseReaders = new WeakMap<
+  Kysely<Database>,
+  ReturnType<typeof publishedRuleBaseReader>
+>();
 
 export async function ruleWorkspace(
   db: Kysely<Database>,
@@ -345,13 +313,22 @@ export async function ruleWorkspace(
           ? ({ status: 200, body: { ...result.body, token } } as const)
           : result;
       }
-      const committed = await baseline(trx, set?.base_version ?? head);
+      const version = set?.base_version ?? head;
+      const reuseBase = !edit || edit.verb === "create" || edit.verb === "edit";
+      let reader = reuseBase ? workspaceBaseReaders.get(db) : undefined;
+      if (reuseBase && !reader) {
+        reader = publishedRuleBaseReader();
+        workspaceBaseReaders.set(db, reader);
+      }
+      const committed = await (reader
+        ? reader(trx, author.tenant, version)
+        : baseline(trx, version));
       const layoutBase = {
         rules: committed.rules,
         layout: await versionFolders(trx, set?.base_version ?? head),
       };
       const base =
-        edit?.verb === "discard"
+        reader || edit?.verb === "discard"
           ? {
               ...committed,
               addresses: [...committed.addresses],
@@ -461,7 +438,6 @@ export async function ruleWorkspace(
         if (!rule || !(await visibility()).visible.has(rule.id))
           return { status: 404 } as const;
         const stored = await storedFacts();
-        const onboarded = zoneOps.filter((op) => op.verb === "onboard");
         return readEditorWarningInputs(
           trx,
           author.tenant,
@@ -476,16 +452,7 @@ export async function ruleWorkspace(
               stored?.internal_address_space ||
               undefined,
           },
-          onboarded.length
-            ? pinnedInventory(
-                stored?.inventory,
-                committedZones,
-                onboarded.map((op) => op.pins),
-              )
-            : (stored?.inventory ?? {
-                applicationGatewayV2SubnetIds: [],
-                outsideZonePrefixes: [],
-              }),
+          await draftInventory(),
         );
       }
       const catalog = await trx
@@ -524,9 +491,24 @@ export async function ruleWorkspace(
           id,
           name,
         });
+        const external = base.addresses.filter((o) => o.kind === "externalAsg");
+        const asgs =
+          external.length && access.instance
+            ? ((await draftInventory()).externalAsgs ?? [])
+            : [];
+        const ipv6OnlyAsgs = new Set(
+          asgs.flatMap((a) =>
+            "members" in a && a.ipv6OnlyMemberIds.length
+              ? [a.id.toLowerCase()]
+              : [],
+          ),
+        );
         return {
           status: 200,
           body: {
+            externalAsgWarnings: external
+              .filter((o) => ipv6OnlyAsgs.has(o.asgId.toLowerCase()))
+              .map((o) => o.id),
             rules: rules.filter((r) => visible.has(r.id)),
             totalRules: rules.length,
             folders: projected.folders,
@@ -593,10 +575,14 @@ export async function ruleWorkspace(
       }
       async function draftInventory() {
         const stored = await storedFacts();
-        return pinnedInventory(
-          stored?.inventory,
-          committedZones,
-          zoneOps.map((o) => o.pins),
+        return externalAsgPins(
+          pinnedInventory(
+            stored?.inventory,
+            committedZones,
+            zoneOps.map((o) => o.pins),
+          ),
+          base.addresses,
+          objectOps,
         );
       }
       if (edit.verb === "folderView") {
@@ -1346,6 +1332,31 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         }
         if (result.status !== 200) return result;
         if (result.unchanged) return workspace();
+        const previous = base[ruleEdit.collection].find(
+          (o) => o.id === ruleEdit.id,
+        );
+        let asgPin;
+        const binding = newExternalAsgBinding(previous, result.value);
+        if (binding) {
+          const observed = await observedExternalAsg(
+            trx,
+            author.tenant,
+            binding,
+          );
+          if (!observed)
+            return {
+              status: 422,
+              body: {
+                errors: [
+                  {
+                    code: "unknownReference",
+                    params: { path: ["asgId"], value: binding },
+                  },
+                ],
+              },
+            } as const;
+          asgPin = observed.asg;
+        }
         const active = await ensureChangeSet();
         await trx
           .insertInto("object_operation")
@@ -1358,15 +1369,32 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             kind: ruleEdit.collection,
             verb: ruleEdit.action,
             value: result.value === null ? null : JSON.stringify(result.value),
+            ...(asgPin && { asg_pin: JSON.stringify(asgPin) }),
           })
           .execute();
         const usedBy = usersOfObjects(base, rules, [ruleEdit.id]);
-        const previous = base[ruleEdit.collection].find(
-          (o) => o.id === ruleEdit.id,
-        );
         const inventory = usedBy.length ? await draftInventory() : undefined;
         const scopes = editScopes(base, usedBy, inventory);
         applyObject(base, ruleEdit.collection, ruleEdit.id, result.value);
+        if (asgPin)
+          objectOps.push({
+            asg_pin: asgPin,
+            set_id: active.id,
+            revision: active.revision,
+            object_id: ruleEdit.id,
+            author_tenant: author.tenant,
+            author_id: author.id,
+            kind: ruleEdit.collection,
+            verb: ruleEdit.action,
+            value: result.value,
+          });
+        const updatedInventory =
+          inventory &&
+          externalAsgPins(inventory, base.addresses, [
+            ...(asgPin && result.value
+              ? [{ value: result.value, asg_pin: asgPin }]
+              : []),
+          ]);
         record({
           ...identity,
           action: ruleEdit.action + "Object",
@@ -1378,19 +1406,33 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             "]",
           reason:
             "Changed " + ruleEdit.collection + " in the current Change set",
-          scopes: [...scopes, ...editScopes(base, usedBy, inventory)],
+          scopes: [...scopes, ...editScopes(base, usedBy, updatedInventory)],
         });
         changedObjects.add(ruleEdit.id);
         await updatePointer(active);
         return workspace();
       }
-      const plan = planRuleOperations(rules, base, changed, ruleEdit);
+      const unchangedCatalog =
+        !fromFlow &&
+        !zoneOps.length &&
+        !objectOps.length &&
+        isRetainedRuleBase(committed);
+      const prepared = unchangedCatalog
+        ? publishedCatalogRules(committed)
+        : undefined;
+      const plan = planRuleOperations(rules, base, changed, ruleEdit, prepared);
       if ("status" in plan) return plan;
       const pending = plan.operations;
       const first = pending[0]?.value;
       if (!first) return workspace();
       const active = await ensureChangeSet();
-      const inventory = await draftInventory();
+      const publishedScopes = unchangedCatalog
+        ? publishedEditScopeResolver(
+            committed,
+            (await storedFacts())?.inventory,
+          )
+        : undefined;
+      const inventory = publishedScopes ? undefined : await draftInventory();
       if (fromFlow) {
         for (const kind of ["addresses", "services"] as const) {
           for (const value of fromFlow[kind]) {
@@ -1456,7 +1498,9 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
           (pending.length === 1 && first.comment.trim()) ||
           "Changed Rules in the current Change set",
         ticket: pending.length === 1 ? first.ticketReference : null,
-        scopes: editScopes(base, scopeRules, inventory),
+        scopes: publishedScopes
+          ? publishedScopes(scopeRules)
+          : editScopes(base, scopeRules, inventory),
       });
       for (const op of pending) {
         changed.add(op.value.id);

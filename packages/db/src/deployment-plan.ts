@@ -3,6 +3,7 @@ import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
   planWrites,
+  pinnedAsgMembers,
   remainingSettleDependencies,
   type WriteEdge,
   type RecentWrite,
@@ -291,6 +292,7 @@ export async function prepareDeployment(
     );
     const facts = {
       pinnedVnets: stored.inventory.vnets ?? [],
+      asgMembers: pinnedAsgMembers(stored.inventory),
       observedVnets: observed.flatMap((o) => o.vnets),
     };
     let plan: ReturnType<typeof planWrites>;

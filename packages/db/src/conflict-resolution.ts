@@ -1,3 +1,4 @@
+import { newExternalAsgBinding, observedExternalAsg } from "./external-asg.js";
 import {
   afterFolder,
   folderOperations,
@@ -588,6 +589,14 @@ export function resolveConflict(
         tags.flatMap((t) => t.names),
       );
       if (valid.status !== 200 || !valid.value) return 422;
+      const binding = newExternalAsgBinding(
+        base.addresses.find((address) => address.id === id),
+        valid.value,
+      );
+      const observed = binding
+        ? await observedExternalAsg(trx, owner.tenant, binding)
+        : undefined;
+      if (binding && !observed) return 422;
       await archiveOperations(
         trx,
         "object",
@@ -621,6 +630,7 @@ export function resolveConflict(
           verb: remote === collection ? "edit" : "create",
           kind: collection,
           value: JSON.stringify(valid.value),
+          ...(observed && { asg_pin: JSON.stringify(observed.asg) }),
         })
         .execute();
     } else if (request.choice !== "ours") return 422;

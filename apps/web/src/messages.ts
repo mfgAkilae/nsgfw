@@ -209,6 +209,9 @@ const en = {
   editObject: "Edit Object",
   objectKind: "Object type",
   ip: "IP address",
+  externalAsg: "External ASG",
+  externalAsgIpv6Only:
+    "An IPv6-only interface is excluded from IP fallback and may still match an ASG reference.",
   cidr: "CIDR prefix",
   ipExample: "192.0.2.1 or 2001:db8::1",
   cidrExample: "192.0.2.0/24 or 2001:db8::/64",
@@ -591,6 +594,9 @@ const de: Record<keyof typeof en, string> = {
   editObject: "Object bearbeiten",
   objectKind: "Object-Typ",
   ip: "IP-Adresse",
+  externalAsg: "External ASG",
+  externalAsgIpv6Only:
+    "Ein IPv6-only Interface fehlt im IP-Fallback und kann weiterhin auf eine ASG Reference passen.",
   cidr: "CIDR-Präfix",
   ipExample: "192.0.2.1 oder 2001:db8::1",
   cidrExample: "192.0.2.0/24 oder 2001:db8::/64",

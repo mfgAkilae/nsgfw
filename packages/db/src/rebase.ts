@@ -177,6 +177,15 @@ async function rebaseObject(
   const latest = ops.findLast((op) => op.object_id === id);
   if (!latest) return;
   const { author_tenant, author_id } = latest;
+  const asgPin =
+    latest.value?.kind === "externalAsg" &&
+    ops.findLast(
+      (op) =>
+        op.object_id === id &&
+        op.asg_pin?.id ===
+          (latest.value?.kind === "externalAsg" &&
+            latest.value.asgId.toLowerCase()),
+    )?.asg_pin;
   const kinds: Collection[] = ["addresses", "services", "serviceGroups"];
   const local = kinds.find((k) => ours[k].some((o) => o.id === id));
   const remote = kinds.find((k) => head[k].some((o) => o.id === id));
@@ -205,6 +214,10 @@ async function rebaseObject(
         set_id: set.id,
         revision: ++set.revision,
         value: value ? JSON.stringify(value) : null,
+        ...(value?.kind === "externalAsg" &&
+          asgPin && {
+            asg_pin: JSON.stringify(asgPin),
+          }),
         verb,
       })
       .execute();
@@ -532,6 +545,64 @@ async function reconcileFolderHeaders(
 }
 
 /** Runs inside publication's exclusive lock, including sets that are not current. */
+/** Recover the author of a membership-only placement from Folder snapshots.
+ * In particular, a later rename does not get credit for placing a member. */
+function folderMemberPlacements(
+  tenant: string,
+  base: FolderLayout,
+  ours: FolderLayout,
+  rules: Rule[],
+  available: FolderLayout,
+  edits: FolderOperation[],
+) {
+  if (!edits.length) return;
+  const membership = new Map(Object.entries(base.membership));
+  const authors = new Map<string, string>();
+  for (const edit of edits) {
+    if (!edit.layout) continue;
+    for (const id of edit.members) {
+      const current = membership.get(id);
+      const next = edit.layout.membership[id];
+      if (current === next) continue;
+      // A normalized layout can contain edits to several Folders. Only use
+      // the operation that owns this change of membership.
+      if (next === edit.folder_id) {
+        membership.set(id, next);
+        authors.set(id, edit.author_id);
+      } else if (current === edit.folder_id || edit.folder_id === "ungrouped") {
+        membership.delete(id);
+        authors.delete(id);
+      }
+    }
+  }
+  if (!authors.size) return;
+  const folders = new Set(available.folders.map(({ id }) => id));
+  const placements = new Map<string, AuthoredOperation>();
+  for (const rule of rules) {
+    const folder = ours.membership[rule.id];
+    const author = authors.get(rule.id);
+    if (
+      !author ||
+      !folder ||
+      !folders.has(folder) ||
+      base.membership[rule.id] === folder ||
+      membership.get(rule.id) !== folder
+    )
+      continue;
+    placements.set(rule.id, {
+      verb: "move",
+      value: rule,
+      previous_id: null,
+      next_id: null,
+      placement_folder_id: folder,
+      folder_layout: true,
+      author_id: author,
+      author_tenant: tenant,
+    });
+  }
+  return placements;
+}
+
 async function rebaseFolderOperations(
   db: Db,
   set: OpenSet,
@@ -722,7 +793,9 @@ export async function rebaseOpenSets(
     }
     const headFolders = await versionFolders(db, version);
     const baseFolders = await versionFolders(db, set.base_version);
-    const folderEdits = await folderOperations(db, set.id);
+    const folderEdits = await folderOperations(db, set.id, undefined, {
+      everyLayout: true,
+    });
     const ownRules = replayRules(base.rules, rules);
     const ownFolders = materializeFolders(
       { rules: base.rules, layout: baseFolders },
@@ -773,7 +846,19 @@ export async function rebaseOpenSets(
     ]);
     const layout =
       placementFolders.folders.length || baseFolders.folders.length
-        ? { head: placementFolders, ours: ownFolders, localMoves }
+        ? {
+            head: placementFolders,
+            ours: ownFolders,
+            localMoves,
+            memberPlacements: folderMemberPlacements(
+              set.tenant_id,
+              baseFolders,
+              ownFolders,
+              ownRules,
+              placementFolders,
+              folderEdits,
+            ),
+          }
         : undefined;
     const merged = rebaseRules(base.rules, head.rules, rules, layout);
     const ours = {

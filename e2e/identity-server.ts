@@ -1,3 +1,4 @@
+import { withFixturePublicationLock } from "./fixture-publication.ts";
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
 import { withFixtureSchemaLock } from "./fixture-schema.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
@@ -340,21 +341,23 @@ if (!adminSetup) {
       { ...zone, id: "fixture-second", name: "Second subnet" },
       { ...zone, id: "fixture-hidden", name: "Hidden peer" },
     ];
-    await db
-      .insertInto("rule_base_value")
-      .values(
-        peers.map((peer) => ({
-          kind: "zone",
-          id: peer.id,
-          first_version: 0,
-          value: JSON.stringify({
-            ...peer,
-            subnetId: zone.vnetId + "/subnets/" + peer.id,
-            managedNsgId: network + "networkSecurityGroups/" + peer.id,
-          }),
-        })),
-      )
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values(
+          peers.map((peer) => ({
+            kind: "zone",
+            id: peer.id,
+            first_version: 0,
+            value: JSON.stringify({
+              ...peer,
+              subnetId: zone.vnetId + "/subnets/" + peer.id,
+              managedNsgId: network + "networkSecurityGroups/" + peer.id,
+            }),
+          })),
+        )
+        .execute(),
+    );
     await db
       .insertInto("permission_check")
       .values(
@@ -368,17 +371,21 @@ if (!adminSetup) {
       )
       .execute();
   }
-  await db
-    .insertInto("rule_base_value")
-    .values({
-      kind: "zone",
-      id: zone.id,
-      first_version: 0,
-      end_version: null,
-      value: JSON.stringify(zone),
-    })
-    .onConflict((oc) => oc.columns(["kind", "id", "first_version"]).doNothing())
-    .execute();
+  await withFixturePublicationLock(db, (transaction) =>
+    transaction
+      .insertInto("rule_base_value")
+      .values({
+        kind: "zone",
+        id: zone.id,
+        first_version: 0,
+        end_version: null,
+        value: JSON.stringify(zone),
+      })
+      .onConflict((oc) =>
+        oc.columns(["kind", "id", "first_version"]).doNothing(),
+      )
+      .execute(),
+  );
   if (health) {
     const actor = {
       id: randomUUID(),
@@ -489,16 +496,18 @@ if (!adminSetup) {
         .execute();
     }
     if (inboxProposals) {
-      await db
-        .insertInto("rule_base_value")
-        .values({
-          kind: "rule",
-          id: expiredDeny.id,
-          first_version: 0,
-          end_version: null,
-          value: JSON.stringify(expiredDeny),
-        })
-        .execute();
+      await withFixturePublicationLock(db, (transaction) =>
+        transaction
+          .insertInto("rule_base_value")
+          .values({
+            kind: "rule",
+            id: expiredDeny.id,
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify(expiredDeny),
+          })
+          .execute(),
+      );
       await db
         .updateTable("instance_commit_policy")
         .set({ approval_level: "none" })
@@ -625,16 +634,18 @@ if (!adminSetup) {
       applicationGatewayV2SubnetIds: [],
       outsideZonePrefixes: [],
     });
-    await db
-      .insertInto("rule_base_value")
-      .values({
-        kind: "rule",
-        id: rule.id,
-        value: JSON.stringify(rule),
-        first_version: 0,
-        end_version: null,
-      })
-      .execute();
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values({
+          kind: "rule",
+          id: rule.id,
+          value: JSON.stringify(rule),
+          first_version: 0,
+          end_version: null,
+        })
+        .execute(),
+    );
     // Keep the genesis translation aligned with the seeded baseline Rule.
     await db
       .updateTable("legacy_version_translation")
@@ -655,6 +666,21 @@ if (!adminSetup) {
       })
       .execute();
     const snapshot = importFixture();
+    snapshot.externalAsgs = [
+      {
+        id: zone.managedNsgId.replace(
+          /networksecuritygroups\/[^/]+$/i,
+          "applicationSecurityGroups/aks",
+        ),
+        members: [],
+        ipv6OnlyMemberIds: [
+          zone.managedNsgId.replace(
+            /networksecuritygroups\/[^/]+$/i,
+            "networkInterfaces/ipv6-only",
+          ),
+        ],
+      },
+    ];
     for (const subnet of snapshot.subnets) {
       if (subnet.name === "blue") subnet.applicationGatewayV2 = true;
       if (subnet.name === "green") {

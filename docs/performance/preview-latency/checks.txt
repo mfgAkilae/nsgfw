@@ -1,0 +1,13 @@
+ ✓  db  apps/server/test/rebase.db.test.ts (18 tests) 83263ms
+ ✓  db  apps/server/test/rule-routes.db.test.ts (7 tests) 9301ms
+ ✓  db  apps/server/test/preview.db.test.ts (3 tests) 3374ms
+ ✓  db  packages/db/test/pinned-translation.db.test.ts (5 tests) 493ms
+ ✓  db  apps/server/test/engine-transition.db.test.ts (1 test) 3027ms
+ Test Files  5 passed (5)
+      Tests  34 passed (34)
+   Duration  103.27s (transform 1.27s, setup 0ms, import 3.39s, tests 99.46s, environment 0ms)
+
+ ✓  unit  apps/server/test/rule-admission.unit.test.ts (1 test) 237ms
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Duration  1.47s (transform 659ms, setup 0ms, import 1.15s, tests 237ms, environment 0ms)

@@ -9,6 +9,7 @@ const kinds = [
   "cidr",
   "subnet",
   "vnet",
+  "externalAsg",
   "serviceTag",
   "addressGroup",
   "service",
@@ -30,6 +31,8 @@ export function blankObject(
       return { ...common, kind, prefix: "" };
     case "subnet":
       return { ...common, kind, subnetId: "" };
+    case "externalAsg":
+      return { ...common, kind, asgId: "" };
     case "vnet":
       return { ...common, kind, vnetId: "" };
     case "serviceTag":
@@ -232,6 +235,14 @@ export function ObjectEditor({
             input("Subnet ID", value.subnetId, (subnetId) => {
               set({ ...value, subnetId });
             })}
+          {value.kind === "externalAsg" &&
+            input("External ASG ID", value.asgId, (asgId) => {
+              set({ ...value, asgId });
+            })}
+          {value.kind === "externalAsg" &&
+            data.externalAsgWarnings?.includes(value.id) && (
+              <p role="status">{t("externalAsgIpv6Only")}</p>
+            )}
           {value.kind === "vnet" &&
             input("VNet ID", value.vnetId, (vnetId) => {
               set({ ...value, vnetId });

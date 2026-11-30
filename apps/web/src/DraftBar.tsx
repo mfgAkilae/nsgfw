@@ -52,7 +52,11 @@ const labels = {
   edit: "previewChanged",
   move: "previewMoved",
 } as const;
-function Blocker({ summary }: { summary: PreviewSummary }) {
+function Blocker({
+  summary,
+}: {
+  summary: Pick<PreviewSummary, "reason" | "limits">;
+}) {
   const t = useText();
   return (
     <div role="alert">
@@ -316,7 +320,19 @@ export function Review({
           )}
         </p>
       )}
-      {set.summary?.status === "blocked" && <Blocker summary={set.summary} />}
+      {artifact?.status === "blocked" ? (
+        <Blocker
+          summary={{
+            reason: artifact.reason,
+            limits:
+              artifact.reason === "validation"
+                ? artifact.findings.filter((f) => f.severity === "error")
+                : [],
+          }}
+        />
+      ) : (
+        set.summary?.status === "blocked" && <Blocker summary={set.summary} />
+      )}
       {set.scoped && <p>{t("previewScopes")}</p>}
       {error ? (
         <p role="alert">{t("workspaceFailure")}</p>
