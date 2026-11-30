@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   publishApprovedExpiries,
   saveNetworkRead,
@@ -24,8 +24,6 @@ import {
   zone,
   type Cookies,
 } from "./publication-fixture.js";
-
-vi.mock("@nsgfw/git", () => ({}));
 
 it("retains a 101st observed ASG reference in scoped Review until the operator frees a reference", async () => {
   const admin = await session(randomUUID());
