@@ -24,7 +24,11 @@ import {
   zonePath,
   sessionGrants,
 } from "./access.js";
-import { contributions, isChangeSetAuthor } from "./change-sets.js";
+import {
+  administers,
+  contributions,
+  isChangeSetAuthor,
+} from "./change-sets.js";
 import {
   scopeApprovalLevels,
   effectiveApprovalLevel,
@@ -926,6 +930,11 @@ export async function submittedReviewReport(
       canReject:
         !retranslation &&
         eligible.some((r) => hasRole(access.grants, "approver", r.path)),
+      canWaive:
+        "sessionHash" in actor &&
+        row.hasPreview &&
+        !row.policyPending &&
+        administers(access.grants, requirements),
       canWithdraw:
         (
           await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(

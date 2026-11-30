@@ -23,6 +23,7 @@ export const versionMessages = {
     waiveFinding: "Waive this finding",
     waiverReason: "Waiver reason",
     waiversInForce: "Pre-check waivers in force",
+    waiversNoLongerApply: "Pre-check waivers that no longer apply",
     approveAfterwards: "Approve afterwards",
     emergencyUnavailable:
       "Emergency Commit requires Admin in every Scope missing Approval and a current Policy check.",
@@ -109,6 +110,7 @@ export const versionMessages = {
     waiveFinding: "Waiver für dieses Finding erteilen",
     waiverReason: "Begründung für den Waiver",
     waiversInForce: "Gültige Pre-Check Waivers",
+    waiversNoLongerApply: "Pre-Check Waivers, die nicht mehr gelten",
     approveAfterwards: "Nachträglich freigeben",
     emergencyUnavailable:
       "Der Emergency Commit erfordert Admin in jedem Scope mit fehlender Approval und einen aktuellen Policy-Check.",

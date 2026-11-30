@@ -33,6 +33,11 @@ do $$ begin
           where has_column_privilege(login,'emergency_commit',col,'UPDATE') <> writable
         )
         or exists (
+          select from (values ('applies',true),('checked_at',true),('finding_key',false),('finding',false),
+            ('reason',false),('granted_by',false),('granted_at',false)) as cols(col,writable)
+          where has_column_privilege(login,'precheck_waiver',col,'UPDATE') <> writable
+        )
+        or exists (
           select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
           where has_any_column_privilege(login,tbl,'UPDATE') or has_table_privilege(login,tbl,'DELETE,TRUNCATE')
         )

@@ -55,14 +55,21 @@ export function policyPrecheck(
 
 export function policyGate(
   check: ReturnType<typeof policyPrecheck>,
-  waivers?: (context: PrecheckContext) => Promise<Set<string>>,
+  waivers?: (
+    context: PrecheckContext,
+    findingKeys: string[],
+  ) => Promise<Set<string>>,
 ): DeploymentPrecheck {
   return async (writes, context) => {
     const result = await check(writes);
+    // Stage 1 also records which waivers still match a reported finding.
+    if (!result.blocked && (context.stage !== "commit" || !waivers))
+      return null;
+    const keys =
+      waivers && (await waivers(context, result.findings.map(findingKey)));
     if (!result.blocked) return null;
-    if (waivers && !writes.some((w) => w.reviewedDrift)) {
+    if (keys && !writes.some((w) => w.reviewedDrift)) {
       const denied = result.findings.filter((f) => blockingEffect(f.effect));
-      const keys = await waivers(context);
       if (denied.length && denied.every((f) => keys.has(findingKey(f))))
         return null;
     }

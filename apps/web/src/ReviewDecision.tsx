@@ -13,6 +13,7 @@ import {
 } from "./WriterHandover.js";
 import { draftChanged } from "./draft-events.js";
 import {
+  PolicyCheck,
   WaivedBy,
   WaiverList,
   type PrecheckWaiver,
@@ -43,6 +44,7 @@ export interface ReviewEntry {
     unverifiedDeletes: string[];
   };
   waivers?: PrecheckWaiver[];
+  canWaive?: boolean;
   canReject: boolean;
   canWithdraw: boolean;
   scopes: {
@@ -95,6 +97,7 @@ export function ReviewDecision({
   description: initialDescription,
   ticket,
   closing,
+  draftPolicyCheck = false,
 }: {
   id: string;
   revision: number;
@@ -103,6 +106,7 @@ export function ReviewDecision({
   description: string;
   ticket: string;
   closing: boolean;
+  draftPolicyCheck?: boolean;
 }) {
   const t = useText(),
     { entries, ready } = useReviews(),
@@ -370,11 +374,18 @@ export function ReviewDecision({
               </ul>
             </section>
           )}
-          {entry.waivers && (
-            <section>
-              <h4>{t("precheckWaivers")}</h4>
-              <WaiverList waivers={entry.waivers} />
-            </section>
+          {entry.canWaive && !draftPolicyCheck ? (
+            <PolicyCheck
+              key={entry.id + String(entry.revision)}
+              set={{ setId: entry.id, revision: entry.revision }}
+            />
+          ) : (
+            entry.waivers && (
+              <section>
+                <h4>{t("precheckWaivers")}</h4>
+                <WaiverList waivers={entry.waivers} />
+              </section>
+            )
           )}
           {entry.proposalCommit && (
             <button

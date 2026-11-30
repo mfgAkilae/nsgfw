@@ -12,9 +12,10 @@ import {
   emergencyMissing,
   emergencyScopeKey,
   findingKey,
+  matchPrecheckWaivers,
   precheckWaivers,
 } from "./emergency.js";
-import { administers } from "./change-sets.js";
+import { administers, reviewedChangeSet } from "./change-sets.js";
 import { heldResourceIds } from "./inventory-flags.js";
 import { inventoryActor } from "./inventory-delta.js";
 import { recoveryStatus, nextVersionNumber } from "./instance-recovery.js";
@@ -63,8 +64,37 @@ export async function draftPolicyCheck(
   if (purpose !== "preview" && (await recoveryStatus(db)).mode !== "normal")
     return { status: 409 };
   // The worker has no Session. Select only a retained tool proposal waiting for Policy.
-  const selectionFor = async (trx: Kysely<Database>) => {
-    if (actor) return currentPreview(trx, tenant, actor.id);
+  const selectionFor = async (
+    trx: Kysely<Database>,
+    access?: CoverageAccess,
+  ) => {
+    if (actor) {
+      const selected = await currentPreview(trx, tenant, actor.id);
+      if (selected?.setId === setId || purpose !== "preview" || !access)
+        return selected;
+      // An admin checks a Change set in the Review that is not their own.
+      const reviewed = await reviewedChangeSet(
+        trx,
+        tenant,
+        setId,
+        access.grants,
+      );
+      return reviewed &&
+        !(
+          await sql`select from version_commit where set_id=${setId}`.execute(
+            trx,
+          )
+        ).rows.length
+        ? {
+            setId,
+            revision: reviewed.revision,
+            token: reviewed.token,
+            owned: false,
+            summary: reviewed.summary,
+            reviewed: true,
+          }
+        : null;
+    }
     return (
       await sql<{
         setId: string;
@@ -105,6 +135,7 @@ export async function draftPolicyCheck(
   if (selection.status !== 200) return { status: selection.status };
   const current = selection.body;
   if (!current || current.setId !== setId) return { status: 404 };
+  const reviewed = "reviewed" in current;
   if (purpose === "submit" && !current.owned) return { status: 403 };
   if (current.revision !== revision || current.summary?.status !== "ready")
     return { status: 409 };
@@ -136,7 +167,7 @@ export async function draftPolicyCheck(
         (await recoveryStatus(trx)).mode !== "normal"
       )
         return;
-      const latest = await selectionFor(trx);
+      const latest = await selectionFor(trx, access);
       if (
         latest?.token !== current.token ||
         latest.revision !== revision ||
@@ -145,6 +176,7 @@ export async function draftPolicyCheck(
         return;
       if (
         purpose === "preview" &&
+        !reviewed &&
         access &&
         (
           await missingEditorScopes(
@@ -170,6 +202,7 @@ export async function draftPolicyCheck(
           access.grants,
           await approvalRequirements(trx, tenant, draft, translation),
         );
+      if (reviewed && !canWaive) return;
       if (purpose === "emergency") {
         if (!access || !actor || !("sessionHash" in actor)) return;
         const requirements = await approvalRequirements(
@@ -333,6 +366,7 @@ export async function draftPolicyCheck(
       ? digestEvidence(writes.map((w) => [w.resourceId, w.kind, w.target]))
       : "";
   const keys = result.findings.map(findingKey);
+  await matchPrecheckWaivers(db, setId, revision, keys);
   const waivers = new Map(
     (await precheckWaivers(db, setId)).map((w) => [w.key, w]),
   );

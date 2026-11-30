@@ -13,13 +13,15 @@ export const previewMessages = {
     waiveDialog: "Waive…",
     waiverDialogTitle: "Pre-check waiver",
     waiverExplanation:
-      "The waiver lets this one deny finding through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while the finding stays the same.",
+      "The waiver lets this one deny finding through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while the finding stays the same. A later waiver for the same assignment and resource replaces it.",
     waiverResource: "Resource",
     waiverChangeSet: "Change set",
     grantWaiver: "Grant waiver",
     cancelWaiver: "Cancel",
     waivedBy: "Waived by {name} · {reason}",
     withdrawWaiver: "Withdraw waiver",
+    waiverNoLongerApplies:
+      "No longer applies: the latest pre-check did not report this finding.",
     waiverFailed:
       "The waiver was not saved. Check Azure Policy again and retry.",
     computingPreview: "Computing Preview…",
@@ -66,13 +68,15 @@ export const previewMessages = {
     waiveDialog: "Waiver erteilen…",
     waiverDialogTitle: "Pre-Check Waiver",
     waiverExplanation:
-      "Der Waiver lässt genau dieses Deny Finding für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange das Finding gleich bleibt.",
+      "Der Waiver lässt genau dieses Deny Finding für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange das Finding gleich bleibt. Ein späterer Waiver für dasselbe Assignment und dieselbe Resource ersetzt ihn.",
     waiverResource: "Resource",
     waiverChangeSet: "Change set",
     grantWaiver: "Waiver erteilen",
     cancelWaiver: "Abbrechen",
     waivedBy: "Waiver von {name} · {reason}",
     withdrawWaiver: "Waiver zurückziehen",
+    waiverNoLongerApplies:
+      "Gilt nicht mehr: Der letzte Pre-Check hat dieses Finding nicht gemeldet.",
     waiverFailed:
       "Der Waiver wurde nicht gespeichert. Prüfe Azure Policy erneut und versuche es noch einmal.",
     computingPreview: "Preview wird berechnet…",

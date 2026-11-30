@@ -72,10 +72,37 @@ export async function freshEmergencySession(
     ).rows.length > 0
   );
 }
+/** Names the Pre-check waiver of one assignment on one resource. */
+export function waiverId(f: { resourceId: string; assignmentId: string }) {
+  return digestEvidence([
+    f.resourceId.toLowerCase(),
+    f.assignmentId.toLowerCase(),
+  ]);
+}
+/** Records whether a pre-check of this revision still reports each waived finding. */
+export async function matchPrecheckWaivers(
+  db: Kysely<Database>,
+  setId: string,
+  revision: number,
+  findingKeys: readonly string[],
+) {
+  await sql`update precheck_waiver w set applies=w.finding_key=any(${[...findingKeys]}::text[]),checked_at=clock_timestamp()
+    where w.set_id=${setId} and exists(select from change_set s where s.id=w.set_id and s.revision=${revision})`.execute(
+    db,
+  );
+}
 export async function waivedPolicyKeys(
   db: Kysely<Database>,
   context: import("./precheck.js").PrecheckContext,
+  findingKeys?: readonly string[],
 ) {
+  if (context.stage === "commit" && findingKeys)
+    await matchPrecheckWaivers(
+      db,
+      context.setId,
+      context.revision,
+      findingKeys,
+    );
   const { rows } =
     context.stage === "commit"
       ? await sql<{
@@ -91,12 +118,15 @@ export async function waivedPolicyKeys(
   return new Set(rows.map((row) => row.key));
 }
 export interface PrecheckWaiver {
+  id: string;
   key: string;
   resourceId: string;
   finding: PolicyFinding & { resourceId: string; ruleId?: string | null };
   reason: string;
   grantedBy: string;
   grantedAt: string;
+  /** The latest pre-check reported the waived finding. */
+  applies: boolean;
 }
 export async function precheckWaivers(
   db: Kysely<Database>,
@@ -104,17 +134,22 @@ export async function precheckWaivers(
 ): Promise<PrecheckWaiver[]> {
   const { rows } = await sql<{
     key: string;
-    resourceId: string;
+    assignmentId: string;
+    resource: string;
     finding: PrecheckWaiver["finding"];
     reason: string;
     grantedBy: string;
     grantedAt: Date;
-  }>`select finding_key as key,resource_id as "resourceId",finding,reason,granted_by_name as "grantedBy",granted_at as "grantedAt"
-    from precheck_waiver where set_id=${setId} order by granted_at,finding_key`.execute(
+    applies: boolean;
+  }>`select finding_key as key,assignment_id as "assignmentId",resource_id as resource,finding,reason,
+      granted_by_name as "grantedBy",granted_at as "grantedAt",applies
+    from precheck_waiver where set_id=${setId} order by granted_at,assignment_id,resource_id`.execute(
     db,
   );
-  return rows.map((row) => ({
+  return rows.map(({ assignmentId, resource, ...row }) => ({
+    id: waiverId({ resourceId: resource, assignmentId }),
     ...row,
+    resourceId: row.finding.resourceId,
     grantedAt: row.grantedAt.toISOString(),
   }));
 }

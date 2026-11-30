@@ -8,8 +8,10 @@ export interface WaiverNote {
   grantedAt: string;
 }
 export interface PrecheckWaiver extends WaiverNote {
+  id: string;
   key: string;
   resourceId: string;
+  applies: boolean;
   finding: {
     resourceId: string;
     effect: string;
@@ -61,9 +63,9 @@ export function usePrecheckWaivers(setId: string) {
   };
 }
 
-export async function withdrawWaiver(setId: string, key: string) {
+export async function withdrawWaiver(setId: string, id: string) {
   const response = await fetch(
-    waiverPath(setId) + "/" + encodeURIComponent(key),
+    waiverPath(setId) + "/" + encodeURIComponent(id),
     { method: "DELETE", credentials: "same-origin" },
   );
   return response.ok;
@@ -86,17 +88,18 @@ export function WaiverList({
   withdraw,
 }: {
   waivers: PrecheckWaiver[];
-  withdraw?: (key: string) => void;
+  withdraw?: (waiver: PrecheckWaiver) => void;
 }) {
   const t = useText();
   if (!waivers.length) return null;
   return (
     <ul aria-label={t("precheckWaivers")}>
       {waivers.map((w) => (
-        <li key={w.key}>
+        <li key={w.id}>
           <strong>
             {w.finding.effect} · {w.finding.displayName ?? w.resourceId}
           </strong>
+          {!w.applies && <p>{t("waiverNoLongerApplies")}</p>}
           {w.finding.displayName && <p>{w.resourceId}</p>}
           {w.finding.assignmentId && <p>{w.finding.assignmentId}</p>}
           <WaivedBy waiver={w} />
@@ -105,7 +108,7 @@ export function WaiverList({
               type="button"
               className="basic-button"
               onClick={() => {
-                withdraw(w.key);
+                withdraw(w);
               }}
             >
               {t("withdrawWaiver")}
@@ -218,5 +221,166 @@ export function WaiverDialog({
         </button>
       </form>
     </dialog>
+  );
+}
+
+interface PolicyResult {
+  unverifiedDeletes?: string[];
+  blocked: boolean;
+  canWaive?: boolean;
+  findings: WaivableFinding[];
+}
+export function PolicyCheck({
+  set,
+}: {
+  set: { setId: string; revision: number };
+}) {
+  const t = useText();
+  const [result, setResult] = useState<PolicyResult | null>(null);
+  const [state, setState] = useState<"idle" | "running" | "failed">("idle");
+  const [waiving, setWaiving] = useState<WaivableFinding>();
+  // Grants and withdrawals since the last check, by finding key.
+  const [changed, setChanged] = useState<Record<string, WaiverNote | null>>({});
+  const [withdrawFailed, setWithdrawFailed] = useState(false);
+  const { waivers, refresh } = usePrecheckWaivers(set.setId);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function run() {
+    controller.current?.abort();
+    const run = new AbortController();
+    controller.current = run;
+    setResult(null);
+    setChanged({});
+    setState("running");
+    try {
+      const response = await request(
+        "/api/change-sets/" +
+          encodeURIComponent(set.setId) +
+          "/previews/" +
+          String(set.revision) +
+          "/policy-check",
+        { method: "POST", signal: run.signal },
+      );
+      const data = (await response.json()) as PolicyResult;
+      if (!run.signal.aborted) {
+        setResult(data);
+        setState("idle");
+      }
+    } catch {
+      if (!run.signal.aborted) setState("failed");
+    }
+  }
+  const waiverOf = (f: WaivableFinding) =>
+    f.key !== undefined && f.key in changed ? changed[f.key] : f.waiver;
+  const order = (f: WaivableFinding) =>
+    !blockingFinding(f.effect) ? 2 : waiverOf(f) ? 1 : 0;
+  async function withdraw(waiver: PrecheckWaiver) {
+    setWithdrawFailed(false);
+    const ok = await withdrawWaiver(set.setId, waiver.id).catch(() => false);
+    if (!ok) setWithdrawFailed(true);
+    else setChanged((current) => ({ ...current, [waiver.key]: null }));
+    refresh();
+  }
+  const findings = [...(result?.findings ?? [])].sort(
+    (a, b) => order(a) - order(b),
+  );
+  const blocked = findings.some(
+    (f) => blockingFinding(f.effect) && !waiverOf(f),
+  );
+  return (
+    <section>
+      <h3>{t("policyFindings")}</h3>
+      <button
+        type="button"
+        disabled={state === "running"}
+        onClick={() => void run()}
+      >
+        {t("checkPolicies")}
+      </button>
+      {state === "failed" && <p role="alert">{t("workspaceFailure")}</p>}
+      {result && (
+        <>
+          <p role="status">
+            {t(
+              blocked
+                ? "policyDenied"
+                : findings.some((f) => waiverOf(f))
+                  ? "policyWaived"
+                  : result.findings.length
+                    ? "policyInformation"
+                    : "noPolicyFindings",
+            )}
+          </p>
+          <ul>
+            {result.unverifiedDeletes?.map((id) => (
+              <li key={id}>
+                {t("policyDeleteUnknown")} · {id}
+              </li>
+            ))}
+            {findings.map((f, i) => {
+              const waiver = waiverOf(f);
+              return (
+                <li key={f.key ?? i}>
+                  <strong>
+                    {f.effect} · {f.displayName ?? f.resourceId}
+                  </strong>
+                  {f.assignmentId && <p>{f.assignmentId}</p>}
+                  {f.displayName && <p>{f.resourceId}</p>}
+                  {f.reason && <p>{f.reason}</p>}
+                  {f.ruleId && <p>Rule {f.ruleId}</p>}
+                  {waiver ? (
+                    <WaivedBy waiver={waiver} />
+                  ) : (
+                    result.canWaive &&
+                    f.key &&
+                    blockingFinding(f.effect) && (
+                      <button
+                        type="button"
+                        className="basic-button"
+                        onClick={() => {
+                          setWaiving(f);
+                        }}
+                      >
+                        {t("waiveDialog")}
+                      </button>
+                    )
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      {waivers.length > 0 && (
+        <>
+          <h4>{t("precheckWaivers")}</h4>
+          <WaiverList
+            waivers={waivers}
+            {...((!result || result.canWaive) && {
+              withdraw: (waiver: PrecheckWaiver) => void withdraw(waiver),
+            })}
+          />
+        </>
+      )}
+      {withdrawFailed && <p role="alert">{t("workspaceFailure")}</p>}
+      {waiving && (
+        <WaiverDialog
+          setId={set.setId}
+          revision={set.revision}
+          finding={waiving}
+          close={() => {
+            setWaiving(undefined);
+          }}
+          granted={({ key, reason, grantedBy, grantedAt }) => {
+            setWaiving(undefined);
+            setChanged((current) => ({
+              ...current,
+              [key]: { reason, grantedBy, grantedAt },
+            }));
+            refresh();
+          }}
+        />
+      )}
+    </section>
   );
 }

@@ -10585,7 +10585,9 @@ it("sends a waived write past both pre-check stages and keeps Azure's policy den
     });
   }, arm);
   const gate = vi.fn<DeploymentPrecheck>(
-    policyGate(policies, (context) => waivedPolicyKeys(db, context)),
+    policyGate(policies, (context, findingKeys) =>
+      waivedPolicyKeys(db, context, findingKeys),
+    ),
   );
   await restartServer("replica", {
     checkPlannedPolicies: policies,

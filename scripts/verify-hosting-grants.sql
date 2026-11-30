@@ -10,6 +10,11 @@ select audit_runtime_is_safe(:'runtime_role') and
     where has_column_privilege(:'runtime_role','emergency_commit',col,'UPDATE') <> writable
   ) and
   not exists (
+    select from (values ('applies',true),('checked_at',true),('finding_key',false),('finding',false),
+      ('reason',false),('granted_by',false),('granted_at',false)) as cols(col,writable)
+    where has_column_privilege(:'runtime_role','precheck_waiver',col,'UPDATE') <> writable
+  ) and
+  not exists (
     select from (values ('approved_preview'),('scheduled_commit_notice')) as immutable(tbl)
     where has_any_column_privilege(:'runtime_role',tbl,'UPDATE') or has_table_privilege(:'runtime_role',tbl,'DELETE,TRUNCATE')
   ) and

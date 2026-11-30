@@ -101,7 +101,7 @@ export function versionRoutes(
       return reply.code(result.status).send(result.body);
     },
   );
-  const waiverKey = { type: "string", pattern: "^[0-9a-f]{64}$" };
+  const digest = { type: "string", pattern: "^[0-9a-f]{64}$" };
   const setParams = {
     type: "object",
     properties: { id: { type: "string", format: "uuid" } },
@@ -137,7 +137,7 @@ export function versionRoutes(
           required: ["revision", "key", "reason"],
           properties: {
             revision: { ...integer, minimum: 1 },
-            key: waiverKey,
+            key: digest,
             reason: { type: "string", pattern: "\\S", maxLength: 2000 },
           },
         },
@@ -165,17 +165,17 @@ export function versionRoutes(
         .send("body" in result ? result.body : undefined);
     },
   );
-  app.delete<{ Params: { id: string; key: string } }>(
-    "/api/change-sets/:id/precheck-waivers/:key",
+  app.delete<{ Params: { id: string; waiver: string } }>(
+    "/api/change-sets/:id/precheck-waivers/:waiver",
     {
       schema: {
         params: {
           type: "object",
           properties: {
             id: { type: "string", format: "uuid" },
-            key: waiverKey,
+            waiver: digest,
           },
-          required: ["id", "key"],
+          required: ["id", "waiver"],
         },
       },
     },
@@ -188,7 +188,7 @@ export function versionRoutes(
         tenantId,
         who,
         req.params.id,
-        req.params.key,
+        req.params.waiver,
       );
       return reply
         .code(result.status)

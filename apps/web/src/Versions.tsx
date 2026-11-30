@@ -198,7 +198,9 @@ export function CommitDialog({
     dialog.current?.showModal();
   }, []);
   const comparisons = useApprovalComparison(draft.setId, draft.revision);
-  const { waivers: waiversInForce } = usePrecheckWaivers(draft.setId);
+  const { waivers: precheckWaivers } = usePrecheckWaivers(draft.setId);
+  const waiversInForce = precheckWaivers.filter((w) => w.applies),
+    waiversLapsed = precheckWaivers.filter((w) => !w.applies);
   const action = useEmergencyAction();
   const [emergencyReason, setEmergencyReason] = useState(""),
     [policy, setPolicy] = useState<EmergencyPolicy>(),
@@ -468,6 +470,12 @@ export function CommitDialog({
           <section>
             <h3>{t("waiversInForce")}</h3>
             <WaiverList waivers={waiversInForce} />
+          </section>
+        )}
+        {waiversLapsed.length > 0 && (
+          <section>
+            <h3>{t("waiversNoLongerApply")}</h3>
+            <WaiverList waivers={waiversLapsed} />
           </section>
         )}
         {!!draft.folderEditsSinceApproval?.length && (
