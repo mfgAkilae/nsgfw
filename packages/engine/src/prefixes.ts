@@ -15,7 +15,44 @@ export function ipText(family: AddressRange["family"], value: bigint) {
   return ipaddr.fromByteArray(bytes).toString();
 }
 
+const decimalOctet = /^(?:0|[1-9]\d{0,2})$/;
+
+function decimalIpv4Range(prefix: string): AddressRange | undefined {
+  // 255.255.255.255/32 is the longest canonical spelling.
+  if (typeof prefix !== "string" || prefix.length > 18) return;
+  const slash = prefix.indexOf("/");
+  const octets = (slash < 0 ? prefix : prefix.slice(0, slash)).split(".");
+  if (octets.length !== 4) return;
+
+  let width = 32;
+  if (slash >= 0) {
+    const length = prefix.slice(slash + 1);
+    if (!decimalOctet.test(length)) return;
+    width = Number(length);
+    if (width > 32) return;
+  }
+  let value = 0;
+  for (const octet of octets) {
+    if (!decimalOctet.test(octet)) return;
+    const byte = Number(octet);
+    if (byte > 255) return;
+    value = value * 256 + byte;
+  }
+
+  // Arithmetic stays exact through 2**32, including the /0 block size.
+  const size = 2 ** (32 - width);
+  const first = value - (value % size);
+  return {
+    family: "ipv4",
+    first: BigInt(first),
+    last: BigInt(first + size - 1),
+  };
+}
+
 export function addressRange(prefix: string): AddressRange {
+  const decimal = decimalIpv4Range(prefix);
+  if (decimal) return decimal;
+
   const [address, length] = prefix.includes("/")
     ? parseCidr(prefix)
     : [parseAddress(prefix), undefined];
