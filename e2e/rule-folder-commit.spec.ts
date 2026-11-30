@@ -10,6 +10,32 @@ for (const de of [false, true])
   test(
     "Folder through Commit and Restore " + (de ? "DE" : "EN"),
     async ({ page }) => {
+      // This serial workflow publishes three Versions and builds a Restore draft.
+      test.setTimeout(45000);
+      const commitDialog = page.getByRole("dialog", {
+        name: de ? "Change set committen" : "Commit Change set",
+      });
+      async function publishVersion(description: string) {
+        await page.getByRole("button", { name: "Commit", exact: true }).click();
+        await commitDialog
+          .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
+          .fill(description);
+        const published = page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            new URL(r.url()).pathname === "/api/versions",
+        );
+        await commitDialog
+          .getByRole("button", {
+            name: de ? "Version erstellen" : "Create Version",
+            exact: true,
+          })
+          .click();
+        const response = await published;
+        expect(response.status()).toBe(201);
+        await expect(page).toHaveURL(/#\/versions$/);
+      }
+
       await page.goto("/");
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
       await page.getByRole("link", { name: "Test Rule editor" }).click();
@@ -42,32 +68,15 @@ for (const de of [false, true])
           { exact: true },
         ),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Commit", exact: true }).click();
-      const dialog = page.getByRole("dialog", {
-        name: de ? "Change set committen" : "Commit Change set",
-      });
-      await dialog
-        .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
-        .fill(name);
-      const received = page.waitForResponse(
-        (r) =>
-          r.request().method() === "POST" &&
-          new URL(r.url()).pathname === "/api/versions",
-      );
-      await dialog
-        .getByRole("button", {
-          name: de ? "Version erstellen" : "Create Version",
-          exact: true,
-        })
-        .click();
-      const response = await received;
-      expect(response.status()).toBe(201);
-      await expect(page).toHaveURL(/#\/versions$/);
-      const version = await page
-        .getByRole("row")
-        .filter({ has: page.getByRole("cell", { name, exact: true }) })
-        .getByRole("rowheader")
-        .innerText();
+      const versionRow = (description: string) =>
+        page
+          .getByRole("row")
+          .filter({
+            has: page.getByRole("cell", { name: description, exact: true }),
+          })
+          .getByRole("rowheader");
+      await publishVersion(name);
+      const version = await versionRow(name).innerText();
       await page.goto("/#/rules");
       await expect(
         page.getByRole("button", {
@@ -92,25 +101,31 @@ for (const de of [false, true])
             (de ? "Ordner einklappen" : "Collapse folder") + " · " + renamed,
         }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Commit", exact: true }).click();
-      await dialog
-        .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
-        .fill(renamed);
-      await dialog
-        .getByRole("button", {
-          name: de ? "Version erstellen" : "Create Version",
-          exact: true,
-        })
-        .click();
-      await expect(page).toHaveURL(/#\/versions$/);
+      await publishVersion(renamed);
+      const head = Number((await versionRow(renamed).innerText()).slice(1));
       const restore = (de ? "Restore auf " : "Restore to ") + version;
+      const restorePath = "/api/versions/" + version.slice(1) + "/restore";
+      const restoreResponse = (method: "GET" | "POST") =>
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === method &&
+            new URL(r.url()).pathname === restorePath,
+        );
+      const proposed = restoreResponse("GET");
       await page.getByRole("button", { name: restore, exact: true }).click();
-      await page
+      const proposal = await proposed;
+      expect(proposal.status()).toBe(200);
+      const create = page
         .getByRole("dialog", { name: restore, exact: true })
         .getByRole("button", {
           name: de ? "Change set erstellen" : "Create Change set",
-        })
-        .click();
+        });
+      await expect(create).toBeEnabled();
+      const created = restoreResponse("POST");
+      await create.click();
+      const draft = await created;
+      expect(draft.request().postDataJSON()).toMatchObject({ head });
+      expect(draft.status()).toBe(201);
       const review = page.getByRole("dialog", { name: "Review", exact: true });
       await expect(review).toContainText(name);
       await review
@@ -125,17 +140,14 @@ for (const de of [false, true])
           exact: true,
         }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Commit", exact: true }).click();
-      await dialog
-        .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
-        .fill(restore);
-      await dialog
-        .getByRole("button", {
-          name: de ? "Version erstellen" : "Create Version",
+      await publishVersion(restore);
+      const restoredVersion = page.getByRole("row").filter({
+        has: page.getByRole("rowheader", {
+          name: "V" + String(head + 1),
           exact: true,
-        })
-        .click();
-      await expect(page).toHaveURL(/#\/versions$/);
+        }),
+      });
+      await expect(restoredVersion).toContainText(restore);
     },
   );
 
