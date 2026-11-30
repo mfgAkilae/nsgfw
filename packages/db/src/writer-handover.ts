@@ -94,7 +94,7 @@ export async function inspectWriters(
   const subnet = target.subnetId.toLowerCase();
   const vnet = subnet.split("/subnets/")[0];
   const nsg = target.nsgId?.toLowerCase();
-  return sources.map(({ source, status, findings }) => {
+  return sources.map(({ source, status, repositoryRevision, findings }) => {
     const inScope = findings.filter((finding) => {
       const id = finding.resourceId.toLowerCase();
       return (
@@ -107,6 +107,8 @@ export async function inspectWriters(
     return {
       source,
       status: inScope.length === findings.length ? status : "unknown",
+      ...(source === "repository" &&
+        repositoryRevision && { repositoryRevision }),
       findings: [
         ...new Map(
           inScope.map((finding) => {

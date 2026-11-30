@@ -53,6 +53,7 @@ import { type PrepareStepUp } from "./step-up.js";
 export interface SessionOptions {
   /** Preview worker threads in this API process. Unset derives it from the CPU limit. */
   previewWorkers?: number;
+  git?: import("@nsgfw/git").RepositoryWriter;
   certificatePath?: string;
   readWriterEvidence?: import("@nsgfw/model").ReadWriterEvidence;
   checkPlannedPolicies?: import("@nsgfw/db").CheckPlannedPolicies;

@@ -12,7 +12,7 @@ import {
   type Environment,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
-import { request, isAccessFailure } from "./session.js";
+import { request, isAccessFailure, SessionRequestError } from "./session.js";
 import { ApprovalSetting } from "./Versions.js";
 
 export async function readAdmin<T>(
@@ -78,11 +78,13 @@ function SettingsForm({
   patch,
   children,
   queryKey,
+  conflict,
 }: {
   url: string;
   patch: (form: FormData, fields: DraftFields) => object;
   children: (fields: DraftFields) => ReactNode;
   queryKey: string;
+  conflict?: "alertChannelBusy";
 }) {
   const client = useQueryClient(),
     t = useText();
@@ -124,7 +126,17 @@ function SettingsForm({
         {children(fields)}
         <button type="submit">{t("saveSettings")}</button>
       </fieldset>
-      {save.isError && <p role="alert">{t("settingsInvalid")}</p>}
+      {save.isError && (
+        <p role="alert">
+          {t(
+            conflict &&
+              save.error instanceof SessionRequestError &&
+              save.error.status === 409
+              ? conflict
+              : "settingsInvalid",
+          )}
+        </p>
+      )}
       {save.isSuccess && <p role="status">{t("settingsSaved")}</p>}
     </form>
   );
@@ -142,8 +154,9 @@ export function EnvironmentForm({ env }: { env: Environment }) {
         url={"/api/environments/" + env.id + "/settings"}
         queryKey="environments"
         patch={(f, fields) =>
-          environmentSettingsInput.partial().parse(
-            fields.edited({
+          environmentSettingsInput.partial().parse({
+            ...fields.edited({
+              asgPattern: str(f, "asgPattern"),
               nsgPattern: str(f, "nsgPattern"),
               resourceGroupPattern: str(f, "resourceGroupPattern"),
               driftPollMinutes: Number(f.get("driftPollMinutes")),
@@ -151,15 +164,27 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection: f.has("flushConnection"),
               automaticOverwrite: f.has("automaticOverwrite"),
             }),
-          )
+            ...(env.terraform && {
+              terraform: fields.edited({
+                owner: str(f, "owner"),
+                name: str(f, "name"),
+                baseBranch: str(f, "baseBranch"),
+                pathPattern: str(f, "pathPattern"),
+                applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
+                autoMerge: f.has("autoMerge"),
+              }),
+            }),
+          })
         }
       >
         {(fields) => (
           <>
-            {(["nsgPattern", "resourceGroupPattern"] as const).map((k) => (
+            {(
+              ["asgPattern", "nsgPattern", "resourceGroupPattern"] as const
+            ).map((k) => (
               <label key={k}>
                 {t(k)}
-                <input required {...fields.text(k, env[k])} />
+                <input required {...fields.text(k, env[k] ?? "")} />
               </label>
             ))}
             {(["driftPollMinutes", "hitsWindowDays"] as const).map((k) => (
@@ -184,6 +209,49 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection
             </label>
             <small>{t("flushHelp")}</small>
+            {env.terraform && (
+              <>
+                {(
+                  [
+                    ["owner", "githubOwner"],
+                    ["name", "terraformRepository"],
+                    ["baseBranch", "baseBranch"],
+                    ["pathPattern", "terraformPathPatternLabel"],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label key={field}>
+                    {t(label)}
+                    <input
+                      required
+                      {...fields.text(field, env.terraform?.[field] ?? "")}
+                    />
+                  </label>
+                ))}
+                <label>
+                  {t("terraformApplyTimeout")}
+                  <input
+                    type="number"
+                    min="1"
+                    max="1440"
+                    required
+                    {...fields.text(
+                      "applyTimeoutMinutes",
+                      env.terraform.applyTimeoutMinutes,
+                    )}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    {...fields.checkbox("autoMerge", env.terraform.autoMerge)}
+                  />
+                  {t("githubAutoMerge")}
+                </label>
+                {env.repositoryAllowsAutoMerge === false && (
+                  <p>{t("githubAutoMergeUnavailable")}</p>
+                )}
+              </>
+            )}
             <label>
               <input
                 type="checkbox"
@@ -235,7 +303,10 @@ export function InstancePanel({
       ) : !view ? (
         <p>{t("loading")}</p>
       ) : alert ? (
-        <ChannelForm current={view.settings.alertChannel} />
+        <>
+          <ChannelForm current={view.settings.alertChannel} />
+          <ChannelDeliveries configured={view.settings.alertChannel !== null} />
+        </>
       ) : (
         <>
           <SettingsForm
@@ -345,6 +416,7 @@ function ChannelForm({
     <SettingsForm
       url={path}
       queryKey="admin-instance"
+      conflict="alertChannelBusy"
       patch={(f, fields) => {
         if (!Array.from(f.keys()).some(fields.isEdited)) return {};
         const kind = str(f, "kind");
@@ -416,10 +488,84 @@ function ChannelForm({
                 </label>
               </>
             )}
-            <p>{t("alertDelivery")}</p>
           </>
         );
       }}
     </SettingsForm>
+  );
+}
+
+function ChannelDeliveries({ configured }: { configured: boolean }) {
+  const t = useText();
+  const url = "/api/instance/alerts";
+  const history = useQuery({
+    queryKey: ["admin-alert-deliveries"],
+    queryFn: ({ signal }) =>
+      readAdmin<
+        {
+          id: string;
+          kind:
+            | "test"
+            | "newDrift"
+            | "deploymentFailed"
+            | "expiryNotice"
+            | "waitingChangeSet";
+          status: "pending" | "retry" | "sent" | "cancelled";
+          createdAt: string;
+        }[]
+      >(url, signal),
+    refetchInterval: 5000,
+    gcTime: 0,
+  });
+  const test = useMutation({
+    mutationFn: () => request(url + "/test", { method: "POST" }),
+    onSuccess: () => history.refetch(),
+  });
+  const states = {
+    pending: "alertQueued",
+    retry: "alertRetry",
+    sent: "alertSent",
+    cancelled: "alertCancelled",
+  } as const;
+  const kinds = {
+    test: "alertTestEvent",
+    newDrift: "inboxNewDrift",
+    deploymentFailed: "inboxDeploymentFailed",
+    expiryNotice: "inboxExpiryNotice",
+    waitingChangeSet: "inboxWaitingSet",
+  } as const;
+  return (
+    <section>
+      <button
+        type="button"
+        className="basic-button"
+        disabled={!configured || test.isPending}
+        onClick={() => {
+          test.mutate();
+        }}
+      >
+        {t("alertTest")}
+      </button>
+      {test.isError && <p role="alert">{t("failure")}</p>}
+      <h3>{t("alertRecent")}</h3>
+      {history.isError ? (
+        <p role="alert">{t("failure")}</p>
+      ) : !history.data ? (
+        <p>{t("loading")}</p>
+      ) : !history.data.length ? (
+        <p>{t("alertNoDeliveries")}</p>
+      ) : (
+        <ul>
+          {history.data.map((row) => (
+            <li key={row.id}>
+              {t(kinds[row.kind])} · {t(states[row.status])} ·{" "}
+              <time dateTime={row.createdAt}>
+                {new Date(row.createdAt).toLocaleString()}
+              </time>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

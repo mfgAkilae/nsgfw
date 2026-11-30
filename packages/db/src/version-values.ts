@@ -1,7 +1,7 @@
 import type { Rule, RuleBase } from "@nsgfw/model";
 import type { TranslationSnapshot, PlacementInventory } from "@nsgfw/engine";
 
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { Database } from "./index.js";
 
 type RuleBaseValue = { id: string } & (
@@ -14,9 +14,39 @@ type RuleBaseValue = { id: string } & (
   | { kind: "zone"; value: RuleBase["zones"][number] }
 );
 
-export function versionEntities(db: Kysely<Database>, number: number) {
+type RuleBaseInterval = RuleBaseValue & {
+  first_version: number;
+  end_version: number | null;
+};
+
+const ordinaryIntervals = sql<RuleBaseInterval>`(select kind,id,first_version,end_version,value
+  from rule_base_value where kind<>'managedAddress')`;
+
+export const canReadManagedPins = sql<boolean>`exists(select from pg_catalog.pg_attribute a
+  where a.attrelid=pg_catalog.to_regclass('rule_base_value') and a.attname='managed_asg' and not a.attisdropped
+  and not pg_catalog.row_security_active(a.attrelid)
+  and pg_catalog.has_column_privilege(a.attrelid,a.attnum,'SELECT'))`;
+
+// Normalize the storage representation before callers filter by logical Kind,
+// compare interval boundaries or apply Scope. Read under the caller's own RLS.
+export async function ruleBaseIntervals(db: Kysely<Database>) {
+  const { rows } = await sql<{
+    readable: boolean;
+  }>`select ${canReadManagedPins} as readable`.execute(db);
+  return rows[0]?.readable
+    ? sql<RuleBaseInterval>`(select case when kind='managedAddress' then 'address' else kind end as kind,
+        id,first_version,end_version,case when kind='managedAddress' then managed_asg else value end as value
+        from rule_base_value)`
+    : ordinaryIntervals;
+}
+
+export function versionEntities(
+  db: Kysely<Database>,
+  number: number,
+  intervals: RawBuilder<RuleBaseInterval> = ordinaryIntervals,
+) {
   return db
-    .selectFrom("rule_base_value")
+    .selectFrom(intervals.as("v"))
     .select(["kind", "id", "value"])
     .where("first_version", "<=", number)
     .where((eb) =>
@@ -30,7 +60,7 @@ export async function baseline(
   version: number,
   keys?: { ids: string[]; ruleOrder: boolean; kinds?: string[] },
 ) {
-  let query = versionEntities(db, version);
+  let query = versionEntities(db, version, await ruleBaseIntervals(db));
   if (keys) {
     const kinds = [
       ...(keys.kinds ?? []),

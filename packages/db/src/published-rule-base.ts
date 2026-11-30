@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type { Database } from "./index.js";
 import { freezeJson, withinJsonBudget } from "./retained-json.js";
-import { baseline } from "./version-values.js";
+import { baseline, canReadManagedPins } from "./version-values.js";
 
 type Db = Kysely<Database>;
 export type PublishedRuleBase = Awaited<ReturnType<typeof baseline>>;
@@ -35,7 +35,7 @@ async function identity(db: Db, tenant: string, version: number) {
   }>`select pg_catalog.jsonb_build_array(
     pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(),
     ${relation.namespace}::text,${relation.oid}::text,pg_catalog.pg_relation_filenode(${relation.oid}::oid::regclass),
-    i.id,r.handled_markers,g.stamp
+    i.id,r.handled_markers,g.stamp,${canReadManagedPins}
   )::text as key
   from ${marker} g cross join ${instance} i cross join ${recovery} r
   where pg_catalog.to_regclass('rule_base_value')::oid::text=${relation.oid}

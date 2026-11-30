@@ -13,6 +13,7 @@ const permissionQueue = "environment-permissions";
 const approvalQueue = "approved-expiries";
 const scheduledQueue = "scheduled-commits";
 const expiryQueue = "rule-expiry";
+const alertsQueue = "instance-alerts";
 const hitsQueue = "environment-rule-hits";
 const tagQueue = "regional-service-tags";
 const recoveryQueue = "instance-recovery-check";
@@ -52,6 +53,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       recoveryQueue,
       approvalQueue,
       scheduledQueue,
+      alertsQueue,
     ]) {
       await boss.createQueue(name, {
         policy: "exclusive",
@@ -68,6 +70,7 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
     await boss.schedule(hitsQueue, "* * * * *", {}, { tz: "UTC" });
     await boss.schedule(scheduledQueue, "* * * * *");
     await boss.schedule(approvalQueue, "* * * * *");
+    await boss.schedule(alertsQueue, "* * * * *");
     await boss.schedule(expiryQueue, "0 0 * * *", {}, { tz: "UTC" });
     await migrateEnvironmentJobs(boss, inventoryQueues);
     await migrateEnvironmentJobs(boss, deploymentQueues);
@@ -94,6 +97,7 @@ export async function startInstanceWorker(
     scheduledCommits?: () => Promise<void>;
     approvedExpiries?: () => Promise<void>;
     expiry?: () => Promise<void>;
+    alerts?: () => Promise<void>;
     ruleHits?: () => Promise<void>;
     serviceTags?: () => Promise<void>;
     inventory?: InventoryJobs;
@@ -118,6 +122,7 @@ export async function startInstanceWorker(
     if (jobs.approvedExpiries)
       handlers.push([approvalQueue, jobs.approvedExpiries]);
     if (jobs.expiry) handlers.push([expiryQueue, jobs.expiry]);
+    if (jobs.alerts) handlers.push([alertsQueue, jobs.alerts]);
     if (jobs.serviceTags) handlers.push([tagQueue, jobs.serviceTags]);
     if (jobs.auditVerification)
       handlers.push([auditQueue, jobs.auditVerification]);

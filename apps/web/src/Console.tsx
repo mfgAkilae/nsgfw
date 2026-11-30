@@ -36,6 +36,7 @@ import { useText } from "./messages.js";
 export { useText } from "./messages.js";
 import { Zones } from "./Zones.js";
 import { ZoneRules, zoneRulesPath } from "./ZoneRules.js";
+import { rulesQuery } from "./rule-api.js";
 import { hasRole } from "@nsgfw/model/access";
 import { roleLabel } from "./access-messages.js";
 import type { Preferences, Session } from "./session.js";
@@ -96,6 +97,8 @@ function observeSection(notify: () => void) {
 }
 
 function currentSection() {
+  if (window.location.hash.startsWith("#/rules?"))
+    return sections.find((s) => s.id === "rules") ?? sections[0];
   if (window.location.hash.startsWith("#/deployments/"))
     return sections.find((s) => s.id === "deployments") ?? sections[0];
   if (
@@ -372,8 +375,9 @@ export function ConsoleShell({
           ) : section.id === "rules" ? (
             <Suspense fallback={<p role="status">{t("loadingRules")}</p>}>
               <RuleWorkspace
-                key={section.id + String(reset)}
+                key={section.id + String(reset) + ":" + rulesQuery(page)}
                 readOnly={!canEdit}
+                query={rulesQuery(page)}
               />
             </Suspense>
           ) : section.id === "objects" ? (

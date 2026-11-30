@@ -7,9 +7,16 @@ import {
 import { committedZonePath } from "./access.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
 import {
+  defaultInternalAddressSpace,
+  ruleBaseSchema,
+  type Rule,
+  type RuleBase,
+} from "@nsgfw/model";
+import {
+  closingAdoptEnvironments,
   evaluateToolPaths,
+  readableRules,
   resolveCoverage,
   translateDraft,
 } from "@nsgfw/engine";
@@ -39,7 +46,9 @@ import {
   type AccessActor,
 } from "./access.js";
 import { type AuditEvent } from "@nsgfw/model";
-import { versionEntities } from "./version-values.js";
+import { authoredRules, type CoverageAccess } from "./coverage-access.js";
+import { pinnedInventory } from "./zone-onboarding.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
@@ -98,6 +107,18 @@ async function expiryBaseline(db: Db, version: number) {
   });
   const snapshot = pinned && { base, ...pinned.stored };
   return { base, snapshot };
+}
+
+function destinationZones(
+  rule: Rule,
+  coverage: ReturnType<typeof resolveCoverage>,
+  missingSnapshot: boolean,
+) {
+  return new Set(
+    coverage
+      .addressMembers(rule.destination, missingSnapshot)
+      .flatMap((member) => [...member.zones]),
+  );
 }
 
 function denyImpact(
@@ -311,11 +332,11 @@ async function processRule(
       applicationGatewayV2SubnetIds: [],
       outsideZonePrefixes: [],
     };
-    const destinations = resolveCoverage(base, inventory).addressMembers(
-      rule.destination,
+    const zones = destinationZones(
+      rule,
+      resolveCoverage(base, inventory),
       !snapshot,
     );
-    const zones = new Set(destinations.flatMap((member) => [...member.zones]));
     for (const zone of zones)
       recorded += await notice("upcoming", "zoneEditors", zone);
     if (recorded)
@@ -391,11 +412,16 @@ async function processRule(
     current.first_version,
   );
   // Preserve Folder layout and every other stored Rule base value verbatim.
-  const values = (await versionEntities(db, head.number).execute()).map(
-    (row) =>
-      row.kind === "rule" && row.id === id
-        ? { ...row, value: { ...row.value, enabled: false } }
-        : row,
+  const values = (
+    await versionEntities(
+      db,
+      head.number,
+      await ruleBaseIntervals(db),
+    ).execute()
+  ).map((row) =>
+    row.kind === "rule" && row.id === id
+      ? { ...row, value: { ...row.value, enabled: false } }
+      : row,
   );
   const number = await nextVersionNumber(db, head.number);
   await publishVersion(
@@ -423,6 +449,7 @@ async function processRule(
         .filter((z) => translation.preview.affectedZoneIds.includes(z.id))
         .map((z) => z.environmentId),
     },
+    Boolean(closingAdoptEnvironments(translation)),
   );
   record({
     ...identity,
@@ -597,7 +624,12 @@ export async function expiryNoticesFor(
   actor: AccessActor,
 ) {
   return (
-    await sql`with recursive principal as (
+    await sql<{
+      ruleId: string;
+      expiryDate: string;
+      kind: "upcoming" | "held";
+      reason: string | null;
+    }>`with recursive principal as (
     ${activePrincipal(tenant, actor)}
   ), editors(scope,role) as (
     select a.scope,a.role from scope_assignment a cross join principal p
@@ -615,6 +647,93 @@ export async function expiryNoticesFor(
       or (audience='instanceAdmins' and (p.instance_admin or exists(select 1 from editors where scope='instance' and role='admin')))
     ) order by "expiryDate","ruleId",notice.kind`.execute(db)
   ).rows;
+}
+
+// A notice is the receipt of an announcement. The Inbox resolves its audience
+// again from the current Rule owner, Coverage and Scopes (ADR 0012). The
+// owner counts only where the producer addressed the owner. A Policy denial
+// stays while the tool's Submit of that Rule interval remains blocked. Any
+// other hold ends once the tool has prepared that interval's Change set.
+export async function currentExpiryNoticesFor(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  access: CoverageAccess,
+) {
+  const notices = (
+    await sql<{
+      ruleId: string;
+      expiryDate: string;
+      kind: "upcoming" | "held";
+      reason: string | null;
+      owner: boolean;
+    }>`select n.rule_id as "ruleId", n.expiry_date::text as "expiryDate", n.kind, min(n.reason) as reason,
+    bool_or(n.audience in ('user','group') and case r.value#>>'{owner,kind}'
+      when 'user' then p.kind='user' and lower(r.value#>>'{owner,id}')=lower(p.object_id)
+      when 'group' then lower(r.value#>>'{owner,id}')=any(p.groups) else false end is true) as owner
+    from rule_expiry_notice n join rule_base_value r on r.kind='rule' and r.id=n.rule_id and r.end_version is null
+    cross join (${activePrincipal(tenant, actor, true)}) p
+    where n.tenant_id=${tenant} and r.value->>'enabled'='true' and r.value->>'expiryDate'=to_char(n.expiry_date,'YYYY-MM-DD')
+      and (n.reason is distinct from 'policyDenied' or exists(select from rule_expiry_action a
+        join change_set s on s.id=a.set_id join change_set_submission u on u.set_id=s.id and u.revision=s.revision
+        where a.tenant_id=n.tenant_id and a.rule_id=n.rule_id and a.rule_version=r.first_version and u.policy_pending
+          and not s.discarded and not exists(select from version_commit v where v.set_id=s.id)))
+      and (n.kind<>'held' or n.reason='policyDenied' or not exists(select from rule_expiry_action a
+        where a.tenant_id=n.tenant_id and a.rule_id=n.rule_id and a.rule_version=r.first_version))
+    group by n.rule_id,n.expiry_date,n.kind
+    order by "expiryDate","ruleId",n.kind`.execute(db)
+  ).rows;
+  if (!notices.length) return [];
+  const version = (await latestVersion(db)).number;
+  const values = await baseline(db, version, {
+    ids: notices.map((n) => n.ruleId),
+    ruleOrder: false,
+    kinds: ["zone", "address", "service", "serviceGroup"],
+  });
+  const stored = await db
+    .selectFrom("version_translation")
+    .select(["inventory", "internal_address_space"])
+    .where("version", "=", version)
+    .executeTakeFirst();
+  const base = {
+    ...values,
+    internalAddressSpace: [
+      ...(stored?.internal_address_space ?? defaultInternalAddressSpace),
+    ],
+  };
+  const inventory = pinnedInventory(stored?.inventory, base.zones, []);
+  const visible = access.instance
+    ? undefined
+    : readableRules(
+        base,
+        inventory,
+        new Set(base.zones.filter(access.canReadZone).map((z) => z.id)),
+        await authoredRules(db, tenant, actor.id, version),
+        new Set(),
+      ).visible;
+  const rules = new Map(base.rules.map((r) => [r.id, r]));
+  const nodes = await scopeNodes(db, tenant);
+  const editable = new Set(
+    base.zones
+      .filter((z) =>
+        hasRole(access.grants, "editor", committedZonePath(nodes, z)),
+      )
+      .map((z) => z.id),
+  );
+  let coverage: ReturnType<typeof resolveCoverage> | undefined;
+  return notices.filter((n) => {
+    if (visible && !visible.has(n.ruleId)) return false;
+    if (n.owner) return true;
+    if (n.kind === "held") return hasRole(access.grants, "admin", ["instance"]);
+    const rule = rules.get(n.ruleId);
+    coverage ??= resolveCoverage(base, stored?.inventory ?? inventory);
+    return (
+      rule &&
+      [...destinationZones(rule, coverage, !stored)].some((id) =>
+        editable.has(id),
+      )
+    );
+  });
 }
 
 /** Take the tool's proposed deny edit into the human's ordinary private

@@ -452,9 +452,12 @@ export async function submitPreparedExpiries(
       if (!live.rows.length) return;
       if (blocked) {
         if (row.rule === null) return;
+        // An earlier tool-path or translation hold already owns this key.
         const notice =
           await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
-       values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied') on conflict do nothing returning 1`.execute(
+       values(${tenant},${row.rule},${row.expiry},'held','instanceAdmins',${tenant},'policyDenied')
+       on conflict(tenant_id,rule_id,expiry_date,kind,audience,recipient_id) do update set reason=excluded.reason
+       where rule_expiry_notice.reason is distinct from excluded.reason returning 1`.execute(
             trx,
           );
         if (!notice.rows.length) return;

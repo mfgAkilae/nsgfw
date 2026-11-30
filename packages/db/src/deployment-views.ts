@@ -100,6 +100,28 @@ function visibility(tenant: string, grants: AccessGrant[]) {
 const summaryColumns = sql`j.environment_id as "environmentId",j.name as "environmentName",
   j.version,j.status,j.error,j.actor_name as actor,j.description,j.committed_at as "committedAt",
   counts.total as "totalWrites", counts.confirmed as "confirmedWrites"`;
+
+export async function failedDeploymentsFor(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+  actor: string,
+) {
+  const administrators = grants.filter((grant) => grant.role === "admin");
+  return (
+    await sql<{
+      environmentId: string;
+      version: number;
+      environmentName: string;
+    }>`
+    with ${visibility(tenant, grants)}
+    select j.environment_id as "environmentId",j.version,j.name as "environmentName"
+    from jobs j join version_commit v on v.number=j.version join change_set s on s.id=v.set_id
+    where j.status='failed' and (v.actor_id=${actor} or s.owner_id=${actor}
+      or (j.environment_id,j.version) in (with ${visibility(tenant, administrators)} select environment_id,version from jobs))
+    order by j.version desc,j.name,j.environment_id`.execute(db)
+  ).rows;
+}
 const writeCounts = sql`cross join lateral (
   select count(*)::int as total, (count(*) filter(where w.status='confirmed'))::int as confirmed
   from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
@@ -184,10 +206,12 @@ function retryStateQuery(tenant: string, grants: AccessGrant[], key: Key) {
   return sql<RetryState>`with ${editable}, failures as (
     select w.id,w.scopes,exists(select from visible_writes v where (v.environment_id,v.version,v.id)=(w.environment_id,w.version,w.id)) editable
     from arm_resource_write w where w.environment_id=${key.environmentId} and w.version=${key.version}
-      and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'))
+        and (w.status='uncertain' or (w.status='failed' and w.error is distinct from 'Dependency failed.'
+          and w.error is distinct from 'Managed ASG member steps required.'))
   )
   select c.set_id as "setId",c.ticket,r.version is not null as queued,exists(select from envs where id=d.environment_id and whole) as whole,
-    (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures))) and r.version is null and
+      (d.status='failed' or (d.status in ('running','waiting') and exists(select from failures)))
+        and (d.error is distinct from 'Managed ASG member steps required.' or exists(select from failures)) and r.version is null and
        not exists(select from arm_deployment later where later.environment_id=d.environment_id and later.version>d.version) eligible,
     coalesce((select jsonb_agg(to_jsonb(f)) from failures f),'[]'::jsonb) failures
   from arm_deployment d join environment e on e.id=d.environment_id join version_commit c on c.number=d.version
@@ -247,7 +271,13 @@ export async function deploymentDetail(
       where z.kind='zone' and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
     )
-    select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry, coalesce((
+    select ${summaryColumns},j.plan_version as "planVersion", to_jsonb(retry) as retry,
+    coalesce((select jsonb_agg(jsonb_build_object('position',s.position,'number',s.pull->'number',
+      'url',s.pull->'url','status',s.status,'autoMerge',coalesce(e.repository_allows_auto_merge,false) and coalesce((e.terraform_settings->>'autoMerge')::boolean,false)) order by s.position)
+      from terraform_stage s join environment e on e.id=s.environment_id
+      join envs permitted on permitted.id=e.id and permitted.whole
+      where s.environment_id=j.environment_id and s.version=j.version and s.pull is not null),'[]'::jsonb) as "terraformPullRequests",
+    coalesce((
       select jsonb_agg(to_jsonb(item) order by item.position,item.id) from (
         select w.id,(row_number() over(order by w.position,w.id)-1)::int as position,w.resource_id as "resourceId",w.kind,w.status,w.error,w.last_error as "lastError", (select count(*)::int from audit_entry a join version_commit c on c.set_id=a."setId"
             where c.number=w.version and a."tenantId"=${tenant} and a.action='armResourceWrite' and a.result='sending'

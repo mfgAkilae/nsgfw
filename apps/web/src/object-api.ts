@@ -18,7 +18,16 @@ export function writeObject(
       method: verb === "delete" ? "DELETE" : "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
-        verb === "delete" ? { token } : { token, verb, object },
+        verb === "delete"
+          ? { token }
+          : {
+              token,
+              verb,
+              object:
+                object.kind === "managedAsg"
+                  ? { ...object, workloads: object.workloads.map((w) => w.id) }
+                  : object,
+            },
       ),
     },
   ).then(afterDraftWrite);

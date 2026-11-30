@@ -21,7 +21,7 @@ export async function applyHandover(
       since: Date | null;
     }>`select h.previous_instances previous,h.new_instance current,h.approved_actor actor,h.approved_by name,r.since
       from recovery_handover h join environment e on e.id=h.environment_id cross join instance_recovery r cross join nsgfw_instance i
-      where h.environment_id=${environmentId} and e.tenant_id=${tenant} and e.inventory='verified' and not r.check_pending and not r.identity_pending
+      where h.environment_id=${environmentId} and e.tenant_id=${tenant} and e.inventory='verified' and e.deployment_mode='ARM' and not r.check_pending and not r.identity_pending
       and r.checked_at>now()-interval '24 hours' and h.approved_actor is not null and h.confirmed_at is null and h.new_instance=i.id and i.id=${instanceId}
       for update of h for share of e`.execute(trx);
     if (!approval) throw Error("Handover requires approval");
