@@ -861,6 +861,9 @@ const tags = { "nsgfw-managed-by": recoveryOwner, "nsgfw-version": "1" };
 if (recoverImport && marked) {
   marked.recoveryMarkers = tags;
   recoverImport.managedNsgs = [{ owner: recoveryOwner, snapshot: marked }];
+  // A current reader always reports the workload catalog. 039c rejects a
+  // complete read without it after the cataloged onboarding read above.
+  recoverImport.workloadCatalogComplete = true;
   await saveNetworkRead(db, zone.environmentId, 1, recoverImport);
 }
 const restricted =
