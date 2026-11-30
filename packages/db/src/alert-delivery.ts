@@ -37,16 +37,25 @@ export async function deliverDueAlerts(
       const [row] = (
         await sql<AlertMessage & { channel: unknown; current: boolean }>`
         select a.id,a.kind,a.subject,a.detail,a.channel,
-          (a.channel=s.overrides->'alertChannel') is true and
           (a.kind<>'waitingChangeSet' or exists(select from change_set_submission u join change_set c on c.id=u.set_id
-            where u.set_id::text=a.subject and u.revision::text=a.detail and not c.discarded and not u.policy_pending
+            where u.set_id::text=a.subject and u.submitted_at=a.submitted_at and not c.discarded and not u.policy_pending
             and not exists(select from version_commit v where v.set_id=u.set_id))) as current
-        from alert_delivery a left join instance_settings s using(tenant_id)
+        from alert_delivery a
         where tenant_id=${tenant} and a.status in ('pending','retry') and a.due_at<=clock_timestamp()
         order by a.due_at,a.id limit 1 for update of a skip locked`.execute(trx)
       ).rows;
       if (!row) return false;
-      if (!row.current) {
+      // Settings writers update this row. A writer that holds it first makes
+      // READ COMMITTED recheck its committed channel; a later one waits for this ACK.
+      const currentChannel =
+        row.current &&
+        (
+          await sql`select 1 from instance_settings where tenant_id=${tenant}
+          and overrides->'alertChannel'=${JSON.stringify(row.channel)}::jsonb for share`.execute(
+            trx,
+          )
+        ).rows.length > 0;
+      if (!currentChannel) {
         await sql`update alert_delivery set status='cancelled' where id=${row.id}`.execute(
           trx,
         );

@@ -7,9 +7,15 @@ import {
 import { committedZonePath } from "./access.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { ruleBaseSchema, type Rule, type RuleBase } from "@nsgfw/model";
+import {
+  defaultInternalAddressSpace,
+  ruleBaseSchema,
+  type Rule,
+  type RuleBase,
+} from "@nsgfw/model";
 import {
   evaluateToolPaths,
+  readableRules,
   resolveCoverage,
   translateDraft,
 } from "@nsgfw/engine";
@@ -39,6 +45,8 @@ import {
   type AccessActor,
 } from "./access.js";
 import { type AuditEvent } from "@nsgfw/model";
+import { authoredRules, type CoverageAccess } from "./coverage-access.js";
+import { pinnedInventory } from "./zone-onboarding.js";
 import { versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
@@ -98,6 +106,18 @@ async function expiryBaseline(db: Db, version: number) {
   });
   const snapshot = pinned && { base, ...pinned.stored };
   return { base, snapshot };
+}
+
+function destinationZones(
+  rule: Rule,
+  coverage: ReturnType<typeof resolveCoverage>,
+  missingSnapshot: boolean,
+) {
+  return new Set(
+    coverage
+      .addressMembers(rule.destination, missingSnapshot)
+      .flatMap((member) => [...member.zones]),
+  );
 }
 
 function denyImpact(
@@ -311,11 +331,11 @@ async function processRule(
       applicationGatewayV2SubnetIds: [],
       outsideZonePrefixes: [],
     };
-    const destinations = resolveCoverage(base, inventory).addressMembers(
-      rule.destination,
+    const zones = destinationZones(
+      rule,
+      resolveCoverage(base, inventory),
       !snapshot,
     );
-    const zones = new Set(destinations.flatMap((member) => [...member.zones]));
     for (const zone of zones)
       recorded += await notice("upcoming", "zoneEditors", zone);
     if (recorded)
@@ -595,7 +615,6 @@ export async function expiryNoticesFor(
   db: Db,
   tenant: string,
   actor: AccessActor,
-  liveOnly = false,
 ) {
   return (
     await sql<{
@@ -604,7 +623,7 @@ export async function expiryNoticesFor(
       kind: "upcoming" | "held";
       reason: string | null;
     }>`with recursive principal as (
-    ${activePrincipal(tenant, actor, liveOnly)}
+    ${activePrincipal(tenant, actor)}
   ), editors(scope,role) as (
     select a.scope,a.role from scope_assignment a cross join principal p
       where a.tenant_id=${tenant} and a.role in ('editor','approver','admin')
@@ -614,19 +633,87 @@ export async function expiryNoticesFor(
     union select n.key,e.role from access_scope n join editors e on e.scope=n.parent where n.tenant_id=${tenant}
   )
     select distinct rule_id as "ruleId",expiry_date::text as "expiryDate",notice.kind,reason
-    from rule_expiry_notice notice cross join principal p where tenant_id=${tenant}
-    ${
-      liveOnly
-        ? sql`and exists(select from rule_base_value r where r.kind='rule' and r.id=notice.rule_id
-      and r.end_version is null and r.value->>'enabled'='true' and r.value->>'expiryDate'=to_char(notice.expiry_date,'YYYY-MM-DD'))`
-        : sql``
-    } and (
+    from rule_expiry_notice notice cross join principal p where tenant_id=${tenant} and (
       (audience='user' and p.kind='user' and lower(recipient_id)=lower(p.object_id))
       or (audience='group' and lower(recipient_id)=any(p.groups))
       or (audience='zoneEditors' and (p.instance_admin or exists(select 1 from editors where scope='instance') or 'zone:'||recipient_id in (select scope from editors)))
       or (audience='instanceAdmins' and (p.instance_admin or exists(select 1 from editors where scope='instance' and role='admin')))
     ) order by "expiryDate","ruleId",notice.kind`.execute(db)
   ).rows;
+}
+
+// A notice is the receipt of an announcement. The Inbox resolves its audience
+// again from the current Rule owner, Coverage and Scopes (ADR 0012).
+export async function currentExpiryNoticesFor(
+  db: Db,
+  tenant: string,
+  actor: AccessActor,
+  access: CoverageAccess,
+) {
+  const notices = (
+    await sql<{
+      ruleId: string;
+      expiryDate: string;
+      kind: "upcoming" | "held";
+      owner: boolean;
+    }>`select distinct n.rule_id as "ruleId", n.expiry_date::text as "expiryDate", n.kind,
+    case r.value#>>'{owner,kind}' when 'user' then p.kind='user' and lower(r.value#>>'{owner,id}')=lower(p.object_id)
+      when 'group' then lower(r.value#>>'{owner,id}')=any(p.groups) else false end is true as owner
+    from rule_expiry_notice n join rule_base_value r on r.kind='rule' and r.id=n.rule_id and r.end_version is null
+    cross join (${activePrincipal(tenant, actor, true)}) p
+    where n.tenant_id=${tenant} and r.value->>'enabled'='true' and r.value->>'expiryDate'=to_char(n.expiry_date,'YYYY-MM-DD')
+    order by "expiryDate","ruleId",n.kind`.execute(db)
+  ).rows;
+  if (!notices.length) return [];
+  const version = (await latestVersion(db)).number;
+  const values = await baseline(db, version, {
+    ids: notices.map((n) => n.ruleId),
+    ruleOrder: false,
+    kinds: ["zone", "address", "service", "serviceGroup"],
+  });
+  const stored = await db
+    .selectFrom("version_translation")
+    .select(["inventory", "internal_address_space"])
+    .where("version", "=", version)
+    .executeTakeFirst();
+  const base = {
+    ...values,
+    internalAddressSpace: [
+      ...(stored?.internal_address_space ?? defaultInternalAddressSpace),
+    ],
+  };
+  const inventory = pinnedInventory(stored?.inventory, base.zones, []);
+  const visible = access.instance
+    ? undefined
+    : readableRules(
+        base,
+        inventory,
+        new Set(base.zones.filter(access.canReadZone).map((z) => z.id)),
+        await authoredRules(db, tenant, actor.id, version),
+        new Set(),
+      ).visible;
+  const rules = new Map(base.rules.map((r) => [r.id, r]));
+  const nodes = await scopeNodes(db, tenant);
+  const editable = new Set(
+    base.zones
+      .filter((z) =>
+        hasRole(access.grants, "editor", committedZonePath(nodes, z)),
+      )
+      .map((z) => z.id),
+  );
+  const coverage = resolveCoverage(base, stored?.inventory ?? inventory);
+  return notices.filter((n) => {
+    if (visible && !visible.has(n.ruleId)) return false;
+    if (n.owner) return true;
+    if (n.kind === "held") return hasRole(access.grants, "admin", ["instance"]);
+    const rule = rules.get(n.ruleId);
+    return (
+      rule &&
+      [...destinationZones(rule, coverage, !stored)].some((id) =>
+        editable.has(id),
+      )
+    );
+  });
 }
 
 /** Take the tool's proposed deny edit into the human's ordinary private

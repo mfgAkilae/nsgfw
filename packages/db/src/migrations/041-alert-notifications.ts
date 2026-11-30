@@ -13,6 +13,7 @@ export async function up(db: Kysely<unknown>) {
         when 'email' then channel=jsonb_build_object('kind','email','address',channel->'address')
           and coalesce(channel->>'address' ~ '^[^[:space:]/:@]+@[^[:space:]/:@]+$', false)
         else false end),
+    submitted_at timestamptz,
     created_at timestamptz not null default clock_timestamp(),
     attempts integer not null default 0,
     status text not null default 'pending' check(status in ('pending','retry','sent','cancelled')),
@@ -29,8 +30,13 @@ export async function up(db: Kysely<unknown>) {
   await sql`create unique index alert_expiry_once on alert_delivery(tenant_id,subject,detail) where kind='expiryNotice'`.execute(
     db,
   );
+  // Rebase and Policy refresh keep a Submission's submitted_at. A person or the
+  // tool sets it again when they submit, so it identifies one waiting period.
+  await sql`create unique index alert_waiting_once on alert_delivery(tenant_id,subject,submitted_at) where kind='waitingChangeSet'`.execute(
+    db,
+  );
   await sql`create function capture_alert() returns trigger language plpgsql security definer as $$
-    declare tenant text; subject text; detail text;
+    declare tenant text; subject text; detail text; submitted timestamptz;
     begin
       case tg_table_name
         when 'arm_deployment' then
@@ -41,12 +47,20 @@ export async function up(db: Kysely<unknown>) {
           subject:=new.resource_id; detail:=new.environment_id;
         when 'change_set_submission' then
           select tenant_id into strict tenant from change_set where id=new.set_id;
-          subject:=new.set_id; detail:=new.revision;
+          -- The tool commits a proven closing Adopt without a person unless its
+          -- Preview holds a tool path.
+          if exists(select from change_set s where s.id=new.set_id and s.owner_id='tool:inventory-adopt'
+              and s.inventory_adopt @> '{"closesOnly":true}'::jsonb
+              and not exists(select from change_set_preview p where p.set_id=s.id and p.revision=new.revision
+                and p.result#>>'{toolPaths,hold}' is not null)) then
+            return null;
+          end if;
+          subject:=new.set_id; detail:=new.revision; submitted:=new.submitted_at;
         when 'rule_expiry_notice' then
           tenant:=new.tenant_id; subject:=new.rule_id; detail:=new.kind||' '||to_char(new.expiry_date,'YYYY-MM-DD');
       end case;
-      insert into alert_delivery(tenant_id,kind,subject,detail,channel)
-        select tenant,tg_argv[0],subject,detail,overrides->'alertChannel' from instance_settings
+      insert into alert_delivery(tenant_id,kind,subject,detail,channel,submitted_at)
+        select tenant,tg_argv[0],subject,detail,overrides->'alertChannel',submitted from instance_settings
         where tenant_id=tenant and overrides->'alertChannel'->>'kind' in ('email','webhook')
         on conflict do nothing;
       return null;
@@ -66,16 +80,16 @@ export async function up(db: Kysely<unknown>) {
   await sql`create trigger alert_drift after insert on resource_drift for each row execute function capture_alert('newDrift')`.execute(
     db,
   );
-  await sql`create trigger alert_drift_baseline after update on resource_drift for each row
-    when(old.baseline is distinct from new.baseline) execute function capture_alert('newDrift')`.execute(
-    db,
-  );
+  // The Drift producer reports a detection when the checkpoint or its differences change.
+  await sql`create trigger alert_drift_change after update on resource_drift for each row
+    when(old.baseline is distinct from new.baseline or old.differences is distinct from new.differences)
+    execute function capture_alert('newDrift')`.execute(db);
   await sql`create trigger alert_submission after insert on change_set_submission for each row
     when(not new.policy_pending) execute function capture_alert('waitingChangeSet')`.execute(
     db,
   );
   await sql`create trigger alert_resubmission after update on change_set_submission for each row
-    when(not new.policy_pending and (old.policy_pending or old.submitted_at<>new.submitted_at or old.revision<>new.revision))
+    when(not new.policy_pending and (old.policy_pending or old.submitted_at is distinct from new.submitted_at))
     execute function capture_alert('waitingChangeSet')`.execute(db);
   await sql`create trigger alert_expiry after insert on rule_expiry_notice for each row execute function capture_alert('expiryNotice')`.execute(
     db,

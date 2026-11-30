@@ -51,7 +51,11 @@ export function updateInstanceSettings(
   return auditTransaction(db, async (trx, record) => {
     await lockAccess(trx, true);
     if (
-      !hasRole(await sessionGrants(trx, tenant, actor), "admin", ["instance"])
+      !hasRole(
+        await sessionGrants(trx, tenant, actor, "alertChannel" in patch),
+        "admin",
+        ["instance"],
+      )
     )
       return 403;
     const current = await instanceSettings(trx, tenant, contact);

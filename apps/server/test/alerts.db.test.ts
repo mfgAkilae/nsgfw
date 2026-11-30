@@ -15,6 +15,7 @@ import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import { alertTransport } from "../src/alerts.js";
 import { alertInbox, configureAlerts } from "./alert-fixture.js";
 import {
+  addSecondZone,
   address,
   allowCommit,
   app,
@@ -59,6 +60,22 @@ async function grant(id: string, role: string, scope = "instance") {
     db,
   );
 }
+const lockWaiter = async (statement: string) =>
+  (
+    await sql<{
+      waiting: boolean;
+    }>`select exists(select from pg_stat_activity where wait_event_type='Lock' and query ilike ${statement}) as waiting`.execute(
+      db,
+    )
+  ).rows[0]?.waiting;
+const changeChannel = (cookies: Cookies, alertChannel: unknown) =>
+  app.inject({
+    method: "PATCH",
+    url: "/api/instance/settings",
+    headers: { origin },
+    cookies,
+    payload: { alertChannel },
+  });
 
 it("sends failed Deployment and expiry alerts through the configured email alert channel and projects only current recipients", async () => {
   const admin = await session(randomUUID());
@@ -458,4 +475,164 @@ it("uses TLS and a backend Key Vault password for the SMTP alert transport", asy
     }),
   );
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("projects expiry notices to the current Rule owner and current destination Zone editors only", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await addSecondZone("second");
+  const formerOwnerId = randomUUID(),
+    newOwnerId = randomUUID(),
+    editorId = randomUUID();
+  await grant(formerOwnerId, "viewer", "zone:" + zone.id);
+  await grant(newOwnerId, "viewer", "zone:second");
+  await grant(editorId, "editor", "zone:" + zone.id);
+  await grant(editorId, "viewer", "zone:second");
+  const formerOwner = await session(formerOwnerId, false),
+    newOwner = await session(newOwnerId, false),
+    editor = await session(editorId, false);
+  const day = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const placed = await edit(admin, "temporary", "Temporary access", "create", {
+    source: ["second"],
+    destination: [zone.id],
+    owner: { kind: "user", id: formerOwnerId },
+    expiryDate: day,
+  });
+  expect((await post(app, admin, placed)).statusCode).toBe(201);
+  await runRuleExpiry(db, { tenantId });
+  const notice: unknown = expect.objectContaining({
+    kind: "expiryNotice",
+    ruleId: "temporary",
+    expiryDate: day,
+    notice: "upcoming",
+  });
+  expect(await alertInbox(formerOwner)).toEqual([notice]);
+  expect(await alertInbox(editor)).toEqual([notice]);
+  expect(await alertInbox(newOwner)).toEqual([]);
+  const moved = await edit(admin, "temporary", "Temporary access", "edit", {
+    source: ["second"],
+    destination: ["second"],
+    owner: { kind: "user", id: newOwnerId },
+    expiryDate: day,
+  });
+  expect((await post(app, admin, moved)).statusCode).toBe(201);
+  expect(await alertInbox(formerOwner)).toEqual([]);
+  expect(await alertInbox(editor)).toEqual([]);
+  expect(await alertInbox(newOwner)).toEqual([notice]);
+});
+
+it("holds a channel change until the claimed delivery attempt reaches its destination", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "json",
+    secretName: "previous",
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const events: string[] = [];
+  let resume = () => {};
+  const paused = new Promise<void>((resolve) => (resume = resolve));
+  let entered = () => {};
+  const lookup = new Promise<void>((resolve) => (entered = resolve));
+  const transport = alertTransport(
+    { NSGFW_KEY_VAULT_NAME: vault },
+    tokens,
+    async (url) => {
+      if (String(url).startsWith(`https://${vault}.vault.azure.net/`)) {
+        entered();
+        await paused;
+        return Response.json({ value: "https://previous.example.test/hook" });
+      }
+      events.push("sent " + String(url));
+      return new Response(null, { status: 204 });
+    },
+  );
+  const delivery = deliverDueAlerts(db, tenantId, transport);
+  try {
+    await lookup;
+    const patch = changeChannel(admin, null).then((result) => {
+      events.push("patched " + String(result.statusCode));
+    });
+    await expect
+      .poll(() => lockWaiter("insert into instance_settings%"), {
+        timeout: 10000,
+      })
+      .toBe(true);
+    expect(events).toEqual([]);
+    resume();
+    await Promise.all([delivery, patch]);
+  } finally {
+    resume();
+    await delivery;
+  }
+  expect(events).toEqual([
+    "sent https://previous.example.test/hook",
+    "patched 204",
+  ]);
+  expect((await history(admin))[0]).toMatchObject({
+    status: "sent",
+    attempts: 1,
+  });
+});
+
+it("cancels a claimed delivery when a committed channel change already owned the settings row", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, { kind: "email", address: recipient });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const sent: string[] = [];
+  let patch: ReturnType<typeof changeChannel> | undefined;
+  let delivery: Promise<void> | undefined;
+  await db.transaction().execute(async (audit) => {
+    // The PATCH appends its audit entry under this lock after it has updated the row.
+    await sql`select pg_advisory_xact_lock(1314080582, 65)`.execute(audit);
+    patch = changeChannel(admin, {
+      kind: "email",
+      address: "replacement@example.test",
+    });
+    await expect
+      .poll(() => lockWaiter("select pg_advisory_xact_lock%"), {
+        timeout: 10000,
+      })
+      .toBe(true);
+    delivery = deliverDueAlerts(db, tenantId, (_channel, message) => {
+      sent.push(message.id);
+      return Promise.resolve();
+    });
+    await expect
+      .poll(() => lockWaiter("%from instance_settings%for share%"), {
+        timeout: 10000,
+      })
+      .toBe(true);
+  });
+  expect((await patch)?.statusCode).toBe(204);
+  await delivery;
+  expect(sent).toEqual([]);
+  expect((await history(admin))[0]).toMatchObject({
+    kind: "test",
+    status: "cancelled",
+    attempts: 0,
+  });
+});
+
+it("checks current group membership before an administrator changes the alert channel", async () => {
+  const memberId = randomUUID(),
+    admins = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},'instance','group',${admins},'admin','fixture')`.execute(
+    db,
+  );
+  const member = await session(memberId, false, [admins]);
+  await configureAlerts(member, { kind: "email", address: recipient });
+  await session(memberId, false, []);
+  expect((await changeChannel(member, null)).statusCode).toBe(403);
+  const owner = await session(randomUUID());
+  const [stored] = (
+    await sql<{
+      channel: unknown;
+    }>`select overrides->'alertChannel' as channel from instance_settings where tenant_id=${tenantId}`.execute(
+      db,
+    )
+  ).rows;
+  expect(stored?.channel).toEqual({ kind: "email", address: recipient });
+  expect((await changeChannel(owner, null)).statusCode).toBe(204);
 });

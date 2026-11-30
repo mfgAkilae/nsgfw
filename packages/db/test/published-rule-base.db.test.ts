@@ -85,7 +85,7 @@ it("rechecks version, current database visibility and transactional changes befo
     ).toEqual([
       "039a-rule-base-generation",
       "039b-external-asg",
-      "039b1-alert-notifications",
+      "041-alert-notifications",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {
