@@ -12,6 +12,7 @@ import {
 interface Slot {
   worker?: Worker;
   job?: PreviewClaim;
+  leaseLost?: true;
 }
 export function startPreviewPool(
   db: ReturnType<typeof openDatabase>,
@@ -26,6 +27,7 @@ export function startPreviewPool(
   async function cancel(slot: Slot) {
     const { worker, job } = slot;
     delete slot.job;
+    delete slot.leaseLost;
     delete slot.worker;
     if (worker) await worker.terminate();
     if (job) await releasePreview(db, job);
@@ -39,7 +41,10 @@ export function startPreviewPool(
     worker.unref();
     slot.worker = worker;
     worker.on("message", (claim: string) => {
-      if (worker === slot.worker && slot.job?.claim === claim) delete slot.job;
+      if (worker === slot.worker && slot.job?.claim === claim) {
+        delete slot.job;
+        delete slot.leaseLost;
+      }
     });
     worker.on("error", () => {
       /* exit releases this claim */
@@ -49,6 +54,7 @@ export function startPreviewPool(
       delete slot.worker;
       const job = slot.job;
       delete slot.job;
+      delete slot.leaseLost;
       if (job) void releasePreview(db, job).catch(() => undefined);
     });
     return worker;
@@ -59,8 +65,13 @@ export function startPreviewPool(
       if (closing) return;
       if (slot.job) {
         const active = slot.job;
-        if (!(await renewPreview(db, active)) && slot.job === active)
+        if (slot.leaseLost) {
           await cancel(slot);
+        } else if (!(await renewPreview(db, active)) && slot.job === active) {
+          // A successful finish removes the request before the worker posts its
+          // completion. Give that message one tick to arrive before terminating.
+          slot.leaseLost = true;
+        }
         continue;
       }
       if (empty) continue;
