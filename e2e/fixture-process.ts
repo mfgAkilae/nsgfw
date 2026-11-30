@@ -7,6 +7,15 @@ const forceExitAfterMs = fixtureStartupMs + 10_000;
 // Playwright charges setup and teardown to the same fixture timeout slot.
 export const fixtureTimeoutMs = fixtureStartupMs + forceExitAfterMs + 5_000;
 
+export function fixtureExitCode(server: ChildProcess): Promise<number | null> {
+  return new Promise((resolve) => {
+    // A parent-side IPC disconnect can suppress close even after exit.
+    // A spawn failure, on the other hand, can close without an exit event.
+    server.once("exit", resolve);
+    server.once("close", resolve);
+  });
+}
+
 export async function stopFixtureServer(
   server: ChildProcess,
   stopped: Promise<number | null>,
