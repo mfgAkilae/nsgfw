@@ -1,3 +1,4 @@
+import { withFixturePublicationLock } from "./fixture-publication.ts";
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { openDatabase } from "../packages/db/dist/index.js";
@@ -59,23 +60,25 @@ test("confirming an unchanged Reference selection preserves the revision and sto
   const db = openDatabase(process.env.DATABASE_URL, "migrate");
   const ids = ["z-" + randomUUID(), "a-" + randomUUID()];
   try {
-    await db
-      .insertInto("rule_base_value")
-      .values(
-        ids.map((id, i) => ({
-          kind: "address",
-          id,
-          first_version: 0,
-          end_version: null,
-          value: JSON.stringify({
-            kind: "ip",
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values(
+          ids.map((id, i) => ({
+            kind: "address",
             id,
-            name: i ? "Alpha ref" : "Zeta ref",
-            address: "192.0.2." + String(i + 1),
-          }),
-        })),
-      )
-      .execute();
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify({
+              kind: "ip",
+              id,
+              name: i ? "Alpha ref" : "Zeta ref",
+              address: "192.0.2." + String(i + 1),
+            }),
+          })),
+        )
+        .execute(),
+    );
     await signIn(page);
     const saved = await create(
       page,
@@ -115,11 +118,13 @@ test("confirming an unchanged Reference selection preserves the revision and sto
     ).toEqual([...ids, "builtin:any-address"]);
   } finally {
     try {
-      await db
-        .deleteFrom("rule_base_value")
-        .where("kind", "=", "address")
-        .where("id", "in", ids)
-        .execute();
+      await withFixturePublicationLock(db, (transaction) =>
+        transaction
+          .deleteFrom("rule_base_value")
+          .where("kind", "=", "address")
+          .where("id", "in", ids)
+          .execute(),
+      );
     } finally {
       await db.destroy();
     }
