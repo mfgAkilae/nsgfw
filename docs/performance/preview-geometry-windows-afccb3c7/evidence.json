@@ -1,0 +1,1960 @@
+{
+  "source": {
+    "base": "1da9b876154a27f01db12123e08e5604b0c19fe2",
+    "geometry": "bbdcfd95b0a70936986c54c81d81a493e9865b5b",
+    "merge": "6e113a5310cfdc85736d0943dd6e31c6f985c0be",
+    "tree": "afccb3c71d3e1ba4e2a7c073f3cfe2a2efe3ef2b",
+    "storeDonor": "sha256:29e56aea95416c191703602977477b83390ce481cf0e80a9ea790fecd94de556",
+    "nodeBase": "sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530",
+    "A": {
+      "tree": "3fd7670bc0ebc1c1360d6556366211b7cedb6636",
+      "tag": "nsgfw:128-wgs-afccb3c7-a",
+      "image": "sha256:6f75e2ce9aa71e466890df29dce330e9b652739d5c4cb42c14761ae8b56351c6"
+    },
+    "B": {
+      "tree": "afccb3c71d3e1ba4e2a7c073f3cfe2a2efe3ef2b",
+      "tag": "nsgfw:128-wgs-afccb3c7-b",
+      "image": "sha256:540cb911e2f077416fca0bbe0834c22607a78273eee9a1d161290c78b18d20e4"
+    }
+  },
+  "arms": {
+    "A": {
+      "run": "full-ae57e72c",
+      "headroom": {
+        "utc": "2026-11-30T04:39:37.5442898Z",
+        "hostAvailableMiB": 129417,
+        "commitFreeBytes": 77733609472,
+        "cFreeBytes": 27485102080,
+        "eFreeBytes": 1164839735296,
+        "vmAvailableKiB": 116438436,
+        "engine": [
+          "2",
+          "32",
+          "130665095168",
+          "linux"
+        ]
+      },
+      "preflight": [
+        "npipe:////./pipe/dockerDesktopLinuxEngine",
+        "linux 32 130665095168",
+        "sha256:6f75e2ce9aa71e466890df29dce330e9b652739d5c4cb42c14761ae8b56351c6 amd64 [\"nsgfw@sha256:6f75e2ce9aa71e466890df29dce330e9b652739d5c4cb42c14761ae8b56351c6\"]",
+        "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+      ],
+      "dockerState": {
+        "api": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\"}"
+        },
+        "client": {
+          "oomKilled": false,
+          "exit": 1,
+          "config": "2000000000 3221225472 {\"/tmp\":\"size=32m\"}"
+        },
+        "db": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\",\"/var/lib/postgresql/data\":\"size=2g\",\"/var/run/postgresql\":\"size=8m\"}"
+        },
+        "follow0": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow1": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow2": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow3": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "reference": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\"}"
+        },
+        "seed": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 6442450944 {\"/tmp\":\"size=32m\"}"
+        }
+      },
+      "seed": [
+        {
+          "phase": "starting baseline translation",
+          "zones": 20000,
+          "rules": 10000,
+          "objects": 10000
+        },
+        {
+          "phase": "seed translation",
+          "zones": 20000,
+          "ms": 766.434892,
+          "peakKiB": 380660
+        },
+        {
+          "phase": "seeding version",
+          "table": "rule_base_value",
+          "rows": 50000
+        },
+        {
+          "phase": "seeding version",
+          "table": "version_fact",
+          "rows": 180001
+        }
+      ],
+      "clientSummary": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 24675.064456,
+        "errors": 0,
+        "passed": false
+      },
+      "samples": [
+        {
+          "size": 1,
+          "id": "e-1-0-0",
+          "ms": 7931.34703,
+          "editMs": 788.6130950000006,
+          "set": "b73a8a64-208a-49f0-996d-177c9a794c74",
+          "revision": 1,
+          "pending": 23,
+          "putToReadyMs": 7142.733934999999,
+          "persistedSha256": "5f22d9d90aa4560fd295cd1f88ee9125e063c1a7c4e5b7a562fd8cc20a898249",
+          "referenceSha256": "5f22d9d90aa4560fd295cd1f88ee9125e063c1a7c4e5b7a562fd8cc20a898249",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-1",
+          "ms": 13907.241097999999,
+          "editMs": 1093.4006179999997,
+          "set": "f4ce5c82-979f-4428-a796-3f2692a82b45",
+          "revision": 1,
+          "pending": 62,
+          "putToReadyMs": 12813.840479999999,
+          "persistedSha256": "bc0827676e03b7e1755dd54931820fabf0435504dbfdf75475b8eba606f1a80c",
+          "referenceSha256": "bc0827676e03b7e1755dd54931820fabf0435504dbfdf75475b8eba606f1a80c",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 6727.288,
+            "elapsedMs": 5268.106230000001,
+            "cpuMs": 2346.982,
+            "threadId": 3,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-2",
+          "ms": 21272.784641,
+          "editMs": 2125.289035,
+          "set": "cc401c37-88d9-43d2-94b7-2f919b1e5804",
+          "revision": 1,
+          "pending": 114,
+          "putToReadyMs": 19147.495605999997,
+          "persistedSha256": "12014dac221508d8c081ddbde4bd460180f2590d09193862dd827890213c0983",
+          "referenceSha256": "12014dac221508d8c081ddbde4bd460180f2590d09193862dd827890213c0983",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 13916.66,
+            "elapsedMs": 4434.936029,
+            "cpuMs": 2377.704,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-3",
+          "ms": 9725.717491,
+          "editMs": 1218.273642,
+          "set": "715af78d-8f27-48b5-ae1d-abc89632c528",
+          "revision": 1,
+          "pending": 34,
+          "putToReadyMs": 8507.443849,
+          "persistedSha256": "a4001db278d5dfe57042771f46ec57aa036fdff1ae06ca5be28d77d4322b0556",
+          "referenceSha256": "a4001db278d5dfe57042771f46ec57aa036fdff1ae06ca5be28d77d4322b0556",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 7065.329,
+            "elapsedMs": 1312.4410019999996,
+            "cpuMs": 646.635,
+            "threadId": 2,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-4",
+          "ms": 11100.059848,
+          "editMs": 1348.8725509999995,
+          "set": "e47fbf84-e177-4b81-8684-a4bc6f146707",
+          "revision": 1,
+          "pending": 42,
+          "putToReadyMs": 9751.187297,
+          "persistedSha256": "6351b1d332e42e88ee14ecb212c854b544c52cdc26509b791a01dd6858f72d91",
+          "referenceSha256": "6351b1d332e42e88ee14ecb212c854b544c52cdc26509b791a01dd6858f72d91",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 8285.024,
+            "elapsedMs": 1345.8504439999997,
+            "cpuMs": 675.956,
+            "threadId": 2,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-5",
+          "ms": 15926.805908999999,
+          "editMs": 1661.1334769999994,
+          "set": "244c5c9b-a51b-47f9-bed1-6a8faeb92ac3",
+          "revision": 1,
+          "pending": 71,
+          "putToReadyMs": 14265.672432,
+          "persistedSha256": "61fc6edbd3990bd9f654d2530c94ec3609d39f6a64d780094add009b6153318c",
+          "referenceSha256": "61fc6edbd3990bd9f654d2530c94ec3609d39f6a64d780094add009b6153318c",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-6",
+          "ms": 22269.714081000002,
+          "editMs": 2575.9881539999997,
+          "set": "66614ec6-443d-42fb-b713-9ea03cf75693",
+          "revision": 1,
+          "pending": 126,
+          "putToReadyMs": 19693.725927000003,
+          "persistedSha256": "7af664dbb4bd9a00a31502590d169fcc934c5af1bbdda6b68e69baf23e73dc27",
+          "referenceSha256": "7af664dbb4bd9a00a31502590d169fcc934c5af1bbdda6b68e69baf23e73dc27",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 18765.975,
+            "elapsedMs": 877.0178589999996,
+            "cpuMs": 630.012,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-7",
+          "ms": 19413.373681999998,
+          "editMs": 1447.85214,
+          "set": "b1e5b37e-8b90-44e3-8127-fefb32b87af6",
+          "revision": 1,
+          "pending": 98,
+          "putToReadyMs": 17965.521542,
+          "persistedSha256": "11efce103d7da51f5e2a00718e7ef9230b157115d43afa1527695c16e8acb5e8",
+          "referenceSha256": "11efce103d7da51f5e2a00718e7ef9230b157115d43afa1527695c16e8acb5e8",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 11132.951,
+            "elapsedMs": 5867.121621999999,
+            "cpuMs": 2609.756,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-8",
+          "ms": 21979.814438,
+          "editMs": 2417.1426030000002,
+          "set": "ad480586-865b-457b-a715-6dfda26976f4",
+          "revision": 1,
+          "pending": 121,
+          "putToReadyMs": 19562.671835,
+          "persistedSha256": "629163b1cd42800499170e8bde65517ade9f0d3995eaa06b86b764c8c04f9f71",
+          "referenceSha256": "629163b1cd42800499170e8bde65517ade9f0d3995eaa06b86b764c8c04f9f71",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 18476.932,
+            "elapsedMs": 1127.4633869999998,
+            "cpuMs": 664.007,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-9",
+          "ms": 20809.242961,
+          "editMs": 2235.5541110000004,
+          "set": "44acb677-4c78-4fd7-b9e2-9346bbe49f36",
+          "revision": 1,
+          "pending": 109,
+          "putToReadyMs": 18573.68885,
+          "persistedSha256": "6f3c67a8cbf25405ac830ed4a953d08feda50fbba831d1ba28ded4939be6c28d",
+          "referenceSha256": "6f3c67a8cbf25405ac830ed4a953d08feda50fbba831d1ba28ded4939be6c28d",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 17208.573,
+            "elapsedMs": 1336.1374810000016,
+            "cpuMs": 774.073,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-10",
+          "ms": 12711.991952999999,
+          "editMs": 1552.5920919999999,
+          "set": "4282311c-76fc-4177-8144-40141340255e",
+          "revision": 1,
+          "pending": 50,
+          "putToReadyMs": 11159.399860999998,
+          "persistedSha256": "37375193f1c44876e6217acc6bf6c0cffbcc645cd166dbf2c7830fb3e0298ef3",
+          "referenceSha256": "37375193f1c44876e6217acc6bf6c0cffbcc645cd166dbf2c7830fb3e0298ef3",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-11",
+          "ms": 8324.625918,
+          "editMs": 961.3546839999999,
+          "set": "59060763-0680-49bf-9aa6-96a6bc521316",
+          "revision": 1,
+          "pending": 25,
+          "putToReadyMs": 7363.271234,
+          "persistedSha256": "862d701a244fcedfc80ed71c366d879a36000593350d42d9863eebb5f81cef28",
+          "referenceSha256": "862d701a244fcedfc80ed71c366d879a36000593350d42d9863eebb5f81cef28",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 45.723,
+            "elapsedMs": 6030.791571999998,
+            "cpuMs": 2926.518,
+            "threadId": 2,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-12",
+          "ms": 22773.534274999998,
+          "editMs": 2857.8865749999995,
+          "set": "53b4b7d5-dae6-42fe-b5a2-db9541e9d75f",
+          "revision": 1,
+          "pending": 131,
+          "putToReadyMs": 19915.647699999998,
+          "persistedSha256": "d2350447e1a3fac0bf8e4cb68ac57820c228305fa56d215d03534354bb7a38d7",
+          "referenceSha256": "d2350447e1a3fac0bf8e4cb68ac57820c228305fa56d215d03534354bb7a38d7",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 18903.395,
+            "elapsedMs": 757.3453719999998,
+            "cpuMs": 549.834,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-13",
+          "ms": 23054.339665,
+          "editMs": 2951.6583219999993,
+          "set": "29f27b64-2670-459a-af91-f82be6c30819",
+          "revision": 1,
+          "pending": 132,
+          "putToReadyMs": 20102.681343,
+          "persistedSha256": "d5fa5a20e847519b1e62a565691ff2808cad716b77abc98adad8c83e5a3cf765",
+          "referenceSha256": "d5fa5a20e847519b1e62a565691ff2808cad716b77abc98adad8c83e5a3cf765",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19201.78,
+            "elapsedMs": 738.2384280000006,
+            "cpuMs": 508.439,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-14",
+          "ms": 23688.965326,
+          "editMs": 3275.6753369999997,
+          "set": "9093fe8a-7cff-48eb-b2a1-c21c3d763a73",
+          "revision": 1,
+          "pending": 137,
+          "putToReadyMs": 20413.289989,
+          "persistedSha256": "c44ec350daadaf0b13aaf20c44911ae1e351db3417012f6df2d05224bff61024",
+          "referenceSha256": "c44ec350daadaf0b13aaf20c44911ae1e351db3417012f6df2d05224bff61024",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19873.007,
+            "elapsedMs": 556.619246000002,
+            "cpuMs": 427.86,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-15",
+          "ms": 24334.195567,
+          "editMs": 4362.121953999999,
+          "set": "3886af86-49de-4e2d-8753-698696aefe1e",
+          "revision": 1,
+          "pending": 141,
+          "putToReadyMs": 19972.073613,
+          "persistedSha256": "6774343b3f46c5ca86f519bc54d9afcec5416385ceea8e1b055c759d06130ef2",
+          "referenceSha256": "6774343b3f46c5ca86f519bc54d9afcec5416385ceea8e1b055c759d06130ef2",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19683.91,
+            "elapsedMs": 578.9128200000014,
+            "cpuMs": 447.651,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-16",
+          "ms": 24675.064456,
+          "editMs": 4186.708236,
+          "set": "2ecb06bb-1b00-492f-a01e-d6b265eb8c48",
+          "revision": 1,
+          "pending": 146,
+          "putToReadyMs": 20488.35622,
+          "persistedSha256": "d3e3fc0140314795e775f99d6bc217ca35930a64ef1f3727e8dd8786c72a9f43",
+          "referenceSha256": "d3e3fc0140314795e775f99d6bc217ca35930a64ef1f3727e8dd8786c72a9f43",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19984.105,
+            "elapsedMs": 598.1790619999992,
+            "cpuMs": 485.757,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-17",
+          "ms": 23413.464641000002,
+          "editMs": 3052.0942339999992,
+          "set": "be1e1768-ebfe-4172-97b1-70a11d79df19",
+          "revision": 1,
+          "pending": 133,
+          "putToReadyMs": 20361.370407000002,
+          "persistedSha256": "4fdb94ef5004854f9733a834b4e87ee888ffb04d33a687631b9069d529adca40",
+          "referenceSha256": "4fdb94ef5004854f9733a834b4e87ee888ffb04d33a687631b9069d529adca40",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19614.099,
+            "elapsedMs": 567.7230189999973,
+            "cpuMs": 433.363,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-18",
+          "ms": 23962.868077000003,
+          "editMs": 4005.4557959999993,
+          "set": "159f5a20-a884-4be8-b367-1abdf3ef1bcc",
+          "revision": 1,
+          "pending": 139,
+          "putToReadyMs": 19957.412281000004,
+          "persistedSha256": "9048593616e995618457461b66eea1068d5073c9c18eea524bdb6f18e410c4f3",
+          "referenceSha256": "9048593616e995618457461b66eea1068d5073c9c18eea524bdb6f18e410c4f3",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19586.274,
+            "elapsedMs": 569.9207009999991,
+            "cpuMs": 442.374,
+            "threadId": 4,
+            "geometry": null
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-19",
+          "ms": 25038.690768,
+          "editMs": 4528.678671999999,
+          "set": "0240dfe9-cfcb-427d-beff-0ffeec401de9",
+          "revision": 1,
+          "pending": 151,
+          "putToReadyMs": 20510.012096000002,
+          "persistedSha256": "2c7e6a9652b7d618bfa096fa0f3233ac347749017fe0012a7009581e519d8bbc",
+          "referenceSha256": "2c7e6a9652b7d618bfa096fa0f3233ac347749017fe0012a7009581e519d8bbc",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 20190.132,
+            "elapsedMs": 657.8952089999984,
+            "cpuMs": 444.885,
+            "threadId": 5,
+            "geometry": null
+          }
+        }
+      ],
+      "sequentialProbes": [
+        {
+          "phase": "v1-followup",
+          "id": "probe-v1-followup",
+          "set": "5d230383-f3b0-4fdc-bda7-26a8f9f6ad4c",
+          "revision": 1,
+          "persistedSha256": "61817d056fd9296bb8fe2e49d2498237ba02028e166c3143213bc38bdd3b5ca4",
+          "referenceSha256": "61817d056fd9296bb8fe2e49d2498237ba02028e166c3143213bc38bdd3b5ca4",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 58.771,
+            "elapsedMs": 537.9908580000047,
+            "cpuMs": 422.518,
+            "threadId": 5,
+            "geometry": null
+          }
+        },
+        {
+          "phase": "v2-change",
+          "id": "probe-v2-change",
+          "set": "a8a4807d-a35e-4fd8-a674-40cfa9683581",
+          "revision": 1,
+          "persistedSha256": "0fff9730591a0dc088d905fb137d233db6930aea44194ae35bc4cc1d9cf9bd7f",
+          "referenceSha256": "0fff9730591a0dc088d905fb137d233db6930aea44194ae35bc4cc1d9cf9bd7f",
+          "worker": null
+        },
+        {
+          "phase": "v2-postttl",
+          "id": "probe-v2-postttl",
+          "set": "942fc3b8-443f-426b-8b5e-690d58a99309",
+          "revision": 1,
+          "persistedSha256": "55a42cd38b6045cd84eeaa4b2626db1d5dc5d9f71a4616c0a7dba46047bd5e41",
+          "referenceSha256": "55a42cd38b6045cd84eeaa4b2626db1d5dc5d9f71a4616c0a7dba46047bd5e41",
+          "worker": {
+            "version": 2,
+            "wrote": true,
+            "dueToClaimMs": 84.585,
+            "elapsedMs": 8449.852251999997,
+            "cpuMs": 7085.66,
+            "threadId": 6,
+            "geometry": null
+          }
+        },
+        {
+          "phase": "v2-warm",
+          "id": "probe-v2-warm",
+          "set": "67764cc2-b173-472b-9b58-e791a0344fc2",
+          "revision": 1,
+          "persistedSha256": "d3a2bc1b3c3af5f3c44a0d122070e5aef4de69fda5ea48bc6d7934c992519049",
+          "referenceSha256": "d3a2bc1b3c3af5f3c44a0d122070e5aef4de69fda5ea48bc6d7934c992519049",
+          "worker": {
+            "version": 2,
+            "wrote": true,
+            "dueToClaimMs": 67.952,
+            "elapsedMs": 1795.729038999998,
+            "cpuMs": 1508.86,
+            "threadId": 6,
+            "geometry": null
+          }
+        }
+      ],
+      "apiSnapshots": [
+        {
+          "phase": "before-client",
+          "utc": 1796013678.3579733,
+          "current": 116609024,
+          "peak": 135249920,
+          "apiRssKiB": 157156,
+          "apiPeakRssKiB": 157156,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 1428732,
+            "user_usec": 1220545,
+            "system_usec": 208186,
+            "nr_periods": 19,
+            "nr_throttled": 1,
+            "throttled_usec": 23839,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "after-wave-and-REST-artifacts",
+          "utc": 1796013711.0115793,
+          "current": 1804931072,
+          "peak": 2048151552,
+          "apiRssKiB": 1765568,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 48146071,
+            "user_usec": 41756011,
+            "system_usec": 6390060,
+            "nr_periods": 346,
+            "nr_throttled": 158,
+            "throttled_usec": 18382085,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v1-followup",
+          "utc": 1796013714.2615912,
+          "current": 1836806144,
+          "peak": 2048151552,
+          "apiRssKiB": 1796868,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 49012241,
+            "user_usec": 42493313,
+            "system_usec": 6518927,
+            "nr_periods": 378,
+            "nr_throttled": 158,
+            "throttled_usec": 18382085,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-change",
+          "utc": 1796013722.095434,
+          "current": 1606193152,
+          "peak": 2048151552,
+          "apiRssKiB": 1573868,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 52768627,
+            "user_usec": 45953913,
+            "system_usec": 6814713,
+            "nr_periods": 456,
+            "nr_throttled": 161,
+            "throttled_usec": 18521934,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "idle-over-ttl",
+          "utc": 1796013787.5223393,
+          "current": 839491584,
+          "peak": 2048151552,
+          "apiRssKiB": 847568,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 53959458,
+            "user_usec": 46870791,
+            "system_usec": 7088667,
+            "nr_periods": 1100,
+            "nr_throttled": 162,
+            "throttled_usec": 18552527,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-postttl",
+          "utc": 1796013805.170542,
+          "current": 1281187840,
+          "peak": 2048151552,
+          "apiRssKiB": 1267792,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 68141164,
+            "user_usec": 59195945,
+            "system_usec": 8945218,
+            "nr_periods": 1276,
+            "nr_throttled": 170,
+            "throttled_usec": 19613570,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-warm",
+          "utc": 1796013814.3368144,
+          "current": 997154816,
+          "peak": 2048151552,
+          "apiRssKiB": 998844,
+          "apiPeakRssKiB": 1994208,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 71227547,
+            "user_usec": 61811435,
+            "system_usec": 9416111,
+            "nr_periods": 1367,
+            "nr_throttled": 171,
+            "throttled_usec": 19635621,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        }
+      ],
+      "waveUtc": {
+        "starting samples": "2026-11-30T04:41:24.293420235Z",
+        "database": "2026-11-30T04:41:49.349159260Z"
+      },
+      "wholeRunMinHeadroom": {
+        "windowsFreePhysicalKiB": 108468424,
+        "vmAvailableKiB": 109609504,
+        "cFreeBytes": 26876522496,
+        "eFreeBytes": 1164768079872
+      },
+      "postgresSampleBracket": {
+        "fromUtc": "2026-11-30T04:41:20+00:00",
+        "toUtc": "2026-11-30T04:41:53+00:00",
+        "usage_usec": 42298853,
+        "nr_periods": 321,
+        "nr_throttled": 167,
+        "throttled_usec": 58782929
+      },
+      "wavePostgresErrors": [],
+      "waveTimeoutsBySqlStart": {},
+      "claimAndPinnedStatements": [
+        {
+          "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as engine_version from version_commit where number=$2 ), modern as",
+          "calls": 5,
+          "rows": 900010,
+          "temp_blks_read": 65135,
+          "temp_blks_written": 65215,
+          "ms": 6492.021
+        },
+        {
+          "query": "with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from preview_request q using current_set s where q.set_id=s.id and q.",
+          "calls": 20,
+          "rows": 20,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 516.398
+        },
+        {
+          "query": "update preview_request set claim_until=clock_timestamp()+interval $4 where set_id=$1 and revision=$2 and claim=$3 returning set_id",
+          "calls": 429,
+          "rows": 426,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 84.394
+        },
+        {
+          "query": "with due as ( select set_id from preview_request where due_at <= clock_timestamp() and (claim is null or claim_until <= clock_timestamp()) order by due_at,set_id limit $1 for update skip locked ) update preview_request r",
+          "calls": 32,
+          "rows": 20,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 3.335
+        },
+        {
+          "query": "update preview_request set claim=$3,claim_until=$4,due_at=clock_timestamp()+interval $5 where set_id=$1 and claim=$2",
+          "calls": 3,
+          "rows": 0,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 0.097
+        }
+      ],
+      "processExit": {
+        "phase": "api process",
+        "userCPUTime": 61097710,
+        "systemCPUTime": 9123278,
+        "maxRSS": 1994208,
+        "sharedMemorySize": 0,
+        "unsharedDataSize": 0,
+        "unsharedStackSize": 0,
+        "minorPageFault": 1704684,
+        "majorPageFault": 2,
+        "swappedOut": 0,
+        "fsRead": 160,
+        "fsWrite": 0,
+        "ipcSent": 0,
+        "ipcReceived": 0,
+        "signalsCount": 0,
+        "voluntaryContextSwitches": 37011,
+        "involuntaryContextSwitches": 1295
+      },
+      "deployedStatements": [
+        {
+          "query": "with observed as not materialized ( select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value,d.ctid::text || $12 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible from only \"public\".\"deployed_state\"",
+          "calls": 5,
+          "rows": 200000,
+          "temp_blks_read": 54270,
+          "temp_blks_written": 54365,
+          "ms": 4403.128
+        },
+        {
+          "query": "with tuples as ( select d.ctid::text || $14 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible,d.kind,d.resource_id from only \"public\".\"deployed_state\" d join only \"public\".\"environment\" e on e.id=d.environm",
+          "calls": 15,
+          "rows": 15,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 2315.77
+        }
+      ],
+      "postgresFinal": [
+        "914997248",
+        "low 0",
+        "high 0",
+        "max 0",
+        "oom 0",
+        "oom_kill 0",
+        "oom_group_kill 0",
+        "usage_usec 182426497",
+        "user_usec 150056610",
+        "system_usec 32369886",
+        "nr_periods 3036",
+        "nr_throttled 167",
+        "throttled_usec 58782929",
+        "nr_bursts 0",
+        "burst_usec 0",
+        "200000 100000",
+        "4294967296",
+        "0"
+      ],
+      "waveQuantilesMs": {
+        "ms": {
+          "p50": 21272.784641,
+          "p95": 24675.064456
+        },
+        "editMs": {
+          "p50": 2235.5541110000004,
+          "p95": 4362.121953999999
+        },
+        "putToReadyMs": {
+          "p50": 19147.495605999997,
+          "p95": 20488.35622
+        }
+      },
+      "waveWorkerRecords": 17,
+      "workerQuantilesMs": {
+        "dueToClaimMs": {
+          "p50": 18765.975,
+          "p95": 20190.132
+        },
+        "elapsedMs": {
+          "p50": 877.0178589999996,
+          "p95": 6030.791571999998
+        },
+        "cpuMs": {
+          "p50": 630.012,
+          "p95": 2926.518
+        }
+      },
+      "rawDigests": {
+        "api.log": "e564b536ebedf954bf3812dddd401cac8b4eb0661a0dddf52902737b7afe8b5d",
+        "cleanup.log": "0f87fc13bacccd5574473e70ad13c506c4e603fb996f2c35ea1506bb4323c819",
+        "client.log": "2694018e39354d466e1ef5e4403625ae6439b0343ab0e243092e4dfd4625249b",
+        "db.log": "8f409068c56c8714db7f9fd1e1fffa4bf797d5a20d2ed15fc9dbd7a1f476678f",
+        "final-api.log": "c4a1b90d96725d8a728c8f770b5954decd764b0e4784c9aa021054f7d6a76f4d",
+        "final-db.log": "3f3e68d1c000bd95d0020c3d653836cc478c6a574a5bb611cc0318c3e0090e30",
+        "follow0.log": "c256f59c564377a7af0b6e9f0c97c3c479fbb5a73cd703fe4e05dcf0a57b10d2",
+        "follow1.log": "66ef97c0f96ca165fec291819f82e8e8570784972b4378efd284e1049b37ff04",
+        "follow2.log": "d48c0bcae6fb5fd6a8eeaeb07f5027b3b6e6ae2ca8b51cd0a897f11b426fd888",
+        "follow3.log": "65c2d26b88eb5ab3b5703a0decb78164438d432e38dd8baf0bc2844db61b7169",
+        "headroom.log": "7873af98bcfcb53fae170cbb90892ac46d960768f5b28ce8221aae1d84d34b0d",
+        "launch-api.log": "48062d9fe2571fc3589ec0d01cde72ba9951f40fd419bee6974d940f4dc2a422",
+        "launch-client.log": "e103a8457f89d1044a9272bca47bbdcc699e74b5a7495c4f3b5b580e1589615f",
+        "launch-db.log": "de77a9be5e3b4ba92b8c6387ce8631754ae3281d9bd2ba74614edc4c0268b1b2",
+        "launch-follow0.log": "3e49ca3a819ef92bc36ed0f8ea96d46a0aa85acf0a609a29aef2277bda0dae6a",
+        "launch-follow1.log": "6d9d3f5e84283129461c3c73d2b48f3b4cda37db5b294d40fdbb654b91a468d1",
+        "launch-follow2.log": "d72d91dbac69912ff8c1d288a413e2f032bfb4f9af67382978355fc7e7af0077",
+        "launch-follow3.log": "32013cde3fa665dfa51b14c436ba08e5c9c446d208c29f33d8b6af0fc6d9fed5",
+        "launch-reference.log": "9e863a618d78c6ccebeebcb558a7e3d79f5286f6142ae7ef4e0fc47d72355472",
+        "launch-seed.log": "7bf79e7181c3f394f7a87cfbd07977c8935909d3b0178146bf42779a8c372c5a",
+        "metrics-nsgfw-128-full-ae57e72c-api.log": "998c99765bfb9bc9c011c0d68e06e4f013233f5fee559b5fa1b71d6875313f89",
+        "metrics-nsgfw-128-full-ae57e72c-client.log": "00609de25f994da52dd8ee1c14f12ecc57d2c0530e6a85bf7ad99c6b9cf55e7b",
+        "metrics-nsgfw-128-full-ae57e72c-db.log": "2960912dc3f0142bb8bebdc9c6f24eaaafefd0777f8444bb164e872aeb0588f5",
+        "metrics-nsgfw-128-full-ae57e72c-follow0.log": "4d2978b293f0d6dcb6e529e71e59e22a0792e77edf920d6f69b658df3ceb9d9a",
+        "metrics-nsgfw-128-full-ae57e72c-follow1.log": "799ddb90a4448f8386e455e685d2ff3f3bfab8d5284753b4377006704c59102c",
+        "metrics-nsgfw-128-full-ae57e72c-follow2.log": "99f29a1fdc7f157cd8f8f649565e2b21751827d5da6a2a6af7e9fd08968bfbc7",
+        "metrics-nsgfw-128-full-ae57e72c-follow3.log": "8279b6faebd823039142b346300889163e05e489b5a8c8dfb6081e5fb7276f0c",
+        "metrics-nsgfw-128-full-ae57e72c-reference.log": "bc9f70db9441624db1d48e17322163f294dc1a8b0c4c597c2f322a0d69008a96",
+        "metrics-nsgfw-128-full-ae57e72c-seed.log": "a57dfed5feeedbb7de540d3299f29bc80f75750e2891226f590cafc0b064050c",
+        "network.log": "787f082b0cd48838bd983490de58460a5654379166f7aa80b8fabf836f08de2a",
+        "pg-waits.log": "97245f019a520a53d67fbdde3aa502d2a8e3009f60a18fb668dc614910c9d27f",
+        "preflight.log": "5aa0405dc4ae8d3c79f71b8b72e08df89355e03986bb451f62fd713a7d4743dc",
+        "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+        "readiness-reference.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "reference.log": "bddb6ceefe8eece18ea0a6c7f1b01bb2e84b7fbaea28d7129f1ea494064df123",
+        "release-reference.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "seed.log": "617d095912b15d70be898a555106822a3bcf729291a65f202ad5a75325e783c0",
+        "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+        "state-api.log": "5be632fe3f0087df49b002578c257bc8b6e67e586aa52648189642516d1d72bf",
+        "state-client.log": "ddd3b8c66f79bf6eaf2f34db26e18d601a73290dc1f512e59f525d85c0df5517",
+        "state-db.log": "5bc2b7a6b1dbc6d780abe89da43611ec9f56c6258cf5310eafbca2caa9289fbf",
+        "state-follow0.log": "f6ecb0c6bfd1583464f5b2fde46c1a70f6f34d18c7e6eb97b1c8cf64c4dfd171",
+        "state-follow1.log": "d57f03737365744048d2d205890f0962c64d570b6e0adea09b84d812f4238211",
+        "state-follow2.log": "b8a2f57e300d5c30d248adcda0308951f3fe627b99eafcf7ed4f265ad79eb9e0",
+        "state-follow3.log": "9e383ffac8437208cc846ec9dd5e370add4c2848a078bb66d0ac3c6b8d9f3e35",
+        "state-reference.log": "6d64fe9d72e6de304998a6473a17804886c762dd05958cc94c1fd5f1d6374cd4",
+        "state-seed.log": "5d33c46e68d5394dfe7c3350a5863161ef5c05166bf8d501ecdfad304114f1be"
+      },
+      "harnessDigests": {
+        "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+        "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+        "instrument.mjs": "11ce898dc2495d00a7b0d42f8ec6b15a6307818778f608b8f25cd92c0ec84403",
+        "preview.mjs": "1f4ed241e7a86fcd6fe0e4bf5763716b8a6b1230fbab8052a5965288091ecced",
+        "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+        "reference.mjs": "b643d9fc6262df61af9bf276a5fc0adb015155e1ca1c1d119b23dd99d9666906",
+        "retention.mjs": "162d69fb969a140762660a37f151040605894df455f521623be2efea3b030040",
+        "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+        "statements.mjs": "13e5a0a8ffb461db722adacd0b299a9b1c513693d3734aa7855f2ea27f58d83f",
+        "warm-follow-up.mjs": "be43c2fe3a196250c6f1604d58c0083f1ebce0d8a549e720f7f285c8719abe07"
+      }
+    },
+    "B": {
+      "run": "full-6204ab8b",
+      "headroom": {
+        "utc": "2026-11-30T04:46:02.6785532Z",
+        "hostAvailableMiB": 107257,
+        "commitFreeBytes": 58343706624,
+        "cFreeBytes": 26867150848,
+        "eFreeBytes": 1164767981568,
+        "vmAvailableKiB": 110649788,
+        "engine": [
+          "2",
+          "32",
+          "130665095168",
+          "linux"
+        ]
+      },
+      "preflight": [
+        "npipe:////./pipe/dockerDesktopLinuxEngine",
+        "linux 32 130665095168",
+        "sha256:540cb911e2f077416fca0bbe0834c22607a78273eee9a1d161290c78b18d20e4 amd64 [\"nsgfw@sha256:540cb911e2f077416fca0bbe0834c22607a78273eee9a1d161290c78b18d20e4\"]",
+        "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193 amd64 [\"postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193\"]"
+      ],
+      "dockerState": {
+        "api": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\"}"
+        },
+        "client": {
+          "oomKilled": false,
+          "exit": 1,
+          "config": "2000000000 3221225472 {\"/tmp\":\"size=32m\"}"
+        },
+        "db": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\",\"/var/lib/postgresql/data\":\"size=2g\",\"/var/run/postgresql\":\"size=8m\"}"
+        },
+        "follow0": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow1": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow2": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "follow3": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "1000000000 1073741824 {\"/tmp\":\"size=32m\"}"
+        },
+        "reference": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 4294967296 {\"/tmp\":\"size=32m\"}"
+        },
+        "seed": {
+          "oomKilled": false,
+          "exit": 0,
+          "config": "2000000000 6442450944 {\"/tmp\":\"size=32m\"}"
+        }
+      },
+      "seed": [
+        {
+          "phase": "starting baseline translation",
+          "zones": 20000,
+          "rules": 10000,
+          "objects": 10000
+        },
+        {
+          "phase": "seed translation",
+          "zones": 20000,
+          "ms": 2541.528573,
+          "peakKiB": 382848
+        },
+        {
+          "phase": "seeding version",
+          "table": "rule_base_value",
+          "rows": 50000
+        },
+        {
+          "phase": "seeding version",
+          "table": "version_fact",
+          "rows": 180001
+        }
+      ],
+      "clientSummary": {
+        "size": 1,
+        "samples": 20,
+        "timeouts": 0,
+        "p95": 75118.587076,
+        "errors": 0,
+        "passed": false
+      },
+      "samples": [
+        {
+          "size": 1,
+          "id": "e-1-0-0",
+          "ms": 13069.637861000001,
+          "editMs": 1356.8624849999997,
+          "set": "98ff94d6-167d-4e30-86f2-5e09832d6c19",
+          "revision": 1,
+          "pending": 21,
+          "putToReadyMs": 11712.775376000001,
+          "persistedSha256": "5926bd9442d685c34d29596929331b87d69eb591ffa411e9e8663b834943cd82",
+          "referenceSha256": "5926bd9442d685c34d29596929331b87d69eb591ffa411e9e8663b834943cd82",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 8.251,
+            "elapsedMs": 10187.380334999998,
+            "cpuMs": 4889.791,
+            "threadId": 1,
+            "geometry": "build"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-1",
+          "ms": 13579.436911,
+          "editMs": 1802.3239200000007,
+          "set": "097e452f-979f-4f5b-b74f-b259a9681446",
+          "revision": 1,
+          "pending": 23,
+          "putToReadyMs": 11777.112991,
+          "persistedSha256": "36e5080fc5554997d6c547e3c1e1a70886f5a1f5633e24397b25fc0b1cce4636",
+          "referenceSha256": "36e5080fc5554997d6c547e3c1e1a70886f5a1f5633e24397b25fc0b1cce4636",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-2",
+          "ms": 75118.587076,
+          "editMs": 2561.540212,
+          "set": "594edbda-fdef-4037-ab67-4c1a6faa2dc9",
+          "revision": 1,
+          "pending": 327,
+          "putToReadyMs": 72557.046864,
+          "persistedSha256": "18aacb0ad724d2fb7c522acdd767092ec9be04ae01b32d47d1bd544599508497",
+          "referenceSha256": "18aacb0ad724d2fb7c522acdd767092ec9be04ae01b32d47d1bd544599508497",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-3",
+          "ms": 63347.508385,
+          "editMs": 4362.911577000001,
+          "set": "63aec5c9-0486-4e72-8531-40dbf50d8f8b",
+          "revision": 1,
+          "pending": 218,
+          "putToReadyMs": 58984.596808,
+          "persistedSha256": "ed04918342a1990858136f635a1117059fcb78f3e035a1e07c09ab1d91e18361",
+          "referenceSha256": "ed04918342a1990858136f635a1117059fcb78f3e035a1e07c09ab1d91e18361",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 23009.847,
+            "elapsedMs": 4226.839963999999,
+            "cpuMs": 1690.684,
+            "threadId": 8,
+            "geometry": "build"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-4",
+          "ms": 63050.016863000004,
+          "editMs": 3411.804475000001,
+          "set": "c0676a7b-97c9-4a7e-adb1-e7c709d253e1",
+          "revision": 1,
+          "pending": 215,
+          "putToReadyMs": 59638.212388,
+          "persistedSha256": "64b429c5ff178b1154efcab14f46155ace0efec47f9ba00392843175eb9b55d4",
+          "referenceSha256": "64b429c5ff178b1154efcab14f46155ace0efec47f9ba00392843175eb9b55d4",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-5",
+          "ms": 67623.751301,
+          "editMs": 3889.410486999999,
+          "set": "7e080676-5fb0-45da-8b87-b89017c69d21",
+          "revision": 1,
+          "pending": 251,
+          "putToReadyMs": 63734.340813999996,
+          "persistedSha256": "55decbf18dbb68a1b02cd893840ccc53389d5d95514d4498e98b6ec4b996c4ef",
+          "referenceSha256": "55decbf18dbb68a1b02cd893840ccc53389d5d95514d4498e98b6ec4b996c4ef",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-6",
+          "ms": 28752.262824999998,
+          "editMs": 2369.009490999999,
+          "set": "40111641-4acb-4250-bfe1-18af45a52998",
+          "revision": 1,
+          "pending": 76,
+          "putToReadyMs": 26383.253334,
+          "persistedSha256": "422827c2168496eed4f321efa117055095c0cd75ef4fd228f2e72db988c2442b",
+          "referenceSha256": "422827c2168496eed4f321efa117055095c0cd75ef4fd228f2e72db988c2442b",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-7",
+          "ms": 29579.573956,
+          "editMs": 3094.545861999999,
+          "set": "9a763aa0-7fb6-47e9-bab8-04e43e00f342",
+          "revision": 1,
+          "pending": 77,
+          "putToReadyMs": 26485.028094,
+          "persistedSha256": "fea01c4d11b55979f6df891426cfca746756c26147d6c7f02d84b0cf9af9f784",
+          "referenceSha256": "fea01c4d11b55979f6df891426cfca746756c26147d6c7f02d84b0cf9af9f784",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-8",
+          "ms": 64563.644,
+          "editMs": 4727.942288999999,
+          "set": "9d196c38-acab-43e1-abf5-d45e3f8dfd44",
+          "revision": 1,
+          "pending": 228,
+          "putToReadyMs": 59835.701711,
+          "persistedSha256": "606cd3d02f8d269032ae0b6e6343381f0d60edf719f92ab1f5098f0937dd5e18",
+          "referenceSha256": "606cd3d02f8d269032ae0b6e6343381f0d60edf719f92ab1f5098f0937dd5e18",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 24116.128,
+            "elapsedMs": 1274.0031980000058,
+            "cpuMs": 430.911,
+            "threadId": 8,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-9",
+          "ms": 65460.264043,
+          "editMs": 5068.3197230000005,
+          "set": "de03df45-7805-4af9-9d23-9fee0374aeef",
+          "revision": 1,
+          "pending": 232,
+          "putToReadyMs": 60391.94432,
+          "persistedSha256": "67838723b106e2b7bf89c4886bf0d2ffa75ec5d7e81ccfaec34a394c744afb9b",
+          "referenceSha256": "67838723b106e2b7bf89c4886bf0d2ffa75ec5d7e81ccfaec34a394c744afb9b",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 23783.472,
+            "elapsedMs": 893.3064169999998,
+            "cpuMs": 365.645,
+            "threadId": 8,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-10",
+          "ms": 75777.350257,
+          "editMs": 2065.420935,
+          "set": "7e266e0c-8786-4e8e-9c1d-ceec19654b79",
+          "revision": 1,
+          "pending": 332,
+          "putToReadyMs": 73711.929322,
+          "persistedSha256": "bc7664235fa3f0aaf05e2b58f850c69c3ee41509edc759fdc5af6a58dcd30cb5",
+          "referenceSha256": "bc7664235fa3f0aaf05e2b58f850c69c3ee41509edc759fdc5af6a58dcd30cb5",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 14235.015,
+            "elapsedMs": 2478.869062999991,
+            "cpuMs": 1737.22,
+            "threadId": 13,
+            "geometry": "build"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-11",
+          "ms": 66944.062294,
+          "editMs": 5694.456888000001,
+          "set": "aecc6863-5c20-4582-bcda-ef0bc779197d",
+          "revision": 1,
+          "pending": 239,
+          "putToReadyMs": 61249.605406,
+          "persistedSha256": "89f4e37d92af3128ff60b4de2773b12fbd74faaff316dfdaeefc47db177b756f",
+          "referenceSha256": "89f4e37d92af3128ff60b4de2773b12fbd74faaff316dfdaeefc47db177b756f",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 22272.235,
+            "elapsedMs": 676.7033970000048,
+            "cpuMs": 383.861,
+            "threadId": 8,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-12",
+          "ms": 66242.448824,
+          "editMs": 5399.528637000001,
+          "set": "d1fac267-8bf2-42a7-9b32-70c7aa066bfc",
+          "revision": 1,
+          "pending": 237,
+          "putToReadyMs": 60842.920187,
+          "persistedSha256": "160e01c6051dadef08e59b0b29fbab99c07f2c819646c9449c6124a6fc42de92",
+          "referenceSha256": "160e01c6051dadef08e59b0b29fbab99c07f2c819646c9449c6124a6fc42de92",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 23080.811,
+            "elapsedMs": 751.8838149999938,
+            "cpuMs": 373.852,
+            "threadId": 8,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-13",
+          "ms": 71023.97136,
+          "editMs": 6777.148995,
+          "set": "5619254d-8c1a-4ac1-9ea8-7cf2ad2838a6",
+          "revision": 1,
+          "pending": 284,
+          "putToReadyMs": 64246.822365,
+          "persistedSha256": "209ed9ebde2bc531ff70c5f12fb5ceb545179a20446fd6d8be5bfbc6c82073ef",
+          "referenceSha256": "209ed9ebde2bc531ff70c5f12fb5ceb545179a20446fd6d8be5bfbc6c82073ef",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-14",
+          "ms": 68125.126615,
+          "editMs": 6488.174069999999,
+          "set": "a191809f-9f2f-47c7-88de-a0a198dbcce8",
+          "revision": 1,
+          "pending": 251,
+          "putToReadyMs": 61636.952545,
+          "persistedSha256": "0ad018fe6b5967748420cc4373354ed730827fb1b4532b7e66a0e1e71c95a425",
+          "referenceSha256": "0ad018fe6b5967748420cc4373354ed730827fb1b4532b7e66a0e1e71c95a425",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-15",
+          "ms": 67626.547812,
+          "editMs": 6225.877221000001,
+          "set": "ac3c75e7-6ad3-411e-8340-63131b02f2a8",
+          "revision": 1,
+          "pending": 252,
+          "putToReadyMs": 61400.670591,
+          "persistedSha256": "7bd88301a89b9a4a11c4990be6a5ef2f67973331d81f61073103435480c6f74c",
+          "referenceSha256": "7bd88301a89b9a4a11c4990be6a5ef2f67973331d81f61073103435480c6f74c",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 21265.394,
+            "elapsedMs": 639.1803340000042,
+            "cpuMs": 372.942,
+            "threadId": 8,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-16",
+          "ms": 71421.019885,
+          "editMs": 7192.696146,
+          "set": "60d8025d-6f97-4598-a447-ebf98471e129",
+          "revision": 1,
+          "pending": 287,
+          "putToReadyMs": 64228.323739,
+          "persistedSha256": "71a0e7232a802d467825445179c781b396ec3257f0c05af73dfda988678c0884",
+          "referenceSha256": "71a0e7232a802d467825445179c781b396ec3257f0c05af73dfda988678c0884",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 17868.134,
+            "elapsedMs": 2802.2723689999984,
+            "cpuMs": 1749.306,
+            "threadId": 11,
+            "geometry": "build"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-17",
+          "ms": 72024.83334099999,
+          "editMs": 8307.391103,
+          "set": "92f86d48-5c2a-4bdb-860d-6d7991746db6",
+          "revision": 1,
+          "pending": 292,
+          "putToReadyMs": 63717.44223799999,
+          "persistedSha256": "89da9e174046fd8b143238171c2cbf03ab50338f15f08d1fb1566c1bb889d424",
+          "referenceSha256": "89da9e174046fd8b143238171c2cbf03ab50338f15f08d1fb1566c1bb889d424",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 17775.772,
+            "elapsedMs": 594.8682520000002,
+            "cpuMs": 397.489,
+            "threadId": 11,
+            "geometry": "hit"
+          }
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-18",
+          "ms": 72809.493432,
+          "editMs": 8535.322589,
+          "set": "2d9fcbfe-4b3e-47e9-81bb-8e8fbca32deb",
+          "revision": 1,
+          "pending": 301,
+          "putToReadyMs": 64274.170843,
+          "persistedSha256": "52a5bdddf1ccf7b704a696e777c05b45ea4054b7a935cd18a790edee6c2120a7",
+          "referenceSha256": "52a5bdddf1ccf7b704a696e777c05b45ea4054b7a935cd18a790edee6c2120a7",
+          "worker": null
+        },
+        {
+          "size": 1,
+          "id": "e-1-0-19",
+          "ms": 74405.251381,
+          "editMs": 8064.228722999998,
+          "set": "f0fb2b53-1986-44bf-b7b3-4cf352df4aef",
+          "revision": 1,
+          "pending": 312,
+          "putToReadyMs": 66341.022658,
+          "persistedSha256": "8b7455467ddbfe7702d61bcc32746aad2c4b10312720fb983ed6130b6cea639d",
+          "referenceSha256": "8b7455467ddbfe7702d61bcc32746aad2c4b10312720fb983ed6130b6cea639d",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 19058.201,
+            "elapsedMs": 2872.612948000009,
+            "cpuMs": 1764.88,
+            "threadId": 12,
+            "geometry": "build"
+          }
+        }
+      ],
+      "sequentialProbes": [
+        {
+          "phase": "v1-followup",
+          "id": "probe-v1-followup",
+          "set": "78c8f8cd-1a00-46c9-b868-a523cf7832e8",
+          "revision": 1,
+          "persistedSha256": "f84a4bc7e7de4a8834f3fe1f4c5b878a3297fa20847e745bd8fcb277619d853b",
+          "referenceSha256": "f84a4bc7e7de4a8834f3fe1f4c5b878a3297fa20847e745bd8fcb277619d853b",
+          "worker": {
+            "version": 1,
+            "wrote": true,
+            "dueToClaimMs": 97.174,
+            "elapsedMs": 2531.1144239999994,
+            "cpuMs": 2197.89,
+            "threadId": 14,
+            "geometry": "build"
+          }
+        },
+        {
+          "phase": "v2-change",
+          "id": "probe-v2-change",
+          "set": "514d0e8c-a2be-42e2-b19e-5973c69b8ff3",
+          "revision": 1,
+          "persistedSha256": "e906151bfaff07c6d1babfa18b56f740dada05486a2ad5861a1db6748fbe7b00",
+          "referenceSha256": "e906151bfaff07c6d1babfa18b56f740dada05486a2ad5861a1db6748fbe7b00",
+          "worker": {
+            "version": 2,
+            "wrote": true,
+            "dueToClaimMs": 1.336,
+            "elapsedMs": 1717.6381640000036,
+            "cpuMs": 1434.245,
+            "threadId": 14,
+            "geometry": "build"
+          }
+        },
+        {
+          "phase": "v2-postttl",
+          "id": "probe-v2-postttl",
+          "set": "c32913ff-3760-49d0-902b-d91596928cb1",
+          "revision": 1,
+          "persistedSha256": "7a835a62d24b326c432af52aa05b5bdb07972e39440e990d0a58d899ee418fb1",
+          "referenceSha256": "7a835a62d24b326c432af52aa05b5bdb07972e39440e990d0a58d899ee418fb1",
+          "worker": {
+            "version": 2,
+            "wrote": true,
+            "dueToClaimMs": 98.125,
+            "elapsedMs": 3522.138116999995,
+            "cpuMs": 3081.989,
+            "threadId": 14,
+            "geometry": "build"
+          }
+        },
+        {
+          "phase": "v2-warm",
+          "id": "probe-v2-warm",
+          "set": "dcd3464a-a965-47cd-b0ba-19f7e86d8d24",
+          "revision": 1,
+          "persistedSha256": "9fb048a502e76c74a0a0fe76eedab0603b6428313f4b9fc5be4ca9cb757c4f02",
+          "referenceSha256": "9fb048a502e76c74a0a0fe76eedab0603b6428313f4b9fc5be4ca9cb757c4f02",
+          "worker": {
+            "version": 2,
+            "wrote": true,
+            "dueToClaimMs": 95.493,
+            "elapsedMs": 486.80598099998315,
+            "cpuMs": 384.892,
+            "threadId": 14,
+            "geometry": "hit"
+          }
+        }
+      ],
+      "apiSnapshots": [
+        {
+          "phase": "before-client",
+          "utc": 1796014167.2426364,
+          "current": 114249728,
+          "peak": 134172672,
+          "apiRssKiB": 155600,
+          "apiPeakRssKiB": 155600,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 3204343,
+            "user_usec": 2587276,
+            "system_usec": 617067,
+            "nr_periods": 31,
+            "nr_throttled": 2,
+            "throttled_usec": 53235,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "after-wave-and-REST-artifacts",
+          "utc": 1796014256.2594416,
+          "current": 1268793344,
+          "peak": 1420263424,
+          "apiRssKiB": 1255920,
+          "apiPeakRssKiB": 1393500,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 111099171,
+            "user_usec": 96892450,
+            "system_usec": 14206720,
+            "nr_periods": 921,
+            "nr_throttled": 308,
+            "throttled_usec": 40265053,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v1-followup",
+          "utc": 1796014264.50522,
+          "current": 1285697536,
+          "peak": 1420263424,
+          "apiRssKiB": 1273808,
+          "apiPeakRssKiB": 1393500,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 116515692,
+            "user_usec": 101857611,
+            "system_usec": 14658080,
+            "nr_periods": 1003,
+            "nr_throttled": 309,
+            "throttled_usec": 40285021,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-change",
+          "utc": 1796014272.2093318,
+          "current": 1461407744,
+          "peak": 1503944704,
+          "apiRssKiB": 1438816,
+          "apiPeakRssKiB": 1475500,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 120246949,
+            "user_usec": 105309760,
+            "system_usec": 14937189,
+            "nr_periods": 1080,
+            "nr_throttled": 312,
+            "throttled_usec": 40820054,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "idle-over-ttl",
+          "utc": 1796014337.9077678,
+          "current": 1460379648,
+          "peak": 1503944704,
+          "apiRssKiB": 1438916,
+          "apiPeakRssKiB": 1475500,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 120942702,
+            "user_usec": 105805029,
+            "system_usec": 15137672,
+            "nr_periods": 1716,
+            "nr_throttled": 312,
+            "throttled_usec": 40820054,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-postttl",
+          "utc": 1796014344.8335583,
+          "current": 1471352832,
+          "peak": 1503944704,
+          "apiRssKiB": 1449272,
+          "apiPeakRssKiB": 1475500,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 126193632,
+            "user_usec": 110772570,
+            "system_usec": 15421061,
+            "nr_periods": 1788,
+            "nr_throttled": 314,
+            "throttled_usec": 40847029,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        {
+          "phase": "v2-warm",
+          "utc": 1796014348.0694594,
+          "current": 1476677632,
+          "peak": 1522053120,
+          "apiRssKiB": 1454412,
+          "apiPeakRssKiB": 1493948,
+          "eventsAndCpu": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "usage_usec": 127290625,
+            "user_usec": 111765342,
+            "system_usec": 15525282,
+            "nr_periods": 1819,
+            "nr_throttled": 315,
+            "throttled_usec": 41012384,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        }
+      ],
+      "waveUtc": {
+        "starting samples": "2026-11-30T04:49:37.476097683Z",
+        "database": "2026-11-30T04:50:53.276947230Z"
+      },
+      "wholeRunMinHeadroom": {
+        "windowsFreePhysicalKiB": 108155924,
+        "vmAvailableKiB": 108507520,
+        "cFreeBytes": 26822922240,
+        "eFreeBytes": 1164767645696
+      },
+      "postgresSampleBracket": {
+        "fromUtc": "2026-11-30T04:49:31+00:00",
+        "toUtc": "2026-11-30T04:50:57+00:00",
+        "usage_usec": 135013725,
+        "nr_periods": 855,
+        "nr_throttled": 581,
+        "throttled_usec": 420238037
+      },
+      "wavePostgresErrors": [
+        {
+          "utc": "2026-11-30T04:49:55.439390106Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:00.226837703Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "with observed as not materialized ("
+        },
+        {
+          "utc": "2026-11-30T04:50:10.940593307Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:12.333883813Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:14.132808612Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:15.627023070Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:17.237795944Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:18.839531354Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:20.346417968Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:22.130261037Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:23.547075021Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:25.248473533Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:26.749527716Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:28.436066780Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:30.024928492Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:31.630703871Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:35.031545878Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        },
+        {
+          "utc": "2026-11-30T04:50:36.340652641Z",
+          "message": "canceling statement due to statement timeout",
+          "sqlStart": "pinned translation (with legacy as ... select * from legacy_version_translation)"
+        }
+      ],
+      "waveTimeoutsBySqlStart": {
+        "pinned translation (with legacy as ... select * from legacy_version_translation)": 17,
+        "with observed as not materialized (": 1
+      },
+      "claimAndPinnedStatements": [
+        {
+          "query": "with legacy as ( select * from legacy_version_translation where version=$1 ), stamp as ( select case when not translation_pending then engine_version end as engine_version from version_commit where number=$2 ), modern as",
+          "calls": 11,
+          "rows": 1980022,
+          "temp_blks_read": 143279,
+          "temp_blks_written": 143446,
+          "ms": 15376.638
+        },
+        {
+          "query": "update preview_request set claim_until=clock_timestamp()+interval $4 where set_id=$1 and revision=$2 and claim=$3 returning set_id",
+          "calls": 1246,
+          "rows": 1228,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 633.067
+        },
+        {
+          "query": "with current_set as materialized ( select id,base_version from change_set where id=$1 and revision=$2 and not discarded for share ), owned as ( delete from preview_request q using current_set s where q.set_id=s.id and q.",
+          "calls": 20,
+          "rows": 20,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 350.104
+        },
+        {
+          "query": "with due as ( select set_id from preview_request where due_at <= clock_timestamp() and (claim is null or claim_until <= clock_timestamp()) order by due_at,set_id limit $1 for update skip locked ) update preview_request r",
+          "calls": 52,
+          "rows": 38,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 7.324
+        },
+        {
+          "query": "update preview_request set claim=$3,claim_until=$4,due_at=clock_timestamp()+interval $5 where set_id=$1 and claim=$2",
+          "calls": 30,
+          "rows": 18,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 3.002
+        }
+      ],
+      "processExit": {
+        "phase": "api process",
+        "userCPUTime": 110693110,
+        "systemCPUTime": 14967212,
+        "maxRSS": 1493948,
+        "sharedMemorySize": 0,
+        "unsharedDataSize": 0,
+        "unsharedStackSize": 0,
+        "minorPageFault": 1594646,
+        "majorPageFault": 0,
+        "swappedOut": 0,
+        "fsRead": 0,
+        "fsWrite": 0,
+        "ipcSent": 0,
+        "ipcReceived": 0,
+        "signalsCount": 0,
+        "voluntaryContextSwitches": 60904,
+        "involuntaryContextSwitches": 2198
+      },
+      "deployedStatements": [
+        {
+          "query": "with observed as not materialized ( select d.environment_id,d.resource_id,d.arm_state,d.kind,d.value,d.ctid::text || $12 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible from only \"public\".\"deployed_state\"",
+          "calls": 11,
+          "rows": 440000,
+          "temp_blks_read": 92269,
+          "temp_blks_written": 92443,
+          "ms": 10148.275
+        },
+        {
+          "query": "with tuples as ( select d.ctid::text || $14 || d.xmin::text as identity,d.xmin::text::bigint<$1 as eligible,d.kind,d.resource_id from only \"public\".\"deployed_state\" d join only \"public\".\"environment\" e on e.id=d.environm",
+          "calls": 9,
+          "rows": 9,
+          "temp_blks_read": 0,
+          "temp_blks_written": 0,
+          "ms": 1334.435
+        }
+      ],
+      "postgresFinal": [
+        "819810304",
+        "low 0",
+        "high 0",
+        "max 0",
+        "oom 0",
+        "oom_kill 0",
+        "oom_group_kill 0",
+        "usage_usec 344938456",
+        "user_usec 280164626",
+        "system_usec 64773829",
+        "nr_periods 3987",
+        "nr_throttled 581",
+        "throttled_usec 420238037",
+        "nr_bursts 0",
+        "burst_usec 0",
+        "200000 100000",
+        "4294967296",
+        "0"
+      ],
+      "waveQuantilesMs": {
+        "ms": {
+          "p50": 66944.062294,
+          "p95": 75118.587076
+        },
+        "editMs": {
+          "p50": 4727.942288999999,
+          "p95": 8307.391103
+        },
+        "putToReadyMs": {
+          "p50": 61249.605406,
+          "p95": 72557.046864
+        }
+      },
+      "waveWorkerRecords": 11,
+      "workerQuantilesMs": {
+        "dueToClaimMs": {
+          "p50": 21265.394,
+          "p95": 24116.128
+        },
+        "elapsedMs": {
+          "p50": 1274.0031980000058,
+          "p95": 10187.380334999998
+        },
+        "cpuMs": {
+          "p50": 430.911,
+          "p95": 4889.791
+        }
+      },
+      "rawDigests": {
+        "api.log": "fae1a69dd5110c861b3cc806701d60fd7b900e57530d025f0a72b413805979f1",
+        "cleanup.log": "f324d596a68eb6157b3712fd3a1d2d1b2d6a05b596239720c188cc31e77170f8",
+        "client.log": "9185d9763ff4ea744fbe72c06f2e507c082ebb5b97cd1ead6d11059794d87884",
+        "db.log": "2436582eca9b1a69804f9a080635e96a3db9669cb16cd87a132552ac709c50db",
+        "final-api.log": "71958ab34cd6b4f4dd5d927e0ceee46dccb5bab2b39a3cec6d966c135c88e943",
+        "final-db.log": "7c789a8e3eceba07962f829547cc378a309f5fd722c635787d82291b88b4a8bb",
+        "follow0.log": "11a160ae06a4f2dd009ca61c3c5d13b6fc3275712d3b3bd3f002b055d4fd46d1",
+        "follow1.log": "9d590149b1007a147b26b00c75de51e0ea7fd3abeeeb0e8c7bfb54335bbc3a22",
+        "follow2.log": "6e83b8f1674e31d28b08cf53a90a71c3f43e350fc16e51e0d54acdf1b8efc54e",
+        "follow3.log": "fb1c291284a20d67a3488406c9d9ddb38fa58f38a19260e0c295af7adf71b4fd",
+        "headroom.log": "56247584c3e762ac63168815f6610b23ecd607652c6084815f0f4c1b87f7e8ba",
+        "launch-api.log": "3846697bafb10b1d281590f5a8aef90483554b5ab6d9cb5c46e178afda491ab6",
+        "launch-client.log": "1a5bf8aa82361bd0e347d38627e5fc1f658adb2ae218b36c89b02ffbb221faea",
+        "launch-db.log": "111b58dc2ecf837796898a6b3e98dd5c46f9882459d68a00d43a2d45f88eaf68",
+        "launch-follow0.log": "fe262e2b769792d9cc99ecafdac6173ebb234645521fb945e477f43c082d6c83",
+        "launch-follow1.log": "8e059ecc342f1398580974cf3f34da26c0cee63e2c881d74af4b110b95f7750f",
+        "launch-follow2.log": "da4a2065a40d4aa42da4d43d437b11ff269fa3efb03f1456a94f627ecaade988",
+        "launch-follow3.log": "534f821a8244f479a5b37eb3590a1904dea3e0b9c0869d93f5e23dddcd91b7e7",
+        "launch-reference.log": "f8786afb47af1d2f7d3ccd9d45415cfdca1f6b486e893f2dbd2207e4d4786fff",
+        "launch-seed.log": "f730bd854547b6370758e0f45c311b35430261c5b276ecb6422314a9e06c978a",
+        "metrics-nsgfw-128-full-6204ab8b-api.log": "f21904753fe581412d669613ccba223717f8fbdbcb0d40397de58fd22c11f572",
+        "metrics-nsgfw-128-full-6204ab8b-client.log": "49c20cb95572b4be34c544e65a32ce52e7f064f985e3b0c3c4731ab0db129a0b",
+        "metrics-nsgfw-128-full-6204ab8b-db.log": "9b8bbed134c6901532adf34a7e678cb23cacbcbeaade03544c4e869d19013ddf",
+        "metrics-nsgfw-128-full-6204ab8b-follow0.log": "d027f57a84a1cb500578105c82820788f89c003799d8f7d035b17032661e6a38",
+        "metrics-nsgfw-128-full-6204ab8b-follow1.log": "75b062fd431772076a4aa50a7a13acbe04331dd43f3c3f1b27e3cbd863da7fbe",
+        "metrics-nsgfw-128-full-6204ab8b-follow2.log": "9c8a28509b22d1aeea9b744a766b3edc92b9888406eeabe5c35601c87018873d",
+        "metrics-nsgfw-128-full-6204ab8b-follow3.log": "474f773dde6af1d85b326626970bd37a8b28a579e728677e58cdc0ec081b57b5",
+        "metrics-nsgfw-128-full-6204ab8b-reference.log": "ca8cf8ca85992107d10f4b0663fb483ae44d77d614d7f1a1ee32689f002d9709",
+        "metrics-nsgfw-128-full-6204ab8b-seed.log": "3130fec5439dc427f232d332cf8b7a9be072448f5c2cc141b3ea2a33a55c2d3a",
+        "network.log": "1dbdf60217df06b124c6fa6b401a5bd4e80c35caf8bf4dae2c03f37c4a5a2528",
+        "pg-waits.log": "2b2bfe35b52911f78c07db74a121f952f5da17b6a32203f93841744a7c99c143",
+        "preflight.log": "fc3c010de1e27bfa36a6a7eae25120fab6857c1fc244bf65246764071b24ed2d",
+        "readiness-api.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "readiness-db.log": "7df4f4c2ec0c74d9e4404727dcb7d87baa0ffee3d318034dc6f6ff7a7ba5ac83",
+        "readiness-reference.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "reference.log": "0dda2865da3b258210959f747a4806f3a91927d49a6654e574a8bf98c7d276aa",
+        "release-reference.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "seed.log": "ae167ff1fddecd79d6fa8d6b85fa6d69dd7ef9696de660bd80ae10aac473d733",
+        "setup-db.log": "a61b04e63cc9b9d6e42c085b9ae0f9c64878921ba41e60b4cdf4656345f593e6",
+        "state-api.log": "5b44fd0d8514c59858f701a5839592f4cd067c387cb3b7c25e28139d1cd01e00",
+        "state-client.log": "0ce7dbd64e6a7b8fadd953e9599f0011cc6c5b9d0137e73e23fdacf6fd43a89d",
+        "state-db.log": "0ba42feae9a59d57e37a53331df19b3b21f8a60134878cf4d17ff4590a8970ea",
+        "state-follow0.log": "3f7af60423f77f18fb12b0c0036b6c6256b039bfef3184558dd9942aad4cc493",
+        "state-follow1.log": "e1a6baca04db2d13c32a359e4727cad8c15b6fed4bcc893abbe513627be96bd8",
+        "state-follow2.log": "5e96296323ac7b90296bde5ffb3e76132d0fbcc3f2b4c3bf5156d5e6c2fc8d11",
+        "state-follow3.log": "b169ee000e96657c4656fb482b339eed670adc73b86549316b59b1ac3bfe95f8",
+        "state-reference.log": "9c1c70dfd5d627e3efd809190089053aac76608ea37a26bd0e91f3e8962a9ec2",
+        "state-seed.log": "216504d47803cdd39465d57e3c01c40cde967600aa95dab0cf921eef9b60d60a"
+      },
+      "harnessDigests": {
+        "api.mjs": "c4bea75288015e7d6c4de0779c0ae24bab611172ac1a72ffb9d925d7ea467e90",
+        "estate.mjs": "d3e456e7ee359221cf39f1747cdb4ad1ca932388f6b4ae2bdc37a3640a753297",
+        "instrument.mjs": "11ce898dc2495d00a7b0d42f8ec6b15a6307818778f608b8f25cd92c0ec84403",
+        "preview.mjs": "1f4ed241e7a86fcd6fe0e4bf5763716b8a6b1230fbab8052a5965288091ecced",
+        "progress.mjs": "0df2e5c6b2234d3a7c0079ff341218d6bbbe9d4e360be8e50e13a1c5930a3ffe",
+        "reference.mjs": "b643d9fc6262df61af9bf276a5fc0adb015155e1ca1c1d119b23dd99d9666906",
+        "retention.mjs": "162d69fb969a140762660a37f151040605894df455f521623be2efea3b030040",
+        "setup.mjs": "b43ff19a72b8abeffb2f509fa4554b6006180f2c456c944752ec197d26656fca",
+        "statements.mjs": "13e5a0a8ffb461db722adacd0b299a9b1c513693d3734aa7855f2ea27f58d83f",
+        "warm-follow-up.mjs": "be43c2fe3a196250c6f1604d58c0083f1ebce0d8a549e720f7f285c8719abe07"
+      }
+    }
+  }
+}
