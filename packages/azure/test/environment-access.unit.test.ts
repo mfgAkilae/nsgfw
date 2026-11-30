@@ -192,7 +192,10 @@ describe("ARM Environment access", () => {
     expect(requiredActions.Reader).toContain(
       "Microsoft.Network/applicationGateways/read",
     );
-    expect(requiredActions.Reader).toHaveLength(32);
+    expect(requiredActions.Reader).toContain(
+      "Microsoft.Compute/virtualMachines/read",
+    );
+    expect(requiredActions.Reader).toHaveLength(33);
     expect(requiredActions.Writer).toHaveLength(5);
   });
   it("fails closed for partial pages, unexpected continuations, malformed grants and conditions", async () => {

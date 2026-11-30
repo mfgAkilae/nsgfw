@@ -16,6 +16,7 @@
       "Microsoft.Network/applicationSecurityGroups/read": "Discover Managed ASGs and referenced External ASGs.",
       "Microsoft.Network/networkInterfaces/read": "Inspect ASG membership, member IPs, NIC-level NSGs and IP forwarding.",
       "Microsoft.Network/privateEndpoints/read": "Resolve private endpoint members of ASGs to IPs.",
+      "Microsoft.Compute/virtualMachines/read": "Identify VMs and exclude flexible scale-set interfaces from Managed ASG selection.",
       "Microsoft.Compute/virtualMachineScaleSets/read": "Identify scale sets in Unmanaged ASGs.",
       "Microsoft.Compute/virtualMachineScaleSets/virtualMachines/networkInterfaces/read": "Inspect scale-set VM and AKS node interfaces.",
       "Microsoft.Network/locations/usages/read": "Check regional network limits in each subscription.",

@@ -1,0 +1,14 @@
+--- focused-client.mjs
++++ preview.mjs
+@@ -15 +14,0 @@
+-if (full || profile === "pilot") requireLimits();
+@@ -29,4 +28 @@
+-  if (!external) {
+-    await root.schema.createSchema(schema).execute();
+-    await migrate(db);
+-    await seed(db, zones);
++  if (true) {
+@@ -83,0 +80 @@
++          const wallStart = Date.now();
+@@ -114,0 +112 @@
++                  setId:changeSet.id, wallStart, wallReady:Date.now(),

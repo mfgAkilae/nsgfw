@@ -3,6 +3,8 @@ grant select on alert_delivery to :"api_role", :"worker_role";
 grant insert(tenant_id,kind,subject,detail,channel) on alert_delivery to :"api_role";
 grant update(status,attempts,due_at) on alert_delivery to :"worker_role";
 grant select on kysely_migration to :"worker_role", :"api_role";
+grant select, insert, update on terraform_stage to :"worker_role";
+grant select(environment_id,version,position,pull,status) on terraform_stage to :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";
 grant select, insert, update on environment_rule_hits to :"worker_role";
@@ -23,7 +25,7 @@ grant select on environment, environment_member, permission_check to :"api_role"
 grant insert on environment to :"api_role";
 grant update(inventory,checked_at,next_check_at) on environment to :"api_role";
 grant insert,delete on environment_member,permission_check to :"api_role";
-grant update(nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision) on environment to :"api_role";
+grant update(asg_pattern,nsg_pattern,resource_group_pattern,drift_poll_minutes,flush_connection,automatic_overwrite,hits_window_days,revision,terraform_settings,repository_allows_auto_merge,terraform_bootstrapped,terraform_bootstrap_pr,terraform_bootstrap_state) on environment to :"api_role";
 grant select,insert,update on instance_settings to :"worker_role",:"api_role";
 grant select on instance_approval_event to :"worker_role",:"api_role";
 grant select, insert, update(language, theme, setup_hidden) on user_preferences to :"worker_role", :"api_role";
@@ -63,6 +65,7 @@ grant select on legacy_version_translation, version_fact, version_commit, rule_b
 grant insert on version_commit, rule_base_version, version_fact, rule_base_value,
   instance_approval_event to :"api_role", :"worker_role";
 grant update (end_version) on version_fact, rule_base_value to :"api_role", :"worker_role";
+grant select, insert(id,first_version,value), update(end_version) on managed_asg_hold to :"api_role", :"worker_role";
 grant update (approval_level) on instance_commit_policy to :"api_role", :"worker_role";
 grant select, insert on rule_expiry_action, rule_expiry_notice to :"worker_role";
 grant select, insert, update on admin_tool_paths to :"worker_role", :"api_role";

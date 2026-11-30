@@ -58,12 +58,18 @@ importers:
       '@nsgfw/azure':
         specifier: workspace:*
         version: link:../../packages/azure
+      '@nsgfw/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
       '@nsgfw/db':
         specifier: workspace:*
         version: link:../../packages/db
       '@nsgfw/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@nsgfw/git':
+        specifier: workspace:*
+        version: link:../../packages/git
       '@nsgfw/model':
         specifier: workspace:*
         version: link:../../packages/model

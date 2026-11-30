@@ -1,3 +1,4 @@
+import { bindWorkloads, readableWorkload } from "./managed-asg.js";
 import { newExternalAsgBinding, observedExternalAsg } from "./external-asg.js";
 import {
   afterFolder,
@@ -176,7 +177,15 @@ async function canReadConflict(
   visibleAt: (version: number, id: string) => Promise<boolean>,
 ) {
   if (f.kind === "setting") return access.instance;
-  if (access.instance || f.kind === "object") return true;
+  if (access.instance) return true;
+  if (f.kind === "object")
+    return [f.base, f.ours, f.theirs].every(
+      (v) =>
+        !v ||
+        typeof v !== "object" ||
+        !("workloads" in v) ||
+        v.workloads.every((w) => readableWorkload(w, view.allZones, access)),
+    );
   if (f.kind === "folder") {
     for (const [value, version] of [
       [f.ours, undefined],
@@ -577,6 +586,18 @@ export function resolveConflict(
         .selectFrom("service_tag_catalog")
         .select("names")
         .execute();
+      const bound = await bindWorkloads(
+        trx,
+        owner.tenant,
+        access,
+        base,
+        id,
+        request.value,
+        [conflict.ours, conflict.theirs].flatMap((v) =>
+          v && typeof v === "object" && "workloads" in v ? v.workloads : [],
+        ),
+      );
+      if (bound.status !== undefined) return bound.status;
       const valid = prepareObject(
         base,
         {
@@ -584,7 +605,7 @@ export function resolveConflict(
           collection,
           id,
           action: remote === collection ? "edit" : "create",
-          value: request.value,
+          value: bound.value,
         },
         tags.flatMap((t) => t.names),
       );

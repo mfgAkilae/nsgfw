@@ -1,4 +1,5 @@
 import { recoveryDifferences } from "./recovery-differences.js";
+import { ruleWorkspaceEncoder } from "./rule-workspace-json.js";
 import type { PrepareStepUp } from "./step-up.js";
 import { acceptsOrigin, type ResolvePrincipal } from "./api-principal.js";
 import { Worker } from "node:worker_threads";
@@ -41,6 +42,7 @@ export function ruleRoutes(
   app.register((scope) => {
     let stopPreview: (() => Promise<void>) | undefined;
     const warningWorkers = new Set<Worker>();
+    const encodeWorkspace = ruleWorkspaceEncoder();
     // Rule writes hold a connection while assembling the workspace.
     // Leave pool capacity for authentication and Preview polling.
     const ruleWriteLimit = 4;
@@ -761,11 +763,26 @@ export function ruleRoutes(
           if (next) next(true);
           else activeRuleWrites--;
         }
+        if (
+          result.status === 200 &&
+          "body" in result &&
+          "zoneNames" in result.body
+        ) {
+          const bytes = encodeWorkspace(result.body);
+          if (bytes)
+            return reply.type("application/json; charset=utf-8").send(bytes);
+        }
         return reply
           .code(result.status)
           .send("body" in result ? result.body : undefined);
       },
     );
+    scope.get("/api/objects/workloads", async (req, reply) => {
+      const result = await workspace(req, { verb: "workloads" });
+      return reply
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
+    });
     for (const method of ["PUT", "DELETE"] as const) {
       scope.route<{
         Params: {

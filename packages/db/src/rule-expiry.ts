@@ -14,6 +14,7 @@ import {
   type RuleBase,
 } from "@nsgfw/model";
 import {
+  closingAdoptEnvironments,
   evaluateToolPaths,
   readableRules,
   resolveCoverage,
@@ -47,7 +48,7 @@ import {
 import { type AuditEvent } from "@nsgfw/model";
 import { authoredRules, type CoverageAccess } from "./coverage-access.js";
 import { pinnedInventory } from "./zone-onboarding.js";
-import { versionEntities } from "./version-values.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
@@ -411,11 +412,16 @@ async function processRule(
     current.first_version,
   );
   // Preserve Folder layout and every other stored Rule base value verbatim.
-  const values = (await versionEntities(db, head.number).execute()).map(
-    (row) =>
-      row.kind === "rule" && row.id === id
-        ? { ...row, value: { ...row.value, enabled: false } }
-        : row,
+  const values = (
+    await versionEntities(
+      db,
+      head.number,
+      await ruleBaseIntervals(db),
+    ).execute()
+  ).map((row) =>
+    row.kind === "rule" && row.id === id
+      ? { ...row, value: { ...row.value, enabled: false } }
+      : row,
   );
   const number = await nextVersionNumber(db, head.number);
   await publishVersion(
@@ -443,6 +449,7 @@ async function processRule(
         .filter((z) => translation.preview.affectedZoneIds.includes(z.id))
         .map((z) => z.environmentId),
     },
+    Boolean(closingAdoptEnvironments(translation)),
   );
   record({
     ...identity,

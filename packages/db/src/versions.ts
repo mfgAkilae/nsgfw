@@ -1,3 +1,4 @@
+import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
 import {
   engineTransition,
   scopeTranslationPublication,
@@ -78,12 +79,14 @@ import {
   materializePreview,
 } from "./draft-previews.js";
 import {
+  ruleBaseIntervals,
   ruleBaseValues,
   translationValues,
   translationFactKinds,
   type VersionValue,
 } from "./version-values.js";
 import type { Database } from "./index.js";
+import { readManagedAsgWriterScopes } from "./managed-asg.js";
 import { refreshExternalAsgPins } from "./external-asg.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
@@ -207,6 +210,8 @@ export async function publicationFacts(
       "name",
       "scope",
       "deployment_mode as deploymentMode",
+      "asg_pattern as asgPattern",
+      "terraform_settings as terraform",
       "nsg_pattern as nsgPattern",
       "resource_group_pattern as resourceGroupPattern",
       "drift_poll_minutes as driftPollMinutes",
@@ -221,7 +226,10 @@ export async function publicationFacts(
     facts.push({
       kind: "environmentSetting",
       id: env.id,
-      value: recordedEnvironment.parse(env),
+      value: recordedEnvironment.parse({
+        ...env,
+        terraform: env.terraform ?? undefined,
+      }),
     });
   facts.push({
     kind: "environmentSettingsRecorded",
@@ -408,8 +416,29 @@ async function replaceValues(
   values: VersionValue[],
 ) {
   const name = sql.table(table);
-  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value
-    from jsonb_array_elements(${JSON.stringify(values)}::jsonb) as items(item))`;
+  const base = table === "rule_base_value";
+  const stored = base
+    ? values.map((row) => {
+        if (
+          row.kind !== "address" ||
+          !row.value ||
+          typeof row.value !== "object" ||
+          !("kind" in row.value) ||
+          row.value.kind !== "managedAsg"
+        )
+          return row;
+        return {
+          kind: "managedAddress",
+          id: row.id,
+          value: { id: row.id },
+          managed_asg: row.value,
+        };
+      })
+    : values;
+  const writesPins =
+    base && stored.some((row) => row.kind === "managedAddress");
+  const wanted = sql`with wanted as (select item->>'kind' as kind,item->>'id' as id,item->'value' as value,item->'managed_asg' as managed_asg
+    from jsonb_array_elements(${JSON.stringify(stored)}::jsonb) as items(item))`;
   const sameKey = sql`wanted.kind=prev.kind and wanted.id=prev.id`;
   // Replace complete engine/catalog collections, including any removed members.
   // For other fact kinds, only a supplied key can supersede an open interval.
@@ -421,11 +450,12 @@ async function replaceValues(
     or (prev.kind,prev.id) in (select kind,id from wanted))`;
   // Close first so the exclusion constraint holds after each statement.
   await sql`${wanted} update ${name} prev set end_version=${next} where prev.end_version is null ${replaced}
-    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value)`.execute(
+    and not exists (select from wanted where ${sameKey} and wanted.value=prev.value
+      ${writesPins ? sql`and wanted.managed_asg is not distinct from prev.managed_asg` : sql``})`.execute(
     db,
   );
-  await sql`${wanted} insert into ${name} (kind,id,first_version,value)
-    select wanted.kind,wanted.id,${next},wanted.value from wanted
+  await sql`${wanted} insert into ${name} (kind,id,first_version,value${writesPins ? sql`,managed_asg` : sql``})
+    select wanted.kind,wanted.id,${next},wanted.value${writesPins ? sql`,wanted.managed_asg` : sql``} from wanted
     where not exists(select from ${name} prev where ${sameKey} and prev.end_version is null)`.execute(
     db,
   );
@@ -443,6 +473,7 @@ export async function publishVersion(
   snapshot: TranslationSnapshot,
   record: (event: AuditEvent) => void,
   context?: RetranslationPublicationContext,
+  terraformCloseOnly = false,
 ) {
   if (
     context?.automaticAdoptEnvironmentIds &&
@@ -479,7 +510,7 @@ export async function publishVersion(
       ...translationValues(snapshot),
     ];
   }
-  await sql`select set_config('nsgfw.external_asg_publication',${request.setId},true),
+  await sql`select set_config('nsgfw.managed_asg_publication',${request.setId},true),set_config('nsgfw.external_asg_publication',${request.setId},true),
     set_config('nsgfw.inventory_publication',${request.setId},true)`.execute(
     trx,
   );
@@ -519,8 +550,8 @@ export async function publishVersion(
     trx,
   );
   await trx.insertInto("rule_base_version").values({ number }).execute();
-  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending)
-      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending})`.execute(
+  await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,actor_id,description,ticket,engine_version,tool_path_review,translation_pending,terraform_close_only)
+      values(${number},${request.setId},${request.revision},${receiptToken(request)},${actor.name},${actor.id},${request.description.trim()},${request.ticket?.trim() ?? ""},${engineVersion},${JSON.stringify(review)}::jsonb,${pending},${terraformCloseOnly})`.execute(
     trx,
   );
   if (carryOwed.length && !request.emergency)
@@ -528,6 +559,8 @@ export async function publishVersion(
       trx,
     );
   await replaceValues(trx, "rule_base_value", number, baseValues);
+  const { storeManagedAsgHolds } = await import("./deployment-managed-asg.js");
+  await storeManagedAsgHolds(trx, snapshot, tenant.tenant_id, number);
   await replaceValues(trx, "version_fact", number, facts);
   await rebaseOpenSets(
     trx,
@@ -1225,11 +1258,27 @@ async function publishReviewedVersion(
           .forShare()
           .execute()
       : [];
+    // saveObservations takes the exclusive access lock for both membership
+    // ownership and permission evidence. Re-read under its shared counterpart.
+    const pendingMembers = await pendingManagedAsgMembers(trx, tenantId, []);
+    const writerScopes =
+      pendingMembers.length ||
+      reviewedDraft.candidate.addresses.some((o) => o.kind === "managedAsg") ||
+      reviewedDraft.baseline.addresses.some((o) => o.kind === "managedAsg")
+        ? await readManagedAsgWriterScopes(trx, tenantId)
+        : [];
     const changed =
+      !isDeepStrictEqual(pendingMembers, source.pendingMembers) ||
+      !isDeepStrictEqual(writerScopes, source.writerScopes) ||
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
     const draft = changed
-      ? materializePreview({ ...source, ...observed })
+      ? materializePreview({
+          ...source,
+          ...observed,
+          writerScopes,
+          pendingMembers,
+        })
       : reviewedDraft;
     if (request.emergency) draft.engineReview = "carry";
     const ordinary =
@@ -1268,6 +1317,11 @@ async function publishReviewedVersion(
     if (manualProposal && !requirements.some((r) => r.level === "none"))
       return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
+    if (
+      actual.status === "blocked" &&
+      actual.reason === "managedAsgWriterRequired"
+    )
+      return { status: 409, body: { reason: actual.reason } } as const;
     const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {
@@ -1655,6 +1709,9 @@ async function publishReviewedVersion(
               ),
             }
           : undefined,
+      "automatic" in actor &&
+        source.zones.length === 0 &&
+        Boolean(closingAdoptEnvironments(ordinary)),
     );
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)
@@ -1790,9 +1847,10 @@ async function publishReviewedVersion(
 }
 
 async function historicalValues(db: Db, version: number) {
+  const intervals = await ruleBaseIntervals(db);
   const rows = (
     await sql<VersionValue>`
-    select kind,id,value from rule_base_value where int4range(first_version,end_version,'[)') @> ${version}::int
+    select kind,id,value from ${intervals} v where int4range(first_version,end_version,'[)') @> ${version}::int
     union all select kind,id,value from version_fact where int4range(first_version,end_version,'[)') @> ${version}::int
       and kind not in ('usage','coverage','environmentSettingsRecorded')`.execute(
       db,
@@ -1837,6 +1895,7 @@ async function storedVersionDifferences(
   if (result.rows.length !== (from === to ? 1 : 2)) return;
   if (from === to) return { from, to, changes: [] };
   if (result.rows.every((row) => row.published)) {
+    const intervals = await ruleBaseIntervals(db);
     // Only interval boundaries between the two Versions can produce a difference.
     // A value changed and restored between them still compares equal.
     const lo = Math.min(from, to),
@@ -1849,7 +1908,7 @@ async function storedVersionDifferences(
       after: unknown;
     }>`
       with vals as not materialized (
-        select kind,id,first_version,end_version,value from rule_base_value
+        select kind,id,first_version,end_version,value from ${intervals} v
         union all select kind,id,first_version,end_version,value from version_fact where kind not in ('coverage','usage','environmentSettingsRecorded')
       ), touched as (
         select distinct kind,id from vals where (first_version>${lo} and first_version<=${hi})
