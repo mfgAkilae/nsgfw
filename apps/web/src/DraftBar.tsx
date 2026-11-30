@@ -8,12 +8,13 @@ import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
 import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
 import { ImportNote } from "./ImportNote.js";
-import { draftChanged } from "./draft-events.js";
+import { draftChanged, DraftClosedEvent } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
 import { request } from "./session.js";
 import { useText } from "./messages.js";
 import "./preview.css";
 import { CommitDialog } from "./Versions.js";
+import { PolicyCheck } from "./PrecheckWaivers.js";
 import { Conflicts } from "./Conflicts.js";
 import { formatPorts } from "./format-ports.js";
 
@@ -106,93 +107,6 @@ function ruleLine(rule: PolicyRow) {
     rule.protocol,
     formatPorts(rule.destinationPorts),
   ].join(" · ");
-}
-interface PolicyResult {
-  unverifiedDeletes?: string[];
-  blocked: boolean;
-  findings: {
-    resourceId: string;
-    effect: string;
-    assignmentId?: string;
-    displayName?: string;
-    reason?: string;
-    ruleId?: string | null;
-  }[];
-}
-function PolicyCheck({ set }: { set: Pick<Summary, "setId" | "revision"> }) {
-  const t = useText();
-  const [result, setResult] = useState<PolicyResult | null>(null);
-  const [state, setState] = useState<"idle" | "running" | "failed">("idle");
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
-  async function run() {
-    controller.current?.abort();
-    const run = new AbortController();
-    controller.current = run;
-    setResult(null);
-    setState("running");
-    try {
-      const response = await request(
-        "/api/change-sets/" +
-          encodeURIComponent(set.setId) +
-          "/previews/" +
-          String(set.revision) +
-          "/policy-check",
-        { method: "POST", signal: run.signal },
-      );
-      const data = (await response.json()) as PolicyResult;
-      if (!run.signal.aborted) {
-        setResult(data);
-        setState("idle");
-      }
-    } catch {
-      if (!run.signal.aborted) setState("failed");
-    }
-  }
-  return (
-    <section>
-      <h3>{t("policyFindings")}</h3>
-      <button
-        type="button"
-        disabled={state === "running"}
-        onClick={() => void run()}
-      >
-        {t("checkPolicies")}
-      </button>
-      {state === "failed" && <p role="alert">{t("workspaceFailure")}</p>}
-      {result && (
-        <>
-          <p role="status">
-            {t(
-              result.blocked
-                ? "policyDenied"
-                : result.findings.length
-                  ? "policyInformation"
-                  : "noPolicyFindings",
-            )}
-          </p>
-          <ul>
-            {result.unverifiedDeletes?.map((id) => (
-              <li key={id}>
-                {t("policyDeleteUnknown")} · {id}
-              </li>
-            ))}
-            {result.findings.map((f, i) => (
-              <li key={i}>
-                <strong>
-                  {f.effect} · {f.displayName ?? f.resourceId}
-                </strong>
-                {f.assignmentId && <p>{f.assignmentId}</p>}
-                {f.displayName && <p>{f.resourceId}</p>}
-                {f.reason && <p>{f.reason}</p>}
-                {f.ruleId && <p>Rule {f.ruleId}</p>}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </section>
-  );
 }
 export function Review({
   set,
@@ -306,6 +220,7 @@ export function Review({
           description={set.description ?? ""}
           ticket={set.ticket ?? ""}
           closing={artifact.toolPaths?.hold === "closingToolPath"}
+          draftPolicyCheck={!!set.token}
         />
       )}
       <ApprovalComparison changes={approvalChanges} />
@@ -1026,7 +941,7 @@ export function DraftBar({
             setCommit(null);
             onDiscard();
             window.location.hash = "#/versions";
-            window.dispatchEvent(new Event(draftChanged));
+            window.dispatchEvent(new DraftClosedEvent(commit.setId));
           }}
         />
       )}

@@ -18,6 +18,9 @@ import {
   freshEmergencySession,
   type EmergencyRequest,
   findingKey,
+  precheckWaiverKey,
+  precheckWaivers,
+  waiverKey,
 } from "./emergency.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
 import type { draftPolicyCheck } from "./policy-preview.js";
@@ -1042,6 +1045,7 @@ async function publishReviewedVersion(
   let writeKey = digestEvidence([]);
   const writeEnvironments = new Map<string, string>();
   let precheckFailure: string | null = null;
+  let checkedWaivers: string | undefined;
   // Resolution can deliberately release a held NSG. Other writes must use
   // the same hold state when collecting evidence and when publishing.
   const heldWrites = async (connection: Db) => {
@@ -1173,13 +1177,19 @@ async function publishReviewedVersion(
           w.resourceId.split("/")[2]?.toLowerCase() ?? "",
           w.environmentId,
         );
-    } else
+    } else {
+      // Stage 1 checks these waivers and no others, so the Commit sees any
+      // waiver change after this read.
+      const waivers = await precheckWaivers(db, request.setId);
+      checkedWaivers = waiverKey(waivers);
       precheckFailure = await check(resources, {
         stage: "commit",
         setId: request.setId,
         revision: request.revision,
         baseVersion: source.baseVersion,
+        waivers: waivers.map(({ id, keys }) => ({ id, keys })),
       }).catch(() => "Deployment pre-check unavailable.");
+    }
   }
   const publish = async (
     trx: Transaction<Database>,
@@ -1390,6 +1400,23 @@ async function publishReviewedVersion(
       return {
         status: 409,
         body: { reason: "precheckFailed", detail: precheckFailure },
+      } as const;
+    // Stage 1 and the Emergency dialog read the waivers outside this
+    // transaction. A grant or withdrawal waits for this lock or sees the Commit.
+    if (
+      checkedWaivers !== undefined ||
+      (request.emergency && emergencyEvidence)
+    )
+      await sql`select from change_set where id=${request.setId} for key share`.execute(
+        trx,
+      );
+    if (
+      checkedWaivers !== undefined &&
+      (await precheckWaiverKey(trx, request.setId)) !== checkedWaivers
+    )
+      return {
+        status: 409,
+        body: { reason: "precheckWaiversChanged" },
       } as const;
     const onboardingPins = await refreshOnboardingPins(
       trx,
@@ -1610,6 +1637,8 @@ async function publishReviewedVersion(
       if (
         writeKey !== emergencyEvidence.writeKey ||
         plannedVersion !== emergencyEvidence.version ||
+        (await precheckWaiverKey(trx, request.setId)) !==
+          emergencyEvidence.waiverKey ||
         [...writeEnvironments].some(
           ([sub, env]) => verified.get(sub) !== env,
         ) ||

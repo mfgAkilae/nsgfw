@@ -8,6 +8,7 @@ import {
   type ServiceTagAccess,
 } from "@nsgfw/azure";
 import {
+  azureDevOpsEnabled,
   environmentCatalog,
   refreshServiceTagCatalog,
   duePermissionTenants,
@@ -24,8 +25,11 @@ import type {
   RoleCheck,
 } from "@nsgfw/model/environments";
 
-import { terraformRoot } from "@nsgfw/model/environments";
-import type { RepositoryWriter } from "@nsgfw/git";
+import {
+  sameTerraformRepository,
+  terraformRoot,
+} from "@nsgfw/model/environments";
+import { GitProviderUnavailable, type RepositoryWriter } from "@nsgfw/git";
 
 export interface EnvironmentContext {
   git?: RepositoryWriter;
@@ -167,21 +171,25 @@ export async function onboard(
       (input.scope.kind === "managementGroup" || roots.length > 1)
     )
       return { status: 422, body: { code: "terraformPathPattern" } };
+    if (
+      settings.provider === "AzureDevOps" &&
+      !(await azureDevOpsEnabled(ctx.db))
+    )
+      return { status: 409, body: { code: "azureDevOpsDisabled" } };
     if (!ctx.git) return { status: 503, body: { code: "gitUnavailable" } };
     if (
       before.some(
         ({ environment }) =>
-          environment.terraform?.owner.toLowerCase() ===
-            settings.owner.toLowerCase() &&
-          environment.terraform.name.toLowerCase() ===
-            settings.name.toLowerCase() &&
-          environment.terraform.baseBranch === settings.baseBranch,
+          environment.terraform &&
+          sameTerraformRepository(environment.terraform, settings),
       )
     )
       return { status: 409, body: { code: "terraformRepositoryInUse" } };
     try {
       repositoryAllowsAutoMerge = await ctx.git.allowsAutoMerge(settings);
-    } catch {
+    } catch (error) {
+      if (error instanceof GitProviderUnavailable)
+        return { status: 503, body: { code: "gitUnavailable" } };
       return { status: 422, body: { code: "gitRepositoryAccess" } };
     }
   }

@@ -65,7 +65,13 @@ export function ruleRoutes(
       done();
     });
     scope.addHook("onReady", (done) => {
-      if (options) stopPreview = startPreviewPool(options.db, options.paths);
+      if (options)
+        stopPreview = startPreviewPool(options.db, options.paths, {
+          tenantId: options.tenantId,
+          ...(options.previewWorkers !== undefined && {
+            workers: options.previewWorkers,
+          }),
+        });
       done();
     });
     scope.addHook("onClose", async () => {

@@ -1,0 +1,2988 @@
+{
+  "s2-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 4,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 2,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 3,
+      "threads": 2,
+      "loaded": 3,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1614.929,
+        "p95": 1623.616,
+        "max": 1623.616
+      },
+      "firstCpuMs": {
+        "p50": 996.246,
+        "p95": 1004.341,
+        "max": 1004.341
+      },
+      "laterMs": {
+        "p50": 58.916,
+        "p95": 58.916,
+        "max": 58.916
+      },
+      "finishedBeforeBurst": 2,
+      "lastFirstWarmEndToBurstMs": 15347
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2045.2
+    ],
+    "apiSampledPeakRssMiB": 1968.9,
+    "apiRssBeforeBurstMiB": 1062.1,
+    "apiMeanCoresInWave": 1.84,
+    "postgresMeanCoresInWave": 1.03,
+    "apiCpuSecondsInWave": 8.62,
+    "waveSeconds": 5.091,
+    "eventLoopMaxMsInWave": 236.3,
+    "dispatcherMaxTickGapMsInWave": 269,
+    "dispatcherMaxTickMsInWave": 13.8,
+    "editToReadyMs": {
+      "p50": 3067.985,
+      "p95": 4745.314,
+      "max": 5088.773
+    },
+    "putMs": {
+      "p50": 928.933,
+      "p95": 1351.448,
+      "max": 1398.945
+    },
+    "commitToPutEndMs": {
+      "p50": 243.933,
+      "p95": 372.721,
+      "max": 419.945
+    },
+    "dueToClaimMs": {
+      "p50": 1524.0,
+      "p95": 2943.0,
+      "max": 3224.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1780.067,
+      "p95": 3023.055,
+      "max": 3375.552
+    },
+    "putEndToStartMs": {
+      "p50": 1780.067,
+      "p95": 3023.055,
+      "max": 3375.552
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 311.484,
+      "p95": 510.203,
+      "max": 523.602
+    },
+    "loadMs": {
+      "p50": 60.303,
+      "p95": 78.703,
+      "max": 79.161
+    },
+    "engineMs": {
+      "p50": 186.392,
+      "p95": 357.285,
+      "max": 369.408
+    },
+    "endToReadyMs": {
+      "p50": 47,
+      "p95": 84,
+      "max": 84
+    },
+    "warmServiceMs": {
+      "p50": 311.484,
+      "p95": 510.203,
+      "max": 523.602
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 7,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 4,
+      "threads": 4,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1716.026,
+        "p95": 1735.218,
+        "max": 1735.218
+      },
+      "firstCpuMs": {
+        "p50": 1040.698,
+        "p95": 1054.514,
+        "max": 1054.514
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15266
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3341.6
+    ],
+    "apiSampledPeakRssMiB": 3341.6,
+    "apiRssBeforeBurstMiB": 1783.1,
+    "apiMeanCoresInWave": 3.38,
+    "postgresMeanCoresInWave": 1.35,
+    "apiCpuSecondsInWave": 9.86,
+    "waveSeconds": 3.2,
+    "eventLoopMaxMsInWave": 227.5,
+    "dispatcherMaxTickGapMsInWave": 290,
+    "dispatcherMaxTickMsInWave": 35.0,
+    "editToReadyMs": {
+      "p50": 2259.786,
+      "p95": 3111.753,
+      "max": 3196.927
+    },
+    "putMs": {
+      "p50": 984.199,
+      "p95": 1419.835,
+      "max": 1467.153
+    },
+    "commitToPutEndMs": {
+      "p50": 272.199,
+      "p95": 405.835,
+      "max": 426.153
+    },
+    "dueToClaimMs": {
+      "p50": 686.0,
+      "p95": 1212.0,
+      "max": 1262.0
+    },
+    "putEndToClaimMs": {
+      "p50": 906.958,
+      "p95": 1335.847,
+      "max": 1358.75
+    },
+    "putEndToStartMs": {
+      "p50": 906.958,
+      "p95": 1335.847,
+      "max": 1359.75
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 3
+    },
+    "serviceMs": {
+      "p50": 333.68,
+      "p95": 581.64,
+      "max": 586.167
+    },
+    "loadMs": {
+      "p50": 61.613,
+      "p95": 79.362,
+      "max": 79.435
+    },
+    "engineMs": {
+      "p50": 208.04,
+      "p95": 415.141,
+      "max": 415.307
+    },
+    "endToReadyMs": {
+      "p50": 57,
+      "p95": 83,
+      "max": 86
+    },
+    "warmServiceMs": {
+      "p50": 333.68,
+      "p95": 581.64,
+      "max": 586.167
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s6-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 9,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 6,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 12,
+      "threads": 6,
+      "loaded": 12,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2086.832,
+        "p95": 2129.782,
+        "max": 2129.782
+      },
+      "firstCpuMs": {
+        "p50": 1155.488,
+        "p95": 1207.672,
+        "max": 1207.672
+      },
+      "laterMs": {
+        "p50": 59.512,
+        "p95": 60.604,
+        "max": 60.604
+      },
+      "finishedBeforeBurst": 6,
+      "lastFirstWarmEndToBurstMs": 15103
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      4046.1
+    ],
+    "apiSampledPeakRssMiB": 4031.1,
+    "apiRssBeforeBurstMiB": 2484.9,
+    "apiMeanCoresInWave": 4.74,
+    "postgresMeanCoresInWave": 1.57,
+    "apiCpuSecondsInWave": 11.27,
+    "waveSeconds": 2.645,
+    "eventLoopMaxMsInWave": 214.4,
+    "dispatcherMaxTickGapMsInWave": 212,
+    "dispatcherMaxTickMsInWave": 212.1,
+    "editToReadyMs": {
+      "p50": 2039.01,
+      "p95": 2642.718,
+      "max": 2642.722
+    },
+    "putMs": {
+      "p50": 924.463,
+      "p95": 1432.999,
+      "max": 1475.247
+    },
+    "commitToPutEndMs": {
+      "p50": 245.25,
+      "p95": 401.999,
+      "max": 461.247
+    },
+    "dueToClaimMs": {
+      "p50": 416.0,
+      "p95": 758.0,
+      "max": 774.0
+    },
+    "putEndToClaimMs": {
+      "p50": 694.565,
+      "p95": 856.001,
+      "max": 870.724
+    },
+    "putEndToStartMs": {
+      "p50": 694.565,
+      "p95": 856.001,
+      "max": 871.724
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 4
+    },
+    "serviceMs": {
+      "p50": 365.704,
+      "p95": 640.512,
+      "max": 655.455
+    },
+    "loadMs": {
+      "p50": 64.181,
+      "p95": 94.596,
+      "max": 95.007
+    },
+    "engineMs": {
+      "p50": 228.774,
+      "p95": 462.952,
+      "max": 471.663
+    },
+    "endToReadyMs": {
+      "p50": 49,
+      "p95": 107,
+      "max": 117
+    },
+    "warmServiceMs": {
+      "p50": 365.704,
+      "p95": 640.512,
+      "max": 655.455
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s8-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 16,
+      "threads": 8,
+      "loaded": 16,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2679.371,
+        "p95": 2738.214,
+        "max": 2738.214
+      },
+      "firstCpuMs": {
+        "p50": 1256.574,
+        "p95": 1316.672,
+        "max": 1316.672
+      },
+      "laterMs": {
+        "p50": 57.881,
+        "p95": 60.714,
+        "max": 60.714
+      },
+      "finishedBeforeBurst": 8,
+      "lastFirstWarmEndToBurstMs": 14551
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      4821.1
+    ],
+    "apiSampledPeakRssMiB": 4737.4,
+    "apiRssBeforeBurstMiB": 3141.4,
+    "apiMeanCoresInWave": 5.8,
+    "postgresMeanCoresInWave": 1.59,
+    "apiCpuSecondsInWave": 12.12,
+    "waveSeconds": 2.507,
+    "eventLoopMaxMsInWave": 211.8,
+    "dispatcherMaxTickGapMsInWave": 247,
+    "dispatcherMaxTickMsInWave": 23.3,
+    "editToReadyMs": {
+      "p50": 2051.477,
+      "p95": 2482.329,
+      "max": 2504.048
+    },
+    "putMs": {
+      "p50": 910.448,
+      "p95": 1474.219,
+      "max": 1529.851
+    },
+    "commitToPutEndMs": {
+      "p50": 246.112,
+      "p95": 472.219,
+      "max": 515.851
+    },
+    "dueToClaimMs": {
+      "p50": 368.0,
+      "p95": 603.0,
+      "max": 621.0
+    },
+    "putEndToClaimMs": {
+      "p50": 570.798,
+      "p95": 761.739,
+      "max": 825.041
+    },
+    "putEndToStartMs": {
+      "p50": 570.798,
+      "p95": 761.739,
+      "max": 825.041
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 449.866,
+      "p95": 744.456,
+      "max": 765.114
+    },
+    "loadMs": {
+      "p50": 77.792,
+      "p95": 86.311,
+      "max": 86.505
+    },
+    "engineMs": {
+      "p50": 296.376,
+      "p95": 556.929,
+      "max": 559.61
+    },
+    "endToReadyMs": {
+      "p50": 44,
+      "p95": 88,
+      "max": 98
+    },
+    "warmServiceMs": {
+      "p50": 449.866,
+      "p95": 744.456,
+      "max": 765.114
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s12-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 4,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 12,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 12,
+      "threads": 12,
+      "loaded": 12,
+      "errors": 0,
+      "firstMs": {
+        "p50": 4315.712,
+        "p95": 4342.525,
+        "max": 4342.525
+      },
+      "firstCpuMs": {
+        "p50": 1400.234,
+        "p95": 1452.964,
+        "max": 1452.964
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 12,
+      "lastFirstWarmEndToBurstMs": 13934
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      6149.5
+    ],
+    "apiSampledPeakRssMiB": 6149.3,
+    "apiRssBeforeBurstMiB": 4513.3,
+    "apiMeanCoresInWave": 6.73,
+    "postgresMeanCoresInWave": 1.57,
+    "apiCpuSecondsInWave": 16.08,
+    "waveSeconds": 2.741,
+    "eventLoopMaxMsInWave": 209.2,
+    "dispatcherMaxTickGapMsInWave": 225,
+    "dispatcherMaxTickMsInWave": 114.7,
+    "editToReadyMs": {
+      "p50": 2302.516,
+      "p95": 2650.436,
+      "max": 2736.976
+    },
+    "putMs": {
+      "p50": 932.626,
+      "p95": 1577.515,
+      "max": 1683.702
+    },
+    "commitToPutEndMs": {
+      "p50": 250.115,
+      "p95": 675.702,
+      "max": 738.515
+    },
+    "dueToClaimMs": {
+      "p50": 17.0,
+      "p95": 756.0,
+      "max": 788.0
+    },
+    "putEndToClaimMs": {
+      "p50": 325.518,
+      "p95": 701.057,
+      "max": 875.442
+    },
+    "putEndToStartMs": {
+      "p50": 325.518,
+      "p95": 701.057,
+      "max": 876.442
+    },
+    "claimToStartMs": {
+      "p50": 1,
+      "p95": 3,
+      "max": 15
+    },
+    "serviceMs": {
+      "p50": 872.984,
+      "p95": 1156.364,
+      "max": 1222.953
+    },
+    "loadMs": {
+      "p50": 82.328,
+      "p95": 106.694,
+      "max": 143.135
+    },
+    "engineMs": {
+      "p50": 641.384,
+      "p95": 836.045,
+      "max": 907.248
+    },
+    "endToReadyMs": {
+      "p50": 48,
+      "p95": 78,
+      "max": 189
+    },
+    "warmServiceMs": {
+      "p50": 872.984,
+      "p95": 1156.364,
+      "max": 1222.953
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4-201-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 201,
+    "targetMs": 60000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 20,
+    "passed": true,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 4,
+      "threads": 4,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1675.043,
+        "p95": 1678.14,
+        "max": 1678.14
+      },
+      "firstCpuMs": {
+        "p50": 1052.756,
+        "p95": 1058.17,
+        "max": 1058.17
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15375
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2842.3
+    ],
+    "apiSampledPeakRssMiB": 2842.3,
+    "apiRssBeforeBurstMiB": 1794.3,
+    "apiMeanCoresInWave": 3.5,
+    "postgresMeanCoresInWave": 1.31,
+    "apiCpuSecondsInWave": 10.37,
+    "waveSeconds": 3.189,
+    "eventLoopMaxMsInWave": 218.8,
+    "dispatcherMaxTickGapMsInWave": 308,
+    "dispatcherMaxTickMsInWave": 22.4,
+    "editToReadyMs": {
+      "p50": 2265.949,
+      "p95": 3185.215,
+      "max": 3185.464
+    },
+    "putMs": {
+      "p50": 940.122,
+      "p95": 1399.696,
+      "max": 1443.706
+    },
+    "commitToPutEndMs": {
+      "p50": 239.822,
+      "p95": 406.215,
+      "max": 421.706
+    },
+    "dueToClaimMs": {
+      "p50": 697.0,
+      "p95": 1255.0,
+      "max": 1269.0
+    },
+    "putEndToClaimMs": {
+      "p50": 930.036,
+      "p95": 1365.698,
+      "max": 1376.304
+    },
+    "putEndToStartMs": {
+      "p50": 930.036,
+      "p95": 1366.698,
+      "max": 1376.304
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 335.805,
+      "p95": 594.447,
+      "max": 602.822
+    },
+    "loadMs": {
+      "p50": 62.628,
+      "p95": 79.675,
+      "max": 80.396
+    },
+    "engineMs": {
+      "p50": 209.552,
+      "p95": 411.562,
+      "max": 424.852
+    },
+    "endToReadyMs": {
+      "p50": 51,
+      "p95": 86,
+      "max": 86
+    },
+    "warmServiceMs": {
+      "p50": 335.805,
+      "p95": 594.447,
+      "max": 602.822
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s8-201-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 201,
+    "targetMs": 60000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 20,
+    "passed": true,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 16,
+      "threads": 8,
+      "loaded": 16,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2797.533,
+        "p95": 2820.398,
+        "max": 2820.398
+      },
+      "firstCpuMs": {
+        "p50": 1276.898,
+        "p95": 1325.172,
+        "max": 1325.172
+      },
+      "laterMs": {
+        "p50": 58.2,
+        "p95": 60.772,
+        "max": 60.772
+      },
+      "finishedBeforeBurst": 8,
+      "lastFirstWarmEndToBurstMs": 14327
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      4585.0
+    ],
+    "apiSampledPeakRssMiB": 4495.2,
+    "apiRssBeforeBurstMiB": 3201.4,
+    "apiMeanCoresInWave": 6.19,
+    "postgresMeanCoresInWave": 1.7,
+    "apiCpuSecondsInWave": 12.96,
+    "waveSeconds": 2.505,
+    "eventLoopMaxMsInWave": 223.9,
+    "dispatcherMaxTickGapMsInWave": 248,
+    "dispatcherMaxTickMsInWave": 38.0,
+    "editToReadyMs": {
+      "p50": 2070.677,
+      "p95": 2471.442,
+      "max": 2502.26
+    },
+    "putMs": {
+      "p50": 950.105,
+      "p95": 1450.195,
+      "max": 1493.504
+    },
+    "commitToPutEndMs": {
+      "p50": 242.89,
+      "p95": 464.493,
+      "max": 464.504
+    },
+    "dueToClaimMs": {
+      "p50": 342.0,
+      "p95": 583.0,
+      "max": 592.0
+    },
+    "putEndToClaimMs": {
+      "p50": 541.445,
+      "p95": 780.11,
+      "max": 789.774
+    },
+    "putEndToStartMs": {
+      "p50": 541.445,
+      "p95": 780.11,
+      "max": 789.774
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 433.793,
+      "p95": 700.008,
+      "max": 734.475
+    },
+    "loadMs": {
+      "p50": 69.999,
+      "p95": 89.201,
+      "max": 89.216
+    },
+    "engineMs": {
+      "p50": 285.517,
+      "p95": 524.413,
+      "max": 525.258
+    },
+    "endToReadyMs": {
+      "p50": 49,
+      "p95": 87,
+      "max": 104
+    },
+    "warmServiceMs": {
+      "p50": 433.793,
+      "p95": 700.008,
+      "max": 734.475
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "ctl-200-s15": {
+    "commit": "b657ac82cb9ca757d1c4a8f9cfa01ab20331acde",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 0,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 2,
+    "cache": {
+      "warm": 18,
+      "partial": 0,
+      "cold": 2
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 0,
+      "threads": 0,
+      "loaded": 0,
+      "errors": 0,
+      "firstMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "firstCpuMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 0,
+      "lastFirstWarmEndToBurstMs": null
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2209.6
+    ],
+    "apiSampledPeakRssMiB": 2047.6,
+    "apiRssBeforeBurstMiB": 354.7,
+    "apiMeanCoresInWave": 1.97,
+    "postgresMeanCoresInWave": 1.51,
+    "apiCpuSecondsInWave": 11.57,
+    "waveSeconds": 6.274,
+    "eventLoopMaxMsInWave": 215.2,
+    "dispatcherMaxTickGapMsInWave": 281,
+    "dispatcherMaxTickMsInWave": 27.7,
+    "editToReadyMs": {
+      "p50": 4723.062,
+      "p95": 6272.181,
+      "max": 6272.389
+    },
+    "putMs": {
+      "p50": 939.103,
+      "p95": 1370.138,
+      "max": 1410.159
+    },
+    "commitToPutEndMs": {
+      "p50": 273.104,
+      "p95": 387.916,
+      "max": 439.159
+    },
+    "dueToClaimMs": {
+      "p50": 3267.0,
+      "p95": 4428.0,
+      "max": 4453.0
+    },
+    "putEndToClaimMs": {
+      "p50": 3516.391,
+      "p95": 4541.863,
+      "max": 4597.304
+    },
+    "putEndToStartMs": {
+      "p50": 3516.391,
+      "p95": 4541.863,
+      "max": 4597.304
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 223,
+      "max": 231
+    },
+    "serviceMs": {
+      "p50": 292.593,
+      "p95": 1998.681,
+      "max": 2008.999
+    },
+    "loadMs": {
+      "p50": 61.485,
+      "p95": 1352.922,
+      "max": 1362.835
+    },
+    "engineMs": {
+      "p50": 174.491,
+      "p95": 324.494,
+      "max": 328.662
+    },
+    "endToReadyMs": {
+      "p50": 56,
+      "p95": 80,
+      "max": 82
+    },
+    "warmServiceMs": {
+      "p50": 292.558,
+      "p95": 326.671,
+      "max": 326.671
+    },
+    "coldServiceMs": {
+      "p50": 1998.681,
+      "p95": 2008.999,
+      "max": 2008.999
+    }
+  },
+  "s4-200-i90": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 4,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 90000,
+    "warmups": {
+      "count": 20,
+      "threads": 4,
+      "loaded": 20,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1734.174,
+        "p95": 1753.515,
+        "max": 1753.515
+      },
+      "firstCpuMs": {
+        "p50": 1036.49,
+        "p95": 1071.426,
+        "max": 1071.426
+      },
+      "laterMs": {
+        "p50": 80.37,
+        "p95": 110.205,
+        "max": 110.205
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 90272
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3345.1
+    ],
+    "apiSampledPeakRssMiB": 3337.1,
+    "apiRssBeforeBurstMiB": 1805.9,
+    "apiMeanCoresInWave": 3.13,
+    "postgresMeanCoresInWave": 1.14,
+    "apiCpuSecondsInWave": 11.07,
+    "waveSeconds": 3.544,
+    "eventLoopMaxMsInWave": 256.5,
+    "dispatcherMaxTickGapMsInWave": 257,
+    "dispatcherMaxTickMsInWave": 86.8,
+    "editToReadyMs": {
+      "p50": 2607.267,
+      "p95": 3456.708,
+      "max": 3542.293
+    },
+    "putMs": {
+      "p50": 1298.552,
+      "p95": 1760.774,
+      "max": 1803.771
+    },
+    "commitToPutEndMs": {
+      "p50": 241.552,
+      "p95": 378.291,
+      "max": 383.454
+    },
+    "dueToClaimMs": {
+      "p50": 716.0,
+      "p95": 1189.0,
+      "max": 1245.0
+    },
+    "putEndToClaimMs": {
+      "p50": 927.448,
+      "p95": 1332.229,
+      "max": 1374.226
+    },
+    "putEndToStartMs": {
+      "p50": 928.448,
+      "p95": 1332.229,
+      "max": 1374.226
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 332.713,
+      "p95": 591.104,
+      "max": 645.985
+    },
+    "loadMs": {
+      "p50": 62.743,
+      "p95": 77.672,
+      "max": 78.511
+    },
+    "engineMs": {
+      "p50": 201.861,
+      "p95": 436.884,
+      "max": 486.671
+    },
+    "endToReadyMs": {
+      "p50": 54,
+      "p95": 87,
+      "max": 99
+    },
+    "warmServiceMs": {
+      "p50": 332.713,
+      "p95": 591.104,
+      "max": 645.985
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s2x2-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 6,
+      "threads": 2,
+      "loaded": 6,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1759.015,
+        "p95": 1765.853,
+        "max": 1765.853
+      },
+      "firstCpuMs": {
+        "p50": 1048.08,
+        "p95": 1061.403,
+        "max": 1061.403
+      },
+      "laterMs": {
+        "p50": 57.99,
+        "p95": 1472.013,
+        "max": 1472.013
+      },
+      "finishedBeforeBurst": 2,
+      "lastFirstWarmEndToBurstMs": 15970
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      1897.0,
+      1820.5
+    ],
+    "apiSampledPeakRssMiB": 3687.0,
+    "apiRssBeforeBurstMiB": 2090.7,
+    "apiMeanCoresInWave": 3.76,
+    "postgresMeanCoresInWave": 1.42,
+    "apiCpuSecondsInWave": 9.9,
+    "waveSeconds": 3.022,
+    "eventLoopMaxMsInWave": 217.2,
+    "dispatcherMaxTickGapMsInWave": 306,
+    "dispatcherMaxTickMsInWave": 2.9,
+    "editToReadyMs": {
+      "p50": 2235.282,
+      "p95": 3018.22,
+      "max": 3018.397
+    },
+    "putMs": {
+      "p50": 962.671,
+      "p95": 1391.293,
+      "max": 1430.454
+    },
+    "commitToPutEndMs": {
+      "p50": 424.032,
+      "p95": 674.293,
+      "max": 707.454
+    },
+    "dueToClaimMs": {
+      "p50": 786.0,
+      "p95": 1486.0,
+      "max": 1491.0
+    },
+    "putEndToClaimMs": {
+      "p50": 855.968,
+      "p95": 1327.806,
+      "max": 1381.804
+    },
+    "putEndToStartMs": {
+      "p50": 855.968,
+      "p95": 1328.806,
+      "max": 1381.804
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 340.763,
+      "p95": 537.644,
+      "max": 541.603
+    },
+    "loadMs": {
+      "p50": 61.109,
+      "p95": 80.284,
+      "max": 80.664
+    },
+    "engineMs": {
+      "p50": 208.656,
+      "p95": 381.487,
+      "max": 385.545
+    },
+    "endToReadyMs": {
+      "p50": 35,
+      "p95": 91,
+      "max": 118
+    },
+    "warmServiceMs": {
+      "p50": 340.763,
+      "p95": 537.644,
+      "max": 541.603
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4x2-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 12,
+      "threads": 4,
+      "loaded": 12,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2194.817,
+        "p95": 2265.289,
+        "max": 2265.289
+      },
+      "firstCpuMs": {
+        "p50": 1161.443,
+        "p95": 1235.518,
+        "max": 1235.518
+      },
+      "laterMs": {
+        "p50": 61.598,
+        "p95": 1955.62,
+        "max": 1955.62
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15764
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2539.1,
+      2493.5
+    ],
+    "apiSampledPeakRssMiB": 4947.9,
+    "apiRssBeforeBurstMiB": 3467.8,
+    "apiMeanCoresInWave": 6.14,
+    "postgresMeanCoresInWave": 1.36,
+    "apiCpuSecondsInWave": 15.03,
+    "waveSeconds": 2.494,
+    "eventLoopMaxMsInWave": 234.7,
+    "dispatcherMaxTickGapMsInWave": 309,
+    "dispatcherMaxTickMsInWave": 30.2,
+    "editToReadyMs": {
+      "p50": 2045.664,
+      "p95": 2486.629,
+      "max": 2491.51
+    },
+    "putMs": {
+      "p50": 920.655,
+      "p95": 1494.992,
+      "max": 1547.969
+    },
+    "commitToPutEndMs": {
+      "p50": 411.655,
+      "p95": 835.992,
+      "max": 842.969
+    },
+    "dueToClaimMs": {
+      "p50": 544.0,
+      "p95": 894.0,
+      "max": 909.0
+    },
+    "putEndToClaimMs": {
+      "p50": 481.583,
+      "p95": 728.126,
+      "max": 805.582
+    },
+    "putEndToStartMs": {
+      "p50": 482.583,
+      "p95": 728.126,
+      "max": 806.582
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 2
+    },
+    "serviceMs": {
+      "p50": 419.528,
+      "p95": 802.591,
+      "max": 816.734
+    },
+    "loadMs": {
+      "p50": 77.025,
+      "p95": 144.289,
+      "max": 166.714
+    },
+    "engineMs": {
+      "p50": 256.624,
+      "p95": 594.634,
+      "max": 608.31
+    },
+    "endToReadyMs": {
+      "p50": 53,
+      "p95": 89,
+      "max": 94
+    },
+    "warmServiceMs": {
+      "p50": 419.528,
+      "p95": 802.591,
+      "max": 816.734
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s2x4-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 4,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 0,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 13,
+      "threads": 2,
+      "loaded": 13,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1812.27,
+        "p95": 1883.334,
+        "max": 1883.334
+      },
+      "firstCpuMs": {
+        "p50": 1025.123,
+        "p95": 1032.446,
+        "max": 1032.446
+      },
+      "laterMs": {
+        "p50": 1516.956,
+        "p95": 1787.697,
+        "max": 1787.697
+      },
+      "finishedBeforeBurst": 2,
+      "lastFirstWarmEndToBurstMs": 17695
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      1452.9,
+      1287.6,
+      1595.3,
+      1521.2
+    ],
+    "apiSampledPeakRssMiB": 5801.0,
+    "apiRssBeforeBurstMiB": 4067.6,
+    "apiMeanCoresInWave": 5.78,
+    "postgresMeanCoresInWave": 1.31,
+    "apiCpuSecondsInWave": 15.21,
+    "waveSeconds": 2.869,
+    "eventLoopMaxMsInWave": 309.6,
+    "dispatcherMaxTickGapMsInWave": 407,
+    "dispatcherMaxTickMsInWave": 61.8,
+    "editToReadyMs": {
+      "p50": 2405.797,
+      "p95": 2865.953,
+      "max": 2866.289
+    },
+    "putMs": {
+      "p50": 1320.077,
+      "p95": 2006.506,
+      "max": 2060.863
+    },
+    "commitToPutEndMs": {
+      "p50": 644.077,
+      "p95": 1217.506,
+      "max": 1263.863
+    },
+    "dueToClaimMs": {
+      "p50": 665.0,
+      "p95": 1184.0,
+      "max": 1194.0
+    },
+    "putEndToClaimMs": {
+      "p50": 319.346,
+      "p95": 879.433,
+      "max": 1078.036
+    },
+    "putEndToStartMs": {
+      "p50": 320.346,
+      "p95": 880.433,
+      "max": 1079.036
+    },
+    "claimToStartMs": {
+      "p50": 1,
+      "p95": 8,
+      "max": 18
+    },
+    "serviceMs": {
+      "p50": 537.338,
+      "p95": 894.674,
+      "max": 898.941
+    },
+    "loadMs": {
+      "p50": 73.509,
+      "p95": 127.362,
+      "max": 134.272
+    },
+    "engineMs": {
+      "p50": 361.59,
+      "p95": 702.99,
+      "max": 710.517
+    },
+    "endToReadyMs": {
+      "p50": 47,
+      "p95": 219,
+      "max": 256
+    },
+    "warmServiceMs": {
+      "p50": 537.338,
+      "p95": 894.674,
+      "max": 898.941
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4x2-201-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 201,
+    "targetMs": 60000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 20,
+    "passed": true,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 12,
+      "threads": 4,
+      "loaded": 12,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2122.585,
+        "p95": 2147.248,
+        "max": 2147.248
+      },
+      "firstCpuMs": {
+        "p50": 1141.906,
+        "p95": 1165.576,
+        "max": 1165.576
+      },
+      "laterMs": {
+        "p50": 59.803,
+        "p95": 1852.748,
+        "max": 1852.748
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15953
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2675.9,
+      2599.6
+    ],
+    "apiSampledPeakRssMiB": 5212.8,
+    "apiRssBeforeBurstMiB": 3427.3,
+    "apiMeanCoresInWave": 6.25,
+    "postgresMeanCoresInWave": 1.62,
+    "apiCpuSecondsInWave": 13.59,
+    "waveSeconds": 2.535,
+    "eventLoopMaxMsInWave": 216.3,
+    "dispatcherMaxTickGapMsInWave": 322,
+    "dispatcherMaxTickMsInWave": 214.5,
+    "editToReadyMs": {
+      "p50": 2003.739,
+      "p95": 2447.398,
+      "max": 2532.527
+    },
+    "putMs": {
+      "p50": 890.887,
+      "p95": 1437.18,
+      "max": 1494.184
+    },
+    "commitToPutEndMs": {
+      "p50": 392.887,
+      "p95": 776.18,
+      "max": 879.184
+    },
+    "dueToClaimMs": {
+      "p50": 579.0,
+      "p95": 900.0,
+      "max": 1007.0
+    },
+    "putEndToClaimMs": {
+      "p50": 516.345,
+      "p95": 768.077,
+      "max": 817.073
+    },
+    "putEndToStartMs": {
+      "p50": 517.345,
+      "p95": 768.077,
+      "max": 818.073
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 407.079,
+      "p95": 751.406,
+      "max": 764.108
+    },
+    "loadMs": {
+      "p50": 71.848,
+      "p95": 81.785,
+      "max": 83.206
+    },
+    "engineMs": {
+      "p50": 263.199,
+      "p95": 532.561,
+      "max": 552.145
+    },
+    "endToReadyMs": {
+      "p50": 71,
+      "p95": 110,
+      "max": 110
+    },
+    "warmServiceMs": {
+      "p50": 407.079,
+      "p95": 751.406,
+      "max": 764.108
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 6,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 5,
+      "threads": 4,
+      "loaded": 5,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1670.444,
+        "p95": 1674.271,
+        "max": 1674.271
+      },
+      "firstCpuMs": {
+        "p50": 1053.093,
+        "p95": 1084,
+        "max": 1084
+      },
+      "laterMs": {
+        "p50": 61.136,
+        "p95": 61.136,
+        "max": 61.136
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15388
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3178.9
+    ],
+    "apiSampledPeakRssMiB": 3172.9,
+    "apiRssBeforeBurstMiB": 1714.3,
+    "apiMeanCoresInWave": 3.44,
+    "postgresMeanCoresInWave": 1.5,
+    "apiCpuSecondsInWave": 10.07,
+    "waveSeconds": 3.148,
+    "eventLoopMaxMsInWave": 212.7,
+    "dispatcherMaxTickGapMsInWave": 248,
+    "dispatcherMaxTickMsInWave": 75.1,
+    "editToReadyMs": {
+      "p50": 2357.215,
+      "p95": 3124.528,
+      "max": 3143.935
+    },
+    "putMs": {
+      "p50": 827.244,
+      "p95": 1201.7,
+      "max": 1254.77
+    },
+    "commitToPutEndMs": {
+      "p50": 118.318,
+      "p95": 157.231,
+      "max": 188.272
+    },
+    "dueToClaimMs": {
+      "p50": 736.0,
+      "p95": 1209.0,
+      "max": 1234.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1126.764,
+      "p95": 1561.113,
+      "max": 1589.3
+    },
+    "putEndToStartMs": {
+      "p50": 1126.764,
+      "p95": 1561.113,
+      "max": 1589.3
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 313.77,
+      "p95": 629.752,
+      "max": 639.208
+    },
+    "loadMs": {
+      "p50": 61.446,
+      "p95": 83.699,
+      "max": 84.241
+    },
+    "engineMs": {
+      "p50": 191.201,
+      "p95": 447.38,
+      "max": 454.848
+    },
+    "endToReadyMs": {
+      "p50": 50,
+      "p95": 84,
+      "max": 85
+    },
+    "warmServiceMs": {
+      "p50": 313.77,
+      "p95": 629.752,
+      "max": 639.208
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s6p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 6,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 12,
+      "threads": 6,
+      "loaded": 12,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2159.73,
+        "p95": 2180.1,
+        "max": 2180.1
+      },
+      "firstCpuMs": {
+        "p50": 1174.462,
+        "p95": 1190.619,
+        "max": 1190.619
+      },
+      "laterMs": {
+        "p50": 59.263,
+        "p95": 59.716,
+        "max": 59.716
+      },
+      "finishedBeforeBurst": 6,
+      "lastFirstWarmEndToBurstMs": 15090
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3826.8
+    ],
+    "apiSampledPeakRssMiB": 3801.8,
+    "apiRssBeforeBurstMiB": 2420.2,
+    "apiMeanCoresInWave": 4.73,
+    "postgresMeanCoresInWave": 1.7,
+    "apiCpuSecondsInWave": 11.19,
+    "waveSeconds": 2.72,
+    "eventLoopMaxMsInWave": 218.9,
+    "dispatcherMaxTickGapMsInWave": 298,
+    "dispatcherMaxTickMsInWave": 76.7,
+    "editToReadyMs": {
+      "p50": 2029.122,
+      "p95": 2633.175,
+      "max": 2716.283
+    },
+    "putMs": {
+      "p50": 827.711,
+      "p95": 1212.012,
+      "max": 1225.009
+    },
+    "commitToPutEndMs": {
+      "p50": 129.062,
+      "p95": 136.377,
+      "max": 156.109
+    },
+    "dueToClaimMs": {
+      "p50": 474.0,
+      "p95": 751.0,
+      "max": 783.0
+    },
+    "putEndToClaimMs": {
+      "p50": 876.437,
+      "p95": 1117.712,
+      "max": 1156.991
+    },
+    "putEndToStartMs": {
+      "p50": 877.437,
+      "p95": 1117.712,
+      "max": 1157.991
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 361.642,
+      "p95": 628.985,
+      "max": 656.098
+    },
+    "loadMs": {
+      "p50": 63.122,
+      "p95": 106.012,
+      "max": 110.992
+    },
+    "engineMs": {
+      "p50": 224.714,
+      "p95": 445.665,
+      "max": 450.967
+    },
+    "endToReadyMs": {
+      "p50": 46,
+      "p95": 81,
+      "max": 83
+    },
+    "warmServiceMs": {
+      "p50": 361.642,
+      "p95": 628.985,
+      "max": 656.098
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s8p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 9,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 16,
+      "threads": 8,
+      "loaded": 16,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2749.436,
+        "p95": 2779.977,
+        "max": 2779.977
+      },
+      "firstCpuMs": {
+        "p50": 1296.255,
+        "p95": 1341.128,
+        "max": 1341.128
+      },
+      "laterMs": {
+        "p50": 59.485,
+        "p95": 60.88,
+        "max": 60.88
+      },
+      "finishedBeforeBurst": 8,
+      "lastFirstWarmEndToBurstMs": 14457
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      4555.2
+    ],
+    "apiSampledPeakRssMiB": 4543.6,
+    "apiRssBeforeBurstMiB": 3180.6,
+    "apiMeanCoresInWave": 5.64,
+    "postgresMeanCoresInWave": 1.92,
+    "apiCpuSecondsInWave": 13.63,
+    "waveSeconds": 2.692,
+    "eventLoopMaxMsInWave": 51.2,
+    "dispatcherMaxTickGapMsInWave": 305,
+    "dispatcherMaxTickMsInWave": 91.7,
+    "editToReadyMs": {
+      "p50": 2036.16,
+      "p95": 2606.22,
+      "max": 2690.757
+    },
+    "putMs": {
+      "p50": 822.824,
+      "p95": 1181.852,
+      "max": 1188.411
+    },
+    "commitToPutEndMs": {
+      "p50": 119.357,
+      "p95": 145.852,
+      "max": 172.248
+    },
+    "dueToClaimMs": {
+      "p50": 380.0,
+      "p95": 652.0,
+      "max": 716.0
+    },
+    "putEndToClaimMs": {
+      "p50": 777.068,
+      "p95": 1006.148,
+      "max": 1098.589
+    },
+    "putEndToStartMs": {
+      "p50": 778.068,
+      "p95": 1007.148,
+      "max": 1099.589
+    },
+    "claimToStartMs": {
+      "p50": 1,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 457.962,
+      "p95": 804.936,
+      "max": 822.378
+    },
+    "loadMs": {
+      "p50": 72.26,
+      "p95": 135.347,
+      "max": 138.806
+    },
+    "engineMs": {
+      "p50": 298.258,
+      "p95": 585.858,
+      "max": 614.008
+    },
+    "endToReadyMs": {
+      "p50": 70,
+      "p95": 99,
+      "max": 101
+    },
+    "warmServiceMs": {
+      "p50": 457.962,
+      "p95": 804.936,
+      "max": 822.378
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s2x2p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 4,
+      "threads": 2,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1656.312,
+        "p95": 1665.328,
+        "max": 1665.328
+      },
+      "firstCpuMs": {
+        "p50": 1028.374,
+        "p95": 1032.4,
+        "max": 1032.4
+      },
+      "laterMs": {
+        "p50": 1390.934,
+        "p95": 1418.054,
+        "max": 1418.054
+      },
+      "finishedBeforeBurst": 2,
+      "lastFirstWarmEndToBurstMs": 16003
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      1955.1,
+      1954.8
+    ],
+    "apiSampledPeakRssMiB": 3716.7,
+    "apiRssBeforeBurstMiB": 2128.3,
+    "apiMeanCoresInWave": 3.88,
+    "postgresMeanCoresInWave": 1.65,
+    "apiCpuSecondsInWave": 10.28,
+    "waveSeconds": 3.035,
+    "eventLoopMaxMsInWave": 211.9,
+    "dispatcherMaxTickGapMsInWave": 277,
+    "dispatcherMaxTickMsInWave": 20.7,
+    "editToReadyMs": {
+      "p50": 2262.733,
+      "p95": 2949.051,
+      "max": 3034.928
+    },
+    "putMs": {
+      "p50": 671.269,
+      "p95": 853.868,
+      "max": 854.176
+    },
+    "commitToPutEndMs": {
+      "p50": 120.484,
+      "p95": 141.865,
+      "max": 141.923
+    },
+    "dueToClaimMs": {
+      "p50": 830.0,
+      "p95": 1365.0,
+      "max": 1466.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1212.516,
+      "p95": 1742.132,
+      "max": 1843.824
+    },
+    "putEndToStartMs": {
+      "p50": 1212.516,
+      "p95": 1742.132,
+      "max": 1843.824
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 307.259,
+      "p95": 529.47,
+      "max": 535.071
+    },
+    "loadMs": {
+      "p50": 60.133,
+      "p95": 78.534,
+      "max": 79.117
+    },
+    "engineMs": {
+      "p50": 181.891,
+      "p95": 370.15,
+      "max": 374.194
+    },
+    "endToReadyMs": {
+      "p50": 47,
+      "p95": 77,
+      "max": 86
+    },
+    "warmServiceMs": {
+      "p50": 307.259,
+      "p95": 529.47,
+      "max": 535.071
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s3x2p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 6,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 6,
+      "threads": 3,
+      "loaded": 6,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1983.743,
+        "p95": 2014.382,
+        "max": 2014.382
+      },
+      "firstCpuMs": {
+        "p50": 1063.954,
+        "p95": 1072.973,
+        "max": 1072.973
+      },
+      "laterMs": {
+        "p50": 1917.709,
+        "p95": 1926.726,
+        "max": 1926.726
+      },
+      "finishedBeforeBurst": 3,
+      "lastFirstWarmEndToBurstMs": 16239
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2229.0,
+      2173.5
+    ],
+    "apiSampledPeakRssMiB": 4362.1,
+    "apiRssBeforeBurstMiB": 2734.4,
+    "apiMeanCoresInWave": 4.94,
+    "postgresMeanCoresInWave": 1.85,
+    "apiCpuSecondsInWave": 12.13,
+    "waveSeconds": 2.672,
+    "eventLoopMaxMsInWave": 234.2,
+    "dispatcherMaxTickGapMsInWave": 321,
+    "dispatcherMaxTickMsInWave": 25.8,
+    "editToReadyMs": {
+      "p50": 2149.485,
+      "p95": 2664.963,
+      "max": 2670.447
+    },
+    "putMs": {
+      "p50": 826.919,
+      "p95": 964.35,
+      "max": 966.097
+    },
+    "commitToPutEndMs": {
+      "p50": 138.919,
+      "p95": 171.331,
+      "max": 177.786
+    },
+    "dueToClaimMs": {
+      "p50": 556.0,
+      "p95": 978.0,
+      "max": 982.0
+    },
+    "putEndToClaimMs": {
+      "p50": 913.174,
+      "p95": 1368.903,
+      "max": 1382.295
+    },
+    "putEndToStartMs": {
+      "p50": 914.174,
+      "p95": 1368.903,
+      "max": 1382.295
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 356.428,
+      "p95": 638.478,
+      "max": 651.355
+    },
+    "loadMs": {
+      "p50": 67.699,
+      "p95": 83.675,
+      "max": 83.936
+    },
+    "engineMs": {
+      "p50": 216.804,
+      "p95": 454.746,
+      "max": 481.643
+    },
+    "endToReadyMs": {
+      "p50": 48,
+      "p95": 81,
+      "max": 84
+    },
+    "warmServiceMs": {
+      "p50": 356.428,
+      "p95": 638.478,
+      "max": 651.355
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4x2p-200-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 8,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 8,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 11,
+      "threads": 4,
+      "loaded": 11,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2121.292,
+        "p95": 2183.086,
+        "max": 2183.086
+      },
+      "firstCpuMs": {
+        "p50": 1119.236,
+        "p95": 1174.079,
+        "max": 1174.079
+      },
+      "laterMs": {
+        "p50": 1773.809,
+        "p95": 1843.417,
+        "max": 1843.417
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15971
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2517.7,
+      2726.2
+    ],
+    "apiSampledPeakRssMiB": 5215.0,
+    "apiRssBeforeBurstMiB": 3408.8,
+    "apiMeanCoresInWave": 6.0,
+    "postgresMeanCoresInWave": 2.03,
+    "apiCpuSecondsInWave": 14.23,
+    "waveSeconds": 2.578,
+    "eventLoopMaxMsInWave": 218.5,
+    "dispatcherMaxTickGapMsInWave": 271,
+    "dispatcherMaxTickMsInWave": 31.9,
+    "editToReadyMs": {
+      "p50": 2114.034,
+      "p95": 2518.636,
+      "max": 2575.985
+    },
+    "putMs": {
+      "p50": 691.224,
+      "p95": 841.165,
+      "max": 868.253
+    },
+    "commitToPutEndMs": {
+      "p50": 123.638,
+      "p95": 148.374,
+      "max": 160.224
+    },
+    "dueToClaimMs": {
+      "p50": 645.0,
+      "p95": 936.0,
+      "max": 961.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1010.299,
+      "p95": 1329.747,
+      "max": 1347.835
+    },
+    "putEndToStartMs": {
+      "p50": 1010.299,
+      "p95": 1329.747,
+      "max": 1347.835
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 407.979,
+      "p95": 795.346,
+      "max": 825.082
+    },
+    "loadMs": {
+      "p50": 72.794,
+      "p95": 109.726,
+      "max": 137.49
+    },
+    "engineMs": {
+      "p50": 262.244,
+      "p95": 599.86,
+      "max": 603.513
+    },
+    "endToReadyMs": {
+      "p50": 37,
+      "p95": 88,
+      "max": 90
+    },
+    "warmServiceMs": {
+      "p50": 407.979,
+      "p95": 795.346,
+      "max": 825.082
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "s4p-201-s15": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 201,
+    "targetMs": 60000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 20,
+    "passed": true,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 4,
+      "threads": 4,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 1742.462,
+        "p95": 1747.847,
+        "max": 1747.847
+      },
+      "firstCpuMs": {
+        "p50": 1067.815,
+        "p95": 1072.629,
+        "max": 1072.629
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 15275
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3370.5
+    ],
+    "apiSampledPeakRssMiB": 3356.1,
+    "apiRssBeforeBurstMiB": 1801.4,
+    "apiMeanCoresInWave": 3.45,
+    "postgresMeanCoresInWave": 1.44,
+    "apiCpuSecondsInWave": 10.14,
+    "waveSeconds": 3.301,
+    "eventLoopMaxMsInWave": 203.7,
+    "dispatcherMaxTickGapMsInWave": 319,
+    "dispatcherMaxTickMsInWave": 219.9,
+    "editToReadyMs": {
+      "p50": 2324.132,
+      "p95": 3128.338,
+      "max": 3300.112
+    },
+    "putMs": {
+      "p50": 821.349,
+      "p95": 1175.381,
+      "max": 1176.751
+    },
+    "commitToPutEndMs": {
+      "p50": 112.381,
+      "p95": 128.751,
+      "max": 146.846
+    },
+    "dueToClaimMs": {
+      "p50": 763.0,
+      "p95": 1289.0,
+      "max": 1336.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1155.08,
+      "p95": 1666.732,
+      "max": 1723.619
+    },
+    "putEndToStartMs": {
+      "p50": 1155.08,
+      "p95": 1666.732,
+      "max": 1723.619
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 326.174,
+      "p95": 602.012,
+      "max": 614.841
+    },
+    "loadMs": {
+      "p50": 62.548,
+      "p95": 82.877,
+      "max": 92.213
+    },
+    "engineMs": {
+      "p50": 201.451,
+      "p95": 436.32,
+      "max": 437.831
+    },
+    "endToReadyMs": {
+      "p50": 41,
+      "p95": 87,
+      "max": 88
+    },
+    "warmServiceMs": {
+      "p50": 326.174,
+      "p95": 602.012,
+      "max": 614.841
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "ctlp-200-s15": {
+    "commit": "b657ac82cb9ca757d1c4a8f9cfa01ab20331acde",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 0,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 2,
+    "cache": {
+      "warm": 18,
+      "partial": 0,
+      "cold": 2
+    },
+    "idleBeforeBurstMs": 15000,
+    "warmups": {
+      "count": 0,
+      "threads": 0,
+      "loaded": 0,
+      "errors": 0,
+      "firstMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "firstCpuMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 0,
+      "lastFirstWarmEndToBurstMs": null
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      1956.8
+    ],
+    "apiSampledPeakRssMiB": 1870.5,
+    "apiRssBeforeBurstMiB": 384.3,
+    "apiMeanCoresInWave": 1.96,
+    "postgresMeanCoresInWave": 1.5,
+    "apiCpuSecondsInWave": 12.59,
+    "waveSeconds": 6.697,
+    "eventLoopMaxMsInWave": 212.1,
+    "dispatcherMaxTickGapMsInWave": 290,
+    "dispatcherMaxTickMsInWave": 24.7,
+    "editToReadyMs": {
+      "p50": 4792.119,
+      "p95": 6400.133,
+      "max": 6696.159
+    },
+    "putMs": {
+      "p50": 835.593,
+      "p95": 1145.209,
+      "max": 1173.8
+    },
+    "commitToPutEndMs": {
+      "p50": 111.41,
+      "p95": 146.235,
+      "max": 161.375
+    },
+    "dueToClaimMs": {
+      "p50": 3201.0,
+      "p95": 4507.0,
+      "max": 4735.0
+    },
+    "putEndToClaimMs": {
+      "p50": 3594.042,
+      "p95": 4884.288,
+      "max": 5151.2
+    },
+    "putEndToStartMs": {
+      "p50": 3595.042,
+      "p95": 4884.288,
+      "max": 5151.2
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 249,
+      "max": 252
+    },
+    "serviceMs": {
+      "p50": 305.02,
+      "p95": 2001.122,
+      "max": 2021.106
+    },
+    "loadMs": {
+      "p50": 60.704,
+      "p95": 1344.138,
+      "max": 1345.529
+    },
+    "engineMs": {
+      "p50": 181.935,
+      "p95": 334.007,
+      "max": 340.186
+    },
+    "endToReadyMs": {
+      "p50": 42,
+      "p95": 81,
+      "max": 82
+    },
+    "warmServiceMs": {
+      "p50": 304.982,
+      "p95": 333.774,
+      "max": 333.774
+    },
+    "coldServiceMs": {
+      "p50": 2001.122,
+      "p95": 2021.106,
+      "max": 2021.106
+    }
+  },
+  "d4s3-200-par": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 3,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 3,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 0,
+    "warmups": {
+      "count": 4,
+      "threads": 3,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2034.742,
+        "p95": 2042.864,
+        "max": 2042.864
+      },
+      "firstCpuMs": {
+        "p50": 1380.945,
+        "p95": 1405.305,
+        "max": 1405.305
+      },
+      "laterMs": {
+        "p50": 64.575,
+        "p95": 64.575,
+        "max": 64.575
+      },
+      "finishedBeforeBurst": 3,
+      "lastFirstWarmEndToBurstMs": 15488
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      2760.5
+    ],
+    "apiSampledPeakRssMiB": 2751.0,
+    "apiRssBeforeBurstMiB": 1333.5,
+    "apiMeanCoresInWave": 2.54,
+    "postgresMeanCoresInWave": 0.0,
+    "apiCpuSecondsInWave": 10.25,
+    "waveSeconds": 4.374,
+    "eventLoopMaxMsInWave": 210.9,
+    "dispatcherMaxTickGapMsInWave": 286,
+    "dispatcherMaxTickMsInWave": 123.5,
+    "editToReadyMs": {
+      "p50": 3117.009,
+      "p95": 4283.653,
+      "max": 4373.608
+    },
+    "putMs": {
+      "p50": 1056.161,
+      "p95": 1817.465,
+      "max": 1832.746
+    },
+    "commitToPutEndMs": {
+      "p50": 117.243,
+      "p95": 197.983,
+      "max": 200.563
+    },
+    "dueToClaimMs": {
+      "p50": 1327.0,
+      "p95": 1840.0,
+      "max": 1850.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1709.757,
+      "p95": 2167.254,
+      "max": 2182.535
+    },
+    "putEndToStartMs": {
+      "p50": 1709.757,
+      "p95": 2168.254,
+      "max": 2182.535
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 1
+    },
+    "serviceMs": {
+      "p50": 354.088,
+      "p95": 910.443,
+      "max": 916.171
+    },
+    "loadMs": {
+      "p50": 69.126,
+      "p95": 122.879,
+      "max": 132.151
+    },
+    "engineMs": {
+      "p50": 213.418,
+      "p95": 631.427,
+      "max": 668.514
+    },
+    "endToReadyMs": {
+      "p50": 4,
+      "p95": 38,
+      "max": 45
+    },
+    "warmServiceMs": {
+      "p50": 354.088,
+      "p95": 910.443,
+      "max": 916.171
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "d4s4-200-par": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 1,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 0,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 4,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 0,
+    "warmups": {
+      "count": 4,
+      "threads": 4,
+      "loaded": 4,
+      "errors": 0,
+      "firstMs": {
+        "p50": 2796.088,
+        "p95": 2823.791,
+        "max": 2823.791
+      },
+      "firstCpuMs": {
+        "p50": 1456.816,
+        "p95": 1509.466,
+        "max": 1509.466
+      },
+      "laterMs": {
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "finishedBeforeBurst": 4,
+      "lastFirstWarmEndToBurstMs": 14813
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      3396.2
+    ],
+    "apiSampledPeakRssMiB": 3386.7,
+    "apiRssBeforeBurstMiB": 1711.0,
+    "apiMeanCoresInWave": 2.93,
+    "postgresMeanCoresInWave": 0.0,
+    "apiCpuSecondsInWave": 11.12,
+    "waveSeconds": 4.003,
+    "eventLoopMaxMsInWave": 218.5,
+    "dispatcherMaxTickGapMsInWave": 301,
+    "dispatcherMaxTickMsInWave": 192.6,
+    "editToReadyMs": {
+      "p50": 2985.638,
+      "p95": 3824.918,
+      "max": 4002.71
+    },
+    "putMs": {
+      "p50": 1022.928,
+      "p95": 1845.367,
+      "max": 1900.534
+    },
+    "commitToPutEndMs": {
+      "p50": 109.459,
+      "p95": 206.367,
+      "max": 219.093
+    },
+    "dueToClaimMs": {
+      "p50": 1198.0,
+      "p95": 1409.0,
+      "max": 1468.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1534.578,
+      "p95": 1761.633,
+      "max": 1823.054
+    },
+    "putEndToStartMs": {
+      "p50": 1534.578,
+      "p95": 1761.633,
+      "max": 1823.054
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 1,
+      "max": 2
+    },
+    "serviceMs": {
+      "p50": 379.938,
+      "p95": 1088.55,
+      "max": 1094.055
+    },
+    "loadMs": {
+      "p50": 71.632,
+      "p95": 107.641,
+      "max": 108.996
+    },
+    "engineMs": {
+      "p50": 225.675,
+      "p95": 793.34,
+      "max": 817.632
+    },
+    "endToReadyMs": {
+      "p50": 4,
+      "p95": 46,
+      "max": 47
+    },
+    "warmServiceMs": {
+      "p50": 379.938,
+      "p95": 1088.55,
+      "max": 1094.055
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "d3s3x2-200-par": {
+    "commit": "29cb535079cda3ae3a8c42fb062dd606ebd9595e",
+    "size": 200,
+    "targetMs": 2000,
+    "slots": null,
+    "replicas": 2,
+    "samples": 20,
+    "errors": 0,
+    "timeouts": 0,
+    "withinTarget": 4,
+    "passed": false,
+    "oracleMatches": 20,
+    "claims": 20,
+    "releases": 0,
+    "jobs": 20,
+    "threadsUsed": 3,
+    "cache": {
+      "warm": 20,
+      "partial": 0,
+      "cold": 0
+    },
+    "idleBeforeBurstMs": 0,
+    "warmups": {
+      "count": 6,
+      "threads": 3,
+      "loaded": 6,
+      "errors": 0,
+      "firstMs": {
+        "p50": 3266.072,
+        "p95": 3442.136,
+        "max": 3442.136
+      },
+      "firstCpuMs": {
+        "p50": 1522.195,
+        "p95": 1533.651,
+        "max": 1533.651
+      },
+      "laterMs": {
+        "p50": 3279.952,
+        "p95": 3413.0,
+        "max": 3413.0
+      },
+      "finishedBeforeBurst": 3,
+      "lastFirstWarmEndToBurstMs": 14108
+    },
+    "postgresStatementTimeouts": 0,
+    "apiPeakRssMiB": [
+      1878.5,
+      1853.3
+    ],
+    "apiSampledPeakRssMiB": 1852.6,
+    "apiRssBeforeBurstMiB": 1298.6,
+    "apiMeanCoresInWave": 2.19,
+    "postgresMeanCoresInWave": 0.0,
+    "apiCpuSecondsInWave": 7.81,
+    "waveSeconds": 3.698,
+    "eventLoopMaxMsInWave": 230.2,
+    "dispatcherMaxTickGapMsInWave": 278,
+    "dispatcherMaxTickMsInWave": 45.9,
+    "editToReadyMs": {
+      "p50": 2747.242,
+      "p95": 3592.102,
+      "max": 3698.364
+    },
+    "putMs": {
+      "p50": 883.729,
+      "p95": 1269.97,
+      "max": 1309.656
+    },
+    "commitToPutEndMs": {
+      "p50": 142.942,
+      "p95": 192.333,
+      "max": 197.995
+    },
+    "dueToClaimMs": {
+      "p50": 833.0,
+      "p95": 1571.0,
+      "max": 1619.0
+    },
+    "putEndToClaimMs": {
+      "p50": 1194.035,
+      "p95": 1936.03,
+      "max": 1998.344
+    },
+    "putEndToStartMs": {
+      "p50": 1194.035,
+      "p95": 1936.03,
+      "max": 1999.344
+    },
+    "claimToStartMs": {
+      "p50": 0,
+      "p95": 2,
+      "max": 3
+    },
+    "serviceMs": {
+      "p50": 605.533,
+      "p95": 1004.229,
+      "max": 1082.285
+    },
+    "loadMs": {
+      "p50": 78.76,
+      "p95": 163.404,
+      "max": 167.13
+    },
+    "engineMs": {
+      "p50": 410.325,
+      "p95": 765.776,
+      "max": 778.851
+    },
+    "endToReadyMs": {
+      "p50": 7,
+      "p95": 59,
+      "max": 79
+    },
+    "warmServiceMs": {
+      "p50": 605.533,
+      "p95": 1004.229,
+      "max": 1082.285
+    },
+    "coldServiceMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  }
+}

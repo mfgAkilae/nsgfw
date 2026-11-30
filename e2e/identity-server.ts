@@ -33,6 +33,7 @@ import {
   zoneRules,
   refreshRuleHits,
   runRuleExpiry,
+  waivedPolicyKeys,
 } from "../packages/db/dist/index.js";
 import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -1040,7 +1041,9 @@ const app = await buildAppServer(undefined, {
     ),
   paths: fixturePaths,
   commitPrecheck: plannedPolicies
-    ? policyGate(plannedPolicies)
+    ? policyGate(plannedPolicies, (context, findings) =>
+        waivedPolicyKeys(runtime, context, findings),
+      )
     : () => Promise.resolve(null),
   db: runtime,
   ...(certificatePath && { certificatePath }),
@@ -1127,6 +1130,8 @@ const app = await buildAppServer(undefined, {
     close: () =>
       Promise.reject(new Error("This fixture has no Terraform worker")),
     mergeWhenAllowed: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    changedFiles: () =>
       Promise.reject(new Error("This fixture has no Terraform worker")),
   },
   accessContact: "access@example.test",

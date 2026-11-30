@@ -29,6 +29,7 @@ import {
   saveNetworkRead,
   type CommitRequest,
   type VersionHeader,
+  waivedPolicyKeys,
 } from "@nsgfw/db";
 import {
   ruleBaseSchema,
@@ -6139,8 +6140,10 @@ it("returns only scoped resource and effect to an Environment editor", async () 
     headers: { origin },
   });
   expect(response.statusCode, response.body).toBe(200);
+  // An editor who may not waive gets neither the details nor the keys.
   expect(response.json()).toEqual({
     blocked: true,
+    canWaive: false,
     findings: [{ resourceId: subnet, effect: "Deny" }],
   });
 });
@@ -10556,6 +10559,145 @@ it("rechecks policy before resending a failed write after REST retry", async () 
   await worker.deploy(tenantId, id);
   expect([puts, checks]).toEqual([1, 2]);
 }, 20000);
+
+it("sends a waived write past both pre-check stages and keeps Azure's policy deny as a permanent write error", async () => {
+  const owner = await armSession();
+  await db.deleteFrom("rule_base_value").execute();
+  await db.deleteFrom("deployed_state").execute();
+  const { id, subnet, nsg, access, fake, request } = await onboard(
+    owner,
+    "Waived policy",
+  );
+  const arm = deploymentArm(
+    fakeCredential,
+    sharedReadBudget(db),
+    fake.transport,
+  );
+  const assignment =
+    subnet.slice(0, subnet.toLowerCase().indexOf("/providers/")) +
+    "/providers/Microsoft.Authorization/policyAssignments/subnet-guard";
+  const policies = policyPrecheck((url, body) => {
+    if (url.pathname.endsWith("/policyExemptions"))
+      return Promise.resolve({ value: [] });
+    if (url.pathname === assignment)
+      return Promise.resolve({ properties: { displayName: "Subnet guard" } });
+    const { name } = (
+      body as { resourceDetails: { resourceContent: { name: string } } }
+    ).resourceDetails.resourceContent;
+    return Promise.resolve({
+      fieldRestrictions:
+        name === subnet.split("/").at(-1)
+          ? [
+              {
+                restrictions: [
+                  {
+                    policy: { policyAssignmentId: assignment },
+                    policyEffect: "Deny",
+                    result: "Required",
+                    reason: "Subnets need an approved NSG",
+                  },
+                ],
+              },
+            ]
+          : [],
+    });
+  }, arm);
+  const gate = vi.fn<DeploymentPrecheck>(
+    policyGate(policies, (context, findings) =>
+      waivedPolicyKeys(db, context, findings),
+    ),
+  );
+  await restartServer("replica", {
+    checkPlannedPolicies: policies,
+    commitPrecheck: commitPrecheck(db, tenantId, arm, gate),
+  });
+  const checked = await replica.inject({
+    method: "POST",
+    url:
+      "/api/change-sets/" +
+      request.setId +
+      "/previews/" +
+      String(request.revision) +
+      "/policy-check",
+    headers: { origin },
+    cookies: owner,
+  });
+  expect(checked.statusCode, checked.body).toBe(200);
+  const result = checked.json<{
+    blocked: boolean;
+    canWaive: boolean;
+    findings: { key: string; resourceId: string; effect: string }[];
+  }>();
+  expect(result).toMatchObject({ blocked: true, canWaive: true });
+  const [finding] = result.findings;
+  expect(finding).toMatchObject({ resourceId: subnet, effect: "Deny" });
+  if (!finding) throw new Error("Missing policy finding.");
+  const refused = await post(replica, owner, request);
+  expect(refused.json()).toEqual({
+    reason: "precheckFailed",
+    detail: "Azure Policy denies a planned write.",
+  });
+  const waiver = await replica.inject({
+    method: "POST",
+    url: "/api/change-sets/" + request.setId + "/precheck-waivers",
+    headers: { origin },
+    cookies: owner,
+    payload: {
+      revision: request.revision,
+      keys: [finding.key],
+      reason: "The guard misreads tool-managed NSGs",
+    },
+  });
+  expect(waiver.statusCode, waiver.body).toBe(201);
+  const published = await post(replica, owner, request);
+  expect(published.statusCode, published.body).toBe(201);
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  let deniedPuts = 0;
+  fake.transport.sendRequest = async (req) => {
+    if (
+      req.method !== "PUT" ||
+      new URL(req.url).pathname.toLowerCase() !== subnet.toLowerCase()
+    )
+      return send(req);
+    deniedPuts++;
+    return {
+      request: req,
+      status: 403,
+      headers: req.headers,
+      bodyAsText: JSON.stringify({
+        error: {
+          code: "RequestDisallowedByPolicy",
+          message: "Resource was disallowed by policy subnet-guard",
+        },
+      }),
+    };
+  };
+  const worker = armDeploymentJobs(db, tenantId, access, arm, gate);
+  await expect
+    .poll(
+      async () => {
+        await worker.deploy(tenantId, id);
+        return (await jobFor(id)).status;
+      },
+      { timeout: 8000 },
+    )
+    .toBe("failed");
+  expect(gate.mock.calls.map(([, context]) => context.stage)).toEqual([
+    "commit",
+    "commit",
+    "deployment",
+  ]);
+  expect(fake.writes).toEqual([nsg]);
+  expect(deniedPuts).toBe(1);
+  const detail = (
+    await app.inject({ url: "/api/deployments/" + id + "/1", cookies: owner })
+  ).json<DeploymentDetail>();
+  expect(detail.writes.find((w) => w.resourceId === subnet)).toMatchObject({
+    status: "failed",
+    attempts: 1,
+    error: "ARM HTTP 403 RequestDisallowedByPolicy",
+  });
+}, 30000);
 
 it("rejects stale policy results after a concurrent flush setting change", async () => {
   const owner = await armSession();

@@ -29,6 +29,32 @@ it("defaults to all with separate ports, and reads role and port overrides", () 
   );
 });
 
+it("reads an optional Preview worker count for serving roles", () => {
+  expect(readConfig([], databaseEnv)).toHaveProperty(
+    "previewWorkers",
+    undefined,
+  );
+  expect(
+    readConfig(["--role", "api"], {
+      ...databaseEnv,
+      NSGFW_PREVIEW_WORKERS: "4",
+    }),
+  ).toMatchObject({ role: "api", previewWorkers: 4 });
+  expect(
+    readConfig(["--role", "worker"], {
+      ...databaseEnv,
+      NSGFW_PREVIEW_WORKERS: "4",
+    }),
+  ).not.toHaveProperty("previewWorkers");
+  for (const value of ["", "0", "17", "2.5", "04x", "-1"])
+    expect(() =>
+      readConfig([], { ...databaseEnv, NSGFW_PREVIEW_WORKERS: value }),
+    ).toThrow("NSGFW_PREVIEW_WORKERS");
+  expect(
+    readConfig([], { ...databaseEnv, NSGFW_PREVIEW_WORKERS: "16" }),
+  ).toMatchObject({ previewWorkers: 16 });
+});
+
 it("rejects unsupported roles, missing connections and invalid listener configuration", () => {
   expect(() => readConfig(["--role", "other"], databaseEnv)).toThrow();
   expect(() => readConfig([], {})).toThrow("DATABASE_URL");

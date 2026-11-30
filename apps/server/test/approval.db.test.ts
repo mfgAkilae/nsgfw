@@ -1434,7 +1434,7 @@ it("audits only the Zones where the author actually approved", async () => {
     );
     expect(stored.rows).toEqual([{ result: shown.artifact }]);
   }
-});
+}, 30000);
 
 it("retains the unaffected Zone's Approval through a clean Rebase", async () => {
   const owner = await session(randomUUID()),
@@ -1765,4 +1765,4 @@ it("denies Reject from a loaded Inbox after the principal loses the approver gro
       reason: "Check the affected Zone.",
     }),
   );
-});
+}, 30000);

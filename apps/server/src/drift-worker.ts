@@ -11,10 +11,13 @@ import {
 } from "@nsgfw/azure";
 import {
   dueDriftChecks,
+  dueTerraformContractChecks,
   runDriftCheck,
   type DriftReader,
   type openDatabase,
 } from "@nsgfw/db";
+import type { RepositoryReader } from "@nsgfw/git";
+import { checkTerraformContracts } from "./terraform-drift.js";
 
 import {
   verifyEnvironmentMembership,
@@ -28,6 +31,7 @@ export function driftJobs(
   read: ReturnType<typeof azureRead>,
   arm: Pick<ReturnType<typeof deploymentArm>, "get">,
   toolSubnets: readonly string[] = [],
+  git?: RepositoryReader,
 ) {
   const reader: DriftReader = {
     inventory: (subs) => readNetworkInventory(read, subs, toolSubnets),
@@ -59,10 +63,21 @@ export function driftJobs(
     },
   };
   return {
-    due: () => dueDriftChecks(db, tenant),
+    async due() {
+      const due = await dueDriftChecks(db, tenant);
+      if (!git) return due;
+      const ids = new Set(due.map((row) => row.id));
+      return [
+        ...due,
+        ...(await dueTerraformContractChecks(db, tenant)).filter(
+          (row) => !ids.has(row.id),
+        ),
+      ];
+    },
     async observe(requestTenant: string, env: string) {
-      if (requestTenant === tenant)
-        await runDriftCheck(db, tenant, env, reader);
+      if (requestTenant !== tenant) return;
+      await runDriftCheck(db, tenant, env, reader);
+      if (git) await checkTerraformContracts(db, tenant, env, git);
     },
   };
 }

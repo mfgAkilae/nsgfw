@@ -1,4 +1,9 @@
-import { blockingEffect, findingKey } from "@nsgfw/db";
+import {
+  blockingEffect,
+  findingKey,
+  type DeploymentPrecheck,
+  type PrecheckContext,
+} from "@nsgfw/db";
 import { checkPolicyRestrictions, type PolicyFinding } from "@nsgfw/azure";
 import type { ArmTarget } from "@nsgfw/model/environments";
 
@@ -51,21 +56,24 @@ export function policyPrecheck(
   };
 }
 
+/** The waivers name the finding keys they let through for these findings. */
 export function policyGate(
   check: ReturnType<typeof policyPrecheck>,
-  waivers?: (version: number) => Promise<Set<string>>,
-): import("@nsgfw/db").DeploymentPrecheck {
+  waivers?: (
+    context: PrecheckContext,
+    findings: readonly ResourcePolicyFinding[],
+  ) => Promise<Set<string>>,
+): DeploymentPrecheck {
   return async (writes, context) => {
     const result = await check(writes);
+    // Stage 1 also records which waivers still match the reported findings.
+    if (!result.blocked && (context.stage !== "commit" || !waivers))
+      return null;
+    const waived = waivers && (await waivers(context, result.findings));
     if (!result.blocked) return null;
-    if (
-      context.stage === "deployment" &&
-      waivers &&
-      !writes.some((w) => w.reviewedDrift)
-    ) {
+    if (waived && !writes.some((w) => w.reviewedDrift)) {
       const denied = result.findings.filter((f) => blockingEffect(f.effect));
-      const keys = await waivers(context.version);
-      if (denied.length && denied.every((f) => keys.has(findingKey(f))))
+      if (denied.length && denied.every((f) => waived.has(findingKey(f))))
         return null;
     }
     return "Azure Policy denies a planned write.";

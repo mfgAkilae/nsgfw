@@ -139,6 +139,11 @@ export const deploymentDetailSchema = summary.extend({
           "applyTimeout",
         ]),
         autoMerge: z.boolean(),
+        // API replicas before migration 045 omit the provider: GitHub.
+        provider: z.enum(["GitHub", "AzureDevOps"]).optional(),
+        rejectedByPolicy: z.boolean().optional(),
+        // Merged with a head or files the step did not publish.
+        foreignMerge: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -181,6 +186,7 @@ export const driftReportSchema = z.object({
       environmentName: z.string(),
       resourceId: z.string(),
       kind: z.enum(["nsg", "subnet"]),
+      deploymentMode: z.enum(["ARM", "Terraform"]),
       canResolve: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
@@ -192,6 +198,56 @@ export const driftReportSchema = z.object({
       differences: z.array(driftDifference),
     }),
   ),
+  // Terraform root modules: Drift is resolved through the repository.
+  terraform: z
+    .array(
+      z.object({
+        environmentId: z.string(),
+        environmentName: z.string(),
+        root: z.string(),
+        path: z.string(),
+        revision: z.string().nullable(),
+        writtenAt: z.string().nullable(),
+        observedAt: z.string().nullable(),
+        checkedAt: z.string().nullable(),
+        unavailable: z.boolean(),
+        handEdit: z
+          .object({
+            commit: z.string().nullable(),
+            author: z.string().nullable(),
+            committedAt: z.string().nullable(),
+            detectedAt: z.string(),
+            missing: z.boolean(),
+            resources: z.array(z.string()),
+          })
+          .nullable(),
+        resources: z.array(z.string()),
+        zones: z.array(z.string()),
+        canOverwrite: z.boolean(),
+        reviewed: z.string(),
+        overwrite: z
+          .object({
+            status: z.enum([
+              "queued",
+              "publishing",
+              "open",
+              "merged",
+              "observed",
+              "applyTimeout",
+              "closed",
+              "failed",
+            ]),
+            requestedAt: z.string(),
+            actor: z.string().nullable(),
+            number: z.int().nullable(),
+            url: z.string().nullable(),
+            error: z.string().nullable(),
+          })
+          .nullable(),
+      }),
+    )
+    .optional(),
 });
 export type DriftDifference = z.infer<typeof driftDifference>;
 export type DriftReport = z.infer<typeof driftReportSchema>;
+export type TerraformDriftRoot = NonNullable<DriftReport["terraform"]>[number];

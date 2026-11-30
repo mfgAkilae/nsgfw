@@ -5,6 +5,9 @@ grant update(status,attempts,due_at) on alert_delivery to :"worker_role";
 grant select on kysely_migration to :"worker_role", :"api_role";
 grant select, insert, update on terraform_stage to :"worker_role";
 grant select(environment_id,version,position,pull,status) on terraform_stage to :"api_role";
+grant select on terraform_contract_check, terraform_contract_file to :"worker_role", :"api_role";
+grant select, update(consumed,position,error) on terraform_overwrite to :"worker_role";
+grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor) on terraform_overwrite to :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";
 grant select, insert, update on environment_rule_hits to :"worker_role";
@@ -83,6 +86,8 @@ grant select,insert,update(invalidated_at) on change_set_approval to :"worker_ro
 -- Derive schedule privileges from co-editor and Version publication grants, just as migration 035 does.
 select grant_commit_schedule_roles();
 grant select,insert,update(decisions,revert_id) on emergency_commit to :"worker_role",:"api_role";
+grant select,update(applies,checked_at) on precheck_waiver to :"worker_role",:"api_role";
+grant insert,delete on precheck_waiver to :"api_role";
 grant usage on sequence folder_id_seq to :"worker_role",:"api_role";
 grant select,insert,delete on folder_operation to :"worker_role",:"api_role";
 grant select,insert,delete on closed_folder to :"worker_role",:"api_role";

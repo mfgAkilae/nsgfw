@@ -74,12 +74,15 @@ import * as inventoryAdopt from "./migrations/037-inventory-adopt.js";
 import * as managedAsg from "./migrations/039c-managed-asg.js";
 import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstrap.js";
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
+import * as terraformAzureDevOps from "./migrations/045-terraform-azure-devops.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as memberSteps from "./migrations/042-asg-member-steps.js";
+import * as terraformDrift from "./migrations/044-terraform-drift.js";
 import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
+import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
 import * as folderHistory from "./migrations/039-folder-history.js";
 import * as ruleBaseGeneration from "./migrations/039a-rule-base-generation.js";
 import * as approvals from "./migrations/029-change-set-approval.js";
@@ -180,6 +183,7 @@ export interface Database
   instance_commit_policy: {
     singleton: boolean;
     sharing_enabled: Generated<boolean>;
+    azure_devops_enabled: Generated<boolean>;
     asg_auto_adopt_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
@@ -255,6 +259,9 @@ const migrations = {
   "040d-terraform-publication-grants": terraformPublicationGrants,
   "041-alert-notifications": alerts,
   "042-asg-member-steps": memberSteps,
+  "043-precheck-waivers": precheckWaivers,
+  "044-terraform-drift": terraformDrift,
+  "045-terraform-azure-devops": terraformAzureDevOps,
   "046-asg-auto-adopt": asgAutoAdopt,
 } satisfies Record<string, Migration>;
 
@@ -337,12 +344,16 @@ export * from "./deployment-recovery.js";
 export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";
+export * from "./terraform-drift.js";
 export {
   findingKey,
   blockingEffect,
   waivedPolicyKeys,
+  precheckWaivers,
+  type PrecheckWaiver,
   freshEmergencySession,
 } from "./emergency.js";
+export * from "./precheck-waivers.js";
 export * from "./emergency-reviews.js";
 
 export { createPreviewLoader } from "./draft-previews.js";
