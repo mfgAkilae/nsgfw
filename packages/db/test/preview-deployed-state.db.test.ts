@@ -3,7 +3,10 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { observedPreviewState } from "../src/draft-previews.js";
 import { openDatabase } from "../src/index.js";
-import { previewDeployedResourcesReader } from "../src/preview-deployed-state.js";
+import {
+  deployedResources,
+  previewDeployedResourcesReader,
+} from "../src/preview-deployed-state.js";
 
 it("reuses only the deployed rows visible to the current Preview snapshot", async () => {
   const url = process.env.DATABASE_URL;
@@ -387,3 +390,115 @@ it("reuses only the deployed rows visible to the current Preview snapshot", asyn
     await root.destroy();
   }
 });
+
+it.each([
+  ["deployed_state", "cold"],
+  ["deployed_state", "warm"],
+  ["environment", "cold"],
+  ["environment", "warm"],
+] as const)(
+  "reads the ordinary %s after a search_path rebind on a %s read",
+  async (table, temperature) => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("Missing test database");
+    const id = randomUUID().replaceAll("-", "");
+    const base = "preview_base_" + id;
+    const overlay = "preview_overlay_" + id;
+    const root = openDatabase(url, "migrate");
+    const address = new URL(url);
+    address.searchParams.set(
+      "options",
+      "-c search_path=" + overlay + "," + base,
+    );
+    const db = openDatabase(address.href, "migrate");
+    const reader = previewDeployedResourcesReader();
+    const load = () =>
+      db
+        .transaction()
+        .setIsolationLevel("repeatable read")
+        .execute((trx) => reader(trx, "tenant"));
+    try {
+      await root.schema.createSchema(base).execute();
+      await root.schema.createSchema(overlay).execute();
+      await sql`create table ${sql.id(base, "environment")} (id text primary key, tenant_id text not null)`.execute(
+        root,
+      );
+      await sql`create table ${sql.id(base, "deployed_state")} (
+      environment_id text not null, resource_id text not null, arm_state jsonb,
+      kind text not null, value jsonb not null
+    )`.execute(root);
+      await sql`insert into ${sql.id(base, "environment")} values ('a','tenant'),('b','other')`.execute(
+        root,
+      );
+      await sql`insert into ${sql.id(base, "deployed_state")} values
+      ('a','base-row',null,'nsg','{"origin":"base"}'),
+      ('b','overlay-row',null,'nsg','{"origin":"overlay"}')`.execute(root);
+      await sql`create table ${sql.id(overlay, "staging")} (like ${sql.id(base, table)})`.execute(
+        root,
+      );
+      if (table === "deployed_state") {
+        await sql`insert into ${sql.id(overlay, "staging")} values ('a','overlay-row',null,'nsg','{"origin":"overlay"}')`.execute(
+          root,
+        );
+      } else {
+        await sql`insert into ${sql.id(overlay, "staging")} values ('b','tenant')`.execute(
+          root,
+        );
+      }
+      if (temperature === "warm") {
+        const retained = await load();
+        expect(retained.map((row) => row.resource_id)).toEqual(["base-row"]);
+        expect(await load()).toBe(retained);
+      }
+
+      let renamed = false;
+      const interleaved = db.withPlugin({
+        transformQuery: ({ node }) => node,
+        async transformResult({ result }) {
+          if (
+            !renamed &&
+            Object.hasOwn(result.rows[0] ?? {}, "kind_collation")
+          ) {
+            await sql`alter table ${sql.id(overlay, "staging")} rename to ${sql.id(table)}`.execute(
+              root,
+            );
+            renamed = true;
+          }
+          return result;
+        },
+      });
+      await interleaved
+        .transaction()
+        .setIsolationLevel("repeatable read")
+        .execute(async (trx) => {
+          const actual = await reader(trx, "tenant");
+          expect(renamed).toBe(true);
+          const expected = await deployedResources(trx, "tenant");
+          expect(actual).toEqual(expected);
+          expect(
+            actual.map(({ resource_id, value }) => [resource_id, value]),
+          ).toEqual([["overlay-row", { origin: "overlay" }]]);
+          expect(Object.isFrozen(actual)).toBe(false);
+          const {
+            rows: [binding],
+          } = await sql<{ schema: string; relation_schema: string }>`
+        select current_schema() as schema,a.object_names[1] as relation_schema
+        from pg_catalog.pg_identify_object_as_address(
+          'pg_catalog.pg_class'::regclass,pg_catalog.to_regclass(${table}),0
+        ) a`.execute(trx);
+          expect(binding).toEqual({
+            schema: overlay,
+            relation_schema: overlay,
+          });
+        });
+      const stable = await load();
+      expect(stable.map((row) => row.resource_id)).toEqual(["overlay-row"]);
+      expect(await load()).toBe(stable);
+    } finally {
+      await db.destroy();
+      await root.schema.dropSchema(overlay).ifExists().cascade().execute();
+      await root.schema.dropSchema(base).ifExists().cascade().execute();
+      await root.destroy();
+    }
+  },
+);

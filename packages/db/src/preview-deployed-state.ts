@@ -1,4 +1,4 @@
-import { sql, type Kysely, type RawBuilder } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { WriteState } from "@nsgfw/engine";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
@@ -28,9 +28,21 @@ const queryColumns = {
 const columns = sql`d.environment_id,d.resource_id,d.arm_state,d.kind,d.value`;
 const sort = sql`kind,resource_id`;
 
-function fromTenant(tenantId: string, parentOnly = false) {
-  const relation = parentOnly ? sql`only deployed_state` : sql`deployed_state`;
-  return sql`from ${relation} d join environment e on e.id=d.environment_id
+type RelationAddress = { oid: string; names: string[] };
+
+function fromTenant(
+  tenantId: string,
+  parents?: { deployed: RelationAddress; environment: RelationAddress },
+  parentOnly = false,
+) {
+  const only = parentOnly ? sql`only ` : sql``;
+  const deployed = parents
+    ? sql.id(...parents.deployed.names)
+    : sql`deployed_state`;
+  const environment = parents
+    ? sql.id(...parents.environment.names)
+    : sql`environment`;
+  return sql`from ${only}${deployed} d join ${only}${environment} e on e.id=d.environment_id
     where e.tenant_id=${tenantId}`;
 }
 
@@ -48,12 +60,12 @@ const retentionUnits = 128 * 1024 * 1024;
 const retentionMs = 60_000;
 const xidEpochSize = 2n ** 32n;
 
-function columnExpression(relation: string, name: string) {
-  return sql`(select ${sql.ref(name)} from ${sql.table(relation)} limit 0)`;
+function columnExpression(relation: RelationAddress, name: string) {
+  return sql`(select ${sql.ref(name)} from ${sql.id(...relation.names)} limit 0)`;
 }
 
-function sortCollation(name: string) {
-  const column = columnExpression("deployed_state", name);
+function sortCollation(relation: RelationAddress, name: string) {
+  const column = columnExpression(relation, name);
   return sql`case when pg_catalog.pg_typeof(${column}) in ('pg_catalog.text'::regtype,'pg_catalog.varchar'::regtype)
     then pg_catalog.to_regcollation(pg_catalog.pg_collation_for(${column}))::oid::text
     end`;
@@ -64,10 +76,10 @@ async function projection(trx: Db, tenantId: string) {
   await sql`select 1 from (${deployedResourcesQuery(tenantId)}) resources limit 0`.execute(
     trx,
   );
-  const {
-    rows: [heap],
-  } = await sql<{ supported: boolean }>`select count(*)=2 as supported
+  const { rows: roots } = await sql<RelationAddress & { relname: string }>`
+    select c.oid::text,c.relname,a.object_names as names
     from pg_catalog.pg_class c
+    cross join lateral pg_catalog.pg_identify_object_as_address('pg_catalog.pg_class'::regclass,c.oid,0) a
     where c.oid in (pg_catalog.to_regclass('deployed_state'),pg_catalog.to_regclass('environment'))
       and c.relkind='r' and c.relpersistence='p'
       and c.relam=(select oid from pg_catalog.pg_am where amname='heap')
@@ -75,42 +87,45 @@ async function projection(trx: Db, tenantId: string) {
       and pg_catalog.pg_current_xact_id_if_assigned() is null
       and pg_catalog.has_table_privilege(c.oid,'SELECT')
       and not pg_catalog.row_security_active(c.oid)`.execute(trx);
-  if (!heap?.supported) return;
+  const deployed = roots.find((row) => row.relname === "deployed_state");
+  const environment = roots.find((row) => row.relname === "environment");
+  if (!deployed || !environment) return;
 
-  // Resolve the current attributes, types and sort collations through name
-  // resolution and the parser. A catalog SELECT may predate projection DDL.
-  const columns = Object.entries(queryColumns).flatMap(([relation, names]) =>
+  // Resolve attributes and collations against the same fixed relations as
+  // the candidate read. Reject an attribute address from another relation.
+  const attributes = [
+    [deployed, queryColumns.deployed_state],
+    [environment, queryColumns.environment],
+  ] as const;
+  const fields = attributes.flatMap(([relation, names]) =>
     names.map(
       (name) => sql`(select pg_catalog.json_build_array(
-        a.objid, a.objsubid, pg_catalog.pg_typeof(${columnExpression(relation, name)})::oid
-      ) from pg_catalog.pg_get_object_address(
-        'table column', array[${relation},${name}]::text[], array[]::text[]
-      ) a)`,
+        a.objid,a.objsubid,pg_catalog.pg_typeof(${columnExpression(relation, name)})::oid
+      )::text from pg_catalog.pg_get_object_address(
+        'table column',array_append(${relation.names}::text[],${name}::text),array[]::text[]
+      ) a where a.objid=${relation.oid}::oid)`,
     ),
   );
   const {
     rows: [binding],
   } = await sql<{
-    key: string;
+    key: string | null;
     kind_collation: string | null;
     resource_collation: string | null;
-    deployed_oid: string;
-    environment_oid: string;
     oldest: string;
     newest: string;
   }>`select pg_catalog.json_build_array(
     pg_catalog.current_database(),current_user,pg_catalog.pg_postmaster_start_time(),
-    pg_catalog.pg_relation_filenode('deployed_state'),${sql.join(columns)}
-  )::text as key,
-  ${sortCollation("kind")} as kind_collation,
-  ${sortCollation("resource_id")} as resource_collation,
-  pg_catalog.to_regclass('deployed_state')::oid::text as deployed_oid,
-  pg_catalog.to_regclass('environment')::oid::text as environment_oid,
+    pg_catalog.pg_relation_filenode(${deployed.oid}::oid::regclass)
+  )::text || ':' || ${sql.join(fields, sql` || ',' || `)} as key,
+  ${sortCollation(deployed, "kind")} as kind_collation,
+  ${sortCollation(deployed, "resource_id")} as resource_collation,
   pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text as oldest,
   pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text as newest`.execute(
     trx,
   );
-  if (!binding?.kind_collation || !binding.resource_collation) return;
+  if (!binding?.key || !binding.kind_collation || !binding.resource_collation)
+    return;
 
   const oldest = BigInt(binding.oldest);
   const epoch = oldest / xidEpochSize;
@@ -122,30 +137,39 @@ async function projection(trx: Db, tenantId: string) {
       binding.resource_collation,
       epoch.toString(),
     ]),
-    deployedOid: binding.deployed_oid,
-    environmentOid: binding.environment_oid,
+    deployed,
+    environment,
     oldest: Number(oldest % xidEpochSize),
   };
 }
 
 type Projection = NonNullable<Awaited<ReturnType<typeof projection>>>;
 
-function rowsWithIdentity(
-  tenantId: string,
-  binding: Projection,
-  fields: RawBuilder<unknown>,
-) {
-  // Only the heap parent can supply tuple identities. Keep all selected child
-  // rows in the same load without asking a child (which may be foreign) for
-  // heap system columns. A selected child on either side prevents reuse.
-  return sql`select ${fields},
-      d.tableoid::text || '/' || d.ctid::text || '/' || d.xmin::text || '/' || e.tableoid::text as identity,
-      e.tableoid=${binding.environmentOid}::oid and d.xmin::text::bigint<${binding.oldest} as eligible
-    ${fromTenant(tenantId, true)}
-    union all
-    select ${fields},null::text as identity,false as eligible
-    ${fromTenant(tenantId)}
-      and d.tableoid<>${binding.deployedOid}::oid`;
+function boundParents(binding: Projection) {
+  return sql`d.tableoid=${binding.deployed.oid}::oid
+    and e.tableoid=${binding.environment.oid}::oid`;
+}
+
+function ordinaryRowCount(tenantId: string, binding: Projection) {
+  // Check the current unqualified names and the row origins of the
+  // inheritance-expanded join in this statement. Both optimized reads
+  // use the same qualified names, so a shadow view need not expose tableoid.
+  // Keep column access checks on the ordinary projection as well.
+  return sql`select count(*) from (
+      select ${columns},d.tableoid as deployed_oid,e.tableoid as environment_oid
+      ${fromTenant(tenantId, binding)}
+    ) ordinary
+    having bool_and(deployed_oid=${binding.deployed.oid}::oid
+      and environment_oid=${binding.environment.oid}::oid)
+    and pg_catalog.to_regclass('deployed_state')=${binding.deployed.oid}::oid
+    and pg_catalog.to_regclass('environment')=${binding.environment.oid}::oid
+    and not pg_catalog.row_security_active(${binding.deployed.oid}::oid)
+    and not pg_catalog.row_security_active(${binding.environment.oid}::oid)`;
+}
+
+const identity = sql`d.ctid::text || '/' || d.xmin::text`;
+function eligible(binding: Projection) {
+  return sql`d.xmin::text::bigint<${binding.oldest}`;
 }
 
 async function tupleSignature(trx: Db, tenantId: string, binding: Projection) {
@@ -153,28 +177,35 @@ async function tupleSignature(trx: Db, tenantId: string, binding: Projection) {
     rows: [snapshot],
   } = await sql<{ signature: string }>`
     with tuples as (
-      ${rowsWithIdentity(tenantId, binding, sql`d.kind,d.resource_id`)}
+      select ${identity} as identity,${eligible(binding)} as eligible,d.kind,d.resource_id
+      ${fromTenant(tenantId, binding, true)} and ${boundParents(binding)}
       order by ${sort} limit ${maxRows + 1}
     )
-    select coalesce(string_agg(identity, ',' order by ${sort}),'') as signature
+    select string_agg(identity, ',' order by ${sort}) as signature
     from tuples
-    having count(*)<=${maxRows} and coalesce(bool_and(eligible),true)`.execute(
-    trx,
-  );
+    having count(*)<=${maxRows} and bool_and(eligible)
+      and count(*)=(${ordinaryRowCount(tenantId, binding)})`.execute(trx);
   return snapshot?.signature;
 }
 
 async function loadResources(trx: Db, tenantId: string, binding: Projection) {
-  // Bind the identities to the rows of this statement, including their order.
-  // The preceding signature read may have used a different inheritance plan.
+  // There is only one payload branch. The ordinary join must select the
+  // same parents and row count in this statement, or we use the full read.
   const { rows } = await sql<
-    DeployedResource & { identity: string | null; eligible: boolean }
-  >`select * from (${rowsWithIdentity(tenantId, binding, columns)}) observed
+    DeployedResource & { identity: string; eligible: boolean }
+  >`with observed as materialized (
+      select ${columns},${identity} as identity,${eligible(binding)} as eligible
+      ${fromTenant(tenantId, binding, true)} and ${boundParents(binding)}
+    )
+    select * from observed
+    where (select count(*) from observed)=(${ordinaryRowCount(tenantId, binding)})
     order by ${sort}`.execute(trx);
+  if (!rows.length)
+    return { resources: await deployedResources(trx, tenantId) };
   const identities: string[] = [];
   let compatible = rows.length <= maxRows;
   const resources = rows.map(({ identity, eligible, ...resource }) => {
-    if (compatible && eligible && identity !== null) identities.push(identity);
+    if (compatible && eligible) identities.push(identity);
     else compatible = false;
     return resource;
   });
