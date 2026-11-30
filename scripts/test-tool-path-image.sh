@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup|selected-flow]}
+image=${1:?Usage: bash scripts/test-tool-path-image.sh RELEASE_IMAGE [PREVIOUS_IMAGE] [versions|setup|selected-flow|inbox]}
 previous=${2:-}
 fixture_args=()
 case "${3:-versions}" in
@@ -24,7 +24,21 @@ case "${3:-versions}" in
     spec=selected-flow.spec.ts
     title='.*'
     ;;
-  *) echo "Expected versions, setup or selected-flow" >&2; exit 1 ;;
+  inbox)
+    fixture=--inbox
+    port=18108
+    spec=inbox.spec.ts
+    if [[ -z "${NSGFW_INBOX_CASE:-}" ]]; then
+      NSGFW_INBOX_CASE='uses the EN and DE Inbox' bash "$0" "$image" "$previous" inbox
+      NSGFW_INBOX_CASE='handles rejection, resubmission' bash "$0" "$image" "$previous" inbox
+      exit 0
+    fi
+    title=$NSGFW_INBOX_CASE
+    if [[ "$title" == 'handles rejection, resubmission' ]]; then
+      fixture_args=(--inbox-review)
+    fi
+    ;;
+  *) echo "Expected versions, setup, selected-flow or inbox" >&2; exit 1 ;;
 esac
 cd "$(dirname "$0")/.."
 # Docker receives native bind paths from Node, including on Windows with Git Bash.
@@ -90,6 +104,13 @@ docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -f /grants/test-imag
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_api < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -U postgres -v runtime_role=nsgfw_runtime -v drift_worker=true < scripts/grant-drift-runtime.sql
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -v runtime_role=nsgfw_api < scripts/grant-audit-runtime.sql
+if [[ "$fixture" == --inbox ]]; then
+  docker exec -i "$db" psql -X -U postgres -v api_role=nsgfw_api < scripts/grant-pgboss-health.sql
+  [[ $(docker exec "$db" psql -XAt -v ON_ERROR_STOP=1 -U nsgfw_api -d postgres -c "
+    select not rolsuper and not has_schema_privilege(current_user,'public','CREATE')
+      and not has_column_privilege(current_user,'pgboss.job','data','SELECT')
+    from pg_roles where rolname=current_user") == t ]]
+fi
 # The fixture imports the released server, packages and web bundle through the
 # same relative paths as the local E2E. PostgreSQL and the fake IdP use loopback.
 traffic_mount=()

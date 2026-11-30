@@ -195,22 +195,32 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
         canClaim: boolean;
       }[]
     >();
+  const inbox = async (cookies: Cookies, id: string) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<{ id: string; kind: string }[]>()
+      .filter((row) => row.id === id);
+  };
   const path = "/api/change-sets/" + blocked.id;
   const preview = (cookies: Cookies) =>
     app.inject({
       url: path + "/previews/" + String(blocked.revision),
       cookies,
     });
-  const claim = (id: string) =>
+  const claim = (id: string, cookies: Cookies) =>
     app.inject({
       url: "/api/instance/inventory-adopt/" + id + "/claim",
       method: "POST",
       headers: { origin },
-      cookies: admin,
+      cookies,
     });
-  const scoped = async (scope: string) => {
+  const scoped = async (
+    scope: string,
+    role: "viewer" | "editor" = "editor",
+  ) => {
     const id = randomUUID();
-    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${scope},'user',${id},'editor','fixture')`.execute(
+    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${scope},'user',${id},${role},'fixture')`.execute(
       db,
     );
     return session(id, false);
@@ -244,6 +254,11 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
       maximum: 100,
     }),
   );
+  expect(await inbox(editor, blocked.id)).toEqual([]);
+  expect(await inbox(admin, blocked.id)).toEqual([]);
+  const viewer = await scoped("zone:" + zone.id, "viewer");
+  expect(await reviews(viewer)).toEqual([]);
+  expect((await preview(viewer)).statusCode).toBe(404);
   const other = await scoped("zone:peer");
   expect(await reviews(other)).toEqual([]);
   expect((await preview(other)).statusCode).toBe(404);
@@ -260,7 +275,7 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
     options.paths,
   );
   await publishApprovedExpiries(db, options, options.commitPrecheck);
-  expect((await claim(blocked.id)).statusCode).toBe(404);
+  expect((await claim(blocked.id, admin)).statusCode).toBe(404);
   expect(
     (
       await app.inject({
@@ -304,29 +319,37 @@ it("retains a 101st observed ASG reference in scoped Review until the operator f
           options.checkPlannedPolicies,
           options.paths,
         );
-        return (await claim(ready.id)).statusCode;
+        return inbox(editor, ready.id);
       },
       { timeout: 10000 },
     )
-    .toBe(200);
+    .toEqual([{ id: ready.id, kind: "inventoryAdopt", canTakeOver: true }]);
+  expect(await inbox(other, ready.id)).toEqual([]);
+  expect(await inbox(viewer, ready.id)).toEqual([]);
+  const taken = await claim(ready.id, editor);
+  expect(taken.statusCode, taken.body).toBe(200);
+  expect(await inbox(editor, ready.id)).toEqual([
+    { id: ready.id, revision: ready.revision, kind: "commit" },
+  ]);
   const current = (
     await app.inject({
       url: "/api/change-sets/current/preview",
-      cookies: admin,
+      cookies: editor,
     })
   ).json<{ revision: number; token: string }>();
-  const adopted = await post(app, admin, {
+  const adopted = await post(app, editor, {
     setId: ready.id,
     revision: current.revision,
     token: current.token,
     description: "Adopt observed membership",
   });
   expect(adopted.statusCode, adopted.body).toBe(201);
+  expect(await inbox(editor, ready.id)).toEqual([]);
   const published = await translation(3);
   expect(references(published)).toBe(100);
   expect(
-    published.inventory.externalAsgs?.find((a) => a.id === changed.id),
-  ).toEqual(changed);
+    new Map(published.inventory.externalAsgs?.map((a) => [a.id, a])),
+  ).toEqual(new Map(groups.map((a) => [a.id, a])));
   await poll();
   expect(await proposals()).toEqual([]);
 }, 60_000);

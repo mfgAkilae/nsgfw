@@ -2507,7 +2507,6 @@ it("discovers and claims an expired deny using every currently affected Zone", a
   const changed = await saveAddress("edit", "10.0.1.5");
   await readyPreview(editor);
   if (!changed.changeSet) throw Error("Missing address edit");
-  expect((await claim(editor)).status).toBe(409);
   expect((await workspace(editor)).changeSet?.id).toBe(changed.changeSet.id);
   expect(
     (
@@ -2529,11 +2528,13 @@ it("discovers and claims an expired deny using every currently affected Zone", a
     .where("object_id", "=", partialId)
     .execute();
   expect(await proposals(partial)).toMatchObject([{ setId }]);
-  await db
-    .updateTable("auth_session")
-    .set({ group_checked_at: new Date(Date.now() - 16 * 60_000) })
-    .where("object_id", "=", partialId)
-    .execute();
+  // The original Session still has the Group. Claim and discovery use the
+  // latest tenant-wide Membership evidence, which expires independently.
+  const expired = await sql`update bearer_membership
+    set checked_at=clock_timestamp()-interval '16 minutes'
+    where tenant_id=${tenantId} and object_id=${partialId}::uuid
+    returning object_id`.execute(db);
+  expect(expired.rows).toHaveLength(1);
   expect((await claim(partial)).status).toBe(404);
   expect(await proposals(partial)).toEqual([]);
   await assign("environment:" + envId, editorId, "viewer");
@@ -2635,6 +2636,10 @@ it("allows only one editor to claim a prepared deny across replicas", async () =
     session("claimant-a"),
     session("claimant-b"),
   ]);
+  const [firstParked, secondParked] = await Promise.all([
+    edit(editors[0], "private-first", "Private first", "create"),
+    edit(editors[1], "private-second", "Private second", "create"),
+  ]);
   const claim = (replica: typeof app, cookies: Cookies) =>
     replica.inject({
       method: "POST",
@@ -2650,7 +2655,19 @@ it("allows only one editor to claim a prepared deny across replicas", async () =
   const [winner, other] =
     responses[0].statusCode === 200 ? editors : [editors[1], editors[0]];
   expect((await workspace(winner)).changeSet?.id).toBe(proposal.setId);
-  expect((await workspace(other)).changeSet).toBeNull();
+  const [winnerParked, otherParked] =
+    responses[0].statusCode === 200
+      ? [firstParked, secondParked]
+      : [secondParked, firstParked];
+  expect((await workspace(other)).changeSet?.id).toBe(otherParked.setId);
+  expect(
+    (await app.inject({ url: "/api/change-sets", cookies: winner })).json(),
+  ).toMatchObject({
+    sets: [
+      { id: proposal.setId, current: true },
+      { id: winnerParked.setId, current: false, editCount: 1 },
+    ],
+  });
   expect((await claim(app, winner)).statusCode).toBe(200);
   const entries = await db
     .selectFrom("audit_entry")
@@ -5725,8 +5742,9 @@ const deployments = db.$extendTables<{
     precheck_denied: boolean;
   };
 }>();
+const verificationId = randomUUID();
 async function armSession() {
-  const owner = await session("verification");
+  const owner = await session(verificationId);
   await app.inject({
     url: "/api/instance/approval",
     method: "PUT",
@@ -6133,7 +6151,7 @@ it.each(["environment", "session"])(
           await db
             .deleteFrom("auth_session")
             .where("tenant_id", "=", tenantId)
-            .where("object_id", "=", "verification")
+            .where("object_id", "=", verificationId)
             .execute();
         else
           await db
@@ -7079,7 +7097,7 @@ it("blocks a cyclic Change set at validation and reports each causal flow throug
     ).statusCode,
   ).toBe(204);
   await sql`update auth_session set instance_admin=false,group_ids=array[${group}],group_checked_at=clock_timestamp()
-    where tenant_id=${tenantId} and object_id='verification'`.execute(db);
+    where tenant_id=${tenantId} and object_id=${verificationId}`.execute(db);
   const limited = await post(app, owner, request);
   expect(limited.statusCode).toBe(409);
   expect(limited.json()).toEqual({ reason: "notOrderable", cycle: [] });

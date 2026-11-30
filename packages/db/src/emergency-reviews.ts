@@ -126,19 +126,36 @@ export function emergencyReviews(
   tenant: string,
   actor: AccessActor,
 ) {
-  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const nodes = await scopeNodes(trx, tenant);
-    const { rows } =
-      await sql<Review>`${selectReview} where s.tenant_id=${tenant} and e.revert_id is null and exists(select from jsonb_array_elements(e.owed) r where not e.decisions ? (r->>'scope')) order by e.version desc`.execute(
-        trx,
-      );
-    const result = [];
-    for (const row of rows) {
-      const entry = await project(trx, row, actor, access.grants, nodes);
-      if (entry.scopes.length) result.push(entry);
-    }
-    return result;
-  });
+  return scopedRead(
+    db,
+    tenant,
+    actor,
+    "viewer",
+    async (trx, access) =>
+      (await pendingEmergencyReviews(trx, tenant, actor, access.grants)).map(
+        ({ review }) => review,
+      ),
+    { currentMembership: true },
+  );
+}
+export async function pendingEmergencyReviews(
+  trx: Kysely<Database>,
+  tenant: string,
+  actor: AccessActor,
+  grants: AccessGrant[],
+) {
+  const { rows } =
+    await sql<Review>`${selectReview} where s.tenant_id=${tenant} and e.revert_id is null and exists(select from jsonb_array_elements(e.owed) r where not e.decisions ? (r->>'scope')) order by e.version desc`.execute(
+      trx,
+    );
+  if (!rows.length) return [];
+  const nodes = await scopeNodes(trx, tenant);
+  const result = [];
+  for (const row of rows) {
+    const entry = await project(trx, row, actor, grants, nodes);
+    if (entry.scopes.length) result.push({ id: row.set_id, review: entry });
+  }
+  return result;
 }
 export function decideEmergency(
   db: Kysely<Database>,

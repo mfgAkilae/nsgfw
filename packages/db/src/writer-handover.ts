@@ -339,7 +339,7 @@ export async function readHandover(
 ) {
   return db.transaction().execute(async (trx) => {
     await lockAccess(trx);
-    const grants = await sessionGrants(trx, tenant, actor);
+    const grants = await sessionGrants(trx, tenant, actor, true);
     const set = (
       await sql<{ owner_id: string; submitted: boolean; participant: boolean }>`
       select s.owner_id, coalesce(u.revision=s.revision and not u.policy_pending, false) as submitted,
@@ -364,7 +364,7 @@ export async function readHandover(
     );
     if (!set.participant && !state.evidence.length)
       return { status: 404 } as const;
-    const currentGrants = await sessionGrants(trx, tenant, actor);
+    const currentGrants = await sessionGrants(trx, tenant, actor, true);
     const role = set.participant ? "viewer" : "approver";
     if (
       !hasRole(currentGrants, "viewer") ||

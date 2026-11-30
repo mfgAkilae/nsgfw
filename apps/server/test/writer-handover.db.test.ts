@@ -279,6 +279,29 @@ async function checkHandover(scenario: (typeof scenarios)[number]) {
   await sql`update auth_session set expires_at=clock_timestamp()+interval '1 hour'
   where session_hash=${sessionHash(author)}`.execute(db);
   expect((await decide(author, "submit", second.key)).statusCode).toBe(204);
+  if (scenario === "original") {
+    const group = randomUUID();
+    const scoped = randomUUID();
+    expect((await grant(scoped, "viewer")).statusCode).toBe(204);
+    expect(
+      (
+        await request(admin, "/api/access/assignments", "PUT", {
+          scope: "vnet:" + vnetId,
+          role: "approver",
+          principalId: group,
+          kind: "group",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const existing = await session(scoped, false, []);
+    expect((await review(existing)).statusCode).toBe(404);
+    await session(scoped, false, [group]);
+    const granted = await review(existing);
+    expect(granted.statusCode, granted.body).toBe(200);
+    expect(granted.json<HandoverReview>().evidence).toEqual(second.evidence);
+    await session(scoped, false, []);
+    expect((await review(existing)).statusCode).toBe(404);
+  }
   const bound = (await review(approver)).json<HandoverReview>().confirmation;
   expect(bound).toMatchObject({
     actorId: authorId,

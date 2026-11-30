@@ -397,6 +397,17 @@ it("shows only the edit in the ordinary Preview and queues its Commit behind the
       },
     });
   const row = await openProposal(admin);
+  const inboxRows = async (cookies: typeof admin) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<{ id: string; kind: string }[]>()
+      .filter((entry) => entry.id === row.id);
+  };
+  expect(await inboxRows(admin)).toEqual([
+    { id: row.id, revision: row.revision, kind: "proposalCommit" },
+  ]);
+  expect(await inboxRows(editor)).toEqual([]);
   const preview = await app.inject({
     url: `/api/change-sets/${row.id}/previews/${String(row.revision)}`,
     cookies: admin,
@@ -437,9 +448,25 @@ it("shows only the edit in the ordinary Preview and queues its Commit behind the
     ...manualPublication(row),
   };
   expect((await post(app, editor, publish)).statusCode).toBe(403);
-  const committed = await post(app, admin, publish);
+  const publisherGroup = randomUUID();
+  expect(
+    (
+      await put("/api/access/assignments", {
+        scope: "zone:edge",
+        role: "editor",
+        principalId: publisherGroup,
+        kind: "group",
+      })
+    ).statusCode,
+  ).toBe(204);
+  await session(editorId, false, [publisherGroup]);
+  expect(await inboxRows(editor)).toEqual([
+    { id: row.id, revision: row.revision, kind: "proposalCommit" },
+  ]);
+  const committed = await post(app, editor, publish);
   expect(committed.statusCode, committed.body).toBe(201);
-  expect((await post(replica, admin, publish)).statusCode).toBe(200);
+  expect((await post(replica, editor, publish)).statusCode).toBe(200);
+  expect(await inboxRows(admin)).toEqual([]);
   await expect
     .poll(
       async () => {
@@ -563,6 +590,16 @@ it("carries only the expiring Allow Rule's Environment, preserving the other Pre
   ]);
   const [postReview] = reviews.json<{ reviewKey: string }[]>();
   if (!postReview) throw new Error("Missing Approval afterwards");
+  const pending = async () => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies: admin });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<{ kind: string; review?: { version: number } }[]>()
+      .filter(
+        (entry) => entry.kind === "postCommit" && entry.review?.version === 2,
+      );
+  };
+  expect(await pending()).toMatchObject([{ review: postReview }]);
   const afterwards = (decision: "approve" | "reject") =>
     app.inject({
       method: "POST",
@@ -577,6 +614,7 @@ it("carries only the expiring Allow Rule's Environment, preserving the other Pre
     });
   expect((await afterwards("reject")).statusCode).toBe(403);
   expect((await afterwards("approve")).statusCode).toBe(200);
+  expect(await pending()).toEqual([]);
   await expect
     .poll(() => proposal(admin), { timeout: 15000 })
     .toMatchObject({ id: old.id, revision: old.revision + 1 });

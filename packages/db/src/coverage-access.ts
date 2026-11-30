@@ -16,9 +16,10 @@ async function coverageAccess(
   actor: AccessActor,
   mode: CoverageMode,
   snapshot: boolean,
+  currentMembership: boolean,
 ) {
   if (!snapshot) await lockAccess(db);
-  let grants = await sessionGrants(db, tenant, actor);
+  let grants = await sessionGrants(db, tenant, actor, currentMembership);
   if (!snapshot && hasRole(grants, mode === "read" ? "viewer" : "editor")) {
     if (mode === "draft") {
       await lockDraftAuthor(db, tenant, actor);
@@ -33,7 +34,7 @@ async function coverageAccess(
       ).executeTakeFirst();
     }
     await lockDraftPublication(db);
-    grants = await sessionGrants(db, tenant, actor);
+    grants = await sessionGrants(db, tenant, actor, currentMembership);
   }
   return coverageFromGrants(grants);
 }
@@ -64,7 +65,17 @@ export function coverageFromGrants(
 export type CoverageAccess = Awaited<ReturnType<typeof coverageAccess>>;
 
 export function withCoverage<T>(
-  { db, tenant, actor }: { db: Db; tenant: string; actor: AccessActor },
+  {
+    db,
+    tenant,
+    actor,
+    currentMembership = false,
+  }: {
+    db: Db;
+    tenant: string;
+    actor: AccessActor;
+    currentMembership?: boolean;
+  },
   mode: CoverageMode,
   work: (
     trx: Transaction<Database>,
@@ -77,7 +88,14 @@ export function withCoverage<T>(
     auditTransaction(connection, async (trx, record) => {
       if (snapshot)
         await sql`set transaction isolation level repeatable read`.execute(trx);
-      const access = await coverageAccess(trx, tenant, actor, mode, snapshot);
+      const access = await coverageAccess(
+        trx,
+        tenant,
+        actor,
+        mode,
+        snapshot,
+        currentMembership,
+      );
       return work(trx, access, record);
     });
   if (!snapshot) return run(db);
@@ -103,8 +121,9 @@ export function scopedRead<T>(
   actor: AccessActor,
   required: AccessRole | "instance",
   read: (trx: Db, access: CoverageAccess) => Promise<T>,
+  { currentMembership = false } = {},
 ) {
-  const scope = { db, tenant, actor };
+  const scope = { db, tenant, actor, currentMembership };
   return withCoverage(scope, "read", async (trx, access) => {
     if (
       required === "instance"

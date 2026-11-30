@@ -652,11 +652,58 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
       headers: { origin },
       cookies,
     });
-  expect((await claim(await session(limited, false))).statusCode).toBe(403);
-  expect((await claim(admin)).statusCode).toBe(200);
+  const viewer = await session(limited, false);
+  const inboxRows = async (cookies: typeof admin) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<{ id: string; kind: string }[]>()
+      .filter((row) => row.id === set.id);
+  };
+  expect(await inboxRows(viewer)).toEqual([]);
+  const editorGroup = randomUUID();
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','group',${editorGroup},'editor','fixture')`.execute(
+    db,
+  );
+  const groupEditor = await session(limited, false, [editorGroup]);
+  expect(await inboxRows(groupEditor)).toHaveLength(1);
+  await session(limited, false, []);
+  expect(await inboxRows(groupEditor)).toEqual([]);
+  expect(await inboxRows(admin)).toEqual([
+    { id: set.id, kind: "inventoryAdopt", canTakeOver: true },
+  ]);
+  const submission = async () =>
+    (
+      await sql`select revision, policy_pending from change_set_submission where set_id=${set.id}`.execute(
+        db,
+      )
+    ).rows;
+  const submitted = await submission();
+  expect(submitted).toEqual([
+    { revision: set.revision, policy_pending: false },
+  ]);
+  await saveNetworkRead(db, envId, 1, null);
+  const invalid = await claim(admin);
+  expect(invalid.statusCode, invalid.body).toBe(409);
+  expect((await proposals()).rows).toEqual([set]);
+  expect(await submission()).toEqual(submitted);
+  expect(await inboxRows(admin)).toEqual([]);
+  await poll(network);
+  expect((await proposals()).rows).toEqual([set]);
+  expect(await inboxRows(admin)).toEqual([
+    { id: set.id, kind: "inventoryAdopt", canTakeOver: true },
+  ]);
+  expect((await claim(viewer)).statusCode).toBe(403);
+  await session(limited, false, [editorGroup]);
+  expect(await inboxRows(viewer)).toHaveLength(1);
+  const taken = await claim(viewer);
+  expect(taken.statusCode, taken.body).toBe(200);
+  expect(
+    (await inboxRows(viewer)).some((row) => row.kind === "inventoryAdopt"),
+  ).toBe(false);
   const detail = await app.inject({
     url: "/api/change-sets/" + set.id + "/previews/" + String(set.revision),
-    cookies: admin,
+    cookies: viewer,
   });
   expect(
     detail.json<{ openAdoptZones: { id: string; name: string }[] }>()
@@ -665,10 +712,10 @@ it("keeps an impactful inventory delta in Review across restarts and commits ind
   const current = (
     await app.inject({
       url: "/api/change-sets/current/preview",
-      cookies: admin,
+      cookies: viewer,
     })
   ).json<{ revision: number; token: string }>();
-  const committed = await post(app, admin, {
+  const committed = await post(app, viewer, {
     setId: set.id,
     revision: current.revision,
     token: current.token,
@@ -718,13 +765,13 @@ it.each(["session", "membership"] as const)(
             options.paths,
           );
           const response = await app.inject({
-            url: "/api/change-sets/reviews",
+            url: "/api/me/inbox",
             cookies: editor,
           });
           expect(response.statusCode, response.body).toBe(200);
           return response
-            .json<{ id: string; canClaim: boolean }[]>()
-            .some((entry) => entry.id === proposal.id && entry.canClaim);
+            .json<{ id: string }[]>()
+            .some((entry) => entry.id === proposal.id);
         },
         { timeout: 10000 },
       )

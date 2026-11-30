@@ -100,6 +100,7 @@ export {
   cancelSchedule,
   type ScheduleTime,
 } from "./commit-schedules.js";
+export { personalInbox } from "./inbox.js";
 export { reviewInbox, decideReview, type Decision } from "./approval-review.js";
 export { setScopedLevel } from "./scoped-approval.js";
 export * from "./deployment-views.js";

@@ -31,8 +31,13 @@ import {
 } from "./scoped-approval.js";
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
+import { validInventoryProposal } from "./inventory-flags.js";
 import { reviewedProjection } from "./preview-projection.js";
-import { scopedRead, coverageFromGrants } from "./coverage-access.js";
+import {
+  scopedRead,
+  coverageFromGrants,
+  type CoverageAccess,
+} from "./coverage-access.js";
 
 import type {
   HandoverConfirmation,
@@ -174,6 +179,17 @@ function handoverApprovalArtifacts(
         }
       : requirement,
   );
+}
+
+// Protected Zones use Review evidence. The human committer needs Editor
+// authority in the remaining Zones.
+export function missingCommitEditorScopes(
+  requirements: Requirements,
+  grants: AccessGrant[],
+) {
+  return requirements
+    .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
+    .map((r) => r.scope);
 }
 
 async function validApprovals(
@@ -349,12 +365,7 @@ export async function applyReview(
     and not exists(select from version_commit c where c.set_id=s.id) for update of s`.execute(
     trx,
   );
-  const grants = await sessionGrants(
-    trx,
-    tenant,
-    actor,
-    decision === "approve" || decision === "reject",
-  );
+  const grants = await sessionGrants(trx, tenant, actor, true);
   if (
     !set ||
     !hasRole(
@@ -425,7 +436,7 @@ export async function applyReview(
       "editor",
       readWriters,
     );
-    const currentGrants = await sessionGrants(trx, tenant, actor);
+    const currentGrants = await sessionGrants(trx, tenant, actor, true);
     if (
       state.restricted ||
       !hasRole(currentGrants, "editor") ||
@@ -679,29 +690,46 @@ export function canReviewInventoryValidation(
 }
 
 export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
-  return scopedRead(db, tenant, actor, "viewer", async (trx, access) => {
-    const { rows } = await sql<{
-      id: string;
+  return scopedRead(
+    db,
+    tenant,
+    actor,
+    "viewer",
+    (trx, access) => submittedReviews(trx, tenant, actor, access),
+    { currentMembership: true },
+  );
+}
+
+export async function submittedReviews(
+  trx: Db,
+  tenant: string,
+  actor: AccessActor,
+  access: CoverageAccess,
+) {
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    owner_id: string;
+    participant: boolean;
+    hasPreview: boolean;
+    ready: boolean | null;
+    blocked: boolean;
+    validation: Finding[] | null;
+    closing_path: boolean;
+    policy_review: {
       revision: number;
-      owner_id: string;
-      participant: boolean;
-      hasPreview: boolean;
-      blocked: boolean;
-      validation: Finding[] | null;
-      closing_path: boolean;
-      policy_review: {
-        revision: number;
-        findings: (import("@nsgfw/model/environments").PolicyFinding & {
-          resourceId: string;
-          ruleId?: string | null;
-        })[];
-        unverifiedDeletes: string[];
-      } | null;
-      base: number;
-      description: string;
-      policyPending: boolean;
-    }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
+      findings: (import("@nsgfw/model/environments").PolicyFinding & {
+        resourceId: string;
+        ruleId?: string | null;
+      })[];
+      unverifiedDeletes: string[];
+    } | null;
+    base: number;
+    description: string;
+    policyPending: boolean;
+  }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
       p.set_id is not null as "hasPreview",
+      p.summary->>'status'='ready' and not exists(select from rebase_conflict c where c.set_id=s.id and c.resolved_revision is null) as ready,
       coalesce(p.summary->>'status'='blocked',false) as blocked,
       case when ${inventoryValidationReview} then p.summary->'limits' end as validation,
       coalesce(p.result#>>'{toolPaths,hold}'='closingToolPath',false) as closing_path,
@@ -709,172 +737,185 @@ export function reviewInbox(db: Db, tenant: string, actor: AccessActor) {
       from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision
       left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
       where (not u.policy_pending or s.retranslation_engine is not null or (${inventoryValidationReview})) and s.tenant_id=${tenant} and not s.discarded and (s.retranslation_engine is null or s.retranslation_engine=${engineVersion}) and not exists(select from version_commit v where v.set_id=s.id) order by u.submitted_at,s.id`.execute(
-      trx,
-    );
-    const result = [];
-    for (const row of rows) {
-      const source = await loadPreviewSource(trx, {
-        set_id: row.id,
-        revision: row.revision,
-      });
-      if (!source) continue;
-      const reviewValidation =
-        !!row.validation &&
-        canReviewInventoryValidation(
-          access.grants,
-          source.base.zones,
-          row.validation,
-        );
-      const compiled = row.validation ? null : compileReview(source);
-      const blocked = row.blocked || !compiled;
-      const requirements = compiled
-        ? await approvalRequirements(
-            trx,
-            tenant,
-            compiled.draft,
-            compiled.translation,
-          )
-        : [];
-      const eligible = requirements.filter(
-        (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
+    trx,
+  );
+  const result = [];
+  for (const row of rows) {
+    const source = await loadPreviewSource(trx, {
+      set_id: row.id,
+      revision: row.revision,
+    });
+    if (!source) continue;
+    const reviewValidation =
+      !!row.validation &&
+      canReviewInventoryValidation(
+        access.grants,
+        source.base.zones,
+        row.validation,
       );
-      const manual =
-        row.owner_id === "tool:inventory-adopt" && row.closing_path
-          ? requirements
-          : requirements.filter((r) => r.level === "none");
-      const canClaim =
-        (row.owner_id === "tool:rule-expiry" ||
-          (row.owner_id === "tool:inventory-adopt" &&
-            !("kind" in actor && actor.kind === "servicePrincipal"))) &&
-        manual.length > 0 &&
-        manual.every((r) => hasRole(access.grants, "editor", r.path));
-      const retranslation = row.owner_id === "tool:retranslation";
-      const manualCommit =
-        retranslation &&
-        !("kind" in actor && actor.kind === "servicePrincipal") &&
-        manual.length > 0 &&
-        manual.every((r) => hasRole(access.grants, "editor", r.path));
-      const admin =
-        retranslation &&
-        requirements.some((r) => hasRole(access.grants, "admin", r.path));
-      if (
-        !row.participant &&
-        !reviewValidation &&
-        !eligible.length &&
-        !canClaim &&
-        !manualCommit &&
-        !admin
-      )
-        continue;
-      const valid = await validApprovals(
-        trx,
-        tenant,
-        row.id,
-        row.revision,
-        requirements,
-      );
-      const approved = new Set(valid.map((a) => a.scope));
-      const missing = requirements
-        .filter((r) => r.level !== "none" && !approved.has(r.scope))
-        .map((r) => r.scope);
-      const author = await isChangeSetAuthor(trx, row.id, actor.id);
-      const visibleResources = new Set(
-        (compiled
-          ? [
-              ...compiled.draft.baseline.zones,
-              ...compiled.draft.candidate.zones,
-            ]
-          : []
+    const compiled = row.validation ? null : compileReview(source);
+    const blocked = row.blocked || !compiled;
+    const requirements = compiled
+      ? await approvalRequirements(
+          trx,
+          tenant,
+          compiled.draft,
+          compiled.translation,
         )
-          .filter((z) => access.canReadZone(z))
-          .flatMap((z) => [
-            z.managedNsgId.toLowerCase(),
-            z.subnetId.toLowerCase(),
-          ]),
-      );
-      const visibleResource = (id: string) =>
-        access.instance || visibleResources.has(id.toLowerCase());
-      result.push({
-        id: row.id,
-        revision: row.revision,
-        ...(row.policy_review && {
-          policy: {
-            revision: row.policy_review.revision,
-            findings: row.policy_review.findings
-              .filter((f) => visibleResource(f.resourceId))
-              .map((f) =>
-                access.instance
-                  ? f
-                  : { resourceId: f.resourceId, effect: f.effect },
-              ),
-            unverifiedDeletes:
-              row.policy_review.unverifiedDeletes.filter(visibleResource),
+      : [];
+    const eligible = requirements.filter(
+      (r) => r.level !== "none" && hasRole(access.grants, "approver", r.path),
+    );
+    const manual =
+      row.owner_id === "tool:inventory-adopt" && row.closing_path
+        ? requirements
+        : requirements.filter((r) => r.level === "none");
+    const canClaim =
+      manual.length > 0 &&
+      manual.every((r) => hasRole(access.grants, "editor", r.path)) &&
+      (row.owner_id === "tool:rule-expiry" ||
+        (row.owner_id === "tool:inventory-adopt" &&
+          !("kind" in actor && actor.kind === "servicePrincipal") &&
+          (await validInventoryProposal(trx, tenant, row.id))));
+    const retranslation = row.owner_id === "tool:retranslation";
+    const manualCommit =
+      retranslation &&
+      !("kind" in actor && actor.kind === "servicePrincipal") &&
+      manual.length > 0 &&
+      manual.every((r) => hasRole(access.grants, "editor", r.path));
+    const admin =
+      retranslation &&
+      requirements.some((r) => hasRole(access.grants, "admin", r.path));
+    if (
+      !row.participant &&
+      !reviewValidation &&
+      !eligible.length &&
+      !canClaim &&
+      !manualCommit &&
+      !admin
+    )
+      continue;
+    const valid = await validApprovals(
+      trx,
+      tenant,
+      row.id,
+      row.revision,
+      requirements,
+    );
+    const approved = new Set(valid.map((a) => a.scope));
+    const missing = requirements
+      .filter((r) => r.level !== "none" && !approved.has(r.scope))
+      .map((r) => r.scope);
+    const author = await isChangeSetAuthor(trx, row.id, actor.id);
+    const visibleResources = new Set(
+      (compiled
+        ? [...compiled.draft.baseline.zones, ...compiled.draft.candidate.zones]
+        : []
+      )
+        .filter((z) => access.canReadZone(z))
+        .flatMap((z) => [
+          z.managedNsgId.toLowerCase(),
+          z.subnetId.toLowerCase(),
+        ]),
+    );
+    const visibleResource = (id: string) =>
+      access.instance || visibleResources.has(id.toLowerCase());
+    const ready = row.ready === true && !blocked && !row.policyPending;
+    result.push({
+      waitingForApproval:
+        ready &&
+        "sessionHash" in actor &&
+        eligible.some(
+          (r) =>
+            missing.includes(r.scope) && (r.level !== "four-eyes" || !author),
+        ),
+      waitingForCommit:
+        ready &&
+        row.participant &&
+        !missing.length &&
+        hasRole(access.grants, "editor") &&
+        missingCommitEditorScopes(requirements, access.grants).length === 0,
+      id: row.id,
+      revision: row.revision,
+      ...(row.policy_review && {
+        policy: {
+          revision: row.policy_review.revision,
+          findings: row.policy_review.findings
+            .filter((f) => visibleResource(f.resourceId))
+            .map((f) =>
+              access.instance
+                ? f
+                : { resourceId: f.resourceId, effect: f.effect },
+            ),
+          unverifiedDeletes:
+            row.policy_review.unverifiedDeletes.filter(visibleResource),
+        },
+      }),
+      ...(row.owner_id === "tool:inventory-adopt" && {
+        claimKind: "inventoryAdopt" as const,
+      }),
+      ...(retranslation && { retranslation: true }),
+      ...(row.policyPending && { policyPending: true }),
+      ...(reviewValidation && { validationBlocked: true }),
+      ...(manualCommit &&
+        ready &&
+        !missing.length && {
+          proposalCommit: {
+            token: JSON.stringify([row.id, row.base]),
+            description: row.description,
           },
         }),
-        ...(row.owner_id === "tool:inventory-adopt" && {
-          claimKind: "inventoryAdopt" as const,
-        }),
-        ...(retranslation && { retranslation: true }),
-        ...(row.policyPending && { policyPending: true }),
-        ...(reviewValidation && { validationBlocked: true }),
-        ...(manualCommit &&
-          row.hasPreview &&
-          !blocked &&
-          !row.policyPending &&
-          !missing.length && {
-            proposalCommit: {
-              token: JSON.stringify([row.id, row.base]),
-              description: row.description,
-            },
-          }),
-        canClaim,
-        canReview:
-          row.hasPreview &&
-          (row.participant ||
-            eligible.length > 0 ||
-            manualCommit ||
-            admin ||
-            reviewValidation),
-        state:
-          blocked || row.policyPending || missing.length
-            ? "submitted"
-            : "approved",
-        canApprove:
-          row.hasPreview &&
-          !blocked &&
-          !row.policyPending &&
-          eligible.some((r) => r.level !== "four-eyes" || !author),
-        canReject: !retranslation && eligible.length > 0,
-        canWithdraw:
-          (
-            await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(
-              trx,
-            )
-          ).rows.length > 0,
-        scopes: requirements
-          .filter((r) => hasRole(access.grants, "viewer", r.path))
-          .map((r) => ({
-            scope: r.scope,
-            environment: r.environment,
-            name: r.zoneName ?? r.scope,
-            excludedAuthor:
-              author &&
-              r.level === "four-eyes" &&
-              hasRole(access.grants, "approver", r.path),
-            level: r.level,
-            missing: missing.includes(r.scope),
-            approvals: valid
-              .filter((a) => a.scope === r.scope)
-              .map((a) => ({
-                approver: a.approver,
-                at: a.at,
-                revision: a.revision,
-              })),
-          })),
-      });
-    }
-    return result;
-  });
+      canClaim,
+      readyToClaim: canClaim && ready && !missing.length,
+      canReview:
+        row.hasPreview &&
+        (row.participant ||
+          eligible.length > 0 ||
+          manualCommit ||
+          admin ||
+          reviewValidation),
+      state:
+        blocked || row.policyPending || missing.length
+          ? "submitted"
+          : "approved",
+      canApprove:
+        "sessionHash" in actor &&
+        row.hasPreview &&
+        !blocked &&
+        !row.policyPending &&
+        eligible.some((r) => r.level !== "four-eyes" || !author),
+      canReject:
+        !retranslation &&
+        eligible.some((r) => hasRole(access.grants, "approver", r.path)),
+      canWithdraw:
+        (
+          await sql`select from change_set_approval where set_id=${row.id} and approver_id=${actor.id} and invalidated_at is null limit 1`.execute(
+            trx,
+          )
+        ).rows.length > 0,
+      scopes: requirements
+        .filter((r) => hasRole(access.grants, "viewer", r.path))
+        .map((r) => ({
+          scope: r.scope,
+          environment: r.environment,
+          name: r.zoneName ?? r.scope,
+          excludedAuthor:
+            author &&
+            r.level === "four-eyes" &&
+            hasRole(access.grants, "approver", r.path),
+          level: r.level,
+          missing: missing.includes(r.scope),
+          approvals: valid
+            .filter((a) => a.scope === r.scope)
+            .map((a) => ({
+              approver: a.approver,
+              at: a.at,
+              revision: a.revision,
+            })),
+        })),
+    });
+  }
+  return result;
 }
 
 /** The caller holds the Change set lock and has not advanced the revision. */

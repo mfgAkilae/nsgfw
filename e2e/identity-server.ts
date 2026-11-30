@@ -1,5 +1,6 @@
 import { withFixturePublicationLock } from "./fixture-publication.ts";
 import { confirmHitBindings } from "./rule-hit-fixture.ts";
+import { withFixtureSchemaLock } from "./fixture-schema.ts";
 import { checkRecovery } from "../packages/db/dist/index.js";
 import { recoveryProbe } from "../scripts/test-recovery-probe.ts";
 import {
@@ -9,6 +10,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +26,7 @@ import {
   saveNetworkRead,
   zoneRules,
   refreshRuleHits,
+  runRuleExpiry,
 } from "../packages/db/dist/index.js";
 import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -44,11 +47,14 @@ import {
 
 const deploymentFixture = process.argv.includes("--deployments");
 const adminSetup = process.argv.includes("--admin-setup");
+const inboxFixture = process.argv.includes("--inbox");
+const inboxProposals = inboxFixture && !process.argv.includes("--inbox-review");
 const layerWarnings = process.argv.includes("--layer-warnings");
 const scheduleFixture = process.argv.includes("--scheduled-commits");
 const retranslationFixture = process.argv.includes("--retranslation");
 const emergencyFixture = process.argv.includes("--emergency");
 const versionFixture =
+  inboxFixture ||
   retranslationFixture ||
   scheduleFixture ||
   emergencyFixture ||
@@ -60,13 +66,15 @@ const flowHelpers = process.argv.includes("--flow-helpers");
 const settings = process.argv.includes("--settings");
 const coverage = process.argv.includes("--coverage");
 const health = process.argv.includes("--health");
-const versionPort = retranslationFixture
-  ? (process.env.RETRANSLATION_PORT ?? 18136)
-  : scheduleFixture
-    ? (process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
-    : emergencyFixture
-      ? (process.env.EMERGENCY_PORT ?? 18120)
-      : (process.env.VERSIONS_PORT ?? 18084);
+const versionPort = inboxFixture
+  ? (process.env.INBOX_FIXTURE_PORT ?? 18108)
+  : retranslationFixture
+    ? (process.env.RETRANSLATION_PORT ?? 18136)
+    : scheduleFixture
+      ? (process.env.SCHEDULE_FIXTURE_PORT ?? 18126)
+      : emergencyFixture
+        ? (process.env.EMERGENCY_PORT ?? 18120)
+        : (process.env.VERSIONS_PORT ?? 18084);
 const appPort = policyFixture
   ? Number(process.env.POLICY_FIXTURE_PORT ?? 18106)
   : health
@@ -96,7 +104,13 @@ const issuer = "http://127.0.0.1:" + String(identityPort);
 const tenantId = randomUUID();
 const identities = new Map(
   ["/admin", "/guest", "/setup", "/access-admin", "/access-viewer"].map(
-    (path) => [path, randomUUID()] as const,
+    (path) =>
+      [
+        path,
+        (inboxFixture || retranslationFixture) && path === "/guest"
+          ? "00000000-0000-4000-8000-000000000079"
+          : randomUUID(),
+      ] as const,
   ),
 );
 const viewerGroup = coverage ? coverageGroup : randomUUID();
@@ -171,7 +185,11 @@ const isolated =
     ? openDatabase(databaseUrl, "migrate")
     : undefined;
 const schema =
-  ((settings || deploymentFixture || onboarding) &&
+  ((settings ||
+    deploymentFixture ||
+    onboarding ||
+    retranslationFixture ||
+    inboxFixture) &&
     process.env.NSGFW_FIXTURE_SCHEMA) ||
   "browser_versions_" + randomUUID().replaceAll("-", "");
 const fixtureUrl = new URL(databaseUrl);
@@ -180,7 +198,8 @@ if (isolated) {
   fixtureUrl.searchParams.set("options", "-c search_path=" + schema);
 }
 const db = openDatabase(fixtureUrl.href, "migrate");
-await migrate(db);
+// The migrator opens its own transaction on the scoped connection pool.
+await withFixtureSchemaLock(db, "migrate", () => migrate(db));
 if (versionFixture || policyFixture)
   await db
     .updateTable("instance_commit_policy")
@@ -299,7 +318,10 @@ if (!adminSetup) {
         zoneId: zone.id,
         vnetId: zone.vnetId,
         prefixes: zone.prefixes,
-        nsgId: onboarding || retranslationFixture ? zone.managedNsgId : null,
+        nsgId:
+          onboarding || retranslationFixture || inboxFixture
+            ? zone.managedNsgId
+            : null,
       }),
     })
     .onConflict((oc) =>
@@ -401,12 +423,25 @@ if (!adminSetup) {
     !coverage &&
     !settings
   ) {
+    const expiredDeny = {
+      id: "expired-test-deny",
+      name: "Expired deny",
+      source: [zone.id],
+      destination: [zone.id],
+      service: [anyService.id],
+      action: "deny",
+      enabled: true,
+      comment: "",
+      ticketReference: "",
+      owner: { kind: "user", id: identities.get("/admin") },
+      expiryDate: "2025-01-01",
+    };
     const base = ruleBaseSchema.parse({
       zones: [zone],
       addresses: [],
       services: [],
       serviceGroups: [],
-      rules: [],
+      rules: inboxProposals ? [expiredDeny] : [],
     });
     const snapshot = createTranslationSnapshot(base, {
       applicationGatewayV2SubnetIds: [],
@@ -449,6 +484,35 @@ if (!adminSetup) {
         usage: JSON.stringify(snapshot.usage),
       })
       .execute();
+    if (inboxFixture) {
+      await db
+        .insertInto("deployed_state")
+        .values({
+          kind: "nsg",
+          environment_id: zone.environmentId,
+          resource_id: zone.managedNsgId,
+          value: JSON.stringify(snapshot.nsgs[0]),
+        })
+        .execute();
+    }
+    if (inboxProposals) {
+      await withFixturePublicationLock(db, (transaction) =>
+        transaction
+          .insertInto("rule_base_value")
+          .values({
+            kind: "rule",
+            id: expiredDeny.id,
+            first_version: 0,
+            end_version: null,
+            value: JSON.stringify(expiredDeny),
+          })
+          .execute(),
+      );
+      await db
+        .updateTable("instance_commit_policy")
+        .set({ approval_level: "none" })
+        .execute();
+    }
   }
 
   if (layerWarnings) {
@@ -1125,9 +1189,70 @@ if (onboarding)
     },
   );
 
+if (inboxProposals) {
+  app.post("/fixture/inventory-adopt", async () => {
+    await saveNetworkRead(db, zone.environmentId, 1, {
+      vnets: [
+        {
+          id: zone.vnetId,
+          name: "fixture",
+          region: "eastus",
+          addressSpaces: ["10.0.0.0/16"],
+          peerings: [],
+        },
+      ],
+      subnets: [
+        {
+          id: zone.subnetId,
+          vnetId: zone.vnetId,
+          name: "app-subnet",
+          region: "eastus",
+          prefixes: ["10.0.4.0/24"],
+          privateEndpointNetworkPolicies: "Enabled",
+          privateEndpointIps: [],
+          nsgId: zone.managedNsgId,
+          reasons: [],
+        },
+      ],
+      networkInterfaces: [],
+      privateEndpoints: [],
+      privateEndpointSubnetIds: [],
+    });
+    return {};
+  });
+  app.post("/fixture/inventory-adopt-unavailable", async () => {
+    await saveNetworkRead(db, zone.environmentId, 1, null);
+    return {};
+  });
+  app.post("/fixture/inventory-adopt-worker", async () => {
+    await submitPreparedExpiries(
+      db,
+      tenantId,
+      () => Promise.resolve({ blocked: false, findings: [] }),
+      fixturePaths,
+    );
+    return {};
+  });
+  await app.ready();
+  await runRuleExpiry(db, {
+    tenantId,
+    publicOrigin: origin,
+    accessContact: "access@example.test",
+  });
+  const preparation = { checked: false };
+  for (let attempt = 0; !preparation.checked; attempt++) {
+    if (attempt === 50)
+      throw new Error("Expiry fixture submission did not become ready");
+    if (attempt > 0) await delay(100);
+    await submitPreparedExpiries(db, tenantId, () => {
+      preparation.checked = true;
+      return Promise.resolve({ blocked: false, findings: [] });
+    });
+  }
+}
+
 provider.listen(identityPort, "127.0.0.1");
 await app.listen({ host: "127.0.0.1", port: appPort });
-process.send?.(schema);
 
 async function stop() {
   provider.close();
@@ -1139,10 +1264,30 @@ async function stop() {
   await db.destroy();
   if (certificateDir) await rm(certificateDir, { recursive: true });
   if (isolated) {
-    await isolated.schema.dropSchema(schema).cascade().execute();
+    await withFixtureSchemaLock(isolated, "drop", (transaction) =>
+      transaction.schema.dropSchema(schema).cascade().execute(),
+    );
     await restricted?.dropRoles(isolated);
     await isolated.destroy();
   }
 }
-process.once("SIGINT", () => void stop());
-process.once("SIGTERM", () => void stop());
+let shutdown: Promise<void> | undefined;
+function requestStop() {
+  shutdown ??= stop().finally(() => {
+    if (process.connected) process.disconnect();
+  });
+  return shutdown;
+}
+process.on("SIGINT", () => void requestStop());
+process.on("SIGTERM", () => void requestStop());
+process.once("disconnect", () => void requestStop());
+process.on("message", (message: unknown) => {
+  if (message === "stop") void requestStop();
+});
+if (process.send) {
+  if (process.connected) {
+    process.send(schema, (error: Error | null) => {
+      if (error) void requestStop();
+    });
+  } else void requestStop();
+}

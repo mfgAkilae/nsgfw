@@ -28,12 +28,9 @@ import {
   heldResourceIds,
   lockInventoryObservations,
   resolutionAllowed,
-} from "./inventory-flags.js";
-import {
-  inventoryActor,
-  neutralSnapshot,
   validInventoryProposal,
-} from "./inventory-adopt.js";
+} from "./inventory-flags.js";
+import { inventoryActor, neutralSnapshot } from "./inventory-adopt.js";
 import {
   importedBaseline,
   deployedBaseline,
@@ -110,6 +107,7 @@ import {
   approvalRequirements,
   invalidateRebasedApprovals,
   missingApprovals,
+  missingCommitEditorScopes,
 } from "./approval-review.js";
 import { approvalLevel, type ApprovalLevel } from "./commit-policy.js";
 
@@ -713,7 +711,7 @@ async function withPublicationLocks<T>(
         await lockAccess(trx);
         if (
           !("automatic" in actor) &&
-          !hasRole(await sessionGrants(trx, tenantId, actor), "editor")
+          !hasRole(await publisherGrants(trx, tenantId, actor), "editor")
         )
           return { status: 403, body: { reason: "editorRequired" } } as const;
         const level = await approvalLevel(trx, true);
@@ -1013,9 +1011,7 @@ async function publishReviewedVersion(
     reviewed.plan.writes.length
   ) {
     const grants = await publisherGrants(db, tenantId, actor);
-    const missing = requirements
-      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
-      .map((r) => r.scope);
+    const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {
         status: 403,
@@ -1271,9 +1267,7 @@ async function publishReviewedVersion(
     if (manualProposal && !requirements.some((r) => r.level === "none"))
       return { status: 403, body: { reason: "toolCommitRequired" } } as const;
     const actual = computeDraftPreview(draft, translated);
-    const missing = requirements
-      .filter((r) => r.level === "none" && !hasRole(grants, "editor", r.path))
-      .map((r) => r.scope);
+    const missing = missingCommitEditorScopes(requirements, grants);
     if (missing.length)
       return {
         status: 403,
@@ -1503,11 +1497,10 @@ async function publishReviewedVersion(
         ))
     )
       return { status: 403, body: { reason: "editorRequired" } } as const;
-    const missingAtPublication = requirements
-      .filter(
-        (r) => r.level === "none" && !hasRole(currentGrants, "editor", r.path),
-      )
-      .map((r) => r.scope);
+    const missingAtPublication = missingCommitEditorScopes(
+      requirements,
+      currentGrants,
+    );
     if (
       source.adopt &&
       "kind" in actor &&

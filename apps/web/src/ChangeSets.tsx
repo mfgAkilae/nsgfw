@@ -1,5 +1,5 @@
-import { EmergencyReviews } from "./EmergencyReview.js";
 import { useReviews } from "./ReviewDecision.js";
+import { Inbox, type useInbox } from "./Inbox.js";
 import { Review } from "./DraftBar.js";
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
@@ -265,7 +265,9 @@ function Details({
 export function ChangeSets({
   management,
   canEdit,
+  inbox,
 }: {
+  inbox: ReturnType<typeof useInbox>;
   management: DraftManagement;
   canEdit: boolean;
 }) {
@@ -293,15 +295,18 @@ export function ChangeSets({
       setClaimError(true);
     }
   }
+  const listed = entries.filter(
+    (entry) => !inbox.rows?.some((row) => row.id === entry.id),
+  );
   const states = new Map(entries.map((entry) => [entry.id, entry.state]));
   return (
     <section className="sheet sets-page">
-      <EmergencyReviews />
-      {entries.length > 0 && (
+      <Inbox inbox={inbox} management={management} />
+      {listed.length > 0 && (
         <section>
           <h2>{t("reviewInbox")}</h2>
           {claimError && <p role="alert">{t("workspaceFailure")}</p>}
-          {entries.map((entry) => (
+          {listed.map((entry) => (
             <p key={entry.id}>
               {entry.canClaim && (
                 <button

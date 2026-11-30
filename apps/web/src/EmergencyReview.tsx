@@ -41,7 +41,7 @@ export function useEmergencyAction() {
     dialog: challenge && <StepUpDialog challenge={challenge} finish={finish} />,
   };
 }
-interface Review {
+export interface PostCommitReview {
   version: number;
   baseVersion: number;
   reason: string;
@@ -50,7 +50,7 @@ interface Review {
   approvable: string[];
   reviewKey: string;
 }
-function EmergencyDecision({ entry }: { entry: Review }) {
+function EmergencyDecision({ entry }: { entry: PostCommitReview }) {
   const t = useText(),
     action = useEmergencyAction();
   const [comment, setComment] = useState(""),
@@ -167,33 +167,8 @@ function EmergencyDecision({ entry }: { entry: Review }) {
     </article>
   );
 }
-export function EmergencyReviews() {
+export function EmergencyReviews({ entries }: { entries: PostCommitReview[] }) {
   const t = useText();
-  const [entries, setEntries] = useState<Review[]>([]);
-  useEffect(() => {
-    let active: AbortController | undefined;
-    function load() {
-      active?.abort();
-      const run = new AbortController();
-      active = run;
-      void request("/api/versions/emergency-reviews", { signal: run.signal })
-        .then((r) => r.json() as Promise<Review[]>)
-        .then((rows) => {
-          if (!run.signal.aborted) setEntries(rows);
-        })
-        .catch(() => {
-          if (!run.signal.aborted) setEntries([]);
-        });
-    }
-    load();
-    const timer = setInterval(load, 5000);
-    window.addEventListener(draftChanged, load);
-    return () => {
-      active?.abort();
-      clearInterval(timer);
-      window.removeEventListener(draftChanged, load);
-    };
-  }, []);
   return (
     entries.length > 0 && (
       <section>

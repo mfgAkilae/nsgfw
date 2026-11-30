@@ -485,3 +485,14 @@ button {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.inbox-count {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  min-width: 1.35rem;
+  padding: 2px 4px;
+  border-radius: 1rem;
+  background: #dde0ff;
+  color: #252955;
+  font-variant-numeric: tabular-nums;
+}

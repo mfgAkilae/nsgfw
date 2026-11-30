@@ -378,7 +378,7 @@ export async function sessionRoutes(
     async (request, reply) => {
       if (!options || !acceptsOrigin(request, options.origin))
         return reply.code(403).send();
-      const active = await principal(request);
+      const active = await principal(request, true);
       if (!active) return reply.code(401).send();
       if (!hasRole(active.grants, "editor")) return reply.code(403).send();
       const status = await claimExpiryProposal(
@@ -444,7 +444,7 @@ export async function sessionRoutes(
   );
 
   app.get("/api/session", async (request) => {
-    const active = await session(request);
+    const active = await session(request, undefined, true);
     if (!options || !active) {
       const recovery = options && (await recoveryStatus(options.db));
       return {
