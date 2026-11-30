@@ -14,7 +14,7 @@ import { addSecondZone, subscriptionId } from "./publication-fixture.js";
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { sql, type KyselyPlugin } from "kysely";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import {
   migrate,
   migrateJobQueue,
@@ -383,17 +383,25 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
     options.commitPrecheck,
   ).deploy(tenantId, envId);
   expect(fake.writes).toEqual([zone.managedNsgId]);
-  expect(
-    fake.resources.get(zone.managedNsgId)?.properties.securityRules,
-  ).toMatchObject(
-    expect.arrayContaining([
-      expect.objectContaining({
-        properties: expect.objectContaining({
-          sourceApplicationSecurityGroups: [{ id: externalAsgId }],
-        }),
-      }),
-    ]),
+  const rules = fake.resources.get(zone.managedNsgId)?.properties.securityRules;
+  const selector = { sourceApplicationSecurityGroups: [{ id: externalAsgId }] };
+  expect(JSON.stringify(rules)).toContain(
+    JSON.stringify(selector).slice(1, -1),
   );
+  const evidence = process.env.NSGFW_120_EVIDENCE;
+  if (evidence)
+    await writeFile(
+      evidence,
+      JSON.stringify(
+        {
+          preview: storedPreview.json<unknown>(),
+          puts: fake.history.filter(({ method }) => method === "PUT"),
+          rules,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
 }, 30000);
 
 it("carries PostgreSQL Flexible Server ASG restrictions into a first-onboarding pin", async () => {

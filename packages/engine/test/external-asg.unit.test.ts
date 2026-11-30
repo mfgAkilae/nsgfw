@@ -203,10 +203,12 @@ it("counts only local member IPs on the own side and keeps all member IPs on the
       ],
     },
   );
-  const sources = (id: string, direction: "inbound" | "outbound") =>
-    present(result.nsgs.find((nsg) => nsg.zoneId === id))
-      [direction].filter((entry) => entry.origin.kind === "rule")
+  const sources = (id: string, direction: "inbound" | "outbound") => {
+    const policy = present(result.nsgs.find((nsg) => nsg.zoneId === id));
+    return policy[direction]
+      .filter((entry) => entry.origin.kind === "rule")
       .flatMap((entry) => entry.source);
+  };
   expect(sources(one.id, "outbound")).toEqual(["10.1.1.5"]);
   expect(sources(two.id, "outbound")).toEqual(["10.1.2.5"]);
   expect(sources(far.id, "inbound")).toEqual(["10.1.1.5", "10.1.2.5"]);
