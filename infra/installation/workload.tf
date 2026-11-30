@@ -7,6 +7,17 @@ variable "dns_servers" {
 }
 
 locals {
+  # The combined container serves the API with its Preview worker threads and
+  # runs the Deployment Worker. Consumption allows at most 4 vCPU and 8 GiB per
+  # replica. Two replicas each admit four Rule writes and run four Preview
+  # slots; the Deployment lease fences the second worker. Measured in
+  # docs/performance/preview-slots-29cb5350.
+  instance_size = {
+    cpu             = 4
+    memory          = "8Gi"
+    preview_workers = 4
+    replicas        = 2
+  }
   database_url = { for role in ["tool", "migrator"] : role => "postgresql://nsgfw_${role}@${local.database_server.fqdn}/postgres?sslmode=verify-full" }
   tool_paths = concat([for key, endpoint in azurerm_private_endpoint.service : {
     source = { address = var.container_subnet_prefix }, destination = { address = endpoint.private_service_connection[0].private_ip_address }, protocol = "tcp", port = key == "postgres" ? 5432 : 443
@@ -75,12 +86,13 @@ resource "azurerm_container_app" "instance" {
     identity_ids = [azurerm_user_assigned_identity.instance["tool"].id]
   }
   template {
-    min_replicas = 1
+    min_replicas = local.instance_size.replicas
+    max_replicas = local.instance_size.replicas
     container {
       name   = "nsgfw"
       image  = var.image
-      memory = "1Gi"
-      cpu    = 0.5
+      memory = local.instance_size.memory
+      cpu    = local.instance_size.cpu
       dynamic "env" {
         for_each = merge({
           NSGFW_DATABASE_GENERATION           = terraform_data.db_logins.id
@@ -93,6 +105,7 @@ resource "azurerm_container_app" "instance" {
           PUBLIC_ORIGIN                       = local.origin
           NSGFW_TOOL_SUBNET_IDS               = join(",", [var.container_subnet_id, var.endpoint_subnet_id])
           NSGFW_TOOL_PATHS                    = jsonencode(local.tool_paths)
+          NSGFW_PREVIEW_WORKERS               = tostring(local.instance_size.preview_workers)
           }, var.restore == null ? {} : {
           NSGFW_RESTORE_MARKER = "${var.restore.source_server_id} ${var.restore.time_utc}"
         })

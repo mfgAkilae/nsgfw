@@ -188,10 +188,13 @@ it("honors shutdown while waiting for a committed Ack", async () => {
   expect(release).toHaveBeenCalledTimes(1);
 });
 
-it("derives the default slot count from the CPUs the process may use", () => {
+it("derives the default slot count from the CPUs the process may use, up to four", () => {
   expect(threads).toHaveLength(1);
+  expect(defaultPreviewWorkers(14)).toBe(4);
   expect(defaultPreviewWorkers(4)).toBe(4);
+  expect(defaultPreviewWorkers(3)).toBe(3);
   expect(defaultPreviewWorkers(1)).toBe(1);
+  expect(defaultPreviewWorkers(0)).toBe(1);
 });
 
 it("starts every configured thread with its tenant before the first claim", async () => {

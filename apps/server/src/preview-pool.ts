@@ -25,10 +25,14 @@ export interface PreviewPoolOptions {
   /** Tenant whose head Version an idle worker keeps loaded. */
   tenantId?: string;
 }
+/** Most slots a process starts without NSGFW_PREVIEW_WORKERS. Each warm slot
+ * retains about 350 MiB, and on a 4-vCPU replica more slots took CPU from
+ * the API thread (docs/performance/preview-slots-29cb5350). */
+export const defaultPreviewWorkerLimit = 4;
 /** One slot per CPU the process may use, which Node bounds by the cgroup
- * CPU quota of the container. */
+ * CPU quota of the container, up to defaultPreviewWorkerLimit. */
 export function defaultPreviewWorkers(cpus = availableParallelism()) {
-  return Math.max(1, cpus);
+  return Math.max(1, Math.min(cpus, defaultPreviewWorkerLimit));
 }
 const ackTimeoutMs = 1000;
 export function startPreviewPool(

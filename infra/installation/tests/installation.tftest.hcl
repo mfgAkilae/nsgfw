@@ -73,6 +73,19 @@ run "private_install" {
     error_message = "Private installation must keep all three services private."
   }
 }
+run "measured_instance_size" {
+  command = plan
+  assert {
+    condition = (
+      azurerm_container_app.instance.template[0].container[0].cpu == 4 &&
+      azurerm_container_app.instance.template[0].container[0].memory == "8Gi" &&
+      azurerm_container_app.instance.template[0].min_replicas == 2 &&
+      azurerm_container_app.instance.template[0].max_replicas == 2 &&
+      one([for env in azurerm_container_app.instance.template[0].container[0].env : env.value if env.name == "NSGFW_PREVIEW_WORKERS"]) == "4"
+    )
+    error_message = "The Instance must run two 4 vCPU / 8 GiB replicas with four Preview slots each, as measured for issue 128."
+  }
+}
 run "identity_and_database_boundary" {
   command = plan
   assert {

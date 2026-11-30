@@ -105,6 +105,10 @@ services:
   api:
     <<: *serving
     command: ["--role", "api"]
+    # Four CPUs give four Preview worker threads by default.
+    cpus: 4
+    mem_limit: 8g
+    memswap_limit: 8g
     environment:
       <<: *identity
       PGUSER: nsgfw_api
