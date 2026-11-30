@@ -1,6 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import { runArmDeployment, sharedReadBudget } from "@nsgfw/db";
@@ -27,6 +25,7 @@ import {
   publicationLock,
 } from "../../../packages/db/src/deployment-plan.js";
 import { withDeploymentLease } from "../../../packages/db/src/deployment-lease.js";
+import { applyManualRecovery } from "../../../packages/db/src/instance-recovery.js";
 import {
   dispatchOverwrites,
   requestOverwrite,
@@ -38,6 +37,8 @@ import {
   envId,
   inventory,
   options,
+  previous039bModule,
+  session,
   subscriptionId,
   tenantId,
   zone,
@@ -78,9 +79,14 @@ async function environment(id: string, sub: string) {
   );
 }
 
-async function publish(version: number, snapshot: TranslationSnapshot) {
+async function publish(
+  version: number,
+  snapshot: TranslationSnapshot,
+  prepare?: (trx: Parameters<typeof publishVersion>[0]) => Promise<void>,
+) {
   const setId = randomUUID();
   await db.transaction().execute(async (trx) => {
+    await prepare?.(trx);
     await publicationLock.execute(trx);
     await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
       trx,
@@ -413,15 +419,52 @@ it("consumes accepted Overwrites, supersedes a materialized one and returns a st
   ).toHaveLength(0);
 }, 30000);
 
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function liveArm(z: Zone, first: TranslationSnapshot) {
+  const fake = deploymentFixture(z.subnetId);
+  fake.control.visible = true;
+  fake.control.synchronous = true;
+  const policy = first.nsgs.find((n) => n.zoneId === z.id);
+  if (!policy) throw Error("Missing baseline NSG");
+  const baseline = {
+    kind: "nsg",
+    location: "eastus",
+    rules: armSecurityRules(policy),
+    tags: { "nsgfw-zone": z.id },
+    flushConnection: false,
+  };
+  await sql`update deployed_state set arm_state=${JSON.stringify(baseline)}::jsonb where resource_id=${z.managedNsgId}`.execute(
+    db,
+  );
+  fake.resources.set(z.managedNsgId, {
+    id: z.managedNsgId,
+    etag: '"before"',
+    location: "eastus",
+    tags: baseline.tags,
+    properties: {
+      securityRules: baseline.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  const subnet = fake.resources.get(z.subnetId);
+  if (!subnet) throw Error("Missing baseline subnet");
+  subnet.properties.networkSecurityGroup = { id: z.managedNsgId };
+  return fake;
+}
+
 it.runIf(!!process.env.NSGFW_039B_ROOT)(
   "expires an already running compiled 039b lease and dispatches C to a capable worker",
   async () => {
-    const root = process.env.NSGFW_039B_ROOT;
-    if (!root) throw Error("Missing compiled 039b worker");
-    const module = (path: string) =>
-      pathToFileURL(resolve(root, "packages/db/dist", path)).href;
     const old = (await import(
-      module("index.js")
+      previous039bModule("packages/db/dist/index.js")
     )) as typeof import("@nsgfw/db");
     const legacy = old.openDatabase(address.href);
     try {
@@ -437,13 +480,6 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
             : n,
         ),
       });
-      function signal() {
-        let resolve!: () => void;
-        const promise = new Promise<void>((done) => {
-          resolve = done;
-        });
-        return { promise, resolve };
-      }
       const entered = signal(),
         resume = signal();
       let sends = 0;
@@ -500,35 +536,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         status: "queued",
         error: null,
       });
-      const fake = deploymentFixture(independent.subnetId);
-      fake.control.visible = true;
-      fake.control.synchronous = true;
-      const policy = first.nsgs.find((n) => n.zoneId === independent.id);
-      if (!policy) throw Error("Missing independent NSG");
-      const baseline = {
-        kind: "nsg",
-        location: "eastus",
-        rules: armSecurityRules(policy),
-        tags: { "nsgfw-zone": independent.id },
-        flushConnection: false,
-      };
-      await sql`update deployed_state set arm_state=${JSON.stringify(baseline)}::jsonb where resource_id=${independent.managedNsgId}`.execute(
-        db,
-      );
-      fake.resources.set(independent.managedNsgId, {
-        id: independent.managedNsgId,
-        etag: '"before"',
-        location: "eastus",
-        tags: baseline.tags,
-        properties: {
-          securityRules: baseline.rules,
-          provisioningState: "Succeeded",
-          flushConnection: false,
-        },
-      });
-      const subnet = fake.resources.get(independent.subnetId);
-      if (!subnet) throw Error("Missing independent subnet");
-      subnet.properties.networkSecurityGroup = { id: independent.managedNsgId };
+      const fake = await liveArm(independent, first);
       const budget = sharedReadBudget(db);
       const read = azureRead(
         fakeCredential,
@@ -565,4 +573,278 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
     }
   },
   30000,
+);
+
+it
+  .runIf(!!process.env.NSGFW_039B_ROOT)
+  .each(["issued permit", "active transport", "abandoned transport"] as const)(
+  "serializes a managed publication with the compiled 039b %s",
+  async (ordering) => {
+    const { b, c, prefix, peOnly, independent, first, next } = await estate();
+    const oldDb = (await import(
+      previous039bModule("packages/db/dist/index.js")
+    )) as typeof import("@nsgfw/db");
+    const oldAzure = (await import(
+      previous039bModule("packages/azure/dist/index.js")
+    )) as typeof import("@nsgfw/azure");
+    const oldServer = (await import(
+      previous039bModule("apps/server/dist/arm-deployment.js")
+    )) as typeof import("../src/arm-deployment.js");
+    const legacy = oldDb.openDatabase(address.href);
+    const paused = signal(),
+      resume = signal();
+    let worker: Promise<void> | undefined;
+    try {
+      const ordinary = {
+        ...first,
+        nsgs: first.nsgs.map((n) =>
+          n.zoneId === prefix.id
+            ? {
+                ...n,
+                inbound: [allow("10.0.0.21", ["prefix", 4]), ...n.inbound],
+              }
+            : n,
+        ),
+      };
+      await publish(1, ordinary);
+      const fake = await liveArm(prefix, first);
+      for (const [id, resource] of (await liveArm(peOnly, first)).resources)
+        fake.resources.set(id, resource);
+      const budget = oldDb.sharedReadBudget(legacy);
+      const access = oldAzure.azureEnvironmentAccess(
+        tenantId,
+        oldAzure.azureRead(
+          fakeCredential,
+          budget,
+          driftFixture(prefix.subnetId).transport,
+        ),
+      );
+      const adapter = oldAzure.deploymentArm(fakeCredential, budget, {
+        async sendRequest(request) {
+          if (ordering !== "issued permit" && request.method === "PUT") {
+            paused.resolve();
+            await resume.promise;
+          }
+          return fake.transport.sendRequest(request);
+        },
+      });
+      const jobs = oldServer.armDeploymentJobs(
+        legacy,
+        tenantId,
+        access,
+        {
+          ...adapter,
+          write(id, live, target, permit, gate) {
+            if (!gate) throw Error("Missing 039b Recovery dispatch gate");
+            return adapter.write(id, live, target, permit, async (send) => {
+              if (ordering === "issued permit") {
+                paused.resolve();
+                await resume.promise;
+              }
+              return gate(send);
+            });
+          },
+        },
+        options.commitPrecheck,
+      );
+      worker = jobs.deploy(tenantId, b);
+      await Promise.race([
+        paused.promise,
+        worker.then(() => {
+          throw Error("039b finished before dispatch");
+        }),
+      ]);
+      const intent =
+        await sql`select l.managed_asg_planner,l.managed_asg_takeover_at,w.status,w.confirmed_at
+        from arm_write_budget s join arm_resource_write w on (w.version,w.id)=(s.version,s.write_id)
+        join arm_environment_lease l on l.environment_id=s.environment_id
+        where s.environment_id=${b} and s.closed_at is null`.execute(db);
+      expect(intent.rows).toEqual([
+        {
+          managed_asg_planner: false,
+          managed_asg_takeover_at: null,
+          status: "inflight",
+          confirmed_at: null,
+        },
+      ]);
+      // An independent ordinary release can commit while this permit is out.
+      // Its new version preserves B's outstanding target.
+      const version = ordering === "issued permit" ? 3 : 2;
+      if (version === 3) await publish(2, ordinary);
+      await expect(publish(version, next)).rejects.toMatchObject({
+        code: "55P03",
+      });
+      if (ordering === "active transport") {
+        resume.resolve();
+        await worker;
+        await expect
+          .poll(
+            async () => {
+              await jobs.deploy(tenantId, b);
+              return job(b);
+            },
+            { timeout: 8000 },
+          )
+          .toMatchObject({ version: 1, status: "deployed" });
+        expect(fake.writes).toEqual([prefix.managedNsgId]);
+        await publish(version, next);
+      } else {
+        // Takeover releases the open regional slot. The old caller can still
+        // resume at the gate or complete an already entered transport.
+        await sql`update arm_environment_lease set expires_at=clock_timestamp() where environment_id=${b}`.execute(
+          db,
+        );
+        await withDeploymentLease(db, tenantId, b, () => Promise.resolve());
+        expect(
+          (
+            await sql`select from arm_write_budget where environment_id=${b} and closed_at is null`.execute(
+              db,
+            )
+          ).rows,
+        ).toEqual([]);
+        await expect(publish(version, next)).rejects.toMatchObject({
+          code: "55P03",
+          message: "Managed ASG publication awaits an ARM write permit",
+        });
+        await expect
+          .poll(
+            async () =>
+              (
+                await sql<{
+                  elapsed: boolean;
+                }>`select managed_asg_takeover_at + interval '15 seconds' <= clock_timestamp() elapsed
+          from arm_environment_lease where environment_id=${b}`.execute(db)
+              ).rows[0]?.elapsed,
+            { timeout: 20000, interval: 250 },
+          )
+          .toBe(true);
+        if (ordering === "abandoned transport") {
+          await expect(publish(version, next)).rejects.toMatchObject({
+            code: "55P03",
+            message: "Managed ASG publication awaits an ARM send",
+          });
+          resume.resolve();
+          await worker;
+        }
+        await publish(version, next);
+        resume.resolve();
+        await worker;
+        expect(fake.writes).toEqual(
+          ordering === "issued permit" ? [] : [prefix.managedNsgId],
+        );
+      }
+      const state =
+        await sql`select confirmed_at is not null as confirmed from arm_resource_write
+        where version=1 and environment_id=${b} and resource_id=${prefix.managedNsgId}`.execute(
+          db,
+        );
+      expect(state.rows).toEqual([
+        { confirmed: ordering === "active transport" },
+      ]);
+      const modern = runner();
+      await modern.deploy(c);
+      expect(modern.sent).toEqual([independent.managedNsgId]);
+      expect(await job(c)).toMatchObject({ version, status: "deployed" });
+    } finally {
+      resume.resolve();
+      try {
+        await worker;
+      } finally {
+        await legacy.destroy();
+      }
+    }
+  },
+  45000,
+);
+
+it.runIf(!!process.env.NSGFW_039B_ROOT)(
+  "releases publication locks for an authorized 039b Recovery Overwrite waiting on its Session",
+  async () => {
+    const { next } = await estate();
+    const old = (await import(
+      previous039bModule("packages/db/dist/index.js")
+    )) as typeof import("@nsgfw/db");
+    const peer = old.openDatabase(address.href);
+    const admin = randomUUID();
+    const cookies = await session(admin);
+    const sessionHash = createHash("sha256")
+      .update(cookies["__Host-nsgfw-session"])
+      .digest("base64url");
+    await withDeploymentLease(db, tenantId, envId, () => Promise.resolve());
+    // A past takeover still needs proof that the Recovery transport is idle.
+    await sql`update arm_environment_lease set managed_asg_takeover_at='-infinity' where environment_id=${envId}`.execute(
+      db,
+    );
+    const endedBy = await session(randomUUID());
+    const endingSession = createHash("sha256")
+      .update(endedBy["__Host-nsgfw-session"])
+      .digest("base64url");
+    const active = await sql<{
+      since: Date;
+    }>`update instance_recovery set since=clock_timestamp(),reason='fixture' returning since`.execute(
+      db,
+    );
+    const endSince = active.rows[0]?.since.toISOString();
+    if (!endSince) throw Error("Missing Recovery start");
+    let overwrite: Promise<string | undefined> | undefined;
+    try {
+      await expect(
+        publish(1, next, async (trx) => {
+          const { rows } = await sql<{
+            pid: number;
+          }>`select pg_backend_pid() pid from auth_session where session_hash=${sessionHash} for update`.execute(
+            trx,
+          );
+          const holder = rows[0]?.pid;
+          if (!holder) throw Error("Missing fixture Session");
+          overwrite = old.withRecoveryWrite(
+            peer,
+            {
+              kind: "overwrite",
+              tenantId,
+              actor: { id: admin, sessionHash },
+              environmentId: envId,
+              resourceId: zone.managedNsgId,
+            },
+            (id) => Promise.resolve(id),
+          );
+          await expect
+            .poll(
+              async () =>
+                (
+                  await sql`select from pg_locks where locktype='advisory' and classid=1314080582 and objid=95
+          and mode='ShareLock' and granted and ${holder}::int=any(pg_blocking_pids(pid))`.execute(
+                    db,
+                  )
+                ).rows.length,
+              { timeout: 5000 },
+            )
+            .toBe(1);
+          // Another admin ends Recovery after the Overwrite reads its mode.
+          // The publisher now enters normally with the Session row still locked.
+          const ended = await db.transaction().execute((tx) =>
+            applyManualRecovery(tx, () => {}, tenantId, endingSession, {
+              endSince,
+              recoveryReason: "Fixture recovery complete",
+            }),
+          );
+          expect(ended.status).toBe(204);
+        }),
+      ).rejects.toMatchObject({
+        code: "55P03",
+        message: "Managed ASG publication awaits an ARM send",
+      });
+      expect(await overwrite).toBe(zone.managedNsgId);
+      expect(
+        (await sql`select from version_commit where number=1`.execute(db)).rows,
+      ).toEqual([]);
+    } finally {
+      try {
+        await overwrite;
+      } finally {
+        await peer.destroy();
+      }
+    }
+  },
+  20000,
 );
