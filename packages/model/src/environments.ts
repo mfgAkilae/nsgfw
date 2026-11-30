@@ -222,10 +222,16 @@ export type ArmTarget =
   | { kind: "asg"; tags: Record<string, unknown>; location: string | null }
   | {
       /** Every IPv4 IP configuration holds exactly `asgs` out of `managed`.
-       * IPv6 IP configurations go back unchanged (ADR 0024). */
+       * IPv6 IP configurations hold none of `managed` (ADR 0006) and keep
+       * their other ASGs (ADR 0024). Only the baseline of an Overwrite that
+       * takes a Managed ASG off them again lists the ones they hold. */
       kind: "nic";
       asgs: string[];
       managed: string[];
+      ipv6?: string[];
+      /** Only in an Overwrite's baseline: Managed ASGs that only some IPv4
+       * IP configurations hold. */
+      partial?: string[];
     };
 
 export type ArmBaseline =

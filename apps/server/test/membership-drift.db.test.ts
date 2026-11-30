@@ -246,6 +246,8 @@ async function estate() {
     });
   // The ASGs a network interface write sent, in order.
   const sent: { nic: string; asgs: string[] }[] = [];
+  // The ASGs of every IP configuration a network interface write sent.
+  const configs: { nic: string; configs: Record<string, string[]> }[] = [];
   const writer: HttpClient = {
     async sendRequest(request) {
       const path = new URL(request.url).pathname;
@@ -257,16 +259,24 @@ async function estate() {
         const body = JSON.parse(request.body) as {
           properties: {
             ipConfigurations: {
-              properties: { applicationSecurityGroups: { id: string }[] };
+              name: string;
+              properties: { applicationSecurityGroups?: { id: string }[] };
             }[];
           };
         };
+        const asgs = (config?: (typeof body.properties.ipConfigurations)[0]) =>
+          config?.properties.applicationSecurityGroups?.map((a) =>
+            a.id.toLowerCase(),
+          ) ?? [];
         sent.push({
           nic: path,
-          asgs:
-            body.properties.ipConfigurations[0]?.properties.applicationSecurityGroups.map(
-              (a) => a.id.toLowerCase(),
-            ) ?? [],
+          asgs: asgs(body.properties.ipConfigurations[0]),
+        });
+        configs.push({
+          nic: path,
+          configs: Object.fromEntries(
+            body.properties.ipConfigurations.map((c) => [c.name, asgs(c)]),
+          ),
         });
       }
       return fake.writer.sendRequest(request);
@@ -288,7 +298,7 @@ async function estate() {
     read,
     deploymentArm(fakeCredential, budget, fake.transport),
   );
-  return { fake, jobs, drift, sent };
+  return { fake, jobs, drift, sent, configs };
 }
 type Estate = Awaited<ReturnType<typeof estate>>;
 
@@ -354,6 +364,98 @@ function nic(fake: Estate["fake"], name: string) {
   };
 }
 const asgField = (name: string) => "applicationSecurityGroups/" + asgId(name);
+const ipv6Field = (name: string) =>
+  "ipv6ApplicationSecurityGroups/" + asgId(name);
+
+/** An NSG rule between two Managed ASGs on any port. */
+function pair(
+  name: string,
+  priority: number,
+  access: "allow" | "deny",
+  source: string,
+  destination: string,
+): NsgRule {
+  return {
+    ...rule(name, priority, asgId(source), "*"),
+    access,
+    destination: [asgId(destination)],
+    destinationPartition: ["asg", 1],
+  };
+}
+/** A Version whose rules sit on the Zone that holds the network interfaces. */
+function zoneVersion(
+  addresses: ManagedObject[],
+  inbound: NsgRule[],
+): TranslationSnapshot {
+  return {
+    ...first,
+    base: { ...first.base, addresses },
+    nsgs: first.nsgs.map((n) =>
+      n.zoneId === zone.id
+        ? {
+            ...n,
+            inbound: [...inbound, ...n.inbound],
+            outbound: [egress, ...n.outbound],
+          }
+        : n,
+    ),
+  };
+}
+type Cookies = Awaited<ReturnType<typeof session>>;
+async function report(cookies: Cookies) {
+  const response = await app.inject({ url: endpoint, cookies });
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json<DriftReport>();
+}
+function finding(drift: DriftReport, id: string) {
+  const item = drift.resources.find((r) => r.resourceId === id);
+  if (!item) throw Error("Missing Drift finding " + id);
+  return item;
+}
+function overwrite(cookies: Cookies, item: DriftReport["resources"][number]) {
+  return app.inject({
+    method: "POST",
+    url: endpoint + "/overwrite",
+    headers: { origin },
+    cookies,
+    payload: {
+      environmentId: envId,
+      resourceId: item.resourceId,
+      checkedAt: item.checkedAt,
+    },
+  });
+}
+async function overwriteWrites() {
+  return (
+    await sql<{
+      id: string;
+      resource: string;
+      status: string;
+      started: Date | null;
+      succeeded: Date | null;
+    }>`select id,lower(resource_id) resource,status,retry_started_at started,succeeded_at succeeded
+      from arm_resource_write where id like 'overwrite/%' order by position`.execute(
+      db,
+    )
+  ).rows;
+}
+async function settleOverwrites(jobs: Estate["jobs"]) {
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        const writes = await overwriteWrites();
+        return (
+          writes.length > 0 &&
+          writes.every((w) =>
+            ["confirmed", "failed", "superseded"].includes(w.status),
+          )
+        );
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe(true);
+}
 
 it("reports a membership removed and one added in Azure as Drift of the network interface and the Managed ASG, and an unchanged poll stays quiet", async () => {
   const { fake, jobs, drift } = await estate();
@@ -836,4 +938,656 @@ it("finds a network interface the tool never wrote in a Managed ASG through the 
       )
     ).rows,
   ).toHaveLength(1);
+}, 60000);
+
+it("restores every drifted membership of the VNet in one member-step plan, so a deny never lapses in between", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  // x may not reach y and p may not reach q; the VNet reaches the rest.
+  await publish(
+    1,
+    zoneVersion(
+      [
+        object("x", ["vm-web1"]),
+        object("y", ["vm-web2"]),
+        object("p", ["vm-app1"]),
+        object("q", ["vm-app1"]),
+      ],
+      [
+        pair("deny-xy", 101, "deny", "x", "y"),
+        pair("deny-pq", 110, "deny", "p", "q"),
+        rule("allow-vnet", 200, "10.0.0.0/16", "*", false),
+      ],
+    ),
+  );
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // In the portal vm-web1 moves from x to p and vm-web2 from y to q. p → q
+  // still denies vm-web1 → vm-web2, so nothing is open in Azure either.
+  nic(fake, "vm-web1").set(asgId("p"));
+  nic(fake, "vm-web2").set(asgId("q"));
+  await poll(drift, fake, nicId("vm-web1"), nicId("vm-web2"));
+  expect((await drifts()).map((d) => d.resource_id)).toEqual([
+    nicId("vm-web1"),
+    nicId("vm-web2"),
+  ]);
+  const cookies = await session(randomUUID());
+  const item = finding(await report(cookies), nicId("vm-web1"));
+  expect(item.overwrites).toEqual([nicId("vm-web1"), nicId("vm-web2")]);
+  const response = await overwrite(cookies, item);
+  expect(response.statusCode, response.body).toBe(202);
+  expect(
+    (
+      await sql`select subject,result from audit_entry where action='overwriteDrift' order by id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { subject: nicId("vm-web1"), result: "queued" },
+    { subject: nicId("vm-web2"), result: "queued" },
+  ]);
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  // The joins only add denies and go first. Leaving p or q would lift the
+  // deny that still holds in Azure, so the leaves wait for the joins.
+  expect(sent.slice(0, 2)).toEqual(
+    expect.arrayContaining([
+      { nic: nicId("vm-web1"), asgs: [external, asgId("p"), asgId("x")] },
+      { nic: nicId("vm-web2"), asgs: [external, asgId("q"), asgId("y")] },
+    ]),
+  );
+  expect(sent.slice(2)).toEqual(
+    expect.arrayContaining([
+      { nic: nicId("vm-web1"), asgs: [external, asgId("x")] },
+      { nic: nicId("vm-web2"), asgs: [external, asgId("y")] },
+    ]),
+  );
+  expect(sent).toHaveLength(4);
+  expect((await overwriteWrites()).map((w) => w.status)).toEqual([
+    "confirmed",
+    "confirmed",
+    "confirmed",
+    "confirmed",
+  ]);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return drifts();
+      },
+      { timeout: 10000, interval: 100 },
+    )
+    .toEqual([]);
+}, 60000);
+
+it("takes a membership someone added to another network interface out before the Overwrite opens a flow to it", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  // Only x may reach y; z only reaches itself; the VNet reaches nothing else.
+  await publish(
+    1,
+    zoneVersion(
+      [
+        object("x", ["vm-web1"]),
+        object("y", ["vm-app1"]),
+        object("z", ["vm-web2"]),
+      ],
+      [
+        pair("allow-xy", 101, "allow", "x", "y"),
+        pair("allow-zz", 102, "allow", "z", "z"),
+        {
+          ...rule("deny-vnet", 300, "10.0.0.0/16", "*", false),
+          access: "deny",
+        },
+      ],
+    ),
+  );
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // vm-web1 left x and vm-web2 joined y in the portal.
+  nic(fake, "vm-web1").set();
+  nic(fake, "vm-web2").set(asgId("z"), asgId("y"));
+  await poll(drift, fake, nicId("vm-web1"), nicId("vm-web2"));
+  const cookies = await session(randomUUID());
+  const item = finding(await report(cookies), nicId("vm-web1"));
+  expect(item.overwrites).toEqual([nicId("vm-web1"), nicId("vm-web2")]);
+  expect((await overwrite(cookies, item)).statusCode).toBe(202);
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  // Joining x would open vm-web1 → vm-web2 while vm-web2 is still in y.
+  expect(sent).toEqual([
+    { nic: nicId("vm-web2"), asgs: [external, asgId("z")] },
+    { nic: nicId("vm-web1"), asgs: [external, asgId("x")] },
+  ]);
+  const [leave, join] = await overwriteWrites();
+  if (!leave?.succeeded || !join?.started) throw Error("Missing member steps");
+  expect(join.started.getTime() - leave.succeeded.getTime()).toBeGreaterThan(
+    999,
+  );
+}, 60000);
+
+it("locks a membership Overwrite while NSG Drift or unfinished writes are open in the VNet, and an NSG Overwrite while membership Drift is", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set();
+  const nsg = fake.resources.get(data.managedNsgId);
+  if (!nsg) throw Error("Missing NSG");
+  const rules = nsg.properties.securityRules as unknown[];
+  const deployedRules = [...rules];
+  nsg.properties.securityRules = [
+    ...rules,
+    {
+      name: "portal",
+      properties: {
+        priority: 4000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: "*",
+        sourcePortRange: "*",
+        destinationPortRange: "*",
+      },
+    },
+  ];
+  nsg.etag = '"portal"';
+  await poll(drift, fake, nicId("vm-web1"), data.managedNsgId);
+  expect((await drifts()).map((d) => d.kind)).toEqual(["nic", "nsg"]);
+  const cookies = await session(randomUUID());
+  let current = await report(cookies);
+  const member = await overwrite(cookies, finding(current, nicId("vm-web1")));
+  expect(member.statusCode).toBe(409);
+  expect(member.json()).toEqual({ reason: "vnetNsgBusy" });
+  const policy = await overwrite(
+    cookies,
+    finding(current, data.managedNsgId.toLowerCase()),
+  );
+  expect(policy.statusCode).toBe(409);
+  expect(policy.json()).toEqual({ reason: "vnetMemberBusy" });
+
+  // The NSG is back; a pending write of an unfinished Deployment still locks.
+  nsg.properties.securityRules = deployedRules;
+  nsg.etag = '"restored"';
+  await poll(drift, fake, data.managedNsgId);
+  expect((await drifts()).map((d) => d.kind)).toEqual(["nic"]);
+  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,previous_value,dependencies,scopes)
+    select environment_id,version,'pending/nsg',1000,resource_id,kind,target,engine_value,previous_value,'[]',scopes from arm_resource_write
+    where environment_id=${envId} and lower(resource_id)=${data.managedNsgId.toLowerCase()} limit 1`.execute(
+    db,
+  );
+  current = await report(cookies);
+  const held = await overwrite(cookies, finding(current, nicId("vm-web1")));
+  expect(held.statusCode).toBe(409);
+  expect(held.json()).toEqual({ reason: "vnetNsgBusy" });
+  await sql`delete from arm_resource_write where id='pending/nsg'`.execute(db);
+  expect(
+    (await overwrite(cookies, finding(current, nicId("vm-web1")))).statusCode,
+  ).toBe(202);
+}, 60000);
+
+it("lets the editor overwrite the membership Drift that failed a Deployment at Stage 2, and runs the Retry only after the Overwrite", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // vm-web2 moved from batch (SQL) to admins (RDP) in the portal.
+  nic(fake, "vm-web2").set(asgId("admins"));
+  await publish(
+    2,
+    version(
+      [object("admins", ["vm-web1", "vm-web2"]), object("batch", ["vm-web2"])],
+      [
+        rule("rdp", 101, asgId("admins"), 3389),
+        rule("sql", 102, asgId("batch"), 1433),
+      ],
+    ),
+  );
+  await deploy(jobs, 2, "failed");
+  expect(await job()).toMatchObject({ error: "Drift: " + nicId("vm-web2") });
+  const unsent = async () =>
+    (
+      await sql<{
+        resource: string;
+        status: string;
+        started: Date | null;
+      }>`select lower(resource_id) resource,status,retry_started_at started from arm_resource_write
+        where environment_id=${envId} and version=2 and id not like 'overwrite/%' and kind='updateNic'`.execute(
+        db,
+      )
+    ).rows;
+  expect(await unsent()).toEqual([
+    { resource: nicId("vm-web2"), status: "pending", started: null },
+  ]);
+  await poll(drift, fake, nicId("vm-web2"));
+  expect((await drifts()).map((d) => [d.kind, d.resource_id])).toContainEqual([
+    "nic",
+    nicId("vm-web2"),
+  ]);
+
+  const editor = randomUUID(),
+    cookies = await session(editor, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${"zone:" + zone.id},'user',${editor},'editor','test')`.execute(
+    db,
+  );
+  const response = await overwrite(
+    cookies,
+    finding(await report(cookies), nicId("vm-web2")),
+  );
+  expect(response.statusCode, response.body).toBe(202);
+  // The Retry is queued before the Overwrite is dispatched.
+  const retry = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/2/retry",
+    headers: { origin },
+    cookies: await session(randomUUID()),
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+
+  sent.length = 0;
+  await deploy(jobs, 2, "deployed");
+  // The Overwrite leaves admins, joins batch after the Settle time, and only
+  // then the Retry writes vm-web2 into admins as Version 2 asks.
+  expect(sent.map((s) => [s.nic, [...s.asgs].sort()])).toEqual([
+    [nicId("vm-web2"), [external]],
+    [nicId("vm-web2"), [external, asgId("batch")].sort()],
+    [nicId("vm-web2"), [external, asgId("admins"), asgId("batch")].sort()],
+  ]);
+  const steps = await overwriteWrites();
+  expect(steps.map((s) => [s.resource, s.status])).toEqual([
+    [nicId("vm-web2"), "confirmed"],
+    [nicId("vm-web2"), "confirmed"],
+  ]);
+  const [written] = await unsent();
+  const last = steps[1]?.succeeded;
+  if (!written?.started || !last) throw Error("Missing writes");
+  expect(written.status).toBe("confirmed");
+  expect(written.started.getTime()).toBeGreaterThanOrEqual(last.getTime());
+  expect(await drifts()).toEqual([]);
+}, 60000);
+
+it("keeps both member steps of an Overwrite requested after a confirmed Handover and shows the flows they open and close", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set(asgId("batch"));
+  await poll(drift, fake, nicId("vm-web1"));
+  await sql`insert into recovery_handover(environment_id,previous_instance,previous_instances,new_instance,copied_through,confirmed_at)
+    select ${envId},${randomUUID()},array[${randomUUID()}]::uuid[],id,1,now()-interval '1 second' from nsgfw_instance`.execute(
+    db,
+  );
+  const cookies = await session(randomUUID());
+  const item = finding(await report(cookies), nicId("vm-web1"));
+  // vm-web1 gets RDP to data back and loses SQL.
+  expect(item.flowPreview).toEqual(
+    expect.arrayContaining([
+      {
+        opens: true,
+        flow: expect.stringMatching(
+          /^outbound Tcp 10\.0\.0\.4:\d+ → 10\.0\.1\.\d+:3389$/,
+        ) as unknown,
+      },
+      {
+        opens: false,
+        flow: expect.stringMatching(
+          /^outbound Tcp 10\.0\.0\.4:\d+ → 10\.0\.1\.\d+:1433$/,
+        ) as unknown,
+      },
+    ]),
+  );
+  expect((await overwrite(cookies, item)).statusCode).toBe(202);
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  expect((await overwriteWrites()).map((w) => w.status)).toEqual([
+    "confirmed",
+    "confirmed",
+  ]);
+  expect(sent).toEqual([
+    { nic: nicId("vm-web1"), asgs: [external] },
+    { nic: nicId("vm-web1"), asgs: [external, asgId("admins")] },
+  ]);
+}, 60000);
+
+it("keeps the identity and detection time of membership Drift when a Managed ASG appears in another VNet", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set();
+  await poll(drift, fake, nicId("vm-web1"));
+  const state = async () =>
+    (
+      await sql<{
+        detected: string;
+        managed: string[];
+      }>`select detected_at::text detected,baseline->'managed' managed from resource_drift where kind='nic'`.execute(
+        db,
+      )
+    ).rows;
+  const [before] = await state();
+  if (!before) throw Error("Missing Drift");
+  const other =
+    "/subscriptions/" +
+    subscriptionId +
+    "/resourcegroups/test/providers/microsoft.network/applicationsecuritygroups/asg-admins-spoke";
+  const {
+    rows: [instance],
+  } = await sql<{ id: string }>`select id from nsgfw_instance`.execute(db);
+  if (!instance) throw Error("Missing Instance");
+  const tags = { "nsgfw-managed-by": instance.id };
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'asg',${other},${JSON.stringify({ id: other, environmentId: envId, vnetId: zone.vnetId + "-spoke", location: "eastus" })}::jsonb,
+      ${JSON.stringify({ kind: "asg", location: "eastus", tags })}::jsonb,now())`.execute(
+    db,
+  );
+  fake.resources.set(other, {
+    id: other,
+    location: "eastus",
+    tags,
+    properties: {},
+  });
+  await poll(drift, fake, nicId("vm-web1"));
+  expect(await state()).toEqual([before]);
+  expect(before.managed).not.toContain(other);
+  expect(
+    (
+      await sql`select subject from audit_entry where action='resourceDrift' and result='detected'`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ subject: nicId("vm-web1") }]);
+}, 60000);
+
+it("holds a membership Overwrite while a worker without member Overwrites holds the lease, and fences such a worker out until it is done", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set();
+  await poll(drift, fake, nicId("vm-web1"));
+  // A 042 worker claims with its member-step marker but without the 047 one.
+  const claim = () =>
+    db.transaction().execute(async (trx) => {
+      await sql`select set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.inventory_worker','037',true),
+        set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),
+        set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true)`.execute(
+        trx,
+      );
+      return sql`insert into arm_environment_lease(environment_id,owner,expires_at) values(${envId},${randomUUID()},now()+interval '1 minute')
+        on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+        where arm_environment_lease.owner is null or arm_environment_lease.expires_at<=clock_timestamp() returning owner`.execute(
+        trx,
+      );
+    });
+  const release = () =>
+    sql`update arm_environment_lease set owner=null where environment_id=${envId}`.execute(
+      db,
+    );
+  expect((await claim()).rows).toHaveLength(1);
+  const cookies = await session(randomUUID());
+  const item = finding(await report(cookies), nicId("vm-web1"));
+  const held = await overwrite(cookies, item);
+  expect(held.statusCode).toBe(409);
+  expect(held.json()).toEqual({ reason: "workerUpgrade" });
+  await release();
+  expect((await overwrite(cookies, item)).statusCode).toBe(202);
+  expect((await claim()).rows).toHaveLength(0);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return drifts();
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual([]);
+  expect((await claim()).rows).toHaveLength(1);
+  await release();
+}, 60000);
+
+it("overwrites a Managed ASG that only some IPv4 IP configurations still hold", async () => {
+  const { fake, jobs, drift, configs } = await estate();
+  const live = () => {
+    const resource = fake.resources.get(nicId("vm-web1"));
+    if (!resource) throw Error("Missing network interface");
+    return resource;
+  };
+  type Config = {
+    name: string;
+    properties: { applicationSecurityGroups: { id: string }[] };
+  };
+  (live().properties.ipConfigurations as unknown[]).push({
+    name: "secondary",
+    properties: {
+      privateIPAddress: "10.0.0.14",
+      privateIPAddressVersion: "IPv4",
+      subnet: { id: zone.subnetId },
+      applicationSecurityGroups: [{ id: external }],
+    },
+  });
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // The Deployment wrote admins on both; the portal takes it off one.
+  const web1 = live();
+  const secondary = (web1.properties.ipConfigurations as Config[])[1];
+  if (!secondary) throw Error("Missing IP configuration");
+  expect(
+    secondary.properties.applicationSecurityGroups.map((a) =>
+      a.id.toLowerCase(),
+    ),
+  ).toEqual([external, asgId("admins")]);
+  secondary.properties.applicationSecurityGroups = [{ id: external }];
+  web1.etag = '"partial"';
+  await poll(drift, fake, nicId("vm-web1"));
+  expect(await drifts()).toEqual([
+    {
+      kind: "nic",
+      resource_id: nicId("vm-web1"),
+      differences: [
+        { field: asgField("admins"), deployed: "true", azure: '"partial"' },
+      ],
+    },
+  ]);
+  const cookies = await session(randomUUID());
+  expect(
+    (await overwrite(cookies, finding(await report(cookies), nicId("vm-web1"))))
+      .statusCode,
+  ).toBe(202);
+  configs.length = 0;
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return drifts();
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual([]);
+  expect(configs).toEqual([
+    {
+      nic: nicId("vm-web1"),
+      configs: {
+        primary: [external, asgId("admins")],
+        secondary: [external, asgId("admins")],
+      },
+    },
+  ]);
+}, 60000);
+
+it("turns a deleted network interface that the newest Version no longer pins into a tombstone without Drift, so the Deployment goes on", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // vm-web2 is gone; Version 2 puts vm-app1 into batch instead.
+  fake.resources.delete(nicId("vm-web2"));
+  await publish(
+    2,
+    version(
+      [object("admins", ["vm-web1"]), object("batch", ["vm-app1"])],
+      [
+        rule("rdp", 101, asgId("admins"), 3389),
+        rule("sql", 102, asgId("batch"), 1433),
+      ],
+    ),
+  );
+  await poll(drift, fake, nicId("vm-web2"));
+  expect(await drifts()).toEqual([]);
+  expect(
+    (
+      await sql`select value->'asgs' asgs,arm_state->'asgs' state from deployed_member where kind='nic' and lower(resource_id)=${nicId("vm-web2")}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ asgs: [], state: [] }]);
+  await deploy(jobs, 2, "deployed");
+}, 60000);
+
+it("shows a deleted network interface that the newest Version still pins as informative Drift that locks no other Overwrite", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  fake.resources.delete(nicId("vm-web2"));
+  nic(fake, "vm-web1").set();
+  await poll(drift, fake, nicId("vm-web1"), nicId("vm-web2"));
+  const cookies = await session(randomUUID());
+  const current = await report(cookies);
+  expect(finding(current, nicId("vm-web2"))).toMatchObject({
+    deleted: true,
+    canResolve: false,
+    differences: [{ field: "resource", deployed: "true", azure: "false" }],
+  });
+  const item = finding(current, nicId("vm-web1"));
+  expect(item.overwrites).toEqual([nicId("vm-web1")]);
+  expect((await overwrite(cookies, item)).statusCode).toBe(202);
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  expect(sent).toEqual([
+    { nic: nicId("vm-web1"), asgs: [external, asgId("admins")] },
+  ]);
+  expect((await drifts()).map((d) => d.resource_id)).toEqual([
+    nicId("vm-web2"),
+  ]);
+}, 60000);
+
+it("finds a Managed ASG on the IPv6 IP configuration of a network interface through the inventory and takes it off again", async () => {
+  const { fake, jobs, drift, configs } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const app1 = fake.resources.get(nicId("vm-app1"));
+  if (!app1) throw Error("Missing network interface");
+  (app1.properties.ipConfigurations as unknown[]).push({
+    name: "v6",
+    properties: {
+      privateIPAddress: "fd00::6",
+      privateIPAddressVersion: "IPv6",
+      subnet: { id: zone.subnetId },
+      applicationSecurityGroups: [{ id: asgId("admins") }],
+    },
+  });
+  app1.etag = '"ipv6"';
+  const {
+    rows: [instance],
+  } = await sql<{ id: string }>`select id from nsgfw_instance`.execute(db);
+  if (!instance) throw Error("Missing Instance");
+  const member = (name: string) => ({
+    id: nicId(name),
+    addresses: [{ subnetId: zone.subnetId, address: ips[name] ?? "" }],
+  });
+  const observed: NetworkObservation = {
+    externalAsgs: [
+      {
+        id: asgId("admins"),
+        owner: instance.id,
+        members: [member("vm-web1")],
+        ipv6OnlyMemberIds: [nicId("vm-app1")],
+      },
+      {
+        id: asgId("batch"),
+        owner: instance.id,
+        members: [member("vm-web2")],
+        ipv6OnlyMemberIds: [],
+      },
+    ],
+    vnets: [
+      {
+        id: zone.vnetId,
+        name: "estate",
+        region: "eastus",
+        addressSpaces: ["10.0.0.0/16"],
+        peerings: [],
+      },
+    ],
+    subnets: [zone, data].map((z) => ({
+      id: z.subnetId,
+      name: z.id,
+      vnetId: z.vnetId,
+      region: "eastus",
+      prefixes: z.prefixes,
+      nsgId: z.managedNsgId,
+      privateEndpointNetworkPolicies: "Enabled" as const,
+      privateEndpointIps: [],
+      reasons: [],
+    })),
+    networkInterfaces: Object.entries(ips).map(([name, ip]) => ({
+      id: nicId(name),
+      name,
+      ipForwarding: false,
+      privateEndpointId: null,
+      ipConfigurations: [{ subnetId: zone.subnetId, address: ip }],
+    })),
+    privateEndpoints: [],
+    privateEndpointSubnetIds: [],
+  };
+  const budget = sharedReadBudget(db);
+  const read = azureRead(fakeCredential, budget, fake.transport);
+  const azure = azureEnvironmentAccess(tenantId, read);
+  const arm = deploymentArm(fakeCredential, budget, fake.transport);
+  const reader: DriftReader = {
+    inventory: () => Promise.resolve(observed),
+    authorizeMembership: (env) => verifyEnvironmentMembership(azure, env),
+    authorize: (env) => verifyInventoryReader(azure, env),
+    changes: (subscriptions, since, until) =>
+      changedNetworkResources(read, subscriptions, since, until),
+    securityLayers: () => Promise.reject(new Error("Not observed.")),
+    async observe(id, target) {
+      return target ? armDifferences(await arm.get(id), target) : [];
+    },
+  };
+  await sql`update drift_check set polled_through=now()-interval '6 minutes' where environment_id=${envId}`.execute(
+    db,
+  );
+  fake.changes();
+  await runDriftCheck(db, tenantId, envId, reader);
+  expect(await drifts()).toEqual([
+    {
+      kind: "nic",
+      resource_id: nicId("vm-app1"),
+      differences: [
+        { field: ipv6Field("admins"), deployed: "false", azure: "true" },
+      ],
+    },
+  ]);
+  const cookies = await session(randomUUID());
+  expect(
+    (await overwrite(cookies, finding(await report(cookies), nicId("vm-app1"))))
+      .statusCode,
+  ).toBe(202);
+  configs.length = 0;
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return drifts();
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual([]);
+  // One closing write: the IPv4 membership stays, IPv6 loses admins.
+  expect(configs).toEqual([
+    { nic: nicId("vm-app1"), configs: { primary: [external], v6: [] } },
+  ]);
 }, 60000);

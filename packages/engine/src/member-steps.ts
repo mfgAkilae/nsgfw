@@ -148,6 +148,55 @@ function applyAtoms(
   return result;
 }
 
+function memberContext(state: MemberState, local: MemberStepInput["local"]) {
+  const policies = new Map(state.nsgs.map((n) => [key(n.managedNsgId), n]));
+  const subnets = state.subnets.map((s) => ({
+    ranges: ipv4(s.prefixes),
+    policy: s.nsgId ? (policies.get(key(s.nsgId)) ?? null) : null,
+    local: local(s.vnetId),
+  }));
+  const covered = addressUnion(
+    state.subnets.flatMap((s) => s.prefixes.filter((p) => !p.includes(":"))),
+  );
+  const denied = new Set(
+    state.nsgs.flatMap((n) =>
+      [...n.inbound, ...n.outbound].flatMap((row) =>
+        row.access === "deny" ? asgsOf(row) : [],
+      ),
+    ),
+  );
+  const subnetOf = (ip: string) => {
+    const point = addressRange(ip).first;
+    return subnets.find((s) =>
+      s.ranges.some((r) => r.first <= point && point <= r.last),
+    );
+  };
+  return {
+    subnets,
+    outside: ipv4Minus(allIpv4, covered),
+    denied,
+    subnetOf,
+  };
+}
+type Context = ReturnType<typeof memberContext>;
+
+function sides(
+  out: Context["subnets"][number] | undefined,
+  into: Context["subnets"][number] | undefined,
+  members: Membership,
+): FlowSides {
+  return {
+    outbound: {
+      policy: out?.policy ?? null,
+      facts: { local: out?.local ?? [], asgs: members },
+    },
+    inbound: {
+      policy: into?.policy ?? null,
+      facts: { local: into?.local ?? [], asgs: members },
+    },
+  };
+}
+
 function subsets<T>(items: readonly T[]) {
   const result: T[][] = [];
   for (let mask = 0; mask < 1 << items.length; mask++)
@@ -196,61 +245,13 @@ export function planMemberSteps(input: MemberStepInput) {
     managed,
   );
   const targetMembers = membershipFor(input.asgs, input.targetMembers, managed);
-
-  function context(state: MemberState) {
-    const policies = new Map(state.nsgs.map((n) => [key(n.managedNsgId), n]));
-    const subnets = state.subnets.map((s) => ({
-      ranges: ipv4(s.prefixes),
-      policy: s.nsgId ? (policies.get(key(s.nsgId)) ?? null) : null,
-      local: input.local(s.vnetId),
-    }));
-    const covered = addressUnion(
-      state.subnets.flatMap((s) => s.prefixes.filter((p) => !p.includes(":"))),
-    );
-    const denied = new Set(
-      state.nsgs.flatMap((n) =>
-        [...n.inbound, ...n.outbound].flatMap((row) =>
-          row.access === "deny" ? asgsOf(row) : [],
-        ),
-      ),
-    );
-    const subnetOf = (ip: string) => {
-      const point = addressRange(ip).first;
-      return subnets.find((s) =>
-        s.ranges.some((r) => r.first <= point && point <= r.last),
-      );
-    };
-    return {
-      subnets,
-      outside: ipv4Minus(allIpv4, covered),
-      denied,
-      subnetOf,
-    };
-  }
-  type Context = ReturnType<typeof context>;
+  const context = (state: MemberState) => memberContext(state, input.local);
 
   function combinations(group: readonly MemberAtom[], ctx: Context) {
     if (!group.some((a) => ctx.denied.has(a.asg)))
       return [group.filter((a) => a.join)];
     if (group.length > Math.log2(memberCombinationLimit)) return null;
     return subsets(group);
-  }
-
-  function sides(
-    out: Context["subnets"][number] | undefined,
-    into: Context["subnets"][number] | undefined,
-    members: Membership,
-  ): FlowSides {
-    return {
-      outbound: {
-        policy: out?.policy ?? null,
-        facts: { local: out?.local ?? [], asgs: members },
-      },
-      inbound: {
-        policy: into?.policy ?? null,
-        facts: { local: into?.local ?? [], asgs: members },
-      },
-    };
   }
 
   /** One interface against every address outside it. Other interfaces keep
@@ -505,3 +506,63 @@ export function planMemberSteps(input: MemberStepInput) {
   };
 }
 export type MemberStepPlan = ReturnType<typeof planMemberSteps>;
+
+export interface MemberFlowChange {
+  opens: boolean;
+  nicId: string;
+  direction: Direction;
+  witness: CrossingWitness;
+}
+
+/** The flows that change between the deployed and the target membership
+ * under the target NSG contents: per changed interface address, one witness
+ * per peer subnet (or the space outside every subnet), direction and effect. */
+export function memberFlowChanges(input: MemberStepInput, limit = 20) {
+  const before = new Map(input.deployedMembers.map((m) => [key(m.nicId), m]));
+  const after = new Map(input.targetMembers.map((m) => [key(m.nicId), m]));
+  const managed = new Set(
+    [...input.deployedMembers, ...input.targetMembers].flatMap((m) =>
+      m.asgs.map(key),
+    ),
+  );
+  const was = membershipFor(input.asgs, input.deployedMembers, managed);
+  const will = membershipFor(input.asgs, input.targetMembers, managed);
+  const ctx = memberContext(input.target, input.local);
+  const result: MemberFlowChange[] = [];
+  for (const id of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const from = new Set(before.get(id)?.asgs.map(key));
+    const to = new Set(after.get(id)?.asgs.map(key));
+    if (from.size === to.size && [...from].every((asg) => to.has(asg)))
+      continue;
+    const ips = (after.get(id) ?? before.get(id))?.ips ?? [];
+    const own = ipv4(ips);
+    for (const ip of ips.filter((ip) => !ip.includes(":"))) {
+      const point = ipv4([ip]);
+      const home = ctx.subnetOf(ip);
+      for (const peer of [...ctx.subnets, undefined]) {
+        const remote = peer ? ipv4Minus(peer.ranges, own) : ctx.outside;
+        if (!remote.length) continue;
+        for (const direction of ["outbound", "inbound"] as const) {
+          const [source, destination, out, into] =
+            direction === "outbound"
+              ? [point, remote, home, peer]
+              : [remote, point, peer, home];
+          for (const opens of [true, false]) {
+            const [candidate, reference] = opens ? [will, was] : [was, will];
+            const box = openedFlow(
+              source,
+              destination,
+              sides(out, into, candidate),
+              sides(out, into, reference),
+            );
+            const found = box && witness(box);
+            if (!found) continue;
+            result.push({ opens, nicId: id, direction, witness: found });
+            if (result.length >= limit) return result;
+          }
+        }
+      }
+    }
+  }
+  return result;
+}

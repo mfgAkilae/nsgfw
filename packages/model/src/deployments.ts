@@ -182,6 +182,10 @@ export const driftReportSchema = z.object({
       resourceId: z.string(),
       kind: z.enum(["nsg", "subnet", "asg", "nic"]),
       canResolve: z.boolean().optional(),
+      /** The network interfaces whose membership the Overwrite restores. */
+      overwrites: z.array(z.string()).optional(),
+      /** A deleted network interface that the newest Version still pins. */
+      deleted: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
         .optional(),

@@ -17,6 +17,7 @@ import {
 import { addressRange, addressUnion, zoneRangeIndex } from "./prefixes.js";
 import type { InventoryVnet } from "./types.js";
 import {
+  memberFlowChanges,
   planMemberSteps,
   type ManagedAsgState,
   type MemberStepWrite,
@@ -316,7 +317,7 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
   return steps;
 }
 
-function memberSteps(
+function memberStepInput(
   deployed: WriteState,
   target: WriteState,
   facts: WriteFacts,
@@ -327,13 +328,13 @@ function memberSteps(
   for (const asg of [...(deployed.asgs ?? []), ...(target.asgs ?? [])])
     if (!asgs.has(key(asg.id))) asgs.set(key(asg.id), []);
   const local = new Map<string, ReturnType<typeof addressUnion>>();
-  const plan = planMemberSteps({
+  return {
     deployed,
     target,
     deployedMembers: deployed.members,
     targetMembers: target.members,
     asgs,
-    local: (vnetId) => {
+    local: (vnetId: string) => {
       let spaces = local.get(key(vnetId));
       if (!spaces) {
         spaces = addressUnion(
@@ -343,7 +344,29 @@ function memberSteps(
       }
       return spaces;
     },
-  });
+  };
+}
+
+/** The flows a change of membership alone opens or closes (ADR 0024). */
+export function memberFlows(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts = {},
+  limit?: number,
+) {
+  const input = memberStepInput(deployed, target, facts, pinnedPeerings(facts));
+  return input ? memberFlowChanges(input, limit) : [];
+}
+
+function memberSteps(
+  deployed: WriteState,
+  target: WriteState,
+  facts: WriteFacts,
+  vnets: readonly InventoryVnet[],
+) {
+  const input = memberStepInput(deployed, target, facts, vnets);
+  if (!input) return;
+  const plan = planMemberSteps(input);
   return {
     ...plan,
     asgs: {

@@ -170,12 +170,16 @@ async function checkDeploymentStart(
   check: StartCheck,
 ) {
   // Reconcile old in-flight intents before checking the remaining pending plan.
+  // Member steps of a membership Overwrite plan from the Deployed NSGs, so
+  // stage 2 waits until they are done.
   const gate = await sql<{
     version: number;
   }>`select version from arm_deployment d
     where environment_id=${env} and status='running' and not prechecked
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-      and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp()) order by version desc limit 1`.execute(
+      and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp())
+    and not exists(select from arm_resource_write o where o.environment_id=d.environment_id and o.id like 'overwrite/%'
+      and o.kind in ('createAsg','deleteAsg','updateNic') and o.status in ('pending','inflight')) order by version desc limit 1`.execute(
     db,
   );
   const job = gate.rows[0];
@@ -318,7 +322,9 @@ async function runWrites(
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select q.differences as overwrite,q.baseline as "overwriteBaseline",w.id='overwrite/'||q.id as "overwriteFinal",q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
+  >`select coalesce(r.differences,q.differences) as overwrite,coalesce(r.baseline,q.baseline) as "overwriteBaseline",
+    q.id is not null and not exists(select from arm_resource_write later where later.environment_id=w.environment_id and later.version=w.version
+      and later.position>w.position and lower(later.resource_id)=lower(w.resource_id) and (later.id='overwrite/'||q.id or later.id like 'overwrite/'||q.id||'/%')) as "overwriteFinal",q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
     w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
@@ -326,7 +332,9 @@ async function runWrites(
     case when w.kind in ('createAsg','deleteAsg','updateNic') then w.member_baseline
       else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous
     from arm_resource_write w join arm_deployment d using(environment_id,version)
-    left join drift_overwrite q on w.id in ('overwrite/'||q.id,'overwrite/'||q.id||'/1') and q.environment_id=w.environment_id
+    left join drift_overwrite q on (w.id='overwrite/'||q.id or w.id like 'overwrite/'||q.id||'/%') and q.environment_id=w.environment_id
+    left join lateral(select m->'baseline' baseline,m->'differences' differences from jsonb_array_elements(coalesce(q.members,'[]'::jsonb)) m
+      where lower(m->>'resourceId')=lower(w.resource_id) limit 1) r on true
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
     where w.environment_id=${env} and (w.status='inflight' or not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))) and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
@@ -392,7 +400,8 @@ async function runWrites(
       const newer =
         await sql`select from arm_deployment where environment_id=${env} and version>${step.version}
           union all select from recovery_handover h where h.environment_id=${env} and h.copied_through>=${step.version}
-          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id and 'overwrite/'||q.id=${step.id} and q.requested_at>=h.confirmed_at) limit 1`.execute(
+          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id
+            and (${step.id}='overwrite/'||q.id or ${step.id} like 'overwrite/'||q.id||'/%') and q.requested_at>=h.confirmed_at) limit 1`.execute(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;
