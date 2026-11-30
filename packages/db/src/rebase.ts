@@ -780,7 +780,9 @@ export async function rebaseOpenSets(
     }
     const headFolders = await versionFolders(db, version);
     const baseFolders = await versionFolders(db, set.base_version);
-    const folderEdits = await folderOperations(db, set.id);
+    const folderEdits = await folderOperations(db, set.id, undefined, {
+      everyLayout: true,
+    });
     const ownRules = replayRules(base.rules, rules);
     const ownFolders = materializeFolders(
       { rules: base.rules, layout: baseFolders },
