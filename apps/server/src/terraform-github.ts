@@ -92,7 +92,9 @@ export function terraformGithubJobs(
       if ((await recoveryStatus(db)).mode !== "normal") return [];
       const { rows } = await sql<{ id: string; tenant_id: string }>`
         select id,tenant_id from environment where tenant_id=${tenant}
-        and deployment_mode='Terraform' and inventory='verified' and (
+        and deployment_mode='Terraform' and (
+          (terraform_bootstrap_pr->>'state'='open' and not coalesce(terraform_bootstrap_state ? 'intent',false))
+          or (inventory='verified' and (
           terraform_bootstrap_state ? 'intent'
           or terraform_bootstrap_pr->>'state'='open'
           or exists(select from environment_member m where m.environment_id=environment.id and m.resource like '/subscriptions/%'
@@ -103,7 +105,7 @@ export function terraformGithubJobs(
             or exists(select from arm_deployment d where d.environment_id=environment.id and d.status in ('queued','running','waiting')
               and not exists(select from arm_deployment next where next.environment_id=d.environment_id and next.version>d.version))
           )
-        )
+        )))
         order by id
       `.execute(db);
       return rows;
@@ -117,17 +119,27 @@ export function terraformGithubJobs(
         async (conn, guard) => {
           const [entry] = await environmentCatalog(conn, tenant, id);
           const settings = entry?.environment.terraform;
-          if (
-            !entry ||
-            !settings ||
-            entry.environment.check.inventory !== "verified"
-          )
-            return;
+          if (!entry || !settings) return;
           const current = await conn
             .selectFrom("environment")
             .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
             .where("id", "=", id)
             .executeTakeFirstOrThrow();
+          if (
+            current.terraform_bootstrap_pr?.state === "open" &&
+            !current.terraform_bootstrap_state?.intent
+          ) {
+            await retireLegacyBootstrap(
+              conn,
+              id,
+              settings,
+              current.terraform_bootstrap_pr,
+              git,
+              guard,
+            );
+            return;
+          }
+          if (entry.environment.check.inventory !== "verified") return;
           const {
             rows: [active],
           } = await sql<{ active: boolean }>`
@@ -197,6 +209,46 @@ export function terraformGithubJobs(
       );
     },
   };
+}
+
+// A 040/040b receipt has no durable root set. Even a healthy current
+// Membership cannot establish the scope of the earlier PR or its auto-merge.
+async function retireLegacyBootstrap(
+  conn: Db,
+  id: string,
+  settings: TerraformSettings,
+  receipt: TerraformBootstrapReceipt,
+  git: RepositoryWriter,
+  guard: (trx: Db) => Promise<void>,
+) {
+  try {
+    await withRecoveryWrite(
+      conn,
+      "automatic",
+      async (_resource, trx) => {
+        await guard(trx);
+        await git.cancelAutoMerge?.(settings, receipt.number).catch(() => {});
+        await git.close(settings, receipt.number);
+        const terminal = await git.pullRequest(settings, receipt.number);
+        if (terminal.state === "open") return;
+        await trx
+          .updateTable("environment")
+          .set({
+            terraform_bootstrap_pr: JSON.stringify({
+              ...terminal,
+              headSha: receipt.headSha,
+            }),
+            terraform_bootstrapped: false,
+            terraform_bootstrap_state: JSON.stringify({ completed: [] }),
+          })
+          .where("id", "=", id)
+          .execute();
+      },
+      id,
+    );
+  } catch (error) {
+    if (!(error instanceof RecoveryWriteHeld)) throw error;
+  }
 }
 
 async function bootstrap(
