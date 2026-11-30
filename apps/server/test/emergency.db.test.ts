@@ -354,6 +354,17 @@ async function rejectEmergency(
         await app.inject({ url: "/api/change-sets/reviews", cookies: reviewer })
       ).json(),
     ).toEqual([]);
+    const personalInbox = async () => {
+      const response = await app.inject({
+        url: "/api/me/inbox",
+        cookies: reviewer,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ id: string }[]>();
+    };
+    expect((await personalInbox()).filter((row) => row.id === id)).toEqual([
+      { id, kind: "toolEscalated", producer: "emergencyRevert" },
+    ]);
     const landscape = await app.inject({
       url: "/api/change-sets?all=true",
       cookies: reviewer,
@@ -376,6 +387,7 @@ async function rejectEmergency(
       payload: { token, reason: "Reviewed Revert conflict" },
     });
     expect(dismissed.statusCode, dismissed.body).toBe(204);
+    expect((await personalInbox()).filter((row) => row.id === id)).toEqual([]);
     expect(
       (
         await db

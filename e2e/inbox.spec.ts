@@ -435,3 +435,71 @@ proposalsTest(
     await expect(row).toHaveCount(0);
   },
 );
+
+proposalsTest(
+  "dismisses an escalated inventory Adopt from the personal Inbox",
+  async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("link", { name: "Test administrator" }).click();
+    await expect(page.getByRole("link", { name: /Inbox/ })).toBeVisible();
+    await page.goto("/#/admin/instance");
+    await page.getByLabel("Instance Approval level").selectOption("four-eyes");
+    await page.getByRole("button", { name: "Save Approval level" }).click();
+    await expect(
+      page.getByText("Approval level saved.", { exact: true }),
+    ).toBeVisible();
+    expect((await page.request.post("/fixture/inventory-adopt")).ok()).toBe(
+      true,
+    );
+    const origin = new URL(page.url()).origin;
+    await expect
+      .poll(
+        async () => {
+          expect(
+            (await page.request.post("/fixture/inventory-adopt-worker")).ok(),
+          ).toBe(true);
+          const entries = (await (
+            await page.request.get("/api/change-sets/reviews")
+          ).json()) as { id: string; revision: number; claimKind?: string }[];
+          const adopt = entries.find(
+            (entry) => entry.claimKind === "inventoryAdopt",
+          );
+          if (!adopt) return undefined;
+          return (
+            await page.request.post(
+              "/api/change-sets/" + adopt.id + "/decision",
+              {
+                headers: { origin },
+                data: {
+                  decision: "reject",
+                  revision: adopt.revision,
+                  comment: "Keep the current prefixes",
+                },
+              },
+            )
+          ).status();
+        },
+        { timeout: 20000 },
+      )
+      .toBe(204);
+    await page.goto("/#/inbox");
+    const row = page
+      .getByRole("listitem")
+      .filter({ hasText: "Inventory Adopt needs an administrator" });
+    await row.getByRole("button", { name: "Dismiss", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Dismiss" });
+    await expect(
+      dialog.getByRole("button", { name: "Dismiss", exact: true }),
+    ).toBeDisabled();
+    expect(
+      (await page.request.post("/fixture/inventory-adopt-unavailable")).ok(),
+    ).toBe(true);
+    await dialog
+      .getByLabel("Reason for dismissal")
+      .fill("Keep the current prefixes");
+    await dialog.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+  },
+);

@@ -361,6 +361,36 @@ function administers(
   );
 }
 
+export async function escalatedToolSets(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  if (!hasRole(grants, "admin") || (await recoveryStatus(db)).mode !== "normal")
+    return [];
+  const { rows } = await sql<{
+    id: string;
+    revision: number;
+    producer: "inventoryAdopt" | "emergencyRevert";
+  }>`
+    select s.id,s.revision,case when s.owner_id=${inventoryActor} then 'inventoryAdopt'
+      else 'emergencyRevert' end as producer
+    from change_set s where s.tenant_id=${tenant} and ${open}
+      and (s.owner_id=${inventoryActor} or ${toolRevert})
+      and (${rejected} or ${conflict}) order by s.id`.execute(db);
+  if (hasRole(grants, "admin", ["instance"])) return rows;
+  const visible = [];
+  for (const row of rows)
+    if (
+      administers(
+        grants,
+        await managementScopes(db, tenant, row.id, row.revision),
+      )
+    )
+      visible.push(row);
+  return visible;
+}
+
 async function manageToolSet(
   trx: Db,
   author: Author,

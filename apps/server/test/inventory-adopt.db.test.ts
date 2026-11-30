@@ -1225,6 +1225,51 @@ it("dismisses a rejected inventory Adopt once and does not regenerate the same c
       { timeout: 10000 },
     )
     .toBe(204);
+  const scopedId = randomUUID();
+  const assign = (role: string) =>
+    app.inject({
+      method: "PUT",
+      url: "/api/access/assignments",
+      cookies: owner,
+      headers: { origin },
+      payload: {
+        scope: "zone:" + zone.id,
+        principalId: scopedId,
+        kind: "user",
+        role,
+      },
+    });
+  expect((await assign("admin")).statusCode).toBe(204);
+  const scoped = await session(scopedId, false);
+  const inbox = async (cookies = scoped) => {
+    const response = await app.inject({ url: "/api/me/inbox", cookies });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ id: string; kind: string; producer?: string }[]>();
+  };
+  const row = {
+    id: proposal.id,
+    kind: "toolEscalated",
+    producer: "inventoryAdopt",
+  };
+  expect((await inbox()).filter((entry) => entry.id === proposal.id)).toEqual([
+    row,
+  ]);
+  const scopedToken = (
+    await app.inject({ url: "/api/change-sets", cookies: scoped })
+  ).json<{ token: string }>().token;
+  expect((await assign("editor")).statusCode).toBe(204);
+  expect(await inbox()).not.toContainEqual(row);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: path + "/dismiss",
+        cookies: scoped,
+        headers: { origin },
+        payload: { token: scopedToken, reason: "Stale authorization" },
+      })
+    ).statusCode,
+  ).toBe(404);
   const all = async () =>
     (
       await app.inject({ url: "/api/change-sets?all=true", cookies: owner })
@@ -1246,6 +1291,9 @@ it("dismisses a rejected inventory Adopt once and does not regenerate the same c
     payload: { token, reason: "Retain the currently enforced prefixes" },
   });
   expect(dismiss.statusCode, dismiss.body).toBe(204);
+  expect((await inbox(owner)).every((entry) => entry.id !== proposal.id)).toBe(
+    true,
+  );
   await poll(network);
   expect((await proposals()).rows).toEqual([]);
   expect((await all()).all).toContainEqual(

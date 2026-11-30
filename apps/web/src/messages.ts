@@ -357,6 +357,9 @@ const en = {
   inboxCommit: "Ready to commit",
   inboxRejection: "Changes requested",
   inboxHandedOver: "Change set handed over to you",
+  inboxToolEscalated: "Tool Change sets needing an administrator",
+  inboxEscalatedAdopt: "Inventory Adopt needs an administrator",
+  inboxEscalatedRevert: "Emergency Revert needs an administrator",
   inboxExpiryCommit: "Expired deny Rule · prepared by the tool",
   inboxExpiryEscalated: "Expired deny Rule · needs an administrator",
   inboxTakeoverDetails:
@@ -738,6 +741,9 @@ const de: Record<keyof typeof en, string> = {
   inboxCommit: "Bereit zum Commit",
   inboxRejection: "Änderungen angefordert",
   inboxHandedOver: "Änderungspaket an dich übergeben",
+  inboxToolEscalated: "Tool-Änderungspakete für Admins",
+  inboxEscalatedAdopt: "Inventory Adopt wartet auf einen Admin",
+  inboxEscalatedRevert: "Emergency Revert wartet auf einen Admin",
   inboxExpiryCommit: "Abgelaufene Deny-Regel · vom Tool vorbereitet",
   inboxExpiryEscalated: "Abgelaufene Deny-Regel · Admin erforderlich",
   inboxTakeoverDetails:
