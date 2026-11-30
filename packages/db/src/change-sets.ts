@@ -319,7 +319,14 @@ export function listChangeSets(
       }
       return {
         token,
-        sets: sets.filter((entry) => entry.selectable || entry.current),
+        sets: sets.filter(
+          (entry) =>
+            entry.current ||
+            entry.selectable ||
+            (entry.owned &&
+              entry.state !== "discarded" &&
+              entry.state !== "committed"),
+        ),
         ...(all && { all: sets }),
       };
     },

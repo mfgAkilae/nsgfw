@@ -22,7 +22,7 @@ type Filter = "yours" | "all" | "tool" | SetState;
 interface DraftEntry {
   state: SetState;
   yours: boolean;
-  selectable: boolean;
+  selectable?: boolean;
   tool: string | null;
   takeOver: "managed" | "expiry" | null;
   canDismiss: boolean;
@@ -176,7 +176,11 @@ export function DraftSwitcher({ management }: { management: DraftManagement }) {
         </option>
       )}
       {list?.sets.map((s) => (
-        <option key={s.id} value={s.id}>
+        <option
+          key={s.id}
+          value={s.id}
+          disabled={s.selectable === false && !s.current}
+        >
           {label(s)} · {t("previewEdits", { count: s.editCount })}
         </option>
       ))}

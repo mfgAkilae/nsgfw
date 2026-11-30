@@ -745,6 +745,28 @@ it.each(["protected", "mixed", "rejected"] as const)(
         { id: row.id, ownerId: editorId, current: true },
         { id: ownDraft.setId, ownerId: editorId, current: false },
       ]);
+      const readOnly = await session(editorId, false, []);
+      const response = await app.inject({
+        url: "/api/change-sets?all=true",
+        cookies: readOnly,
+      });
+      expect(response.statusCode).toBe(200);
+      const parked = response.json<{
+        token: string;
+        sets: { id: string; selectable: boolean }[];
+      }>();
+      expect(parked.sets).toContainEqual(
+        expect.objectContaining({ id: ownDraft.setId, selectable: false }),
+      );
+      const switchDraft = await app.inject({
+        method: "PUT",
+        url: "/api/change-sets/" + ownDraft.setId + "/current",
+        cookies: readOnly,
+        headers: { origin },
+        payload: { token: parked.token },
+      });
+      expect(switchDraft.statusCode).toBe(403);
+      await session(editorId, false, [editorGroup]);
       expect(await savedOps()).toEqual(beforePark);
       expect(await inbox(owner)).toEqual([]);
       await readyPreview(editor);
