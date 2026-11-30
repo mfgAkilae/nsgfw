@@ -1,0 +1,46 @@
+{
+  "phase": "chromium",
+  "chromium": "159.0.8154.6",
+  "method": "PUT",
+  "path": "/api/rules/browser-rule-1796027797277",
+  "revision": 2,
+  "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+  "pendingText": "Computing Preview\u2026",
+  "readyText": "d47bda32 \u00b7 2 edits\nNew Change set\nDescription missing\n201 NSGs \u00b7 1 write step",
+  "computingMs": 61,
+  "readyMs": 1502,
+  "matched": [
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "computing"
+    },
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "computing"
+    },
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "computing"
+    },
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "computing"
+    },
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "computing"
+    },
+    {
+      "setId": "d47bda32-776a-4d94-b7f5-4f9c0de6c70f",
+      "revision": 2,
+      "status": "ready",
+      "nsgs": 201,
+      "steps": 1
+    }
+  ]
+}

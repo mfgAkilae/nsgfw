@@ -1,5 +1,7 @@
 # Issue 128 native Mac boundary preflight
 
+The resumed Mac run completed both Full Estate waves and the Chromium gate. The 200-NSG arm missed 2 s and the 201-NSG arm met 60 s. [Measurements and reproducible commands](measurements.md)
+
 The requested screen on release candidate `4842c72d5a72b19895f1b3fcf217aeb50af2be3d` stopped before PostgreSQL startup on 2026-11-30. The first readings showed 104–106 MiB free on the data volume. The recorded follow-up showed 178,380 KiB available on the same filesystem and 176 MiB of allocated swap still free. The shared heavy-test lock was free. The Mac had no other mounted local data volume suitable for the cluster. The native fixture writes its database, WAL and temporary data on this filesystem. For scale, the older container harness allocates a 2 GiB data tmpfs for its Full Estate and its Darwin host guard requires 12 GiB of free disk. [Follow-up reading](preflight.txt)
 
 | Requested arm | Full waves | Timed Editors | Persisted comparisons | Chromium gate |

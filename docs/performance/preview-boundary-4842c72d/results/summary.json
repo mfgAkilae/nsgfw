@@ -1,0 +1,148 @@
+{
+  "200": {
+    "sampleCount": 20,
+    "nearestRankP95": 19,
+    "targetMs": 2000,
+    "passed": false,
+    "withinTarget": 0,
+    "ready": 20,
+    "editorsSawComputing": 20,
+    "totalComputingPolls": 1008,
+    "errors": 0,
+    "timeouts": 0,
+    "fullOracleMatches": 20,
+    "workerStarts": 2,
+    "claims": 20,
+    "releases": 0,
+    "postgresStatementTimeouts": 0,
+    "apiPeakKiB": 2312128,
+    "minimumFreeBytes": 3011305472,
+    "minimumMemoryFreePercent": 84,
+    "editToReadyMs": {
+      "p50": 5323.073,
+      "p95": 7426.228,
+      "max": 7426.919
+    },
+    "putMs": {
+      "p50": 942.462,
+      "p95": 1375.625,
+      "max": 1421.23
+    },
+    "editToClaimMs": {
+      "p50": 5002,
+      "p95": 7029,
+      "max": 7030
+    },
+    "putResponseToWorkerMs": {
+      "p50": 4117.288,
+      "p95": 5608.77,
+      "max": 5654.375
+    },
+    "claimToWorkerMs": {
+      "p50": 0,
+      "p95": 316,
+      "max": 318
+    },
+    "byWorkerCache": {
+      "cold": {
+        "count": 2,
+        "serviceMs": {
+          "p50": 2504.558,
+          "p95": 2506.746,
+          "max": 2506.746
+        },
+        "loadMs": {
+          "p50": 1831.47,
+          "p95": 1838.327,
+          "max": 1838.327
+        }
+      },
+      "warm": {
+        "count": 18,
+        "serviceMs": {
+          "p50": 320.999,
+          "p95": 365.951,
+          "max": 365.951
+        },
+        "loadMs": {
+          "p50": 63.753,
+          "p95": 76.26,
+          "max": 76.26
+        }
+      }
+    }
+  },
+  "201": {
+    "sampleCount": 20,
+    "nearestRankP95": 19,
+    "targetMs": 60000,
+    "passed": true,
+    "withinTarget": 20,
+    "ready": 20,
+    "editorsSawComputing": 20,
+    "totalComputingPolls": 1072,
+    "errors": 0,
+    "timeouts": 0,
+    "fullOracleMatches": 20,
+    "workerStarts": 2,
+    "claims": 20,
+    "releases": 0,
+    "postgresStatementTimeouts": 0,
+    "apiPeakKiB": 2302608,
+    "minimumFreeBytes": 4648910848,
+    "minimumMemoryFreePercent": 83,
+    "editToReadyMs": {
+      "p50": 5762.301,
+      "p95": 7275.084,
+      "max": 7440.872
+    },
+    "putMs": {
+      "p50": 898.836,
+      "p95": 1342.888,
+      "max": 1381.999
+    },
+    "editToClaimMs": {
+      "p50": 5422,
+      "p95": 6940,
+      "max": 7143
+    },
+    "putResponseToWorkerMs": {
+      "p50": 4572.816,
+      "p95": 5598.112,
+      "max": 5762.001
+    },
+    "claimToWorkerMs": {
+      "p50": 0,
+      "p95": 340,
+      "max": 344
+    },
+    "byWorkerCache": {
+      "cold": {
+        "count": 2,
+        "serviceMs": {
+          "p50": 2900.515,
+          "p95": 2900.806,
+          "max": 2900.806
+        },
+        "loadMs": {
+          "p50": 2247.913,
+          "p95": 2248.336,
+          "max": 2248.336
+        }
+      },
+      "warm": {
+        "count": 18,
+        "serviceMs": {
+          "p50": 288.908,
+          "p95": 419.667,
+          "max": 419.667
+        },
+        "loadMs": {
+          "p50": 59.653,
+          "p95": 68.952,
+          "max": 68.952
+        }
+      }
+    }
+  }
+}
