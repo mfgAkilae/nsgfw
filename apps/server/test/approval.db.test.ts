@@ -7,13 +7,17 @@ import { randomUUID } from "node:crypto";
 import {
   loadPreview,
   materializePreview,
+  openDatabase,
   submitPreparedExpiries,
   publishApprovedExpiries,
   runRuleExpiry,
 } from "@nsgfw/db";
 import { expect, it, vi } from "vitest";
 import { sql } from "kysely";
+import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
+import { configureAlerts } from "./alert-fixture.js";
 import {
+  address,
   app,
   addSecondZone,
   readyPreview,
@@ -27,6 +31,7 @@ import {
   restartServer,
   options,
   origin,
+  schema,
   post,
   session,
   zone,
@@ -938,6 +943,154 @@ it.each(["protected", "mixed", "rejected"] as const)(
   },
   30000,
 );
+
+const heldNotice = (reason: string) => ({
+  kind: "expiryNotice",
+  id: JSON.stringify(["temporary-deny", "2099-03-15", "held"]),
+  ruleId: "temporary-deny",
+  expiryDate: "2099-03-15",
+  notice: "held",
+  reason,
+});
+async function prepareAfterHold(reason: string) {
+  const owner = await session(randomUUID()),
+    ruleOwnerId = randomUUID();
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "none" })).statusCode,
+  ).toBe(204);
+  expect(
+    (
+      await put(owner, "/api/access/assignments", {
+        scope: "instance",
+        kind: "user",
+        role: "viewer",
+        principalId: ruleOwnerId,
+      })
+    ).statusCode,
+  ).toBe(204);
+  const ruleOwner = await session(ruleOwnerId, false);
+  await configureAlerts(owner, {
+    kind: "email",
+    address: "alerts@example.test",
+  });
+  const draft = await edit(owner, "temporary-deny", "Deny", "create", {
+    expiryDate: "2099-03-15",
+    owner: { kind: "user", id: ruleOwnerId },
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  const policy = await db
+    .selectFrom("version_translation")
+    .select(["nsgs", "inventory"])
+    .where("version", "=", 1)
+    .executeTakeFirstOrThrow();
+  for (const nsg of versionWriteState({ ...policy, base }).nsgs)
+    await db
+      .updateTable("deployed_state")
+      .set({ value: JSON.stringify(nsg) })
+      .where("environment_id", "=", envId)
+      .where("resource_id", "=", nsg.managedNsgId)
+      .execute();
+  expect(
+    (await put(owner, "/api/instance/approval", { level: "four-eyes" }))
+      .statusCode,
+  ).toBe(204);
+  // An earlier sweep held this Rule and expiry date before its Change set existed.
+  for (const [audience, recipient] of [
+    ["instanceAdmins", tenantId],
+    ["user", ruleOwnerId],
+  ] as const)
+    await sql`insert into rule_expiry_notice(tenant_id,rule_id,expiry_date,kind,audience,recipient_id,reason)
+      values(${tenantId},'temporary-deny','2099-03-15','held',${audience},${recipient},${reason})`.execute(
+      db,
+    );
+  expect(await inbox(owner)).toEqual([heldNotice(reason)]);
+  expect(await inbox(ruleOwner)).toEqual([heldNotice(reason)]);
+  await runRuleExpiry(
+    db,
+    {
+      tenantId,
+      paths: options.paths,
+      publicOrigin: origin,
+      accessContact: options.accessContact,
+    },
+    new Date("2099-03-16T00:00:00Z"),
+  );
+  return { owner, ruleOwner };
+}
+
+it("hides an earlier translation hold once the tool has prepared the expiry Change set", async () => {
+  const { owner, ruleOwner } = await prepareAfterHold("missingTranslation");
+  expect(await inbox(owner)).toEqual([]);
+  expect(await inbox(ruleOwner)).toEqual([]);
+}, 30000);
+
+it("records a later Policy denial over an earlier tool-path hold with its own audit entry and alert", async () => {
+  const { owner, ruleOwner } = await prepareAfterHold("closingToolPath");
+  await expect
+    .poll(
+      async () => {
+        const { rows } = await sql<{ status: string }>`
+          select p.summary->>'status' as status from rule_expiry_action a
+          join change_set s on s.id=a.set_id
+          join change_set_preview p on p.set_id=s.id and p.revision=s.revision
+          where a.tenant_id=${tenantId} and a.rule_id='temporary-deny'
+        `.execute(db);
+        return rows[0]?.status;
+      },
+      { timeout: 10000 },
+    )
+    .toBe("ready");
+  const suffix = randomUUID().replaceAll("-", ""),
+    apiRole = "expiry_api_" + suffix,
+    workerRole = "expiry_worker_" + suffix;
+  await sql.raw(await splitRoleGrants(apiRole, workerRole)).execute(db);
+  const url = new URL(address);
+  url.searchParams.set(
+    "options",
+    "-c search_path=" + schema + " -c role=" + workerRole,
+  );
+  const worker = openDatabase(url.href);
+  const denied = vi.fn(() => Promise.resolve({ blocked: true, findings: [] }));
+  try {
+    await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(apiRole)},${sql.id(workerRole)}`.execute(
+      db,
+    );
+    // The installer grants the audit append in grant-audit-runtime.sql.
+    await sql`grant select, insert on audit_entry to ${sql.id(workerRole)}`.execute(
+      db,
+    );
+    await sql`grant select, update(delivered) on audit_stdout to ${sql.id(workerRole)}`.execute(
+      db,
+    );
+    await submitPreparedExpiries(worker, tenantId, denied, options.paths);
+    await submitPreparedExpiries(worker, tenantId, denied, options.paths);
+  } finally {
+    await worker.destroy();
+    for (const role of [apiRole, workerRole]) {
+      await sql`drop owned by ${sql.id(role)}`.execute(db);
+      await sql`drop role ${sql.id(role)}`.execute(db);
+    }
+  }
+  expect(denied).toHaveBeenCalledTimes(2);
+  expect(await inbox(owner)).toEqual([heldNotice("policyDenied")]);
+  expect(await inbox(ruleOwner)).toEqual([]);
+  const audit = await sql<{
+    result: string;
+  }>`select result from audit_entry where action='submit' and subject=(
+      select set_id::text from rule_expiry_action where tenant_id=${tenantId} and rule_id='temporary-deny')`.execute(
+    db,
+  );
+  expect(audit.rows).toEqual([{ result: "blocked" }]);
+  const alerts = await sql<{
+    detail: string;
+  }>`select detail from alert_delivery where kind='expiryNotice' and subject='temporary-deny' order by created_at`.execute(
+    db,
+  );
+  expect(alerts.rows).toEqual([
+    { detail: "held 2099-03-15 closingToolPath" },
+    { detail: "held 2099-03-15 policyDenied" },
+  ]);
+}, 30000);
 
 it("offers Review for a refreshed submission once the matching Preview is readable", async () => {
   const owner = await session(randomUUID()),

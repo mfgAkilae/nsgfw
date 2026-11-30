@@ -4,6 +4,8 @@ do $$ begin
     or has_any_column_privilege('nsgfw_runtime','alert_delivery','INSERT')
     or has_any_column_privilege('nsgfw_api','alert_delivery','UPDATE')
     or not has_column_privilege('nsgfw_runtime','alert_delivery','status','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','rule_expiry_notice','reason','UPDATE')
+    or has_any_column_privilege('nsgfw_api','rule_expiry_notice','UPDATE')
     or has_table_privilege('nsgfw_api','drift_check','INSERT,UPDATE,DELETE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')

@@ -49,7 +49,16 @@ export async function deliverDueAlerts(
   // releases it immediately. A receiver may see the same ID after an ambiguous ACK.
   for (let i = 0; i < 25; i++) {
     const found = await db.transaction().execute(async (trx) => {
-      if ((await recoveryStatus(trx, "share")).mode !== "normal") return false;
+      // Fence Recovery like an ARM write: a Recovery check or start commits its
+      // gate, then drains this lock without a statement timeout. A row lock on
+      // instance_recovery would hold that commit behind the destination instead.
+      // Lock order: dispatch 95 (shared), the leased row (skip locked), channel
+      // 97 (shared). The channel writer takes 97, access 66 and audit 65, and
+      // exclusive 95 is only ever tried, so no transaction waits in a cycle.
+      await sql`select pg_advisory_xact_lock_shared(1314080582,95)`.execute(
+        trx,
+      );
+      if ((await recoveryStatus(trx)).mode !== "normal") return false;
       const [row] = (
         await sql<AlertMessage & { channel: unknown; current: boolean }>`
         select a.id,a.kind,a.subject,a.detail,a.channel,

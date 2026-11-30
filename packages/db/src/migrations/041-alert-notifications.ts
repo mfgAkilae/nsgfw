@@ -26,7 +26,7 @@ export async function up(db: Kysely<unknown>) {
     db,
   );
   // The expiry producer writes one row per audience. Send one channel notice
-  // for the Rule, expiry date and notice kind, regardless of recipient count.
+  // for the Rule, expiry date, notice kind and reason, regardless of recipient count.
   await sql`create unique index alert_expiry_once on alert_delivery(tenant_id,subject,detail) where kind='expiryNotice'`.execute(
     db,
   );
@@ -57,7 +57,8 @@ export async function up(db: Kysely<unknown>) {
           end if;
           subject:=new.set_id; detail:=new.revision; submitted:=new.submitted_at;
         when 'rule_expiry_notice' then
-          tenant:=new.tenant_id; subject:=new.rule_id; detail:=new.kind||' '||to_char(new.expiry_date,'YYYY-MM-DD');
+          tenant:=new.tenant_id; subject:=new.rule_id;
+          detail:=concat_ws(' ',new.kind,to_char(new.expiry_date,'YYYY-MM-DD'),new.reason);
       end case;
       insert into alert_delivery(tenant_id,kind,subject,detail,channel,submitted_at)
         select tenant,tg_argv[0],subject,detail,overrides->'alertChannel',submitted from instance_settings
@@ -94,6 +95,11 @@ export async function up(db: Kysely<unknown>) {
   await sql`create trigger alert_expiry after insert on rule_expiry_notice for each row execute function capture_alert('expiryNotice')`.execute(
     db,
   );
+  // A later Policy denial replaces an earlier hold's reason under the same key.
+  await sql`create trigger alert_expiry_reason after update of reason on rule_expiry_notice for each row
+    when(old.reason is distinct from new.reason) execute function capture_alert('expiryNotice')`.execute(
+    db,
+  );
   await sql`do $$ declare principal name; begin
     for principal in select distinct r.rolname from pg_roles r join information_schema.column_privileges p
       on p.grantee=r.rolname and p.table_schema=current_schema() and p.privilege_type='UPDATE'
@@ -108,6 +114,13 @@ export async function up(db: Kysely<unknown>) {
       if has_column_privilege(principal,'arm_deployment','status','UPDATE') then
         execute format('grant select, update(attempts,status,due_at) on alert_delivery to %I',principal);
       end if;
+    end loop;
+    -- The worker that records holds also records a later Policy denial.
+    for principal in select distinct r.rolname from pg_class c,
+      lateral aclexplode(c.relacl) a join pg_roles r on r.oid=a.grantee
+      where c.oid='rule_expiry_notice'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
+    loop
+      execute format('grant update(reason) on rule_expiry_notice to %I',principal);
     end loop;
   end $$`.execute(db);
 }

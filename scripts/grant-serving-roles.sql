@@ -68,6 +68,7 @@ grant update (end_version) on version_fact, rule_base_value to :"api_role", :"wo
 grant select, insert(id,first_version,value), update(end_version) on managed_asg_hold to :"api_role", :"worker_role";
 grant update (approval_level) on instance_commit_policy to :"api_role", :"worker_role";
 grant select, insert on rule_expiry_action, rule_expiry_notice to :"worker_role";
+grant update(reason) on rule_expiry_notice to :"worker_role";
 grant select, insert, update on admin_tool_paths to :"worker_role", :"api_role";
 grant select on rule_expiry_action, rule_expiry_notice to :"api_role";
 grant insert on user_preferences, change_set, rule_operation to :"worker_role";

@@ -652,7 +652,8 @@ export async function expiryNoticesFor(
 // A notice is the receipt of an announcement. The Inbox resolves its audience
 // again from the current Rule owner, Coverage and Scopes (ADR 0012). The
 // owner counts only where the producer addressed the owner. A Policy denial
-// stays while the tool's Submit of that Rule interval remains blocked.
+// stays while the tool's Submit of that Rule interval remains blocked. Any
+// other hold ends once the tool has prepared that interval's Change set.
 export async function currentExpiryNoticesFor(
   db: Db,
   tenant: string,
@@ -677,6 +678,8 @@ export async function currentExpiryNoticesFor(
         join change_set s on s.id=a.set_id join change_set_submission u on u.set_id=s.id and u.revision=s.revision
         where a.tenant_id=n.tenant_id and a.rule_id=n.rule_id and a.rule_version=r.first_version and u.policy_pending
           and not s.discarded and not exists(select from version_commit v where v.set_id=s.id)))
+      and (n.kind<>'held' or n.reason='policyDenied' or not exists(select from rule_expiry_action a
+        where a.tenant_id=n.tenant_id and a.rule_id=n.rule_id and a.rule_version=r.first_version))
     group by n.rule_id,n.expiry_date,n.kind
     order by "expiryDate","ruleId",n.kind`.execute(db)
   ).rows;

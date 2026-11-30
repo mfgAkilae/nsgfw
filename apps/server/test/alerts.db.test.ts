@@ -4,6 +4,7 @@ import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { sql } from "kysely";
 import {
+  checkRecovery,
   deliverDueAlerts,
   runArmDeployment,
   runRuleExpiry,
@@ -12,6 +13,7 @@ import {
   openDatabase,
 } from "@nsgfw/db";
 import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
+import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { alertTransport } from "../src/alerts.js";
 import { alertInbox, configureAlerts } from "./alert-fixture.js";
 import {
@@ -647,6 +649,111 @@ it("keeps sign-in and other settings available while a delivery outlasts the sta
     attempts: 1,
   });
   expect((await changeChannel(admin, null)).statusCode).toBe(204);
+}, 25000);
+
+const recoveryRow = async () =>
+  (
+    await sql<{
+      pending: boolean;
+      since: Date | null;
+    }>`select check_pending as pending,since from instance_recovery`.execute(db)
+  ).rows[0];
+const pastStatementTimeout = (paused: number) =>
+  new Promise((resolve) =>
+    setTimeout(resolve, Math.max(0, paused + 3500 - Date.now())),
+  );
+
+it("commits a Recovery check while a delivery outlasts the statement timeout and observes Azure after its send", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "json",
+    secretName: "slow",
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const { transport, lookup, resume, events } = pausedWebhook("slow");
+  const delivery = deliverDueAlerts(db, tenantId, transport);
+  let check: Promise<unknown> | undefined;
+  try {
+    await lookup;
+    const paused = Date.now();
+    check = checkRecovery(db, {
+      ...recoveryProbe,
+      observe: () => {
+        events.push("observed");
+        return recoveryProbe.observe();
+      },
+    }).then(
+      () => "checked",
+      (error: unknown) => error,
+    );
+    await expect
+      .poll(async () => (await recoveryRow())?.pending, { timeout: 10000 })
+      .toBe(true);
+    await pastStatementTimeout(paused);
+    expect(events).toEqual([]);
+    resume();
+    await delivery;
+    expect(await check).toBe("checked");
+  } finally {
+    resume();
+    await Promise.allSettled([delivery, check]);
+  }
+  expect(events).toEqual(["sent https://slow.example.test/", "observed"]);
+  expect(await recoveryRow()).toEqual({ pending: false, since: null });
+}, 25000);
+
+it("starts Recovery while a delivery outlasts the statement timeout, drains its send and holds later deliveries", async () => {
+  const admin = await session(randomUUID());
+  await configureAlerts(admin, {
+    kind: "webhook",
+    format: "json",
+    secretName: "slow",
+  });
+  expect((await requestTest(admin)).statusCode).toBe(202);
+  const { transport, lookup, resume, events } = pausedWebhook("slow");
+  const delivery = deliverDueAlerts(db, tenantId, transport);
+  let activation: Promise<number> | undefined;
+  try {
+    await lookup;
+    const paused = Date.now();
+    activation = app
+      .inject({
+        url: "/api/instance/recovery",
+        method: "POST",
+        headers: { origin },
+        cookies: admin,
+        payload: { reason: "operator drill" },
+      })
+      .then((result) => {
+        events.push("recovery " + String(result.statusCode));
+        return result.statusCode;
+      });
+    await expect
+      .poll(async () => (await recoveryRow())?.since, { timeout: 10000 })
+      .toBeInstanceOf(Date);
+    await pastStatementTimeout(paused);
+    expect(events).toEqual([]);
+    resume();
+    await Promise.all([delivery, activation]);
+  } finally {
+    resume();
+    await Promise.allSettled([delivery, activation]);
+  }
+  expect(events).toEqual(["sent https://slow.example.test/", "recovery 204"]);
+  await sql`insert into alert_delivery(tenant_id,kind,subject,detail,channel)
+    select tenant_id,'test','Instance alert channel','',overrides->'alertChannel'
+    from instance_settings where tenant_id=${tenantId}`.execute(db);
+  const held = vi.fn(() => Promise.resolve());
+  await deliverDueAlerts(db, tenantId, held);
+  expect(held).not.toHaveBeenCalled();
+  expect(
+    (
+      await sql<{
+        status: string;
+      }>`select status from alert_delivery order by created_at`.execute(db)
+    ).rows,
+  ).toEqual([{ status: "sent" }, { status: "pending" }]);
 }, 25000);
 
 it("cancels a claimed delivery when a committed channel change already held the alert channel lock", async () => {

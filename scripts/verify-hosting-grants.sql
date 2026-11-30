@@ -27,7 +27,8 @@ select audit_runtime_is_safe(:'runtime_role') and
     select from (values ('scope_approval_level','level'),('change_set_submission','policy_review'),
       ('change_set_submission','handover'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
-      ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at')) as needed(tbl,col)
+      ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at'),
+      ('rule_expiry_notice','reason')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
