@@ -257,10 +257,40 @@ function order(writes: Map<string, ResourceWrite>, edges: WriteEdge[]) {
 
 /** Plan from what the subnets actually carry. An adopted or Retired NSG is an
  * ordinary policy in these states. A shared legacy NSG has managed: false. */
+type NsgState = WriteState["nsgs"][number];
+export type ComparePolicyRules = (
+  observed: NsgState,
+  desired: NsgState,
+) => boolean;
+
+function equalPolicyRules(a: NsgState, b: NsgState) {
+  return (
+    isDeepStrictEqual(a.inbound, b.inbound) &&
+    isDeepStrictEqual(a.outbound, b.outbound)
+  );
+}
+
+/** Reuse equality only for the exact objects in these deep-frozen snapshots. */
+export function compareRetainedPolicyRules(
+  observed: readonly NsgState[],
+  published: readonly NsgState[],
+): ComparePolicyRules {
+  const from = new WeakSet(observed);
+  const to = new WeakSet(published);
+  const equal = new WeakMap<NsgState, NsgState>();
+  return (a, b) => {
+    if (equal.get(a) === b) return true;
+    const same = equalPolicyRules(a, b);
+    if (same && from.has(a) && to.has(b)) equal.set(a, b);
+    return same;
+  };
+}
+
 export function planWrites(
   deployed: WriteState,
   target: WriteState,
   facts: WriteFacts = {},
+  comparePolicyRules: ComparePolicyRules = equalPolicyRules,
 ) {
   const old = indexed(deployed.nsgs, (n) => n.managedNsgId);
   const desired = indexed(target.nsgs, (n) => n.managedNsgId);
@@ -300,14 +330,7 @@ export function planWrites(
     if (a === b || b?.managed === false || (!b && a?.managed === false))
       continue;
     // Re-onboarding transfers the ownership tag even when the NSG rules match.
-    if (
-      a &&
-      b &&
-      a.zoneId === b.zoneId &&
-      isDeepStrictEqual(a.inbound, b.inbound) &&
-      isDeepStrictEqual(a.outbound, b.outbound)
-    )
-      continue;
+    if (a && b && a.zoneId === b.zoneId && comparePolicyRules(a, b)) continue;
     const resourceId =
       b?.managedNsgId ?? required(old, id, "deployed NSG").managedNsgId;
     writes.set(nsgWrite(id), {

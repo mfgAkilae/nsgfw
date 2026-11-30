@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  compareRetainedPolicyRules,
+  computeDraftPreview,
   createTranslationSnapshot,
   evaluateFlow,
   versionWriteState,
@@ -120,6 +122,35 @@ describe("Deployment write order", () => {
       observedVnets: vnets,
     });
     expect(plan.steps).toEqual([["nsg:nsg-web"], ["nsg:nsg-api"]]);
+    const input = {
+      baseline: a.base,
+      candidate: { ...a.base, rules: b.base.rules },
+      stored: a,
+      deployed: before,
+      observedVnets: vnets,
+      edits: [],
+      toolPaths: { reviewKey: "crossing", paths: [] },
+    };
+    const compare = compareRetainedPolicyRules(before.nsgs, a.nsgs);
+    expect(JSON.stringify(computeDraftPreview(input, undefined, compare))).toBe(
+      JSON.stringify(computeDraftPreview(input)),
+    );
+    const withUnrelated = {
+      ...input,
+      deployed: { ...before, nsgs: [...before.nsgs, nsg("unrelated")] },
+    };
+    const withDrift = computeDraftPreview(withUnrelated, undefined, compare);
+    expect(JSON.stringify(withDrift)).toBe(
+      JSON.stringify(computeDraftPreview(withUnrelated)),
+    );
+    if (withDrift.status !== "ready") throw new Error("Expected ready Preview");
+    expect(withDrift.plan.edges).toEqual(plan.edges);
+    expect(withDrift.plan.writes).toContainEqual({
+      id: "nsg:unrelated",
+      kind: "deleteNsg",
+      resourceId: "unrelated",
+    });
+
     const packet = plan.edges[0]?.crossings[0]?.witness;
     expect(packet?.destinationPort).toBe(1433);
     if (!packet) throw new Error("Missing Crossing flow");
@@ -495,4 +526,18 @@ it("updates the NSG ownership tag when a replacement Zone keeps the existing rul
   expect(plan.writes).toEqual([
     { id: "nsg:web", kind: "updateNsg", resourceId: "web" },
   ]);
+});
+
+it("does not reuse a retained policy match after an observed row changes", () => {
+  const live = nsg("web");
+  const desired = structuredClone(live);
+  const compare = compareRetainedPolicyRules([live], [desired]);
+  expect(compare(live, desired)).toBe(true);
+  expect(compare(live, desired)).toBe(true);
+  const drifted = { ...live, inbound: [row("newly-observed")] };
+  expect(compare(drifted, desired)).toBe(false);
+  const api = nsg("api");
+  const from = state([drifted, api]);
+  const to = state([desired, api]);
+  expect(planWrites(from, to, {}, compare)).toEqual(planWrites(from, to));
 });
