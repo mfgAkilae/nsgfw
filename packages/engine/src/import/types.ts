@@ -10,6 +10,7 @@ export interface LegacyRule extends ServiceMatch {
   access: Rule["action"];
   source: readonly string[];
   destination: readonly string[];
+  ipv6OnlyAsgMembership?: true;
   sourcePorts: ServiceMatch["destinationPorts"];
 }
 
@@ -86,7 +87,11 @@ export type ImportNote =
     }
   | {
       severity: "warning";
-      code: "oneSidedVirtualNetwork" | "platformDeny" | "anyProtocolWithPorts";
+      code:
+        | "oneSidedVirtualNetwork"
+        | "platformDeny"
+        | "anyProtocolWithPorts"
+        | "externalAsgIpv6Only";
       origin: ImportProvenance;
     }
   | {

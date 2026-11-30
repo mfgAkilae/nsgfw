@@ -214,6 +214,32 @@ async function readCommittedZone(
 test.use({
   baseURL: "http://127.0.0.1:" + (process.env.ONBOARDING_PORT ?? "18086"),
 });
+test("creates an External ASG Address from the normal Object editor", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.getByRole("link", { name: "Objects", exact: true }).click();
+  await page.getByRole("button", { name: "New Object" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Object type").selectOption("externalAsg");
+  await dialog.getByLabel("Name", { exact: true }).fill("AKS nodes");
+  const asgId =
+    "/subscriptions/aaa00000-0000-4000-8000-000000000002/resourceGroups/Networks/providers/Microsoft.Network/applicationSecurityGroups/aks";
+  await dialog.getByLabel("External ASG ID").fill(asgId);
+  await dialog.getByRole("button", { name: "Save Object" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByRole("row")
+    .filter({ hasText: "AKS nodes" })
+    .getByRole("button")
+    .click();
+  await expect(
+    page.getByRole("dialog").getByText(/An IPv6-only interface/),
+  ).toBeVisible();
+});
+
 for (const [language, subnet] of [
   ["en", "blue"],
   ["de", "green"],
