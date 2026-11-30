@@ -5,7 +5,11 @@ import type { DirectoryPrincipal } from "@nsgfw/model/access";
 import { useEffect, useRef, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
-import { draftChanged, DraftWriteEvent } from "./draft-events.js";
+import {
+  draftChanged,
+  DraftClosedEvent,
+  DraftWriteEvent,
+} from "./draft-events.js";
 import "./change-sets.css";
 
 const states = [
@@ -106,6 +110,10 @@ export function useChangeSets(
         localFirstWrite = true;
         expectedFirstDraft = event.changeSetId ?? expectedFirstDraft;
       }
+      // The closing view already remounted. A second remount would drop
+      // whatever the user opened since, such as a Restore dialog.
+      if (event instanceof DraftClosedEvent && previousId === event.changeSetId)
+        previousId = null;
       void load();
     };
     refresh();

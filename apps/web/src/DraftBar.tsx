@@ -8,7 +8,7 @@ import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
 import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
 import { ImportNote } from "./ImportNote.js";
-import { draftChanged } from "./draft-events.js";
+import { draftChanged, DraftClosedEvent } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
 import { request } from "./session.js";
 import { useText } from "./messages.js";
@@ -941,7 +941,7 @@ export function DraftBar({
             setCommit(null);
             onDiscard();
             window.location.hash = "#/versions";
-            window.dispatchEvent(new Event(draftChanged));
+            window.dispatchEvent(new DraftClosedEvent(commit.setId));
           }}
         />
       )}
