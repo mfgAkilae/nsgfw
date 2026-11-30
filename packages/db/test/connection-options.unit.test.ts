@@ -24,8 +24,13 @@ it("requests a PostgreSQL token for each new managed-identity connection", async
     user: "nsgfw_tool",
     ssl: { rejectUnauthorized: true },
   });
-  expect(await options.password?.()).toBe("first");
-  expect(await options.password?.()).toBe("second");
+  const tokens = await Promise.all([
+    options.password?.(),
+    options.password?.(),
+  ]);
+  expect(tokens).toEqual(["first", "second"]);
+  expect(getToken).toHaveBeenCalledTimes(2);
+  expect(getToken.mock.contexts[1]).toBe(getToken.mock.contexts[0]);
   expect(getToken).toHaveBeenCalledWith(
     "https://ossrdbms-aad.database.windows.net/.default",
   );
