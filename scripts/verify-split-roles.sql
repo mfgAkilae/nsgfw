@@ -14,7 +14,6 @@ do $$ begin
       select from (values ('nsgfw_api'),('nsgfw_runtime')) as roles(login)
       where (login='nsgfw_api' and not has_table_privilege(login,'change_set_coeditor','INSERT'))
         or not has_sequence_privilege(login,'folder_id_seq','USAGE')
-        or has_table_privilege(login,'folder_operation','DELETE')
         or exists (
           select from (values ('approved_preview','INSERT'),('scheduled_commit','INSERT'),('scheduled_commit','UPDATE')) as editor(tbl,priv)
           where has_table_privilege(login,tbl,priv) <> has_table_privilege(login,'change_set_coeditor','INSERT')
@@ -36,7 +35,7 @@ do $$ begin
           where has_any_column_privilege(login,tbl,'UPDATE') or has_table_privilege(login,tbl,'DELETE,TRUNCATE')
         )
         or exists (
-          select from (values ('folder_operation','SELECT'),('folder_operation','INSERT'),
+          select from (values ('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
             ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
             ('approved_preview','SELECT'),
             ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),

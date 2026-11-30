@@ -8,7 +8,7 @@ interface PreviewState {
 }
 for (const de of [false, true])
   test(
-    "Empty Folder from visible Grid through Commit " + (de ? "DE" : "EN"),
+    "Folder through Commit and Restore " + (de ? "DE" : "EN"),
     async ({ page }) => {
       await page.goto("/");
       await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
@@ -63,12 +63,79 @@ for (const de of [false, true])
       const response = await received;
       expect(response.status()).toBe(201);
       await expect(page).toHaveURL(/#\/versions$/);
+      const version = await page
+        .getByRole("row")
+        .filter({ has: page.getByRole("cell", { name, exact: true }) })
+        .getByRole("rowheader")
+        .innerText();
       await page.goto("/#/rules");
       await expect(
         page.getByRole("button", {
           name: (de ? "Ordner einklappen" : "Collapse folder") + " · " + name,
         }),
       ).toBeVisible();
+
+      const renamed = name + " 2";
+      await page
+        .getByRole("button", {
+          name: (de ? "Ordner umbenennen" : "Rename folder") + " · " + name,
+        })
+        .click();
+      const rename = page.getByRole("textbox", {
+        name: de ? "Ordnername" : "Folder name",
+      });
+      await rename.fill(renamed);
+      await rename.press("Enter");
+      await expect(
+        page.getByRole("button", {
+          name:
+            (de ? "Ordner einklappen" : "Collapse folder") + " · " + renamed,
+        }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Commit", exact: true }).click();
+      await dialog
+        .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
+        .fill(renamed);
+      await dialog
+        .getByRole("button", {
+          name: de ? "Version erstellen" : "Create Version",
+          exact: true,
+        })
+        .click();
+      await expect(page).toHaveURL(/#\/versions$/);
+      const restore = (de ? "Restore auf " : "Restore to ") + version;
+      await page.getByRole("button", { name: restore, exact: true }).click();
+      await page
+        .getByRole("dialog", { name: restore, exact: true })
+        .getByRole("button", {
+          name: de ? "Change set erstellen" : "Create Change set",
+        })
+        .click();
+      const review = page.getByRole("dialog", { name: "Review", exact: true });
+      await expect(review).toContainText(name);
+      await review
+        .getByRole("button", {
+          name: de ? "Review schließen" : "Close Review",
+        })
+        .click();
+      await page.goto("/#/rules");
+      await expect(
+        page.getByRole("button", {
+          name: (de ? "Ordner einklappen" : "Collapse folder") + " · " + name,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Commit", exact: true }).click();
+      await dialog
+        .getByLabel(de ? "Beschreibung" : "Description", { exact: true })
+        .fill(restore);
+      await dialog
+        .getByRole("button", {
+          name: de ? "Version erstellen" : "Create Version",
+          exact: true,
+        })
+        .click();
+      await expect(page).toHaveURL(/#\/versions$/);
     },
   );
 

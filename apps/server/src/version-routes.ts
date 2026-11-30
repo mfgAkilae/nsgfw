@@ -256,6 +256,10 @@ export function versionRoutes(
           additionalProperties: false,
           properties: {
             head: integer,
+            folders: {
+              type: "object",
+              additionalProperties: { enum: ["restore", "leave"] },
+            },
             zoneIds: {
               type: "array",
               uniqueItems: true,

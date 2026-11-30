@@ -3,6 +3,9 @@ export const rebaseMessages = {
     conflictsAfterRebase:
       "{count, plural, one {# conflict after the Rebase} other {# conflicts after the Rebase}}",
     resolveConflicts: "Resolve conflicts",
+    conflictFolder: "Folder conflict",
+    folderPlacementLost:
+      "{count, plural, one {A Rule was placed outside its Folder} other {# Rules were placed outside their Folders}} because the Folder was removed.",
     conflictBase: "Base",
     conflictTheirs: "Theirs",
     conflictOurs: "Yours",
@@ -35,6 +38,9 @@ export const rebaseMessages = {
     conflictsAfterRebase:
       "{count, plural, one {# Konflikt nach dem Rebase} other {# Konflikte nach dem Rebase}}",
     resolveConflicts: "Konflikte lösen",
+    conflictFolder: "Folder-Konflikt",
+    folderPlacementLost:
+      "{count, plural, one {Eine Rule steht außerhalb ihres Folders} other {# Rules stehen außerhalb ihrer Folder}}, weil der Folder entfernt wurde.",
     conflictBase: "Basis",
     conflictTheirs: "Neue Version",
     conflictOurs: "Eigene Änderung",

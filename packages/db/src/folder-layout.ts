@@ -49,7 +49,17 @@ export function folderOperations(
   return setId
     ? sql<FolderOperation>`select revision,folder_id,name,verb,members,author_id,
         case when revision=max(revision) over () then layout end as layout
-        from folder_operation where set_id=${setId} and revision<=${revision ?? 2147483647} order by revision`
+        from (
+          select * from folder_operation where set_id=${setId}
+          ${
+            revision === undefined
+              ? sql``
+              : sql`and revision<=${revision}
+            union all select (jsonb_populate_record(null::folder_operation,operation)).*
+            from superseded_operation where set_id=${setId} and kind='folder'
+              and revision<=${revision} and superseded_at_revision>${revision}`
+          }
+        ) versions order by revision`
         .execute(db)
         .then(({ rows }) => rows)
     : Promise.resolve([]);
@@ -133,6 +143,7 @@ export function materializeFolders(
       )
     : base.rules;
   const membership = new Map(Object.entries(layout.membership));
+  const available = new Set(layout.folders.map((folder) => folder.id));
   for (const op of later) {
     const id = op.value.id;
     if (op.verb === "delete") membership.delete(id);
@@ -140,7 +151,8 @@ export function materializeFolders(
     // A supplied target records membership even at the end of a run.
     // An empty string denotes a deliberate placement outside any Folder.
     if (op.placement_folder_id != null) {
-      if (op.placement_folder_id) membership.set(id, op.placement_folder_id);
+      if (available.has(op.placement_folder_id))
+        membership.set(id, op.placement_folder_id);
       else membership.delete(id);
       continue;
     }
@@ -446,4 +458,137 @@ export async function planFolderEdit(
       } as const
     )[edit.action],
   };
+}
+
+export function restoreFolderHeaders(
+  source: FolderLayout,
+  sourceRules: Rule[],
+  rules: Rule[],
+  folders: ReadonlyMap<string, Folder>,
+  membership: ReadonlyMap<string, string>,
+  anchors: ReadonlyMap<string, { layout: FolderLayout; rules: Rule[] }>,
+): FolderLayout {
+  const positions = new Map(rules.map((rule, index) => [rule.id, index]));
+  const first = new Map<string, number>();
+  for (const [index, rule] of rules.entries()) {
+    const folderId = membership.get(rule.id);
+    if (folderId && !first.has(folderId)) first.set(folderId, index);
+  }
+  const gapByLayout = new Map<FolderLayout, Map<string, number>>();
+  function originalGaps(layout: FolderLayout, original: Rule[]) {
+    let gaps = gapByLayout.get(layout);
+    if (!gaps) {
+      gaps = new Map();
+      let gap = 0;
+      for (const row of entries(layout, original)) {
+        if (row.kind === "folder") {
+          gaps.set(row.id, gap);
+          continue;
+        }
+        const index = positions.get(row.id);
+        if (index !== undefined) gap = index + 1;
+      }
+      gapByLayout.set(layout, gaps);
+    }
+    return gaps;
+  }
+  const gaps = new Map<number, Entry[]>();
+  for (const folder of folders.values()) {
+    const anchor = anchors.get(folder.id);
+    let gap = first.get(folder.id);
+    if (gap === undefined) {
+      gap =
+        originalGaps(
+          anchor?.layout ?? source,
+          anchor?.rules ?? sourceRules,
+        ).get(folder.id) ?? 0;
+      const previous = rules[gap - 1];
+      const enclosing = previous && membership.get(previous.id);
+      for (
+        let rule = rules[gap];
+        enclosing && rule && membership.get(rule.id) === enclosing;
+        rule = rules[++gap]
+      ) {
+        // Keep an empty header outside an occupied Folder.
+      }
+    }
+    const rows = gaps.get(gap) ?? [];
+    rows.push({ kind: "folder", id: folder.id });
+    gaps.set(gap, rows);
+  }
+  const headers = (gap: number) =>
+    (gaps.get(gap) ?? []).sort((left, right) => {
+      const occupied = Number(first.has(left.id)) - Number(first.has(right.id));
+      if (occupied) return occupied;
+      const context = anchors.get(left.id) ?? anchors.get(right.id);
+      const a = context?.layout.folders.find((folder) => folder.id === left.id);
+      const b = context?.layout.folders.find(
+        (folder) => folder.id === right.id,
+      );
+      return a && b ? a.position - b.position : 0;
+    });
+  const rows = rules.flatMap((rule, index): Entry[] => [
+    ...headers(index),
+    { kind: "rule", id: rule.id },
+  ]);
+  rows.push(...headers(rules.length));
+  return positioned(rows, new Map(folders), Object.fromEntries(membership));
+}
+
+export function mergeFolderDraft(
+  base: FolderLayout,
+  ours: FolderLayout,
+  head: FolderLayout,
+  moved: ReadonlySet<string>,
+) {
+  const original = new Map(base.folders.map((folder) => [folder.id, folder]));
+  const own = new Map(ours.folders.map((folder) => [folder.id, folder]));
+  const folders = new Map(head.folders.map((folder) => [folder.id, folder]));
+  const membership = new Map(Object.entries(head.membership));
+  const touched = new Set<string>();
+  for (const [id, prior] of original) {
+    const draft = own.get(id);
+    const latest = folders.get(id);
+    if (!draft) {
+      folders.delete(id);
+      if (latest) touched.add(id);
+    } else if (latest && (draft.name !== prior.name || moved.has(id))) {
+      folders.set(id, { ...latest, name: draft.name });
+      touched.add(id);
+    }
+  }
+  for (const [id, folder] of own) {
+    if (original.has(id)) continue;
+    folders.set(id, folder);
+    touched.add(id);
+  }
+  for (const rule of new Set([
+    ...Object.keys(base.membership),
+    ...Object.keys(ours.membership),
+    ...membership.keys(),
+  ])) {
+    const prior = base.membership[rule];
+    const draft = ours.membership[rule];
+    if (prior !== draft) {
+      if (draft && folders.has(draft)) {
+        membership.set(rule, draft);
+        touched.add(draft);
+      } else membership.delete(rule);
+      if (prior && folders.has(prior)) touched.add(prior);
+    }
+    const target = membership.get(rule);
+    if (target && !folders.has(target)) membership.delete(rule);
+  }
+  return { folders, membership, touched };
+}
+
+export function afterFolder(layout: FolderLayout, rules: Rule[], id: string) {
+  const rows = entries(layout, rules);
+  const header = rows.findIndex(
+    (row) => row.kind === "folder" && row.id === id,
+  );
+  if (header < 0) return [];
+  return rows
+    .slice(header + 1)
+    .filter((row) => row.kind === "folder" || layout.membership[row.id] !== id);
 }

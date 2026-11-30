@@ -456,7 +456,7 @@ it("keeps Folders contiguous after a legacy bulk move and inserts under the last
   expect(fresh.folders?.at(-1)?.position).toBe(5);
 });
 
-it("publishes unchanged disabled Folder Rule order without adding a Deployment or rebasing another private Folder draft", async () => {
+it("publishes a Folder move without a Deployment and rebases another Author’s private Folder", async () => {
   const editor = await session(randomUUID()),
     other = await session(randomUUID());
   const level = (value: string) =>
@@ -500,15 +500,16 @@ it("publishes unchanged disabled Folder Rule order without adding a Deployment o
       db,
     );
   expect(jobs.rows).toEqual([{ version: 1, status: "queued" }]);
-  expect(await workspace(other)).toMatchObject({
-    token: parked.token,
-    folders: parked.folders,
-    changeSet: parked.changeSet,
-  });
+  const rebased = await workspace(other);
+  expect(rebased.token).not.toBe(parked.token);
+  expect(rebased.folders?.map(({ name }) => name)).toEqual([
+    "Private parked",
+    "F",
+  ]);
+  expect(rebased.rules.map(({ id }) => id)).toEqual(["live", "B", "A"]);
   await readyPreview(other);
-  expect((await post(app, other, commitRequest(parked))).json()).toMatchObject({
-    reason: "rebaseRequired",
-  });
+  const published = await post(app, other, commitRequest(rebased));
+  expect(published.statusCode, published.body).toBe(201);
 }, 20000);
 
 it("retains approval for a Folder move with identical compiled NSGs in a mixed draft", async () => {
@@ -584,3 +585,347 @@ it("retains approval for a Folder move with identical compiled NSGs in a mixed d
     },
   ]);
 });
+
+it("restores the Folder layout as a new Version without a Deployment", async () => {
+  const owner = await session(randomUUID());
+  const original = await action(owner, {
+    action: "create",
+    name: "Original",
+  });
+  const folder = original.folders?.[0];
+  assert(folder);
+  await readyPreview(owner);
+  expect((await post(app, owner, commitRequest(original))).statusCode).toBe(
+    201,
+  );
+
+  await action(owner, { action: "rename", id: folder.id, name: "Renamed" });
+  const newer = await action(owner, { action: "create", name: "Later" });
+  await readyPreview(owner);
+  expect((await post(app, owner, commitRequest(newer))).statusCode).toBe(201);
+
+  const proposal = await request(owner, "/api/versions/1/restore");
+  expect(proposal.json()).toMatchObject({ head: 2, hasEdits: true, edits: 2 });
+  const restored = await request(owner, "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restored.statusCode, restored.body).toBe(201);
+  const draft = await workspace(owner);
+  expect(draft.folders).toEqual([folder]);
+  await readyPreview(owner);
+  expect((await post(app, owner, commitRequest(draft))).statusCode).toBe(201);
+
+  expect((await request(owner, "/api/versions/2/export")).json()).toMatchObject(
+    {
+      folders: newer.folders,
+    },
+  );
+  expect((await request(owner, "/api/versions/3/export")).json()).toMatchObject(
+    {
+      folders: [folder],
+    },
+  );
+  expect((await sql`select from arm_deployment`.execute(db)).rows).toHaveLength(
+    0,
+  );
+}, 30_000);
+
+it("reverts both the name and header position changed by a Restore", async () => {
+  const owner = await session(randomUUID());
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const result = await post(app, owner, commitRequest(state));
+    expect(result.statusCode, result.body).toBe(201);
+  };
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  await edit(owner, "A", "A", "create", { enabled: false }, false);
+  const original = await action(owner, {
+    action: "create",
+    name: "Original",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = original.folders?.[0];
+  assert(folder);
+  expect(folder.position).toBe(0);
+  await publish(original);
+  await action(owner, { action: "rename", id: folder.id, name: "Renamed" });
+  const moved = await action(owner, { action: "move", id: folder.id });
+  expect(moved.folders).toEqual([{ ...folder, name: "Renamed", position: 1 }]);
+  await publish(moved);
+
+  const restore = await request(owner, "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restore.statusCode, restore.body).toBe(201);
+  const restored = await workspace(owner);
+  expect(restored.folders).toEqual(original.folders);
+  await publish(restored);
+
+  const revert = await request(owner, "/api/versions/3/revert", {
+    head: 3,
+    zoneIds: [],
+  });
+  expect(revert.statusCode, revert.body).toBe(201);
+  const reverted = await workspace(owner);
+  expect(reverted.folders).toEqual(moved.folders);
+  await publish(reverted);
+  expect((await request(owner, "/api/versions/4/export")).json()).toMatchObject(
+    { folders: moved.folders },
+  );
+}, 35_000);
+
+it("reverts a Folder rename and keeps the Folder from a newer Version", async () => {
+  const owner = await session(randomUUID());
+  const first = await action(owner, { action: "create", name: "Original" });
+  const original = first.folders?.[0];
+  assert(original);
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const response = await post(app, owner, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(first);
+  await publish(
+    await action(owner, {
+      action: "rename",
+      id: original.id,
+      name: "Renamed",
+    }),
+  );
+  const latest = await action(owner, { action: "create", name: "Independent" });
+  await publish(latest);
+  const response = await request(owner, "/api/versions/2/revert", {
+    head: 3,
+    zoneIds: [],
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  const draft = await workspace(owner);
+  expect(draft.folders?.map(({ name }) => name)).toEqual([
+    "Original",
+    "Independent",
+  ]);
+  await publish(draft);
+  expect((await request(owner, "/api/versions/4/export")).json()).toMatchObject(
+    {
+      folders: draft.folders,
+    },
+  );
+}, 35_000);
+
+it("asks how to restore a removed Folder when newer Rules split its former run", async () => {
+  const owner = await session(randomUUID());
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  for (const id of ["A", "B", "X"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const withFolder = await action(owner, {
+    action: "create",
+    name: "Original",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = withFolder.folders?.[0];
+  assert(folder);
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const response = await post(app, owner, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(
+    await action(owner, {
+      action: "place",
+      ids: ["A", "B"],
+      folderId: folder.id,
+    }),
+  );
+  await publish(await action(owner, { action: "remove", id: folder.id }));
+  const moved = await request(owner, "/api/rules/actions", {
+    token: (await workspace(owner)).token,
+    verb: "move",
+    side: "after",
+    ids: ["X"],
+    target: "A",
+  });
+  expect(moved.statusCode, moved.body).toBe(200);
+  await publish(moved.json<RuleWorkspace>());
+
+  const path = "/api/versions/2/revert";
+  expect((await request(owner, path)).json()).toMatchObject({
+    head: 3,
+    folders: [{ id: folder.id, name: folder.name, count: 1 }],
+  });
+  const selection = { head: 3, zoneIds: [] };
+  expect((await request(owner, path, selection)).json()).toMatchObject({
+    reason: "historyConflict",
+  });
+  expect(
+    (
+      await request(owner, path, {
+        ...selection,
+        folders: { [folder.id]: "leave" },
+      })
+    ).json(),
+  ).toMatchObject({ reason: "noChanges" });
+  const restored = await request(owner, path, {
+    ...selection,
+    folders: { [folder.id]: "restore" },
+  });
+  expect(restored.statusCode, restored.body).toBe(201);
+  const draft = await workspace(owner);
+  expect(draft.rules.map(({ id }) => id)).toEqual(["A", "X", "B"]);
+  expect(draft.ruleFolders).toEqual({ A: folder.id });
+  await publish(draft);
+}, 40_000);
+
+it("resolves concurrent Folder renames with the current Draft token", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  const first = await action(owner, { action: "create", name: "Shared" });
+  const folder = first.folders?.[0];
+  assert(folder);
+  const publish = async (actor: Cookies, state: RuleWorkspace) => {
+    await readyPreview(actor);
+    const response = await post(app, actor, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(owner, first);
+  const old = await action(other, {
+    action: "rename",
+    id: folder.id,
+    name: "Local name",
+  });
+  const newer = await action(owner, {
+    action: "rename",
+    id: folder.id,
+    name: "Published name",
+  });
+  await publish(owner, newer);
+
+  const path = "/api/change-sets/current/conflicts";
+  const report = (await request(other, path)).json<{
+    token: string;
+    revision: number;
+    conflicts: { id: string; kind: string; ours: unknown; theirs: unknown }[];
+  }>();
+  expect(report.conflicts).toMatchObject([
+    {
+      kind: "folder",
+      ours: { name: "Local name" },
+      theirs: { name: "Published name" },
+    },
+  ]);
+  const conflict = report.conflicts[0];
+  assert(conflict);
+  const decision = { choice: "theirs", revision: report.revision };
+  expect(
+    (
+      await request(other, path + "/" + conflict.id, {
+        ...decision,
+        token: old.token,
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await request(other, path + "/" + conflict.id, {
+        ...decision,
+        token: report.token,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect((await request(other, path)).json()).toMatchObject({ conflicts: [] });
+  expect((await workspace(other)).folders).toEqual(newer.folders);
+}, 40_000);
+
+it("keeps the Rule outside with a notice when its Folder is removed during Rebase", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  await edit(owner, "A", "A", "create", { enabled: false }, false);
+  const draft = await action(owner, {
+    action: "create",
+    name: "Temporary",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = draft.folders?.[0];
+  assert(folder);
+  const publish = async (actor: Cookies, state: RuleWorkspace) => {
+    await readyPreview(actor);
+    const response = await post(app, actor, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(owner, draft);
+  await action(other, { action: "place", ids: ["A"], folderId: folder.id });
+  await publish(
+    owner,
+    await action(owner, { action: "remove", id: folder.id }),
+  );
+  const result = await workspace(other);
+  expect(result.folders).toEqual([]);
+  expect(result.ruleFolders).toEqual({});
+  expect(result.rules.map(({ id }) => id)).toEqual(["A"]);
+  expect(result.folderPlacementNotices).toEqual(["A"]);
+  expect(
+    (await request(other, "/api/change-sets/current/conflicts")).json(),
+  ).toMatchObject({ conflicts: [] });
+}, 40_000);
+
+it("resolves concurrent placements of the same Rule into different Folders", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  await edit(owner, "A", "A", "create", { enabled: false }, false);
+  await action(owner, { action: "create", name: "Local Folder" });
+  const base = await action(owner, {
+    action: "create",
+    name: "Published Folder",
+  });
+  const [local, remote] = base.folders ?? [];
+  assert(local);
+  assert(remote);
+  const publish = async (state: RuleWorkspace) => {
+    await readyPreview(owner);
+    const response = await post(app, owner, commitRequest(state));
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  await publish(base);
+  await action(other, { action: "place", ids: ["A"], folderId: local.id });
+  await publish(
+    await action(owner, { action: "place", ids: ["A"], folderId: remote.id }),
+  );
+  const path = "/api/change-sets/current/conflicts";
+  const report = (await request(other, path)).json<{
+    token: string;
+    revision: number;
+    conflicts: { id: string }[];
+  }>();
+  expect(report.conflicts).toMatchObject([
+    {
+      kind: "folder",
+      peer: "A",
+      ours: { id: local.id },
+      theirs: { id: remote.id },
+    },
+  ]);
+  const conflict = report.conflicts[0];
+  assert(conflict);
+  const resolved = await request(other, path + "/" + conflict.id, {
+    choice: "theirs",
+    revision: report.revision,
+    token: report.token,
+  });
+  expect(resolved.statusCode, resolved.body).toBe(204);
+  expect((await workspace(other)).ruleFolders).toEqual({ A: remote.id });
+}, 40_000);

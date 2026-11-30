@@ -18,6 +18,8 @@ export type RuleEdit = {
   after?: string;
 };
 export type Operation = {
+  placement_folder_id?: string | null;
+  placement_folder_lost?: boolean | null;
   verb: "create" | "edit" | "delete" | "move";
   value: Rule;
   previous_id: string | null;

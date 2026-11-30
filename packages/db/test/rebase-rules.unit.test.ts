@@ -189,3 +189,72 @@ it("checks opposite-action intersections on the same NSG and direction with VNet
     ).toHaveLength(binding === "vnet-a" ? 1 : 0);
   }
 });
+
+it("uses the published Folder run to anchor placed Rules", () => {
+  const a = make("a");
+  const b = make("b");
+  const after = make("after");
+  const inside = make("inside");
+  const outside = make("outside");
+  const folder = { id: "1", name: "Network", position: 0 };
+  const operations = [
+    op("create", inside, "a", "b"),
+    op("create", outside, "inside", "b"),
+  ];
+  const ours = {
+    folders: [folder],
+    membership: { a: "1", b: "1", inside: "1" },
+  };
+  const head = {
+    folders: [{ ...folder, position: 1 }],
+    membership: { a: "1", b: "1" },
+  };
+  const result = rebaseRules([a, b, after], [after, a, b], operations, {
+    ours,
+    head,
+  });
+  expect(result.rules).toEqual([after, a, inside, b, outside]);
+  expect(replayRules([after, a, b], result.normalized)).toEqual(result.rules);
+  expect(result.normalized.map((row) => row.placement_folder_id)).toEqual([
+    "1",
+    "",
+  ]);
+
+  const removed = rebaseRules([a, b, after], [a, b, after], operations, {
+    ours,
+    head: { folders: [], membership: {} },
+  });
+  expect(removed.rules).toEqual([a, inside, outside, b, after]);
+  expect(removed.normalized.map((row) => row.placement_folder_id)).toEqual([
+    "",
+    "",
+  ]);
+});
+
+it("carries an independently added member when rebasing a Folder move", () => {
+  const a = make("a");
+  const b = make("b");
+  const extra = make("extra");
+  const other = make("other");
+  const folder = { id: "1", name: "Network", position: 0 };
+  const head = [a, b, extra, other];
+  const result = rebaseRules(
+    [a, b, other],
+    head,
+    [op("move", a, "other"), op("move", b, "a")],
+    {
+      head: { folders: [folder], membership: { a: "1", b: "1", extra: "1" } },
+      ours: {
+        folders: [{ ...folder, position: 1 }],
+        membership: { a: "1", b: "1" },
+      },
+      localMoves: new Set(["1"]),
+    },
+  );
+  expect(result.rules).toEqual([other, a, b, extra]);
+  expect(replayRules(head, result.normalized)).toEqual(result.rules);
+  expect(result.normalized.at(-1)).toMatchObject({
+    value: { id: "extra" },
+    placement_folder_id: "1",
+  });
+});

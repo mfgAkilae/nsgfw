@@ -1,9 +1,11 @@
 import type { Rule } from "@nsgfw/model";
+import type { FolderLayout } from "./folder-layout.js";
 import { replayRules, type Operation } from "./rule-operations.js";
 
 export type AuthoredOperation = Operation & {
   author_id: string;
   author_tenant: string;
+  folder_layout?: boolean;
 };
 export interface DisputedPosition {
   id: string;
@@ -26,6 +28,11 @@ export function rebaseRules(
   base: Rule[],
   head: Rule[],
   operations: AuthoredOperation[],
+  layout?: {
+    ours: FolderLayout;
+    head: FolderLayout;
+    localMoves?: ReadonlySet<string>;
+  },
 ) {
   const ours = replayRules(base, operations);
   const headById = new Map(head.map((rule) => [rule.id, rule]));
@@ -50,28 +57,128 @@ export function rebaseRules(
   );
   const placed = new Set([...placements.keys(), ...inserted]);
   const groups = new Map<string | null, Rule[]>();
+  const folderRank = new Map(
+    layout?.head.folders.map((folder, index) => [folder.id, index]),
+  );
+  const placementRank = new Map<string, number>();
+  const lastMember = new Map<string, string>();
+  const beforeFolder = new Map<string, string | null>();
+  let preceding: string | null = null;
+  let folderIndex = 0;
+  for (const [index, rule] of head.entries()) {
+    for (
+      let folder = layout?.head.folders[folderIndex];
+      folder && folder.position - folderIndex <= index;
+      folder = layout?.head.folders[++folderIndex]
+    ) {
+      beforeFolder.set(folder.id, preceding);
+    }
+    if (!retained.has(rule.id) || placed.has(rule.id)) continue;
+    preceding = rule.id;
+    const parent = layout?.head.membership[rule.id];
+    if (parent) lastMember.set(parent, rule.id);
+  }
+  for (const folder of layout?.head.folders.slice(folderIndex) ?? [])
+    beforeFolder.set(folder.id, preceding);
+
+  if (layout?.localMoves?.size) {
+    let preceding: string | null = null;
+    let open = 0;
+    for (const [index, rule] of ours.entries()) {
+      for (
+        let folder = layout.ours.folders[open];
+        folder && folder.position - open <= index;
+        folder = layout.ours.folders[++open]
+      ) {
+        if (layout.localMoves.has(folder.id))
+          beforeFolder.set(folder.id, preceding);
+      }
+      if (retained.has(rule.id) && !placed.has(rule.id)) preceding = rule.id;
+    }
+    for (const folder of layout.ours.folders.slice(open))
+      if (layout.localMoves.has(folder.id))
+        beforeFolder.set(folder.id, preceding);
+  }
+  const ownAnchor = new Map<string, string>();
   let anchor: string | null = null;
   for (const rule of ours) {
     const value = retained.get(rule.id);
     if (!value) continue;
     if (!placed.has(rule.id)) {
       anchor = rule.id;
+      const folder = layout?.head.membership[rule.id];
+      if (folder) ownAnchor.set(folder, rule.id);
       continue;
     }
-    const group = groups.get(anchor) ?? [];
+    const folder = layout?.ours.membership[rule.id];
+    const target = folder && folderRank.has(folder) ? folder : undefined;
+    const anchorFolder = anchor && layout?.head.membership[anchor];
+    const after = target
+      ? (ownAnchor.get(target) ?? beforeFolder.get(target) ?? null)
+      : anchorFolder
+        ? (lastMember.get(anchorFolder) ?? anchor)
+        : anchor;
+    if (target) placementRank.set(rule.id, folderRank.get(target) ?? 0);
+    const group = groups.get(after) ?? [];
     group.push(value);
-    groups.set(anchor, group);
+    groups.set(after, group);
+    const placement = placements.get(rule.id);
+    if (placement && layout)
+      placements.set(rule.id, {
+        ...placement,
+        placement_folder_id: target ?? "",
+        placement_folder_lost:
+          !!(folder && !target) || placement.placement_folder_lost || null,
+      });
   }
-  const rules = [...(groups.get(null) ?? [])];
+  // An outside placement and the start of the next Folder can share a gap.
+  // Keep the outside placement ahead of the Folder's first new member.
+  const following = (id: string | null) =>
+    (groups.get(id) ?? []).toSorted(
+      (left, right) =>
+        (placementRank.get(left.id) ?? -1) -
+        (placementRank.get(right.id) ?? -1),
+    );
+  const rules = following(null);
   for (const row of head) {
     const value = retained.get(row.id);
     if (!value || placed.has(row.id)) continue;
     rules.push(value);
-    for (const after of groups.get(row.id) ?? []) rules.push(after);
+    for (const after of following(row.id)) rules.push(after);
   }
 
-  const normalized = normalizeRules(head, rules, contents, placements);
-  return { ours, rules, normalized, placed };
+  let merged = rules;
+  for (const folder of layout?.localMoves ?? []) {
+    // A concurrent placement can introduce a new member of the Folder.
+    // Carry it with the moved block and retain its order among remote peers.
+    const owner = [...placements.values()].find(
+      (op) => op.placement_folder_id === folder,
+    );
+    if (!owner || !layout) continue;
+    const extra = head.filter(
+      (rule) =>
+        layout.head.membership[rule.id] === folder &&
+        retained.has(rule.id) &&
+        !placed.has(rule.id),
+    );
+    if (!extra.length) continue;
+    const ids = new Set(extra.map((rule) => rule.id));
+    merged = merged.filter((rule) => !ids.has(rule.id));
+    const groupEnd = merged.findLastIndex(
+      (rule) => placements.get(rule.id)?.placement_folder_id === folder,
+    );
+    merged.splice(
+      groupEnd + 1,
+      0,
+      ...extra.map((rule) => retained.get(rule.id) ?? rule),
+    );
+    for (const rule of extra) {
+      placed.add(rule.id);
+      placements.set(rule.id, { ...owner, verb: "move", value: rule });
+    }
+  }
+  const normalized = normalizeRules(head, merged, contents, placements);
+  return { ours, rules: merged, normalized, placed };
 }
 
 export function normalizeRules(
@@ -106,7 +213,16 @@ export function normalizeRules(
     if (!headById.has(value.id)) {
       const author = content ?? placement;
       if (author)
-        normalized.push({ ...author, ...neighbours, verb: "create", value });
+        normalized.push({
+          ...author,
+          ...neighbours,
+          ...(placement?.placement_folder_id !== undefined && {
+            placement_folder_id: placement.placement_folder_id,
+            placement_folder_lost: placement.placement_folder_lost ?? null,
+          }),
+          verb: "create",
+          value,
+        });
       continue;
     }
     if (content)

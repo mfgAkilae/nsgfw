@@ -1,3 +1,13 @@
+import {
+  folderOperations,
+  materializeFolders,
+  mergeFolderDraft,
+  restoreFolderHeaders,
+  versionFolders,
+  type Folder,
+  type FolderLayout,
+  type FolderOperation,
+} from "./folder-layout.js";
 import { invalidateRebasedApprovals } from "./approval-review.js";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { changeSetScopes } from "./audit-log.js";
@@ -43,11 +53,13 @@ import {
 
 export type Db = Kysely<Database>;
 export type OpenSet = Selectable<Database["change_set"]>;
-export type ConflictKind = "rule" | "object" | "zone" | "position" | "setting";
+export type ConflictKind =
+  "rule" | "object" | "zone" | "position" | "setting" | "folder";
 export type ConflictValue =
   | Rule
   | RuleBase["addresses" | "services" | "serviceGroups" | "zones"][number]
   | { prefixes: readonly string[] }
+  | (Folder & { members: string[]; moved: boolean })
   | boolean
   | null;
 export interface Conflict {
@@ -126,6 +138,9 @@ export async function replaceRuleOperations(
       rule_id: op.value.id,
       previous_id: op.previous_id,
       next_id: op.next_id,
+      placement_folder_id: op.placement_folder_id,
+      placement_folder_lost: op.placement_folder_lost,
+      folder_layout: op.folder_layout,
       author_id: op.author_id,
       author_tenant: op.author_tenant,
       value: JSON.stringify(op.value),
@@ -424,7 +439,229 @@ async function coalesceZones(
   return aliases;
 }
 
+// Retain the surviving side of a disputed deletion in the draft until the
+// Author decides. Plain membership edits never enter this conflict path.
+async function reconcileFolderHeaders(
+  db: Db,
+  set: OpenSet,
+  version: number,
+  base: FolderLayout,
+  ours: FolderLayout,
+  head: FolderLayout,
+  moves: ReadonlySet<string>,
+  draft: ReturnType<typeof mergeFolderDraft>,
+) {
+  const local = new Map(ours.folders.map((folder) => [folder.id, folder]));
+  const remote = new Map(head.folders.map((folder) => [folder.id, folder]));
+  const pending = new Map(
+    (await conflictsFor(db, set.id))
+      .filter((conflict) => conflict.kind === "folder" && !conflict.peer)
+      .map((conflict) => [conflict.entity_id, conflict]),
+  );
+  const changed = await sql<{ folder_id: string; version: number }>`
+    select f.folder_id,max(c.number) as version from version_commit c
+    join folder_operation f on f.set_id=c.set_id and f.revision<=c.revision
+    where c.number>${set.base_version} and c.number<=${version} and f.verb='move'
+      and f.folder_id=any(${base.folders.map(({ id }) => id)}::text[])
+    group by f.folder_id`.execute(db);
+  const remoteMoves = new Map(
+    changed.rows.map((row) => [row.folder_id, row.version]),
+  );
+  const describe = (
+    folder: Folder | undefined,
+    layout: FolderLayout,
+    moved = false,
+  ) =>
+    folder
+      ? {
+          ...folder,
+          moved,
+          members: Object.keys(layout.membership).filter(
+            (rule) => layout.membership[rule] === folder.id,
+          ),
+        }
+      : null;
+  for (const prior of base.folders) {
+    const { id } = prior;
+    const own = local.get(id);
+    const latest = remote.get(id);
+    const open = pending.get(id);
+    const moved = moves.has(id);
+    const remoteMove = remoteMoves.get(id);
+    const localChanged = !own || own.name !== prior.name || moved;
+    const remoteChanged =
+      !latest || latest.name !== prior.name || remoteMove !== undefined;
+    if (open?.ours === null && !latest) {
+      draft.folders.delete(id);
+      draft.touched.delete(id);
+      for (const [rule, folder] of draft.membership)
+        if (folder === id) draft.membership.delete(rule);
+      await sql`update rebase_conflict set resolved_revision=${set.revision + 1},
+        resolution='{"choice":"removed"}'::jsonb where id=${open.id}`.execute(
+        db,
+      );
+      continue;
+    }
+    if ((!localChanged && !open) || !remoteChanged || (!own && !latest))
+      continue;
+    const localValue = open?.ours === null ? null : describe(own, ours, moved);
+    await record(
+      db,
+      set,
+      remoteMove ?? version,
+      "folder",
+      id,
+      "",
+      describe(prior, base),
+      describe(latest, head, remoteMove !== undefined),
+      localValue,
+    );
+    if (!own && latest) {
+      draft.folders.set(id, latest);
+      for (const [rule, folder] of Object.entries(head.membership))
+        if (folder === id && !ours.membership[rule])
+          draft.membership.set(rule, id);
+    } else if (own && !latest) {
+      draft.folders.set(id, own);
+      for (const [rule, folder] of Object.entries(ours.membership))
+        if (folder === id && !head.membership[rule])
+          draft.membership.set(rule, id);
+    }
+    draft.touched.add(id);
+  }
+}
+
 /** Runs inside publication's exclusive lock, including sets that are not current. */
+async function rebaseFolderOperations(
+  db: Db,
+  set: OpenSet,
+  version: number,
+  state: {
+    mergedRules: Rule[];
+    headRules: Rule[];
+    ownRules: Rule[];
+    baseFolders: FolderLayout;
+    ownFolders: FolderLayout;
+    headFolders: FolderLayout;
+    folderEdits: FolderOperation[];
+    draft: ReturnType<typeof mergeFolderDraft>;
+    folderMoves: Set<string>;
+    localMoves: Set<string>;
+    normalized: AuthoredOperation[];
+  },
+) {
+  const { draft, headFolders, ownFolders, baseFolders, folderMoves } = state;
+  const base = new Map(
+    baseFolders.folders.map((folder) => [folder.id, folder]),
+  );
+  const head = new Map(
+    headFolders.folders.map((folder) => [folder.id, folder]),
+  );
+  const own = new Map(ownFolders.folders.map((folder) => [folder.id, folder]));
+  const latest = new Map(state.folderEdits.map((op) => [op.folder_id, op]));
+  const ids = [...draft.touched];
+  const members = (layout: FolderLayout, id: string) =>
+    Object.keys(layout.membership).filter(
+      (rule) => layout.membership[rule] === id,
+    );
+  const removed = [...new Set([...base.keys(), ...own.keys()])].filter(
+    (id) => !head.has(id) || !own.has(id),
+  );
+  if (removed.length)
+    await sql`update rebase_conflict set resolved_revision=${set.revision + 1},
+      resolution='{"choice":"removed"}'::jsonb
+      where set_id=${set.id} and kind='folder' and peer<>'' and entity_id=any(${removed}::text[])
+        and resolved_revision is null`.execute(db);
+  const surviving = new Set(state.mergedRules.map((rule) => rule.id));
+  const placements = new Set([
+    ...Object.keys(baseFolders.membership),
+    ...Object.keys(ownFolders.membership),
+    ...Object.keys(headFolders.membership),
+  ]);
+  for (const id of placements) {
+    const prior = baseFolders.membership[id];
+    const local = ownFolders.membership[id];
+    const remote = headFolders.membership[id];
+    if (
+      !surviving.has(id) ||
+      local === prior ||
+      remote === prior ||
+      local === remote ||
+      (local && !draft.folders.has(local)) ||
+      (remote && !draft.folders.has(remote)) ||
+      (prior && (!head.has(prior) || !own.has(prior)))
+    )
+      continue;
+    const value = (folder: Folder | undefined) => ({
+      ...(folder ?? { id: "ungrouped", name: "", position: 0 }),
+      members: [id],
+      moved: false,
+    });
+    await record(
+      db,
+      set,
+      version,
+      "folder",
+      local ?? "ungrouped",
+      id,
+      value(prior ? base.get(prior) : undefined),
+      value(remote ? head.get(remote) : undefined),
+      value(local ? own.get(local) : undefined),
+    );
+  }
+  for (const id of draft.membership.keys())
+    if (!surviving.has(id)) draft.membership.delete(id);
+  for (const op of state.normalized) {
+    if (op.verb !== "move" && op.verb !== "create") continue;
+    if (op.placement_folder_id && draft.folders.has(op.placement_folder_id))
+      draft.membership.set(op.value.id, op.placement_folder_id);
+    else if (op.placement_folder_id !== undefined)
+      draft.membership.delete(op.value.id);
+  }
+  const anchors = new Map(
+    [...state.localMoves].map((id) => [
+      id,
+      { layout: ownFolders, rules: state.ownRules },
+    ]),
+  );
+  const layout = restoreFolderHeaders(
+    headFolders,
+    state.headRules,
+    state.mergedRules,
+    draft.folders,
+    draft.membership,
+    anchors,
+  );
+  await archiveOperations(
+    db,
+    "folder",
+    set.id,
+    set.base_version,
+    set.revision + 1,
+  );
+  for (const id of ids) {
+    const remote = head.get(id);
+    const candidate = draft.folders.get(id);
+    const source = latest.get(id) ?? state.folderEdits.at(-1);
+    if (!source) continue;
+    const verb = !candidate
+      ? "delete"
+      : folderMoves.has(id)
+        ? "move"
+        : !remote
+          ? "create"
+          : "edit";
+    const ruleIds = [
+      ...new Set([...members(headFolders, id), ...members(layout, id)]),
+    ];
+    await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+      values(${set.id},${++set.revision},${id},${candidate?.name ?? remote?.name ?? ""},${verb},
+        ${JSON.stringify(layout)}::jsonb,${ruleIds},${source.author_id})`.execute(
+      db,
+    );
+  }
+}
+
 export async function rebaseOpenSets(
   db: Db,
   version: number,
@@ -434,15 +671,12 @@ export async function rebaseOpenSets(
   audit: (event: AuditEvent) => void,
   newRevert?: { id: string; inverseBase: number },
 ) {
-  // Folder conflict resolution belongs to #125. Keep the private revision
-  // intact until it can be rebased without losing or applying another layout.
   // A new Revert must be inserted at HEAD. Its operations still describe
   // the inverse on the rejected Version until this transaction rebases them.
   const targets = newRevert
     ? sql`s.id=${newRevert.id} and s.base_version=${version}`
     : sql`s.base_version<${version}`;
-  const open = sql`not s.discarded and ${targets} and not exists(select 1 from version_commit c where c.set_id=s.id)
-    and not exists(select 1 from folder_operation f where f.set_id=s.id)`;
+  const open = sql`not s.discarded and ${targets} and not exists(select 1 from version_commit c where c.set_id=s.id)`;
   // Rebase changes the revision, never the primary key. Preview completion
   // needs a foreign-key reference to this set while it owns its request row.
   const sets = (
@@ -486,7 +720,62 @@ export async function rebaseOpenSets(
         reboundObjects.add(op.object_id);
       }
     }
-    const merged = rebaseRules(base.rules, head.rules, rules);
+    const headFolders = await versionFolders(db, version);
+    const baseFolders = await versionFolders(db, set.base_version);
+    const folderEdits = await folderOperations(db, set.id);
+    const ownRules = replayRules(base.rules, rules);
+    const ownFolders = materializeFolders(
+      { rules: base.rules, layout: baseFolders },
+      ownRules,
+      rules,
+      folderEdits.at(-1),
+    );
+    const folderMoves = new Set(
+      folderEdits.filter((op) => op.verb === "move").map((op) => op.folder_id),
+    );
+    const folderDraft = folderEdits.length
+      ? mergeFolderDraft(baseFolders, ownFolders, headFolders, folderMoves)
+      : undefined;
+    if (folderDraft)
+      await reconcileFolderHeaders(
+        db,
+        set,
+        version,
+        baseFolders,
+        ownFolders,
+        headFolders,
+        folderMoves,
+        folderDraft,
+      );
+    const placementFolders = folderDraft
+      ? {
+          ...headFolders,
+          folders: [
+            ...headFolders.folders.filter((folder) =>
+              folderDraft.folders.has(folder.id),
+            ),
+            ...ownFolders.folders.filter(
+              (folder) =>
+                folderDraft.folders.has(folder.id) &&
+                !headFolders.folders.some((head) => head.id === folder.id),
+            ),
+          ].sort((a, b) => a.position - b.position),
+        }
+      : headFolders;
+    const localMoves = new Set([
+      ...folderMoves,
+      ...placementFolders.folders
+        .filter(
+          (folder) =>
+            !headFolders.folders.some((head) => head.id === folder.id),
+        )
+        .map((folder) => folder.id),
+    ]);
+    const layout =
+      placementFolders.folders.length || baseFolders.folders.length
+        ? { head: placementFolders, ours: ownFolders, localMoves }
+        : undefined;
+    const merged = rebaseRules(base.rules, head.rules, rules, layout);
     const ours = {
       ...structuredClone(base),
       rules: merged.ours,
@@ -508,6 +797,7 @@ export async function rebaseOpenSets(
       changes.filter((c) => c.kind === "position").map((c) => c.id),
     );
     for (const touch of changes) {
+      if (touch.kind === "folder") continue;
       if (touch.kind === "setting") {
         const local = await db
           .selectFrom("internal_space_operation")
@@ -606,7 +896,55 @@ export async function rebaseOpenSets(
       });
     }
     set.rebase_positions = [...evidence.values()];
-    if (rules.length) await replaceRuleOperations(db, set, merged.normalized);
+    const availableFolders = new Set(
+      placementFolders.folders.map((folder) => folder.id),
+    );
+    const movedByRebase = new Set(
+      merged.normalized
+        .filter((op) => op.verb === "create" || op.verb === "move")
+        .map((op) => op.value.id),
+    );
+    const folderAuthor = folderEdits.at(-1)?.author_id;
+    if (folderAuthor) {
+      for (const [index, value] of merged.rules.entries()) {
+        const destination = ownFolders.membership[value.id];
+        if (
+          !destination ||
+          baseFolders.membership[value.id] === destination ||
+          availableFolders.has(destination) ||
+          movedByRebase.has(value.id)
+        )
+          continue;
+        merged.normalized.push({
+          verb: "move",
+          value,
+          previous_id: merged.rules[index - 1]?.id ?? null,
+          next_id: merged.rules[index + 1]?.id ?? null,
+          placement_folder_id: "",
+          placement_folder_lost: true,
+          folder_layout: true,
+          author_id: folderAuthor,
+          author_tenant: set.tenant_id,
+        });
+      }
+    }
+    if (rules.length || merged.normalized.length)
+      await replaceRuleOperations(db, set, merged.normalized);
+    if (folderDraft)
+      await rebaseFolderOperations(db, set, version, {
+        mergedRules: merged.rules,
+        headRules: head.rules,
+        ownRules,
+        baseFolders,
+        ownFolders,
+        headFolders,
+        folderEdits,
+        draft: folderDraft,
+        folderMoves,
+        localMoves,
+        normalized: merged.normalized,
+      });
+
     if (set.rebase_positions.length)
       await reviewPositions(
         db,

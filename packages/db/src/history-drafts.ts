@@ -1,3 +1,6 @@
+import { revertFolderLayout } from "./history-folders.js";
+import { isDeepStrictEqual } from "node:util";
+import { versionFolders, type FolderLayout } from "./folder-layout.js";
 import { revertPublisher } from "./prepared-revert.js";
 import { rebaseOpenSets } from "./rebase.js";
 import { publicationLock } from "./deployment-plan.js";
@@ -5,7 +8,7 @@ import type { AuditEvent } from "./audit-log.js";
 import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
-import { pastExpiry } from "./rule-operations.js";
+import { pastExpiry, replayRules } from "./rule-operations.js";
 import type { Database } from "./index.js";
 import {
   appendRuleOperations,
@@ -31,7 +34,11 @@ import {
 } from "./object-edits.js";
 
 export type HistoryAction = "restore" | "revert";
-export type HistorySelection = { head: number; zoneIds: string[] };
+export type HistorySelection = {
+  head: number;
+  zoneIds: string[];
+  folders?: Record<string, "restore" | "leave">;
+};
 
 interface CommitSource {
   set_id: string;
@@ -67,6 +74,7 @@ async function historyPlan(
   version: number,
   head: number,
   inverse: CommitSource | undefined,
+  folderDecisions?: NonNullable<HistorySelection["folders"]>,
 ) {
   const retained = inverse && (await retainedEdits(trx, inverse));
   const keys = retained?.keys;
@@ -197,7 +205,16 @@ async function historyPlan(
         : undefined,
     )[0]?.value?.prefixes;
   }
+  const folderRevert =
+    inverse && folderDecisions
+      ? await revertFolders(trx, inverse, head, version, rules, folderDecisions)
+      : undefined;
+  const folderRestore = inverse
+    ? folderRevert?.edits
+    : await restoreFolders(trx, head, version);
   return {
+    folderRestore,
+    folderChoices: folderRevert?.choices ?? [],
     rules,
     objects,
     zoneChanges,
@@ -207,6 +224,118 @@ async function historyPlan(
     latest,
     inventory: stored?.inventory,
   };
+}
+
+async function restoreFolders(
+  db: Kysely<Database>,
+  head: number,
+  version: number,
+) {
+  const [current, target] = await Promise.all([
+    versionFolders(db, head),
+    versionFolders(db, version),
+  ]);
+  return folderHistoryEdits(current, target);
+}
+
+function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
+  const before = new Map(current.folders.map((folder) => [folder.id, folder]));
+  const after = new Map(target.folders.map((folder) => [folder.id, folder]));
+  const byFolder = (layout: FolderLayout) => {
+    const members = new Map<string, string[]>();
+    for (const [ruleId, folderId] of Object.entries(layout.membership)) {
+      const rules = members.get(folderId) ?? [];
+      rules.push(ruleId);
+      members.set(folderId, rules);
+    }
+    for (const rules of members.values()) rules.sort();
+    return members;
+  };
+  const beforeMembers = byFolder(current);
+  const afterMembers = byFolder(target);
+  const edits = [...new Set([...before.keys(), ...after.keys()])].flatMap(
+    (id) => {
+      const prior = before.get(id);
+      const next = after.get(id);
+      const oldMembers = beforeMembers.get(id) ?? [];
+      const newMembers = afterMembers.get(id) ?? [];
+      if (
+        isDeepStrictEqual(prior, next) &&
+        isDeepStrictEqual(oldMembers, newMembers)
+      )
+        return [];
+      const verb = !prior
+        ? "create"
+        : !next
+          ? "delete"
+          : prior.position !== next.position
+            ? "move"
+            : "edit";
+      return [
+        {
+          id,
+          name: next?.name ?? prior?.name ?? "",
+          verb,
+          members: [...new Set([...oldMembers, ...newMembers])],
+        },
+      ];
+    },
+  );
+  return edits.length ? { layout: target, edits } : undefined;
+}
+
+async function revertFolders(
+  db: Kysely<Database>,
+  inverse: CommitSource,
+  head: number,
+  version: number,
+  operations: ReturnType<typeof historyRules>,
+  decisions: NonNullable<HistorySelection["folders"]>,
+) {
+  const [parent, published] = await Promise.all([
+    versionFolders(db, inverse.base_version),
+    versionFolders(db, version),
+  ]);
+  if (isDeepStrictEqual(parent, published)) return undefined;
+  const [parentBase, headBase, current, movedRows] = await Promise.all([
+    baseline(db, inverse.base_version),
+    baseline(db, head),
+    versionFolders(db, head),
+    sql<{ folder_id: string }>`select distinct folder_id from folder_operation
+      where set_id=${inverse.set_id} and revision<=${inverse.revision} and verb='move'`.execute(
+      db,
+    ),
+  ]);
+  const moved = new Set(movedRows.rows.map((row) => row.folder_id));
+  const publishedNames = new Map(
+    published.folders.map((folder) => [folder.id, folder.name]),
+  );
+  const touched = new Set(moved);
+  for (const folder of parent.folders)
+    if (publishedNames.get(folder.id) !== folder.name) touched.add(folder.id);
+  const parentIds = new Set(parent.folders.map((folder) => folder.id));
+  for (const folder of published.folders)
+    if (!parentIds.has(folder.id)) touched.add(folder.id);
+  if (head > version && touched.size) {
+    const later = (
+      await sql<{
+        folder_id: string;
+      }>`select f.folder_id from folder_operation f
+      join version_commit c on c.set_id=f.set_id and f.revision<=c.revision
+      where c.number>${version} and c.number<=${head} and f.verb='move'
+        and f.folder_id=any(${[...touched]}::text[]) limit 1`.execute(db)
+    ).rows[0];
+    if (later) throw new HistoryConflict(later.folder_id);
+  }
+  const { choices, layout } = revertFolderLayout(
+    { layout: parent, rules: parentBase.rules },
+    published,
+    { layout: current, rules: headBase.rules },
+    replayRules(headBase.rules, operations),
+    moved,
+    decisions,
+  );
+  return { choices, edits: folderHistoryEdits(current, layout) };
 }
 
 type Plan = Awaited<ReturnType<typeof historyPlan>>;
@@ -225,7 +354,10 @@ async function historyScopes(
     ]),
   );
   if (plan.internalSpace) scopes.push("instance");
-  if (!plan.rules.length && !plan.objects.length) return scopes;
+  const folderEdits = plan.folderRestore?.edits ?? [];
+  if (folderEdits.some((edit) => !edit.members.length)) scopes.push("instance");
+  if (!plan.rules.length && !plan.objects.length && !folderEdits.length)
+    return scopes;
   // Revert reads only the retained keys when planning. On submission, enrich
   // the affected Rules with Zone geometry, Address groups and Object users.
   const context =
@@ -237,7 +369,11 @@ async function historyScopes(
           kinds: [
             "zone",
             "address",
-            ...(plan.objects.length ? ["rule", "serviceGroup"] : []),
+            ...(plan.objects.length
+              ? ["rule", "serviceGroup"]
+              : folderEdits.length
+                ? ["rule"]
+                : []),
           ],
         });
   const inventory =
@@ -251,8 +387,12 @@ async function historyScopes(
     )?.inventory;
   const ids = plan.objects.map((o) => o.id);
   const touched = new Set(plan.rules.map((r) => r.value.id));
+  const folderMembers = new Set(folderEdits.flatMap((edit) => edit.members));
   const before = [
     ...plan.latest.rules.filter((r) => touched.has(r.id)),
+    ...context.rules.filter(
+      (r) => folderMembers.has(r.id) && !touched.has(r.id),
+    ),
     ...usersOfObjects(context, context.rules, ids),
   ];
   scopes.push(...editScopes(context, before, inventory));
@@ -335,7 +475,42 @@ export async function historyDraft(
         (action === "restore" && version === head)
       )
         return { status: 409, body: { reason: "noChanges" } } as const;
-      const plan = await historyPlan(trx, version, head, inverse);
+      const plan = await historyPlan(
+        trx,
+        version,
+        head,
+        inverse,
+        selection?.folders ?? {},
+      );
+      const visibility =
+        instance || (selection && !plan.folderChoices.length)
+          ? undefined
+          : [
+              await versionVisibility(trx, access, tenant, author, head),
+              await versionVisibility(
+                trx,
+                access,
+                tenant,
+                author,
+                inverse?.base_version ?? version,
+              ),
+            ];
+      const canReadRule = (id: string) =>
+        !visibility || visibility.some((v) => v.rules.has(id));
+      const readableFolderChoices = plan.folderChoices.filter(({ former }) =>
+        former.some(canReadRule),
+      );
+      if (
+        selection &&
+        (readableFolderChoices.length !== plan.folderChoices.length ||
+          plan.folderChoices.some(
+            (choice) => !Object.hasOwn(selection.folders ?? {}, choice.id),
+          ) ||
+          Object.keys(selection.folders ?? {}).some(
+            (id) => !plan.folderChoices.some((choice) => choice.id === id),
+          ))
+      )
+        return { status: 409, body: { reason: "historyConflict" } } as const;
       const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
         plan;
       const expired = rules.find(
@@ -374,18 +549,6 @@ export async function historyDraft(
           },
         } as const;
       if (!selection) {
-        const visibility = instance
-          ? undefined
-          : [
-              await versionVisibility(trx, access, tenant, author, head),
-              await versionVisibility(
-                trx,
-                access,
-                tenant,
-                author,
-                inverse?.base_version ?? version,
-              ),
-            ];
         const readableZones = new Set(
           zoneChanges.flatMap((c) => {
             const z = c.value ?? c.before;
@@ -408,11 +571,19 @@ export async function historyDraft(
                       conflict: z.conflict,
                     },
               ),
+            ...(plan.folderChoices.length && {
+              folders: readableFolderChoices.map(({ id, name, members }) => ({
+                id,
+                name,
+                count: members.filter(canReadRule).length,
+              })),
+            }),
             hasEdits: !!(
               rules.length ||
               objects.length ||
               zoneChanges.some((c) => c.before && c.value) ||
-              internalSpace
+              internalSpace ||
+              plan.folderRestore
             ),
             edits:
               rules.filter(
@@ -424,7 +595,15 @@ export async function historyDraft(
               zoneChanges.filter(
                 (c) => c.before && c.value && readableZones.has(c.id),
               ).length +
-              Number(!!internalSpace && instance),
+              Number(!!internalSpace && instance) +
+              (plan.folderRestore?.edits.filter(
+                (edit) =>
+                  !visibility ||
+                  !edit.members.length ||
+                  edit.members.some((id) =>
+                    visibility.some((v) => v.rules.has(id)),
+                  ),
+              ).length ?? 0),
           },
         } as const;
       }
@@ -451,7 +630,13 @@ export async function historyDraft(
             },
           } as const;
       }
-      if (!rules.length && !objects.length && !zoneOps.length && !internalSpace)
+      if (
+        !rules.length &&
+        !objects.length &&
+        !zoneOps.length &&
+        !internalSpace &&
+        !plan.folderRestore
+      )
         return { status: 409, body: { reason: "noChanges" } } as const;
       const set = await writeHistoryDraft(
         trx,
@@ -555,6 +740,14 @@ async function writeHistoryDraft(
       .execute();
   }
   await appendRuleOperations(trx, set, { tenant, id: author }, rules);
+  if (plan.folderRestore) {
+    const layout = JSON.stringify(plan.folderRestore.layout);
+    for (const edit of plan.folderRestore.edits)
+      await sql`insert into folder_operation(set_id,revision,folder_id,name,verb,layout,members,author_id)
+        values(${set.id},${++set.revision},${edit.id},${edit.name},${edit.verb},${layout}::jsonb,${edit.members},${author})`.execute(
+        trx,
+      );
+  }
   for (const c of zoneOps) {
     await trx
       .insertInto("zone_operation")
@@ -583,7 +776,7 @@ export async function prepareEmergencyRevert(
   ownSubnets: readonly string[],
 ) {
   await publicationLock.execute(trx);
-  const plan = await historyPlan(trx, version, version, source);
+  const plan = await historyPlan(trx, version, version, source, {});
   const reinstated = plan.zoneChanges.flatMap((c) =>
     c.value && !c.before ? [c.value] : [],
   );
