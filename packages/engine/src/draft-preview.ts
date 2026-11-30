@@ -24,6 +24,7 @@ import {
   pinnedAsgMembers,
   versionWriteState,
   WriteOrderError,
+  type ComparePolicyRules,
   type WriteState,
 } from "./write-plan.js";
 import type {
@@ -351,6 +352,7 @@ export function isLayoutOnlyDraft(
 export function computeDraftPreview(
   input: DraftInput,
   translated?: ReturnType<typeof translateDraft>,
+  comparePolicyRules?: ComparePolicyRules,
 ) {
   const { edits, deployed, observedVnets } = input;
   const details = input.imports?.map((entry) => ({
@@ -549,14 +551,19 @@ export function computeDraftPreview(
         preview,
       } as const;
     try {
-      const plan = planWrites(deployed, target, {
-        pinnedVnets: snapshot.inventory.vnets ?? [],
-        asgMembers: pinnedAsgMembers(
-          snapshot.inventory,
-          snapshot.base.addresses,
-        ),
-        observedVnets,
-      });
+      const plan = planWrites(
+        deployed,
+        target,
+        {
+          pinnedVnets: snapshot.inventory.vnets ?? [],
+          asgMembers: pinnedAsgMembers(
+            snapshot.inventory,
+            snapshot.base.addresses,
+          ),
+          observedVnets,
+        },
+        comparePolicyRules,
+      );
       const toolPaths = {
         reviewKey: input.toolPaths.reviewKey,
         ...evaluateToolPaths(
