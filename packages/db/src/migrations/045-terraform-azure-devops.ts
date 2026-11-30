@@ -12,11 +12,11 @@ export async function up(db: Kysely<unknown>) {
   ) where deployment_mode='Terraform'`.execute(db);
   // The previous worker keeps GitHub Environments. It would send an Azure
   // DevOps repository to GitHub, so only a worker that routes providers may
-  // lease one.
+  // lease one. Migration 044 still holds back workers without Overwrite stages.
   await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
     begin
       if exists(select from environment where id=new.environment_id and deployment_mode='Terraform'
-        and (current_setting('nsgfw.terraform_worker',true) is distinct from '040c'
+        and (current_setting('nsgfw.terraform_worker',true) is distinct from '044'
           or (coalesce(terraform_settings->>'provider','GitHub')<>'GitHub'
             and current_setting('nsgfw.terraform_providers',true) is distinct from '045'))) then
         return null;

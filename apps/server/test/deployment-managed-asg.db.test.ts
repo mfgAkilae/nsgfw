@@ -20,10 +20,7 @@ import {
   translationValues,
 } from "../../../packages/db/src/version-values.js";
 import { publishVersion } from "../../../packages/db/src/versions.js";
-import {
-  prepareDeployment,
-  publicationLock,
-} from "../../../packages/db/src/deployment-plan.js";
+import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { withDeploymentLease } from "../../../packages/db/src/deployment-lease.js";
 import { applyManualRecovery } from "../../../packages/db/src/instance-recovery.js";
 import {
@@ -44,7 +41,10 @@ import {
   zone,
 } from "./publication-fixture.js";
 
-const reason = "Managed ASG member steps required.";
+const nicResource = zone.vnetId.replace(
+  "/virtualnetworks/estate",
+  "/networkinterfaces/test-nic",
+);
 const actor = { id: randomUUID(), name: "Deployment fixture" };
 
 function peer(
@@ -100,7 +100,10 @@ async function publish(
       actor,
       { setId, revision: 1, token: "test", description: "Deployment plan" },
       ruleBaseValues(snapshot.base),
-      translationValues(snapshot),
+      [
+        ...translationValues(snapshot),
+        { kind: "setting", id: "settleSeconds", value: 1 },
+      ],
       "0".repeat(64),
       snapshot,
       () => {},
@@ -152,7 +155,7 @@ async function estate() {
     workloads: [
       {
         kind: "nic",
-        id: "test-nic",
+        id: nicResource,
         name: "NIC",
         vnetId: zone.vnetId,
         environmentId: envId,
@@ -215,7 +218,7 @@ async function estate() {
       return { ...n, inbound: [rule, ...n.inbound] };
     }),
   };
-  return { b, c, prefix, peOnly, independent, first, next };
+  return { b, c, prefix, peOnly, independent, first, next, asg };
 }
 
 function runner(connection = db, run = runArmDeployment) {
@@ -250,17 +253,40 @@ async function job(env: string) {
   ).rows[0];
 }
 
-it("holds local and cross-VNet decision changes through Leave, supersession and retry while PE-only and independent writes finish", async () => {
-  const { b, c, prefix, peOnly, independent, next } = await estate();
+async function deployAll(
+  modern: ReturnType<typeof runner>,
+  envs: string[],
+  version: number,
+) {
+  await expect
+    .poll(
+      async () => {
+        for (const env of envs) await modern.deploy(env);
+        return Promise.all(envs.map(async (env) => await job(env)));
+      },
+      { timeout: 30000, interval: 200 },
+    )
+    .toMatchObject(envs.map(() => ({ version, status: "deployed" })));
+}
+
+it("orders local and cross-VNet NSG writes behind the member steps through a Leave while PE-only and independent writes finish", async () => {
+  const { b, c, prefix, peOnly, independent, next, asg } = await estate();
   await publish(1, next);
   const modern = runner();
-  for (const env of [envId, b, c]) await modern.deploy(env);
+  for (const env of [b, c]) await modern.deploy(env);
+  // B's prefix NSG changes a flow of the joining interface's IP and waits
+  // for the member step in the other Environment.
   expect(modern.sent.sort()).toEqual(
     [peOnly.managedNsgId, independent.managedNsgId].sort(),
   );
   expect(await job(c)).toMatchObject({ status: "deployed" });
-  expect(await job(b)).toMatchObject({ status: "failed", error: reason });
-  expect(await job(envId)).toMatchObject({ status: "failed", error: reason });
+  expect(await job(b)).toMatchObject({ status: "waiting" });
+  await deployAll(modern, [envId, b], 1);
+  const sent = modern.sent.map((id) => id.toLowerCase());
+  const at = (id: string) => sent.indexOf(id.toLowerCase());
+  expect(at(asg)).toBeLessThan(at(nicResource));
+  expect(at(nicResource)).toBeLessThan(at(zone.managedNsgId));
+  expect(at(nicResource)).toBeLessThan(at(prefix.managedNsgId));
   const leave: TranslationSnapshot = {
     ...next,
     base: { ...next.base, addresses: [] },
@@ -275,56 +301,28 @@ it("holds local and cross-VNet decision changes through Leave, supersession and 
       return n;
     }),
   };
+  modern.sent.length = 0;
   await publish(2, leave);
-  await withDeploymentLease(db, tenantId, b, (conn, guard) =>
-    prepareDeployment(conn, tenantId, b, guard, new Date().toISOString()),
-  );
-  expect(await job(b)).toMatchObject({ version: 2, status: "running" });
-  await publish(3, leave);
-  await modern.deploy(b);
-  await modern.deploy(envId);
-  const current = await job(b);
-  expect(current).toMatchObject({
-    version: 2,
-    status: "failed",
-    error: reason,
-  });
+  await deployAll(modern, [envId, b], 2);
+  const left = modern.sent.map((id) => id.toLowerCase());
+  const after = (id: string) => left.indexOf(id.toLowerCase());
+  expect(left.filter((id) => id === nicResource.toLowerCase())).toHaveLength(1);
+  expect(after(nicResource)).toBeLessThan(after(zone.managedNsgId));
+  expect(after(nicResource)).toBeLessThan(after(peOnly.managedNsgId));
+  expect(after(zone.managedNsgId)).toBeLessThan(after(asg));
+  expect(left).not.toContain(prefix.managedNsgId.toLowerCase());
+  // The interface keeps an empty row for waits in other Environments.
   expect(
     (
-      await sql`select plan_version from arm_deployment where environment_id=${b} and version=2`.execute(
+      await sql`select kind,value->'asgs' asgs from deployed_member where environment_id=${envId}`.execute(
         db,
       )
     ).rows,
-  ).toEqual([{ plan_version: 3 }]);
-  expect(
-    (
-      await sql`select version,status,error from arm_resource_write where environment_id=${b} and version=2
-    and resource_id=${peOnly.managedNsgId}`.execute(db)
-    ).rows,
-  ).toEqual([{ version: 2, status: "failed", error: reason }]);
-  await sql`insert into arm_deployment_retry values(${b},2,${["nsg:" + prefix.managedNsgId]}::text[])`.execute(
-    db,
-  );
-  await modern.deploy(b);
-  expect(await job(b)).toMatchObject({ status: "failed", error: reason });
-  expect(modern.sent).toHaveLength(2);
-  expect(
-    (
-      await sql`select value->'members' as members from managed_asg_hold where id=${envId} and end_version is null`.execute(
-        db,
-      )
-    ).rows,
-  ).toEqual([
-    {
-      members: [
-        expect.objectContaining({ desired: false, ips: ["10.0.0.10"] }),
-      ],
-    },
-  ]);
-}, 30000);
+  ).toEqual([{ kind: "nic", asgs: [] }]);
+}, 60000);
 
-it("holds an explicit ASG reference for an IPv6-only NIC without creating an IPv4 packet boundary", async () => {
-  const { b, c, next, prefix, peOnly, independent } = await estate();
+it("creates the Managed ASG for an IPv6-only NIC before its NSG reference without a membership write", async () => {
+  const { b, c, next, prefix, peOnly, independent, asg } = await estate();
   const addresses = structuredClone(next.base.addresses);
   const group = addresses[0];
   if (group?.kind !== "managedAsg") throw Error("Missing managed group");
@@ -337,10 +335,13 @@ it("holds an explicit ASG reference for an IPv6-only NIC without creating an IPv
   await publish(1, { ...next, base: { ...next.base, addresses } });
   const modern = runner();
   for (const env of [envId, b, c]) await modern.deploy(env);
-  expect(modern.sent.sort()).toEqual(
-    [prefix.managedNsgId, peOnly.managedNsgId, independent.managedNsgId].sort(),
-  );
-  expect(await job(envId)).toMatchObject({ status: "failed", error: reason });
+  expect(modern.sent).toEqual([
+    asg,
+    zone.managedNsgId,
+    ...[prefix.managedNsgId, peOnly.managedNsgId].sort(),
+    independent.managedNsgId,
+  ]);
+  expect(await job(envId)).toMatchObject({ status: "deployed" });
 }, 30000);
 
 async function drift(env: string, resource: string) {
@@ -369,7 +370,7 @@ async function drift(env: string, resource: string) {
   return { environmentId: env, resourceId: resource, checkedAt: stamp };
 }
 
-it("consumes accepted Overwrites, supersedes a materialized one and returns a stable conflict for a held Deployment", async () => {
+it("consumes accepted Overwrites, supersedes a materialized one and returns a stable conflict while Managed ASG pins are held", async () => {
   const { b, peOnly, prefix, first, next } = await estate();
   const modern = runner();
   await publish(1, first);
@@ -391,10 +392,11 @@ it("consumes accepted Overwrites, supersedes a materialized one and returns a st
   expect(await requestOverwrite(db, tenantId, null, secondRequest)).toBe(202);
   await publish(2, next);
   await modern.deploy(b);
+  // B's prefix NSG waits for the member step of the other Environment.
   expect(await job(b)).toMatchObject({
     version: 2,
-    status: "failed",
-    error: reason,
+    status: "waiting",
+    error: null,
   });
   expect(
     (

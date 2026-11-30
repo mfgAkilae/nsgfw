@@ -355,7 +355,7 @@ type Change =
     }
   | { kind: "details"; id: string; description: string; ticket: string };
 
-async function managementScopes(
+export async function managementScopes(
   db: Db,
   tenant: string,
   id: string,
@@ -368,7 +368,7 @@ async function managementScopes(
     : [];
 }
 
-function administers(
+export function administers(
   grants: AccessGrant[],
   affected: Awaited<ReturnType<typeof managementScopes>>,
 ) {
@@ -378,6 +378,34 @@ function administers(
       (r) => r.scope.startsWith("zone:") && hasRole(grants, "admin", r.path),
     )
   );
+}
+
+/** Approvers and admins of its Affected Zones see a Submitted or Approved
+ * Change set in the Review. An Open one stays with its participants. */
+export async function reviewedChangeSet(
+  db: Db,
+  tenant: string,
+  id: string,
+  grants: AccessGrant[],
+  lock = false,
+) {
+  const set = (
+    await sql<{
+      revision: number;
+      token: string;
+      summary: { status: string } | null;
+    }>`select s.revision,s.xmin::text||':'||u.xmin::text as token,p.summary
+      from change_set s join change_set_submission u on u.set_id=s.id and u.revision=s.revision and not u.policy_pending
+      left join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
+      where s.tenant_id=${tenant} and s.id=${id} and not s.discarded ${lock ? sql`for update of s` : sql``}`.execute(
+      db,
+    )
+  ).rows[0];
+  if (!set) return;
+  const affected = await managementScopes(db, tenant, id, set.revision);
+  return affected.some((r) => hasRole(grants, "approver", r.path))
+    ? { ...set, affected }
+    : undefined;
 }
 
 export async function escalatedToolSets(

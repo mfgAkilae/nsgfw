@@ -1,6 +1,16 @@
 import type { Rule, RuleBase, RuleHit, TableAction } from "@nsgfw/model";
 import { afterDraftWrite } from "./draft-events.js";
 
+const rulesSearch = "#/rules?";
+export function rulesLink(query: string) {
+  return rulesSearch + new URLSearchParams({ q: query }).toString();
+}
+export function rulesQuery(hash: string) {
+  return hash.startsWith(rulesSearch)
+    ? (new URLSearchParams(hash.slice(rulesSearch.length)).get("q") ?? "")
+    : "";
+}
+
 export type LibraryObject = RuleBase[
   "addresses" | "services" | "serviceGroups"][number];
 export interface Option {

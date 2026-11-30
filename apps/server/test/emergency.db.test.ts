@@ -126,7 +126,7 @@ async function rejectEmergency(
   const { number } = publication.json<{ number: number }>();
   const gate = policyGate(
     () => Promise.resolve({ blocked: true, findings }),
-    (v) => waivedPolicyKeys(db, v),
+    (v, f) => waivedPolicyKeys(db, v, f),
   );
   const context = {
     stage: "deployment",

@@ -1097,6 +1097,16 @@ it("onboards Terraform via REST and publishes one bootstrap on concurrent worker
         trx,
       );
     expect(previousTerraform.rows).toEqual([]);
+    // A 040c worker would send an Overwrite stage through the Deployment pre-check.
+    await sql`select set_config('nsgfw.terraform_worker','040c',true)`.execute(
+      trx,
+    );
+    const bootstrapTerraform =
+      await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+      values(${env.id},${randomUUID()},now()+interval '1 minute') returning owner`.execute(
+        trx,
+      );
+    expect(bootstrapTerraform.rows).toEqual([]);
   });
   const jobs = terraformGithubJobs(db, tenantId, git, { get: vi.fn() });
   expect(await jobs.due()).toContainEqual({ id: env.id, tenant_id: tenantId });
@@ -1425,10 +1435,17 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       );
       return rows.length;
     });
-  expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  // Migration 044 still fences a worker without Overwrite stages.
   expect(
     await lease(
       ["nsgfw.terraform_worker", "040c"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "044"],
       ["nsgfw.terraform_providers", "045"],
     ),
   ).toBe(1);
@@ -1539,7 +1556,8 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
   await sql`delete from arm_environment_lease where environment_id=${env.id}`.execute(
     db,
   );
-  expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(1);
+  expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(1);
 });
 
 it("keeps Azure DevOps onboarding off until the migration owner enables it and leaves existing Azure DevOps Environments editable", async () => {

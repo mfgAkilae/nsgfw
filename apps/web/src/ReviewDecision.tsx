@@ -12,6 +12,13 @@ import {
   writerCheckIds,
 } from "./WriterHandover.js";
 import { draftChanged } from "./draft-events.js";
+import {
+  PolicyCheck,
+  WaivedBy,
+  WaiverList,
+  type PrecheckWaiver,
+  type WaiverNote,
+} from "./PrecheckWaivers.js";
 
 export interface ReviewEntry {
   id: string;
@@ -32,9 +39,12 @@ export interface ReviewEntry {
       effect: string;
       displayName?: string;
       reason?: string;
+      waiver?: WaiverNote;
     }[];
     unverifiedDeletes: string[];
   };
+  waivers?: PrecheckWaiver[];
+  canWaive?: boolean;
   canReject: boolean;
   canWithdraw: boolean;
   scopes: {
@@ -87,6 +97,7 @@ export function ReviewDecision({
   description: initialDescription,
   ticket,
   closing,
+  draftPolicyCheck = false,
 }: {
   id: string;
   revision: number;
@@ -95,6 +106,7 @@ export function ReviewDecision({
   description: string;
   ticket: string;
   closing: boolean;
+  draftPolicyCheck?: boolean;
 }) {
   const t = useText(),
     { entries, ready } = useReviews(),
@@ -351,6 +363,7 @@ export function ReviewDecision({
                     {f.effect} · {f.resourceId}
                     {f.displayName && " · " + f.displayName}
                     {f.reason && " · " + f.reason}
+                    {f.waiver && <WaivedBy waiver={f.waiver} />}
                   </li>
                 ))}
                 {entry.policy.unverifiedDeletes.map((id) => (
@@ -360,6 +373,19 @@ export function ReviewDecision({
                 ))}
               </ul>
             </section>
+          )}
+          {entry.canWaive && !draftPolicyCheck ? (
+            <PolicyCheck
+              key={entry.id + String(entry.revision)}
+              set={{ setId: entry.id, revision: entry.revision }}
+            />
+          ) : (
+            entry.waivers && (
+              <section>
+                <h4>{t("precheckWaivers")}</h4>
+                <WaiverList waivers={entry.waivers} />
+              </section>
+            )
           )}
           {entry.proposalCommit && (
             <button

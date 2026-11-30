@@ -2,6 +2,7 @@ import { sql, type Kysely } from "kysely";
 import type { WriteState } from "@nsgfw/engine";
 import type { ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
+import type { DeployedMemberRow } from "./deployment-members.js";
 import { freezeJson, withinJsonBudget } from "./retained-json.js";
 
 type Db = Kysely<Database>;
@@ -14,15 +15,20 @@ type DeployedResource = {
   | { kind: "nsg"; value: WriteState["nsgs"][number] }
   | { kind: "subnet"; value: WriteState["subnets"][number] }
 );
+type DeployedMember = {
+  environment_id: string;
+  resource_id: string;
+  arm_state: ArmTarget;
+} & DeployedMemberRow;
+/** Both relations hold Deployed rows with the same projected columns. */
+type Relation = "deployed_state" | "deployed_member";
+interface Rows {
+  deployed_state: DeployedResource;
+  deployed_member: DeployedMember;
+}
 
 const queryColumns = {
-  deployed_state: [
-    "environment_id",
-    "resource_id",
-    "arm_state",
-    "kind",
-    "value",
-  ],
+  deployed: ["environment_id", "resource_id", "arm_state", "kind", "value"],
   environment: ["id", "tenant_id"],
 };
 const columns = sql`d.environment_id,d.resource_id,d.arm_state,d.kind,d.value`;
@@ -31,6 +37,7 @@ const sort = sql`kind,resource_id`;
 type RelationAddress = { oid: string; names: string[] };
 
 function fromTenant(
+  relation: Relation,
   tenantId: string,
   parents?: { deployed: RelationAddress; environment: RelationAddress },
   parentOnly = false,
@@ -38,7 +45,7 @@ function fromTenant(
   const only = parentOnly ? sql`only ` : sql``;
   const deployed = parents
     ? sql.id(...parents.deployed.names)
-    : sql`deployed_state`;
+    : sql.table(relation);
   const environment = parents
     ? sql.id(...parents.environment.names)
     : sql`environment`;
@@ -46,13 +53,26 @@ function fromTenant(
     where e.tenant_id=${tenantId}`;
 }
 
-function deployedResourcesQuery(tenantId: string) {
-  return sql<DeployedResource>`select ${columns}
-    ${fromTenant(tenantId)} order by d.kind,d.resource_id`;
+function deployedRowsQuery<R extends Relation>(relation: R, tenantId: string) {
+  return sql<Rows[R]>`select ${columns}
+    ${fromTenant(relation, tenantId)} order by d.kind,d.resource_id`;
 }
 
-export async function deployedResources(trx: Db, tenantId: string) {
-  return (await deployedResourcesQuery(tenantId).execute(trx)).rows;
+export async function deployedRows<R extends Relation>(
+  trx: Db,
+  tenantId: string,
+  relation: R,
+) {
+  return (await deployedRowsQuery(relation, tenantId).execute(trx)).rows;
+}
+
+export function deployedResources(trx: Db, tenantId: string) {
+  return deployedRows(trx, tenantId, "deployed_state");
+}
+
+/** The Managed ASGs and memberships member steps confirmed (ADR 0024). */
+export function deployedMembers(trx: Db, tenantId: string) {
+  return deployedRows(trx, tenantId, "deployed_member");
 }
 
 const maxRows = 64_000;
@@ -71,39 +91,39 @@ function sortCollation(relation: RelationAddress, name: string) {
     end`;
 }
 
-async function projection(trx: Db, tenantId: string) {
+async function projection(trx: Db, relation: Relation, tenantId: string) {
   // Hold the ordinary read's relation locks before checking effective RLS.
-  await sql`select 1 from (${deployedResourcesQuery(tenantId)}) resources limit 0`.execute(
+  await sql`select 1 from (${deployedRowsQuery(relation, tenantId)}) resources limit 0`.execute(
     trx,
   );
   const { rows: roots } = await sql<RelationAddress & { relname: string }>`
     select c.oid::text,c.relname,a.object_names as names
     from pg_catalog.pg_class c
     cross join lateral pg_catalog.pg_identify_object_as_address('pg_catalog.pg_class'::regclass,c.oid,0) a
-    where c.oid in (pg_catalog.to_regclass('deployed_state'),pg_catalog.to_regclass('environment'))
+    where c.oid in (pg_catalog.to_regclass(${relation}),pg_catalog.to_regclass('environment'))
       and c.relkind='r' and c.relpersistence='p'
       and c.relam=(select oid from pg_catalog.pg_am where amname='heap')
       and pg_catalog.current_setting('transaction_isolation') in ('repeatable read','serializable')
       and pg_catalog.pg_current_xact_id_if_assigned() is null
       and pg_catalog.has_table_privilege(c.oid,'SELECT')
       and not pg_catalog.row_security_active(c.oid)`.execute(trx);
-  const deployed = roots.find((row) => row.relname === "deployed_state");
+  const deployed = roots.find((row) => row.relname === relation);
   const environment = roots.find((row) => row.relname === "environment");
   if (!deployed || !environment) return;
 
   // Resolve attributes and collations against the same fixed relations as
   // the candidate read. Reject an attribute address from another relation.
   const attributes = [
-    [deployed, queryColumns.deployed_state],
+    [deployed, queryColumns.deployed],
     [environment, queryColumns.environment],
   ] as const;
-  const fields = attributes.flatMap(([relation, names]) =>
+  const fields = attributes.flatMap(([table, names]) =>
     names.map(
       (name) => sql`(select pg_catalog.json_build_array(
-        a.objid,a.objsubid,pg_catalog.pg_typeof(${columnExpression(relation, name)})::oid
+        a.objid,a.objsubid,pg_catalog.pg_typeof(${columnExpression(table, name)})::oid
       )::text from pg_catalog.pg_get_object_address(
-        'table column',array_append(${relation.names}::text[],${name}::text),array[]::text[]
-      ) a where a.objid=${relation.oid}::oid)`,
+        'table column',array_append(${table.names}::text[],${name}::text),array[]::text[]
+      ) a where a.objid=${table.oid}::oid)`,
     ),
   );
   const {
@@ -150,18 +170,22 @@ function boundParents(binding: Projection) {
     and e.tableoid=${binding.environment.oid}::oid`;
 }
 
-function ordinaryRowCount(tenantId: string, binding: Projection) {
+function ordinaryRowCount(
+  relation: Relation,
+  tenantId: string,
+  binding: Projection,
+) {
   // Check the current unqualified names and the row origins of the
   // inheritance-expanded join in this statement. Both optimized reads
   // use the same qualified names, so a shadow view need not expose tableoid.
   // Keep column access checks on the ordinary projection as well.
   return sql`select count(*) from (
       select ${columns},d.tableoid as deployed_oid,e.tableoid as environment_oid
-      ${fromTenant(tenantId, binding)}
+      ${fromTenant(relation, tenantId, binding)}
     ) ordinary
     having bool_and(deployed_oid=${binding.deployed.oid}::oid
       and environment_oid=${binding.environment.oid}::oid)
-    and pg_catalog.to_regclass('deployed_state')=${binding.deployed.oid}::oid
+    and pg_catalog.to_regclass(${relation})=${binding.deployed.oid}::oid
     and pg_catalog.to_regclass('environment')=${binding.environment.oid}::oid
     and not pg_catalog.row_security_active(${binding.deployed.oid}::oid)
     and not pg_catalog.row_security_active(${binding.environment.oid}::oid)`;
@@ -172,33 +196,45 @@ function eligible(binding: Projection) {
   return sql`d.xmin::text::bigint<${binding.oldest}`;
 }
 
-async function tupleSignature(trx: Db, tenantId: string, binding: Projection) {
+async function tupleSignature(
+  trx: Db,
+  relation: Relation,
+  tenantId: string,
+  binding: Projection,
+) {
   const {
     rows: [snapshot],
   } = await sql<{ signature: string }>`
     with tuples as (
       select ${identity} as identity,${eligible(binding)} as eligible,d.kind,d.resource_id
-      ${fromTenant(tenantId, binding, true)} and ${boundParents(binding)}
+      ${fromTenant(relation, tenantId, binding, true)} and ${boundParents(binding)}
       order by ${sort} limit ${maxRows + 1}
     )
     select string_agg(identity, ',' order by ${sort}) as signature
     from tuples
     having count(*)<=${maxRows} and bool_and(eligible)
-      and count(*)=(${ordinaryRowCount(tenantId, binding)})`.execute(trx);
+      and count(*)=(${ordinaryRowCount(relation, tenantId, binding)})`.execute(
+    trx,
+  );
   return snapshot?.signature;
 }
 
-async function loadResources(trx: Db, tenantId: string, binding: Projection) {
+async function loadRows<R extends Relation>(
+  trx: Db,
+  relation: R,
+  tenantId: string,
+  binding: Projection,
+) {
   // Let PostgreSQL count the selected parents without spooling their JSON.
   // The count, row origins and returned payload share the statement snapshot.
   const { rows } = await sql<
-    DeployedResource & { identity: string; eligible: boolean }
+    Rows[R] & { identity: string; eligible: boolean }
   >`with observed as not materialized (
       select ${columns},${identity} as identity,${eligible(binding)} as eligible
-      ${fromTenant(tenantId, binding, true)} and ${boundParents(binding)}
+      ${fromTenant(relation, tenantId, binding, true)} and ${boundParents(binding)}
     )
     select * from observed
-    where (select count(*) from observed)=(${ordinaryRowCount(tenantId, binding)})
+    where (select count(*) from observed)=(${ordinaryRowCount(relation, tenantId, binding)})
     order by ${sort}`.execute(trx);
   if (!rows.length) return;
   const identities: string[] = [];
@@ -206,7 +242,7 @@ async function loadResources(trx: Db, tenantId: string, binding: Projection) {
   const resources = rows.map(({ identity, eligible, ...resource }) => {
     if (compatible && eligible) identities.push(identity);
     else compatible = false;
-    return resource;
+    return resource as unknown as Rows[R];
   });
   return {
     resources,
@@ -216,12 +252,21 @@ async function loadResources(trx: Db, tenantId: string, binding: Projection) {
 
 /** One bounded observation per Preview worker. The caller holds a repeatable-read transaction. */
 export function previewDeployedResourcesReader() {
+  return previewDeployedRowsReader("deployed_state");
+}
+
+/** Deployed membership for the member-step validation of a Preview. */
+export function previewDeployedMembersReader() {
+  return previewDeployedRowsReader("deployed_member");
+}
+
+export function previewDeployedRowsReader<R extends Relation>(relation: R) {
   let retained:
     | {
         tenant: string;
         projection: string;
         signature: string;
-        resources: DeployedResource[];
+        resources: Rows[R][];
       }
     | undefined;
   let expiry: NodeJS.Timeout | undefined;
@@ -230,19 +275,22 @@ export function previewDeployedResourcesReader() {
     retained = undefined;
   }
   async function readCandidate(trx: Db, tenant: string) {
-    const binding = await projection(trx, tenant);
+    const binding = await projection(trx, relation, tenant);
     if (!binding) {
       clear();
       return;
     }
     const cached = retained;
     if (cached?.tenant === tenant && cached.projection === binding.key) {
-      const signature = await tupleSignature(trx, tenant, binding);
-      if (retained === cached && signature === cached.signature)
+      const signature = await tupleSignature(trx, relation, tenant, binding);
+      if (retained === cached && signature === cached.signature) {
+        // Reuse extends retention. The tuple signature is checked every read.
+        expiry?.refresh();
         return cached.resources;
+      }
     }
     clear();
-    const loaded = await loadResources(trx, tenant, binding);
+    const loaded = await loadRows(trx, relation, tenant, binding);
     if (!loaded) return;
     const { resources, signature } = loaded;
     if (
@@ -260,12 +308,12 @@ export function previewDeployedResourcesReader() {
   return async (trx: Db, tenant: string) => {
     if (!trx.isTransaction) {
       clear();
-      return deployedResources(trx, tenant);
+      return deployedRows(trx, tenant, relation);
     }
     // A schema can be renamed while the transaction holds its table locks.
     // Keep the caller's snapshot usable if a captured name no longer resolves.
     await sql`savepoint preview_deployed_candidate`.execute(trx);
-    let resources: DeployedResource[] | undefined;
+    let resources: Rows[R][] | undefined;
     try {
       resources = await readCandidate(trx, tenant);
     } catch (error) {
@@ -279,6 +327,6 @@ export function previewDeployedResourcesReader() {
       await sql`rollback to savepoint preview_deployed_candidate`.execute(trx);
     }
     await sql`release savepoint preview_deployed_candidate`.execute(trx);
-    return resources ?? deployedResources(trx, tenant);
+    return resources ?? deployedRows(trx, tenant, relation);
   };
 }

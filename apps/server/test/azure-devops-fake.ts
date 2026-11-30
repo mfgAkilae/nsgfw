@@ -9,6 +9,8 @@ interface Commit {
   treeId: string;
   parents: string[];
   comment: string;
+  author: string;
+  date: string;
   files: Map<string, { mode: string; objectId: string }>;
 }
 
@@ -93,12 +95,60 @@ export function azureDevOpsFake(
     return id;
   }
 
-  function commit(files: Commit["files"], parents: string[], comment: string) {
+  function commit(
+    files: Commit["files"],
+    parents: string[],
+    comment: string,
+    author = "nsgfw",
+  ) {
     const entries = [...files].sort(([a], [b]) => a.localeCompare(b));
     const treeId = sha1("tree", JSON.stringify(entries));
+    const date = new Date(Date.UTC(2026, 0, 1) + sequence * 60_000);
     const id = sha1(treeId, parents.join(","), comment, String(sequence++));
-    commits.set(id, { treeId, parents, comment, files: new Map(files) });
+    commits.set(id, {
+      treeId,
+      parents,
+      comment,
+      author,
+      date: date.toISOString(),
+      files: new Map(files),
+    });
     return id;
+  }
+
+  /** The newest first-parent commits from a version that changed a path. */
+  function history(url: URL) {
+    const path = url.searchParams.get("searchCriteria.itemPath") ?? "";
+    const version =
+      url.searchParams.get("searchCriteria.itemVersion.version") ?? "";
+    const type = url.searchParams.get("searchCriteria.itemVersion.versionType");
+    const top = Number(url.searchParams.get("searchCriteria.$top") ?? 100);
+    let sha =
+      type === "commit"
+        ? version
+        : type === "branch"
+          ? refs.get("refs/heads/" + version)
+          : undefined;
+    if (!path.startsWith("/") || !sha || !commits.has(sha)) return status(404);
+    const value = [];
+    while (sha && value.length < top) {
+      const current = commits.get(sha);
+      if (!current) break;
+      const parent = current.parents[0];
+      const before = parent
+        ? commits.get(parent)?.files.get(path.slice(1))
+        : undefined;
+      const after = current.files.get(path.slice(1));
+      if (before?.objectId !== after?.objectId || before?.mode !== after?.mode)
+        value.push({
+          commitId: sha,
+          author: { name: current.author, date: current.date },
+          committer: { name: current.author, date: current.date },
+          comment: current.comment,
+        });
+      sha = parent;
+    }
+    return json({ count: value.length, value });
   }
 
   refs.set(
@@ -393,6 +443,8 @@ export function azureDevOpsFake(
           : {},
       );
     }
+    if (resource === "commits" && id === undefined && method === "GET")
+      return history(url);
     if (resource === "commits" && id && method === "GET") {
       const found = commits.get(id);
       return found

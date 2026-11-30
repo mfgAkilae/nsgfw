@@ -54,6 +54,7 @@ export async function scopeNodes(db: Db, tenant: string) {
 export function activePrincipal(
   tenant: string,
   actor: AccessActor | ScheduledActor,
+  currentMembership = false,
 ) {
   if ("scheduleId" in actor)
     return sql`select ${actor.id}::text as object_id,${actor.kind}::text as kind,
@@ -65,8 +66,13 @@ export function activePrincipal(
   return "sessionHash" in actor
     ? sql`
       select object_id,instance_admin,'user' as kind,
-        case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end as groups
-      from auth_session where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
+        ${
+          currentMembership
+            ? sql`(select m.groups from bearer_membership m where m.tenant_id=s.tenant_id and m.object_id=case when pg_input_is_valid(s.object_id,'uuid') then s.object_id::uuid end
+          and m.checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() for share)`
+            : sql`case when group_checked_at > clock_timestamp()-interval '15 minutes' then group_ids end`
+        } as groups
+      from auth_session s where tenant_id=${tenant} and session_hash=${actor.sessionHash} and object_id=${actor.id}
         and least(expires_at,idle_until)>clock_timestamp() for share`
     : sql`
       select ${actor.id}::text as object_id,${actor.instanceAdmin}::boolean as instance_admin,
@@ -80,17 +86,12 @@ function grantsQuery(
   actor: AccessActor | ScheduledActor,
   currentMembership = false,
 ) {
-  const groups =
-    currentMembership && "sessionHash" in actor
-      ? sql`(select m.groups from bearer_membership m where m.tenant_id=${tenant} and m.object_id=case when pg_input_is_valid(s.object_id,'uuid') then s.object_id::uuid end
-        and m.checked_at between clock_timestamp()-interval '15 minutes' and clock_timestamp() for share)`
-      : sql`s.groups`;
   return sql<AccessGrant>`
-    with active as (${activePrincipal(tenant, actor)})
+    with active as (${activePrincipal(tenant, actor, currentMembership)})
     select 'instance' as scope,'admin' as role from active where instance_admin
     union all select a.scope,a.role from scope_assignment a join active s on
       (a.kind=s.kind and a.principal_id::text=lower(s.object_id)) or
-      (a.kind='group' and a.principal_id::text=any(${groups}::text[]))
+      (a.kind='group' and a.principal_id::text=any(s.groups::text[]))
     where a.tenant_id=${tenant} and (a.scope='instance' or exists
       (select 1 from access_scope n where n.tenant_id=a.tenant_id and n.key=a.scope))`;
 }

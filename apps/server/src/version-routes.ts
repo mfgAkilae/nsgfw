@@ -6,6 +6,9 @@ import {
   scheduleNotices,
   type ScheduleTime,
   draftPolicyCheck,
+  grantPrecheckWaiver,
+  readPrecheckWaivers,
+  withdrawPrecheckWaiver,
   lockedReceipt,
   decideEmergency,
   emergencyReviews,
@@ -96,6 +99,105 @@ export function versionRoutes(
         options.paths,
       );
       return reply.code(result.status).send(result.body);
+    },
+  );
+  const digest = { type: "string", pattern: "^[0-9a-f]{64}$" };
+  const setParams = {
+    type: "object",
+    properties: { id: { type: "string", format: "uuid" } },
+    required: ["id"],
+  };
+  app.get<{ Params: { id: string } }>(
+    "/api/change-sets/:id/precheck-waivers",
+    { schema: { params: setParams } },
+    async (req, reply) => {
+      const result = await readPrecheckWaivers(
+        db,
+        tenantId,
+        actor(req),
+        req.params.id,
+      );
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send(result.body);
+    },
+  );
+  app.post<{
+    Params: { id: string };
+    Body: { revision: number; keys: string[]; reason: string };
+  }>(
+    "/api/change-sets/:id/precheck-waivers",
+    {
+      schema: {
+        params: setParams,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["revision", "keys", "reason"],
+          properties: {
+            revision: { ...integer, minimum: 1 },
+            keys: {
+              type: "array",
+              items: digest,
+              minItems: 1,
+              maxItems: 100,
+            },
+            reason: { type: "string", pattern: "\\S", maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const who = actor(req);
+      if (!("sessionHash" in who) || !hasRole(who.grants, "admin"))
+        return reply.code(403).send({ reason: "adminRequired" });
+      if (!options.checkPlannedPolicies) return reply.code(503).send();
+      const result = await grantPrecheckWaiver(
+        db,
+        tenantId,
+        who,
+        req.params.id,
+        req.body.revision,
+        req.body.keys,
+        req.body.reason,
+        options.checkPlannedPolicies,
+        options.paths,
+      );
+      return reply
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
+    },
+  );
+  app.delete<{ Params: { id: string; waiver: string } }>(
+    "/api/change-sets/:id/precheck-waivers/:waiver",
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            waiver: digest,
+          },
+          required: ["id", "waiver"],
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = actor(req);
+      if (!("sessionHash" in who) || !hasRole(who.grants, "admin"))
+        return reply.code(403).send({ reason: "adminRequired" });
+      const result = await withdrawPrecheckWaiver(
+        db,
+        tenantId,
+        who,
+        req.params.id,
+        req.params.waiver,
+      );
+      return reply
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
     },
   );
   app.post<{ Params: { id: string; revision: number } }>(

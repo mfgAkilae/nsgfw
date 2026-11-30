@@ -34,7 +34,7 @@ export async function checkPolicyRestrictions(
 ): Promise<PolicyFinding[]> {
   const target = operation.method === "PUT" ? operation.target : null;
   const match =
-    /^(\/subscriptions\/[\da-f-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+)\/providers\/Microsoft\.Network\/(networkSecurityGroups\/([\w.-]+)|virtualNetworks\/[\w.-]+\/subnets\/([\w.-]+))$/iu.exec(
+    /^(\/subscriptions\/[\da-f-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+)\/providers\/Microsoft\.Network\/((networkSecurityGroups|applicationSecurityGroups|networkInterfaces)\/([\w.-]+)|virtualNetworks\/[\w.-]+\/subnets\/([\w.-]+))$/iu.exec(
       resourceId,
     );
   if (
@@ -42,15 +42,22 @@ export async function checkPolicyRestrictions(
     resourceId.split("/").some((part) => part === "." || part === "..")
   )
     throw new Error("Invalid policy target.");
-  const scope = match[4]
+  const scope = match[5]
     ? resourceId.slice(0, resourceId.toLowerCase().lastIndexOf("/subnets/"))
     : match[1];
+  const types: Record<string, string> = {
+    networksecuritygroups: "networkSecurityGroups",
+    applicationsecuritygroups: "applicationSecurityGroups",
+    networkinterfaces: "networkInterfaces",
+  };
   const content = {
     ...(target ? armWritePayload(live, target) : (live ?? {})),
-    name: match[3] ?? match[4],
+    name: match[4] ?? match[5],
     type:
       "Microsoft.Network/" +
-      (match[4] ? "virtualNetworks/subnets" : "networkSecurityGroups"),
+      (match[5]
+        ? "virtualNetworks/subnets"
+        : (types[match[3]?.toLowerCase() ?? ""] ?? "networkSecurityGroups")),
   };
   const response = await read(
     new URL(

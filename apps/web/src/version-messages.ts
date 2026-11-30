@@ -22,6 +22,8 @@ export const versionMessages = {
     emergencyReason: "Emergency reason",
     waiveFinding: "Waive this finding",
     waiverReason: "Waiver reason",
+    waiversInForce: "Pre-check waivers in force",
+    waiversNoLongerApply: "Pre-check waivers that no longer apply",
     approveAfterwards: "Approve afterwards",
     emergencyUnavailable:
       "Emergency Commit requires Admin in every Scope missing Approval and a current Policy check.",
@@ -61,6 +63,8 @@ export const versionMessages = {
     commitRebase:
       "A newer Version exists. Your Change set is preserved and needs a Rebase.",
     commitApproval: "This Change set requires Approval.",
+    commitWaiversChanged:
+      "A Pre-check waiver was granted or withdrawn during the pre-check. Commit again.",
     versionFailure: "Could not load or save the Version data.",
     versionCompare: "Compare Versions",
     versionFrom: "From Version",
@@ -107,6 +111,8 @@ export const versionMessages = {
     emergencyReason: "Begründung für den Emergency Commit",
     waiveFinding: "Waiver für dieses Finding erteilen",
     waiverReason: "Begründung für den Waiver",
+    waiversInForce: "Gültige Pre-Check Waivers",
+    waiversNoLongerApply: "Pre-Check Waivers, die nicht mehr gelten",
     approveAfterwards: "Nachträglich freigeben",
     emergencyUnavailable:
       "Der Emergency Commit erfordert Admin in jedem Scope mit fehlender Approval und einen aktuellen Policy-Check.",
@@ -147,6 +153,8 @@ export const versionMessages = {
     commitRebase:
       "Eine neuere Version liegt vor. Das Change set bleibt erhalten und braucht einen Rebase.",
     commitApproval: "Dieses Change set braucht ein Approval.",
+    commitWaiversChanged:
+      "Während des Pre-Checks wurde ein Pre-Check Waiver erteilt oder zurückgezogen. Bitte erneut committen.",
     versionFailure:
       "Die Version-Daten konnten nicht geladen oder gespeichert werden.",
     versionCompare: "Versions vergleichen",

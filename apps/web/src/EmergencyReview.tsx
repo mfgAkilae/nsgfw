@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { draftChanged } from "./draft-events.js";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
+import type { WaiverNote } from "./PrecheckWaivers.js";
 import {
   StepUpDialog,
   type StepUpChallenge,
@@ -193,6 +194,7 @@ export interface EmergencyPolicy {
     ruleId?: string | null;
     displayName?: string;
     reason?: string;
+    waiver?: WaiverNote;
   }[];
 }
 

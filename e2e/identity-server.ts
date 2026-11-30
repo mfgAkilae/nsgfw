@@ -33,6 +33,7 @@ import {
   zoneRules,
   refreshRuleHits,
   runRuleExpiry,
+  waivedPolicyKeys,
 } from "../packages/db/dist/index.js";
 import { saveSecurityLayers } from "../packages/db/dist/security-layers.js";
 import { seedCoverage, coverageGroup, homeVnet } from "./coverage-fixture.ts";
@@ -1035,7 +1036,9 @@ const app = await buildAppServer(undefined, {
     ),
   paths: fixturePaths,
   commitPrecheck: plannedPolicies
-    ? policyGate(plannedPolicies)
+    ? policyGate(plannedPolicies, (context, findings) =>
+        waivedPolicyKeys(runtime, context, findings),
+      )
     : () => Promise.resolve(null),
   db: runtime,
   ...(certificatePath && { certificatePath }),
@@ -1122,6 +1125,8 @@ const app = await buildAppServer(undefined, {
     close: () =>
       Promise.reject(new Error("This fixture has no Terraform worker")),
     mergeWhenAllowed: () =>
+      Promise.reject(new Error("This fixture has no Terraform worker")),
+    changedFiles: () =>
       Promise.reject(new Error("This fixture has no Terraform worker")),
   },
   accessContact: "access@example.test",
@@ -1294,6 +1299,44 @@ if (onboarding)
       return {};
     },
   );
+if (deploymentFixture)
+  app.post("/fixture/held-expiry", async () => {
+    const expiryDate = "2099-06-30";
+    await withFixturePublicationLock(db, (transaction) =>
+      transaction
+        .insertInto("rule_base_value")
+        .values({
+          kind: "rule",
+          id: "expiring-allow",
+          first_version: 0,
+          end_version: null,
+          value: JSON.stringify({
+            id: "expiring-allow",
+            name: "Expiring allow",
+            source: [zone.id],
+            destination: [zone.id],
+            service: [anyService.id],
+            action: "allow",
+            enabled: true,
+            comment: "",
+            ticketReference: "",
+            owner: { kind: "group", id: "fixture-owners" },
+            expiryDate,
+          }),
+        })
+        .execute(),
+    );
+    const { recordHeldExpiry } =
+      await import("../packages/db/test/expiry-access-fixture.ts");
+    await recordHeldExpiry(
+      db,
+      tenantId,
+      "expiring-allow",
+      expiryDate,
+      "closingToolPath",
+    );
+    return {};
+  });
 
 if (inboxProposals) {
   app.post("/fixture/inventory-adopt", async () => {

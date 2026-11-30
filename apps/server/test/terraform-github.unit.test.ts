@@ -316,3 +316,61 @@ it("lists the files a merge commit changed against its first parent from complet
     "Invalid repository revision",
   );
 });
+
+it("reads the newest commit of a Data contract file at the pinned base revision", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "main" };
+  const sha = "c".repeat(40);
+  const requests: URL[] = [];
+  const provider = vi.fn<typeof fetch>((input) => {
+    const url = new URL(href(input));
+    if (url.pathname.endsWith("/installation")) return json({ id: 1 });
+    if (url.pathname.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    requests.push(url);
+    if (url.pathname === "/repos/test/terraform/commits")
+      return json(
+        url.searchParams.get("path") === "envs/a/nsgfw.contract.json"
+          ? [
+              {
+                sha,
+                author: { login: "j-doe" },
+                commit: {
+                  author: { name: "J. Doe", date: "2026-11-30T07:00:00Z" },
+                  committer: { date: "2026-11-30T08:00:00Z" },
+                },
+              },
+            ]
+          : [],
+      );
+    throw new Error("Unexpected GitHub request " + url.pathname);
+  });
+  const git = githubApp({
+    appId: "613",
+    privateKeySecret: "fake",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    fetch: provider,
+    now: () => Date.parse("2030-01-01"),
+  });
+  const base = "b".repeat(40);
+  await expect(
+    git.lastCommit?.(repo, "envs/a/nsgfw.contract.json", base),
+  ).resolves.toEqual({
+    sha,
+    author: "j-doe",
+    committedAt: "2026-11-30T08:00:00Z",
+  });
+  expect(requests[0]?.searchParams.get("sha")).toBe(base);
+  expect(requests[0]?.searchParams.get("per_page")).toBe("1");
+  await expect(git.lastCommit?.(repo, "other.json")).resolves.toBeNull();
+  expect(requests[1]?.searchParams.get("sha")).toBe("main");
+  await expect(
+    git.lastCommit?.(repo, "envs/a/nsgfw.contract.json", "main"),
+  ).rejects.toThrow("Invalid repository revision");
+});

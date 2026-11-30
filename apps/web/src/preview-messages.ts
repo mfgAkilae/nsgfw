@@ -7,6 +7,26 @@ export const previewMessages = {
     policyDenied: "Azure Policy blocks this Commit.",
     policyInformation: "Informational Policy findings",
     noPolicyFindings: "No Policy findings.",
+    policyWaived:
+      "Every deny finding has a Pre-check waiver. Azure decides on the write.",
+    precheckWaivers: "Pre-check waivers",
+    waiveDialog: "Waive…",
+    waiverDialogTitle: "Pre-check waiver",
+    waiverExplanation:
+      "The waiver lets the deny findings of this assignment on this resource through for this Change set. The tool then sends the write, and Azure decides: where the policy denies it, the write fails with RequestDisallowedByPolicy. The Approvals stay, and the waiver survives a Rebase while Azure reports exactly these findings. A later waiver for the same assignment and resource replaces it.",
+    waiverFindings: "Waived findings",
+    waiverResource: "Resource",
+    waiverChangeSet: "Change set",
+    grantWaiver: "Grant waiver",
+    cancelWaiver: "Cancel",
+    waivedBy: "Waived by {name} · {reason}",
+    withdrawWaiver: "Withdraw waiver",
+    waiverNoLongerApplies:
+      "No longer applies: the latest pre-check reported other deny findings for this assignment and resource.",
+    waiverFailed:
+      "The waiver was not saved. Check Azure Policy again and retry.",
+    waiverAdminRequired:
+      "Only an admin of an Affected Zone of this Change set can grant or withdraw a Pre-check waiver.",
     computingPreview: "Computing Preview…",
     previewUnavailable: "Preview unavailable. Retrying…",
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
@@ -17,6 +37,9 @@ export const previewMessages = {
     updateNsg: "Update NSG",
     associateSubnet: "Update subnet association",
     deleteNsg: "Delete NSG",
+    createAsg: "Create Managed ASG",
+    deleteAsg: "Delete Managed ASG",
+    updateNic: "Update ASG membership",
     reviewDraft: "Review",
     closeReview: "Close Review",
     previewEditsTitle: "Edits",
@@ -27,6 +50,11 @@ export const previewMessages = {
     previewInvalid: "The saved inputs cannot be translated.",
     previewMissing: "The Deployed state of a resource is missing.",
     previewCycle: "The write order has a cycle.",
+    previewMemberSteps:
+      "A member step fails in some combination of its ASG membership changes. Split the Change set into two Commits.",
+    previewMemberLimit:
+      "A member step has more than 4,096 combinations for one pair of endpoints. Split the Change set into two Commits.",
+    previewMemberStep: "Member step {step}",
     previewLimit: "{id} exceeds {limit} ({count} of {max}).",
     previewMissingPe: "{id} needs private endpoint inventory.",
     previewName: "{id} has an invalid or duplicate NSG rule name ({name}).",
@@ -45,6 +73,26 @@ export const previewMessages = {
     policyDenied: "Azure Policy blockiert diesen Commit.",
     policyInformation: "Informative Policy Findings",
     noPolicyFindings: "Keine Policy Findings.",
+    policyWaived:
+      "Jedes Deny Finding hat einen Pre-Check Waiver. Azure entscheidet über den Write.",
+    precheckWaivers: "Pre-Check Waivers",
+    waiveDialog: "Waiver erteilen…",
+    waiverDialogTitle: "Pre-Check Waiver",
+    waiverExplanation:
+      "Der Waiver lässt die Deny Findings dieses Assignments auf dieser Resource für dieses Change set durch. Das Tool sendet dann den Write, und Azure entscheidet: Lehnt die Policy ihn ab, scheitert der Write mit RequestDisallowedByPolicy. Die Approvals bleiben, und der Waiver überlebt einen Rebase, solange Azure genau diese Findings meldet. Ein späterer Waiver für dasselbe Assignment und dieselbe Resource ersetzt ihn.",
+    waiverFindings: "Betroffene Findings",
+    waiverResource: "Resource",
+    waiverChangeSet: "Change set",
+    grantWaiver: "Waiver erteilen",
+    cancelWaiver: "Abbrechen",
+    waivedBy: "Waiver von {name} · {reason}",
+    withdrawWaiver: "Waiver zurückziehen",
+    waiverNoLongerApplies:
+      "Gilt nicht mehr: Der letzte Pre-Check hat für dieses Assignment und diese Resource andere Deny Findings gemeldet.",
+    waiverFailed:
+      "Der Waiver wurde nicht gespeichert. Prüfe Azure Policy erneut und versuche es noch einmal.",
+    waiverAdminRequired:
+      "Nur ein Admin einer betroffenen Zone dieses Change sets kann einen Pre-Check Waiver erteilen oder zurückziehen.",
     computingPreview: "Preview wird berechnet…",
     previewUnavailable: "Preview nicht verfügbar. Neuer Versuch läuft…",
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",
@@ -55,6 +103,9 @@ export const previewMessages = {
     updateNsg: "NSG ändern",
     associateSubnet: "Subnet Association ändern",
     deleteNsg: "NSG löschen",
+    createAsg: "Managed ASG anlegen",
+    deleteAsg: "Managed ASG löschen",
+    updateNic: "ASG Membership ändern",
     reviewDraft: "Review",
     closeReview: "Review schließen",
     previewEditsTitle: "Edits",
@@ -65,6 +116,11 @@ export const previewMessages = {
     previewInvalid: "Die gespeicherten Inputs lassen sich nicht übersetzen.",
     previewMissing: "Der Deployed State einer Resource fehlt.",
     previewCycle: "Der Write-Plan enthält einen Cycle.",
+    previewMemberSteps:
+      "Ein Member Step scheitert in einer Kombination seiner ASG-Membership-Änderungen. Teile das Change set auf zwei Commits auf.",
+    previewMemberLimit:
+      "Ein Member Step hat mehr als 4.096 Kombinationen für ein Endpoint-Paar. Teile das Change set auf zwei Commits auf.",
+    previewMemberStep: "Member Step {step}",
     previewLimit: "{id} überschreitet {limit} ({count} von {max}).",
     previewMissingPe: "Für {id} fehlt das Private-Endpoint-Inventory.",
     previewName:

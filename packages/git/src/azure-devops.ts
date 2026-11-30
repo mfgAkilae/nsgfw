@@ -455,6 +455,37 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
         throw error;
       }
     },
+    async lastCommit(repository, path, revision) {
+      if (revision !== undefined && !isSha(revision))
+        throw new Error("Invalid repository revision");
+      const listing = await json<{
+        value?: {
+          commitId?: unknown;
+          author?: { name?: string; date?: string } | null;
+          committer?: { date?: string } | null;
+        }[];
+      }>(
+        api(repository, "commits", {
+          "searchCriteria.itemPath": "/" + path,
+          "searchCriteria.itemVersion.version":
+            revision ?? repository.baseBranch,
+          "searchCriteria.itemVersion.versionType": revision
+            ? "commit"
+            : "branch",
+          "searchCriteria.$top": "1",
+        }),
+      );
+      if (!Array.isArray(listing.value))
+        throw new Error("Invalid Azure DevOps commit listing");
+      const [latest] = listing.value;
+      if (!latest) return null;
+      if (!isSha(latest.commitId)) throw new Error("Invalid repository commit");
+      return {
+        sha: latest.commitId,
+        author: latest.author?.name ?? null,
+        committedAt: latest.committer?.date ?? latest.author?.date ?? null,
+      };
+    },
     async allowsAutoMerge(repository) {
       // Azure DevOps offers auto-complete on every repository.
       await repositoryId(repository);

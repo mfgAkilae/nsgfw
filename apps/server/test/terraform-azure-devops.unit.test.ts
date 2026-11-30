@@ -4,6 +4,7 @@ import {
   AzureDevOpsError,
   GitProviderUnavailable,
   gitProviders,
+  type RepositoryWriter,
 } from "@nsgfw/git";
 import {
   azureDevOpsFake,
@@ -510,6 +511,75 @@ it("lists every file a merge changed against its first parent, across all commit
   await expect(git.changedFiles(repo, "main")).rejects.toThrow(
     "Invalid repository revision",
   );
+});
+
+it("reads the newest commit that changed a Data contract file at a revision, also through the provider router", async () => {
+  const path = "roots/a/nsgfw.contract.json";
+  const { fake, git, repo } = setup({ [path]: contract, "README.md": "a\n" });
+  const initial = fake.head("main");
+  if (!initial) throw new Error("Missing base");
+  const entry = (content: string) => ({
+    mode: "100644",
+    objectId: fake.blob(content),
+  });
+  const edited = fake.commit(
+    new Map([
+      [path, entry("{}\n")],
+      ["README.md", entry("a\n")],
+    ]),
+    [initial],
+    "Hand edit",
+    "J. Doe",
+  );
+  const unrelated = fake.commit(
+    new Map([
+      [path, entry("{}\n")],
+      ["README.md", entry("b\n")],
+    ]),
+    [edited],
+    "Docs",
+  );
+  fake.refs.set("refs/heads/main", unrelated);
+  const count = fake.requests.length;
+  const found = await git.lastCommit?.(repo, path, unrelated);
+  expect(found).toMatchObject({ sha: edited, author: "J. Doe" });
+  expect(found?.committedAt).toMatch(/^2026-01-01T/);
+  expect(calls(fake, count)).toEqual(["GET commits"]);
+  const query = fake.requests[count]?.url.searchParams;
+  expect(Object.fromEntries(query ?? [])).toEqual({
+    "searchCriteria.itemPath": "/" + path,
+    "searchCriteria.itemVersion.version": unrelated,
+    "searchCriteria.itemVersion.versionType": "commit",
+    "searchCriteria.$top": "1",
+    "api-version": "7.1",
+  });
+  expect(await git.lastCommit?.(repo, path, initial)).toMatchObject({
+    sha: initial,
+    author: "nsgfw",
+  });
+  expect(await git.lastCommit?.(repo, "other.json", unrelated)).toBeNull();
+  await expect(git.lastCommit?.(repo, path, "main")).rejects.toThrow(
+    "Invalid repository revision",
+  );
+
+  const github = { ...git, lastCommit: vi.fn(() => Promise.resolve(null)) };
+  const routed = gitProviders({ GitHub: github, AzureDevOps: git });
+  const before = fake.requests.length;
+  expect(await routed.lastCommit?.(repo, path)).toMatchObject({ sha: edited });
+  expect(
+    fake.requests[before]?.url.searchParams.get(
+      "searchCriteria.itemVersion.versionType",
+    ),
+  ).toBe("branch");
+  expect(github.lastCommit).not.toHaveBeenCalled();
+  const withoutHistory: RepositoryWriter = { ...git };
+  delete withoutHistory.lastCommit;
+  expect(
+    await gitProviders({ AzureDevOps: withoutHistory }).lastCommit?.(
+      repo,
+      path,
+    ),
+  ).toBeNull();
 });
 
 it("reads the source branch before it completes and leaves a pull request alone whose head Azure DevOps has not caught up with", async () => {
