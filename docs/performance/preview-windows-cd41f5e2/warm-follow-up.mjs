@@ -33,6 +33,7 @@ const fullRead = [
   "select d.environment_id,d.resource_id,d.arm_state",
   "select * from (select d.environment_id,d.resource_id,d.arm_state",
   "with observed as materialized ( select d.environment_id,d.resource_id,d.arm_state",
+  "with observed as not materialized ( select d.environment_id,d.resource_id,d.arm_state",
 ];
 const tupleRead = ["with tuples as ( select"];
 try {

@@ -189,11 +189,11 @@ async function tupleSignature(trx: Db, tenantId: string, binding: Projection) {
 }
 
 async function loadResources(trx: Db, tenantId: string, binding: Projection) {
-  // There is only one payload branch. The ordinary join must select the
-  // same parents and row count in this statement, or we use the full read.
+  // Let PostgreSQL count the selected parents without spooling their JSON.
+  // The count, row origins and returned payload share the statement snapshot.
   const { rows } = await sql<
     DeployedResource & { identity: string; eligible: boolean }
-  >`with observed as materialized (
+  >`with observed as not materialized (
       select ${columns},${identity} as identity,${eligible(binding)} as eligible
       ${fromTenant(tenantId, binding, true)} and ${boundParents(binding)}
     )
