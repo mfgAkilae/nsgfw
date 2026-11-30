@@ -398,11 +398,9 @@ export async function observedPreviewState(
 ) {
   const resources = await readDeployed(trx, tenantId);
   const members = await readMembers(trx, tenantId);
-  // Member steps run in ARM Environments only (ADR 0024).
+  // Member steps run in both Deployment modes (ADR 0010, ADR 0024).
   const steps = await sql<{ id: string }>`select id from environment
-    where tenant_id=${tenantId} and deployment_mode='ARM' order by id`.execute(
-    trx,
-  );
+    where tenant_id=${tenantId} order by id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
       where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);

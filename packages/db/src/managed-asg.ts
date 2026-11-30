@@ -19,6 +19,10 @@ type Candidate = {
   zones: string[];
 };
 
+/** Subscriptions where the tool can write Managed ASG membership: the nsgfw
+ * ASG Writer role in ARM mode. In Terraform mode the repository pipeline
+ * writes it, so a bootstrapped root of the subscription is the evidence
+ * (ADR 0010), as for the pull request of any step. */
 export async function readManagedAsgWriterScopes(
   db: Kysely<Database>,
   tenant: string,
@@ -27,9 +31,11 @@ export async function readManagedAsgWriterScopes(
     from permission_check p join environment e on e.id=p.environment_id
     join environment_member m on m.environment_id=e.id and m.resource=lower(p.scope)
     where e.tenant_id=${tenant} and e.inventory='verified' and e.checked_at between clock_timestamp()-interval '24 hours' and clock_timestamp() and p.role='Writer'
-      and p.asg_writer='{"missing":[],"unverified":[]}'::jsonb order by e.id,p.scope`.execute(
-    db,
-  );
+      and p.asg_writer='{"missing":[],"unverified":[]}'::jsonb
+    union select e.id,m.resource from environment e join environment_member m on m.environment_id=e.id
+    where e.tenant_id=${tenant} and e.deployment_mode='Terraform' and e.inventory='verified' and e.checked_at between clock_timestamp()-interval '24 hours' and clock_timestamp()
+      and m.resource like '/subscriptions/%' and coalesce((e.terraform_bootstrap_state->'completed') ? split_part(m.resource,'/',3),false)
+    order by 1,2`.execute(db);
   return rows.map((row) => row.id + "|" + row.scope.toLowerCase());
 }
 
