@@ -30,6 +30,7 @@ import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
 import { replayRules } from "./rule-operations.js";
+import { externalAsgPins } from "./external-asg.js";
 import { applyObject } from "./object-edits.js";
 import {
   zoneOperations,
@@ -113,7 +114,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,result,summary) select set_id,revision,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,result,summary) select set_id,revision,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -478,17 +479,24 @@ export function materializePreview(source: PreviewSource): DraftInput {
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
-    ...(adoptedInventory && {
-      candidateInventory: adoptedInventory,
-      inventoryAdopt: true,
-    }),
-    ...(source.zones.some((op) => op.verb === "onboard") && {
-      candidateInventory: pinnedInventory(
-        adoptedInventory ?? stored?.inventory,
-        baseline.zones,
-        source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
-      ),
-    }),
+    ...(adoptedInventory && { inventoryAdopt: true }),
+    ...(adoptedInventory ||
+    source.zones.some((op) => op.verb === "onboard") ||
+    objects.some((op) => op.asg_pin)
+      ? {
+          candidateInventory: externalAsgPins(
+            pinnedInventory(
+              adoptedInventory ?? stored?.inventory,
+              baseline.zones,
+              source.zones
+                .filter((z) => z.verb === "onboard")
+                .map((z) => z.pins),
+            ),
+            candidate.addresses,
+            objects,
+          ),
+        }
+      : {}),
     candidate:
       !source.zones.length && !objects.length && !source.spaceEdits.length
         ? {

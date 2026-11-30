@@ -206,6 +206,12 @@ export function importNsgs(
           priority: row.priority,
           direction,
         };
+        if (row.ipv6OnlyAsgMembership)
+          notes.push({
+            severity: "warning",
+            code: "externalAsgIpv6Only",
+            origin,
+          });
         try {
           const [own, far] =
             direction === "inbound"

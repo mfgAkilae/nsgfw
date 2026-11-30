@@ -20,6 +20,7 @@ import { frame } from "./frame.js";
 import { measureNsg, TranslationValidationError } from "./limits.js";
 import {
   planWrites,
+  pinnedAsgMembers,
   versionWriteState,
   WriteOrderError,
   type WriteState,
@@ -508,6 +509,7 @@ export function computeDraftPreview(
     try {
       const plan = planWrites(deployed, target, {
         pinnedVnets: snapshot.inventory.vnets ?? [],
+        asgMembers: pinnedAsgMembers(snapshot.inventory),
         observedVnets,
       });
       const toolPaths = {

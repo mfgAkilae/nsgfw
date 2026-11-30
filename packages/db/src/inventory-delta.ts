@@ -2,14 +2,19 @@ import { isDeepStrictEqual } from "node:util";
 import {
   translateDraft,
   type DraftInput,
+  type Finding,
   type PlacementInventory,
   type InventorySubnet,
   type InventoryVnet,
 } from "@nsgfw/engine";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type {
+  NetworkObservation,
+  ObservedExternalAsg,
+} from "@nsgfw/model/inventory";
 import type { Zone } from "@nsgfw/model";
 
 export type Fact =
+  | { kind: "externalAsg"; id: string; value: ObservedExternalAsg | null }
   | { kind: "vnet"; id: string; value: InventoryVnet | null }
   | {
       kind: "subnet";
@@ -20,6 +25,7 @@ export type Fact =
     };
 export type InventoryProposal = {
   closesOnly?: true;
+  validationFindings?: readonly Finding[];
   environment: string;
   facts: Fact[];
   zones: string[];
@@ -27,6 +33,8 @@ export type InventoryProposal = {
 export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
+  asgCatalogComplete?: true;
+  // Pre-catalog publishers consume Import prefix evidence from this array.
   externalAsgs: { id: string; addresses: string[] }[];
   bindings: Record<string, string | null>;
   members: string[];
@@ -42,6 +50,9 @@ export function pollFacts(
   members: readonly string[],
 ): PollFacts {
   const endpoint = new Set(network.privateEndpointSubnetIds.map(key));
+  const vnetBySubnet = new Map(
+    network.subnets.map((s) => [key(s.id), key(s.vnetId)]),
+  );
   const facts: Fact[] = [
     ...network.vnets.map(
       ({ id, addressSpaces, dnsServers, peerings }): Fact => ({
@@ -66,6 +77,7 @@ export function pollFacts(
         privateEndpointIps,
         privateEndpointNetworkPolicies,
         applicationGatewayV2,
+        asgUnsupported,
       }): Fact => ({
         kind: "subnet",
         id: key(id),
@@ -73,6 +85,8 @@ export function pollFacts(
           id: key(id),
           vnetId: key(vnetId),
           region,
+          // An older observation did not classify service compatibility.
+          ...(network.externalAsgs && { asgUnsupported: !!asgUnsupported }),
           prefixes: sorted(prefixes),
           privateEndpointIps: sorted(privateEndpointIps),
           privateEndpointNetworkPolicies,
@@ -81,6 +95,36 @@ export function pollFacts(
         endpoint: endpoint.has(key(id)),
       }),
     ),
+    ...(network.externalAsgs ?? []).map((asg): Fact => ({
+      kind: "externalAsg",
+      id: key(asg.id),
+      value: {
+        ...asg,
+        id: key(asg.id),
+        members: asg.members
+          .map((member) => ({
+            ...member,
+            id: key(member.id),
+            addresses: member.addresses
+              .map((c) => {
+                const subnetId = key(c.subnetId);
+                const vnetId = vnetBySubnet.get(subnetId);
+                return {
+                  subnetId,
+                  address: c.address,
+                  ...(vnetId && { vnetId }),
+                };
+              })
+              .sort(
+                (a, b) =>
+                  a.subnetId.localeCompare(b.subnetId) ||
+                  a.address.localeCompare(b.address),
+              ),
+          }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+        ipv6OnlyMemberIds: sorted(asg.ipv6OnlyMemberIds.map(key)),
+      },
+    })),
   ];
   const allowed = sorted(members.map(key));
   if (
@@ -88,26 +132,41 @@ export function pollFacts(
     new Set(facts.map((f) => f.id)).size !== facts.length
   )
     throw new Error("Ambiguous or out-of-scope inventory observation");
-  const asgs = new Map<string, string[]>();
+  if (
+    [...network.networkInterfaces, ...network.privateEndpoints].some(
+      (r) => !allowed.includes(subscription(r.id)),
+    ) ||
+    network.externalAsgs?.some(
+      (asg) =>
+        asg.members.some(
+          (m) =>
+            !allowed.includes(subscription(m.id)) ||
+            m.addresses.some(
+              (c) => !allowed.includes(subscription(c.subnetId)),
+            ),
+        ) ||
+        asg.ipv6OnlyMemberIds.some((id) => !allowed.includes(subscription(id))),
+    )
+  )
+    throw new Error("Network resource outside observed subscriptions");
+  const importPrefixes = new Map<string, string[]>();
   for (const nsg of [
     ...(network.nsgs ?? []),
     ...(network.managedNsgs?.map((n) => n.snapshot) ?? []),
   ]) {
-    for (const [id, members] of Object.entries(nsg.asgMembers ?? {})) {
+    for (const [id, prefixes] of Object.entries(nsg.asgMembers ?? {})) {
       if (allowed.includes(subscription(id)))
-        asgs.set(key(id), sorted(members));
+        importPrefixes.set(key(id), sorted(prefixes));
     }
   }
-  if (
-    [...network.networkInterfaces, ...network.privateEndpoints].some(
-      (r) => !allowed.includes(subscription(r.id)),
-    )
-  )
-    throw new Error("Network resource outside observed subscriptions");
   return {
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
-    externalAsgs: [...asgs].map(([id, addresses]) => ({ id, addresses })),
+    externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
+      id,
+      addresses,
+    })),
+    ...(network.externalAsgs && { asgCatalogComplete: true }),
     bindings: Object.fromEntries(
       network.subnets.map((s) => [key(s.id), s.nsgId && key(s.nsgId)]),
     ),
@@ -136,6 +195,8 @@ export function applyFacts(
   const vnets = new Map(inventory.vnets?.map((v) => [key(v.id), v]));
   const gateways = new Set(inventory.applicationGatewayV2SubnetIds.map(key)),
     endpoints = new Set(inventory.privateEndpointSubnetIds?.map(key));
+  const asgs = new Map(inventory.externalAsgs?.map((a) => [key(a.id), a]));
+  let asgChanged = false;
   let subnetChanged = false,
     vnetChanged = false;
   for (const fact of facts) {
@@ -143,6 +204,19 @@ export function applyFacts(
       vnetChanged = true;
       if (fact.value) vnets.set(fact.id, fact.value);
       else vnets.delete(fact.id);
+    } else if (fact.kind === "externalAsg") {
+      asgChanged = true;
+      // An older deployed NSG may still reference the removed resource.
+      // Keep explicit proof of absence while that reference is being removed.
+      asgs.set(
+        fact.id,
+        fact.value ?? {
+          id: fact.id,
+          missing: true,
+          members: [],
+          ipv6OnlyMemberIds: [],
+        },
+      );
     } else {
       subnetChanged = true;
       if (fact.value) subnets.set(fact.id, fact.value);
@@ -155,6 +229,7 @@ export function applyFacts(
   }
   return {
     ...inventory,
+    ...(asgChanged && { externalAsgs: [...asgs.values()] }),
     ...(vnetChanged && { vnets: [...vnets.values()] }),
     ...(subnetChanged && {
       subnets: [...subnets.values()],
@@ -217,7 +292,6 @@ export function ancillaryFacts(
       inventory.privateEndpoints,
       poll.privateEndpoints,
     ),
-    externalAsgs: replace(inventory.externalAsgs, poll.externalAsgs),
     subscriptions: replace(
       inventory.subscriptions,
       [...members].map((sub) => ({
@@ -275,6 +349,11 @@ export function inventoryDelta(
       ),
     })),
   ];
+  if (poll.asgCatalogComplete) {
+    for (const value of inventory.externalAsgs ?? [])
+      if ("members" in value && !value.missing)
+        prior.push({ kind: "externalAsg", id: key(value.id), value });
+  }
   const previous = new Map(prior.map((f) => [f.id, f]));
   const changes: Fact[] = [];
   for (const id of sorted([...observed.keys(), ...previous.keys()])) {
@@ -285,6 +364,26 @@ export function inventoryDelta(
     )
       continue;
     const old = previous.get(id);
+    if (
+      old?.kind === "externalAsg" ||
+      observed.get(id)?.kind === "externalAsg"
+    ) {
+      const next = observed.get(id) ?? {
+        kind: "externalAsg" as const,
+        id,
+        value: null,
+      };
+      const touchesFrozenSubnet = [old, next].some(
+        (fact) =>
+          fact?.kind === "externalAsg" &&
+          fact.value?.members.some((m) =>
+            m.addresses.some((c) => frozen.has(key(c.subnetId))),
+          ),
+      );
+      if (!touchesFrozenSubnet && !isDeepStrictEqual(old, next))
+        changes.push(next);
+      continue;
+    }
     const next =
       observed.get(id) ??
       (old?.kind === "vnet"

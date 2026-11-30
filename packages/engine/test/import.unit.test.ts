@@ -938,3 +938,68 @@ it("names the displaced custom rule when the existing deny wins", () => {
     ),
   ).toEqual(["allow", "deny"]);
 });
+
+it("reuses only a verified existing far-side External ASG Address in Import", () => {
+  const base = estate();
+  const id =
+    "/subscriptions/00000000-0000-4000-8000-000000000120/resourcegroups/apps/providers/microsoft.network/applicationsecuritygroups/import-peer";
+  const object = {
+    kind: "externalAsg",
+    id: "import-peer-asg",
+    name: "Import peer",
+    asgId: id,
+  } as const;
+  base.addresses.push(object);
+  const row = legacy(
+    "allow-existing-external-asg",
+    "inbound",
+    100,
+    "allow",
+    id.toUpperCase(),
+    "*",
+    443,
+  );
+  const options = {
+    zoneId: "billing",
+    nsg: { id: "old-billing", rules: [row] },
+    effectiveRules: [{ ...row, source: ["192.0.2.120"] }],
+  };
+  const observed = {
+    id,
+    members: [
+      {
+        id: id.replace("applicationsecuritygroups", "networkinterfaces"),
+        addresses: [{ subnetId: "peer-subnet", address: "192.0.2.120" }],
+      },
+    ],
+    ipv6OnlyMemberIds: [],
+  };
+  const result = importNsgs(
+    base,
+    { ...inventory, externalAsgs: [observed] },
+    [options],
+    opts,
+  );
+  expect(result.ruleBase?.rules).toContainEqual(
+    expect.objectContaining({ source: [object.id], destination: ["billing"] }),
+  );
+  expect(
+    result.ruleBase?.addresses.filter((a) => a.kind === "externalAsg"),
+  ).toEqual([object]);
+
+  for (const externalAsgs of [
+    [],
+    [{ ...observed, missing: true as const }],
+    [{ id, addresses: ["192.0.2.120"] }],
+  ]) {
+    const blocked = importNsgs(
+      base,
+      { ...inventory, externalAsgs },
+      [options],
+      opts,
+    );
+    expect(blocked.notes).toContainEqual(
+      expect.objectContaining({ severity: "blocking" }),
+    );
+  }
+});

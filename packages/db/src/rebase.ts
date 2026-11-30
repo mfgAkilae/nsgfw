@@ -177,6 +177,15 @@ async function rebaseObject(
   const latest = ops.findLast((op) => op.object_id === id);
   if (!latest) return;
   const { author_tenant, author_id } = latest;
+  const asgPin =
+    latest.value?.kind === "externalAsg" &&
+    ops.findLast(
+      (op) =>
+        op.object_id === id &&
+        op.asg_pin?.id ===
+          (latest.value?.kind === "externalAsg" &&
+            latest.value.asgId.toLowerCase()),
+    )?.asg_pin;
   const kinds: Collection[] = ["addresses", "services", "serviceGroups"];
   const local = kinds.find((k) => ours[k].some((o) => o.id === id));
   const remote = kinds.find((k) => head[k].some((o) => o.id === id));
@@ -205,6 +214,10 @@ async function rebaseObject(
         set_id: set.id,
         revision: ++set.revision,
         value: value ? JSON.stringify(value) : null,
+        ...(value?.kind === "externalAsg" &&
+          asgPin && {
+            asg_pin: JSON.stringify(asgPin),
+          }),
         verb,
       })
       .execute();
