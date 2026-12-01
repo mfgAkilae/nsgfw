@@ -5,6 +5,7 @@ import {
   armWriteWaits,
   confirmMemberBarriers,
   dueArmDeployments,
+  heldMemberBarriers,
   prepareDeployment,
   sharedReadBudget,
   withDeploymentLease,
@@ -566,10 +567,71 @@ it("passes the Settle time of a barrier whose writes before it succeeded on to t
   expect(await sends(worker(fake))).toEqual([]);
 }, 60000);
 
-it("holds a barrier on the writes before it in another Environment, releases its lease and shows it there as one member-step boundary", async () => {
+it("passes the Settle time of the writes before a barrier that succeeded on to the Version that supersedes it while others did not", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
   await publish(1, v1);
-  // The writes after the barrier and the barrier are rows of a peer
-  // Environment; the writes before it are rows of this one.
+  await deploy(jobs, 1);
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where environment_id=${envId} and version=1`.execute(db);
+  fake.history.length = 0;
+  await publish(2, v2);
+  await withDeploymentLease(db, tenantId, envId, (conn, guard) =>
+    prepareDeployment(conn, tenantId, envId, guard, new Date().toISOString()),
+  );
+  // One leave succeeded, the others were not sent. As with one edge per
+  // pair, its Settle time counts from Version 2's floor.
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now(),succeeded_at=now()
+    where environment_id=${envId} and version=2 and id=${nic(1, "vm-a1")}`.execute(
+    db,
+  );
+  const {
+    rows: [{ floor } = { floor: new Date(0) }],
+  } = await sql<{
+    floor: Date;
+  }>`update arm_deployment set settle_from=now()+interval '1 hour' where environment_id=${envId} and version=2
+    returning settle_from floor`.execute(db);
+  await publish(3, v2);
+  const sends = async (jobs: ReturnType<typeof worker>) => {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      await jobs.deploy(tenantId, envId);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return methods(fake);
+  };
+  expect(await sends(jobs)).toEqual([]);
+  expect(await job()).toMatchObject({ version: 3, status: "running" });
+  expect(
+    (await rows(2))
+      .filter((w) => w.kind === "memberBarrier" || w.id.startsWith("nic1:"))
+      .map((w) => [w.id, w.status]),
+  ).toEqual([
+    ...moved.map((name) => [
+      nic(1, name),
+      name === "vm-a1" ? "confirmed" : "superseded",
+    ]),
+    [expect.stringMatching(/^barrier:/), "superseded"],
+  ]);
+  const nics = (await rows(3))
+    .filter((w) => w.kind === "updateNic")
+    .map((w) => w.id);
+  const inherited = (await armWriteWaits(db, tenantId, envId, 3, nics)).filter(
+    (wait) => wait.dependencyVersion === 2,
+  );
+  expect(new Set(inherited.map((wait) => wait.writeId))).toEqual(new Set(nics));
+  for (const wait of inherited) {
+    expect(wait.dependencyId).toBe(nic(1, "vm-a1"));
+    expect(wait.readyAt?.getTime()).toBeGreaterThanOrEqual(
+      floor.getTime() + 1000,
+    );
+  }
+  // A worker restart keeps the floor.
+  expect(await sends(worker(fake))).toEqual([]);
+}, 60000);
+
+/** An Environment of another subscription, a copy of this one. */
+async function peerEnvironment() {
   const peer = randomUUID();
   const own = await db
     .selectFrom("environment")
@@ -588,6 +650,14 @@ it("holds a barrier on the writes before it in another Environment, releases its
       }),
     })
     .execute();
+  return peer;
+}
+
+it("holds a barrier on the writes before it in another Environment, releases its lease and shows it there as one member-step boundary", async () => {
+  await publish(1, v1);
+  // The writes after the barrier and the barrier are rows of a peer
+  // Environment; the writes before it are rows of this one.
+  const peer = await peerEnvironment();
   const target = (name: string) => ({ nicId: nicId(name), asgs: [] });
   const barrierId = "barrier:" + "1".repeat(32);
   const leaves = moved.map((name) => nic(1, name));
@@ -722,6 +792,140 @@ it("holds a barrier on the writes before it in another Environment, releases its
   expect((await view()).writes.map((w) => w.waitingWrites)).toEqual(
     leaves.map(() => []),
   );
+}, 60000);
+
+it("holds the writes after a confirmed barrier like an edge while the network interface before it in another Environment has Drift, a write in flight or an open Handover", async () => {
+  await publish(1, v1);
+  const peer = await peerEnvironment();
+  const resource = nicId("vm-a1").toLowerCase();
+  const before = nic(1, "vm-a1");
+  const target = { nicId: nicId("vm-a1"), asgs: [] };
+  const barrierId = "barrier:" + "2".repeat(32);
+  await sql`insert into arm_deployment(environment_id,version) values(${peer},1)`.execute(
+    db,
+  );
+  await sql`update arm_deployment set status='running',prechecked=true,plan_version=1,settle_from=now()-interval '1 hour'
+    where version=1 and environment_id in (${envId},${peer})`.execute(db);
+  const insert = (
+    environment: string,
+    position: number,
+    id: string,
+    kind: string,
+    dependencies: unknown[],
+    status = "pending",
+  ) =>
+    sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status)
+      values(${environment},1,${id},${position},${id.startsWith("overwrite/") ? resource : id.startsWith("nic") ? id.slice(5) : id},${kind},${JSON.stringify(dependencies)}::jsonb,'[]',${status})`.execute(
+      db,
+    );
+  const edge = (wait: string, seconds: number) => ({
+    id: before,
+    wait,
+    crossings: [],
+    seconds,
+    peerEnvironment: envId,
+    peerResource: resource,
+    peerTarget: target,
+  });
+  await insert(envId, 0, before, "updateNic", []);
+  await insert(peer, 0, barrierId, "memberBarrier", [edge("succeeded", 0)]);
+  // x waits for the write before through the barrier, y through an edge.
+  const x = nic(2, "vm-p1"),
+    y = nic(2, "vm-p2");
+  await insert(peer, 1, x, "updateNic", [
+    { id: barrierId, wait: "settle", crossings: [], seconds: 1 },
+  ]);
+  await insert(peer, 2, y, "updateNic", [edge("settle", 1)]);
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'nic',${nicId("vm-a1")},${JSON.stringify(target)}::jsonb,'{}',now()-interval '10 seconds')`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '10 seconds',succeeded_at=now()-interval '10 seconds'
+    where environment_id=${envId} and id=${before}`.execute(db);
+  expect(
+    (await confirmMemberBarriers(tenantId, peer, 1, [barrierId]).execute(db))
+      .rows,
+  ).toHaveLength(1);
+
+  const held = async () =>
+    (await armWriteWaits(db, tenantId, peer, 1, [x, y])).map((w) => [
+      w.writeId,
+      w.readyAt,
+    ]);
+  const onlyPeer = async () =>
+    (
+      await sql<{
+        only: boolean;
+      }>`select ${onlyPeerWork(tenantId)} as only from arm_deployment d where d.environment_id=${peer} and d.version=1`.execute(
+        db,
+      )
+    ).rows[0]?.only;
+  expect(await held()).toEqual([]);
+  expect(await onlyPeer()).toBe(false);
+
+  // Membership Drift of the network interface before them.
+  await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+    values(${envId},'nic',${resource},'{}','[]',now(),now(),'poll')`.execute(
+    db,
+  );
+  expect(await held()).toEqual([
+    [x, null],
+    [y, null],
+  ]);
+  // The peer Environment releases its lease as it does for the edge.
+  expect(await onlyPeer()).toBe(true);
+  // The worker reads the barriers it holds once per sweep, and the writes
+  // after them wait without reading the writes before them again.
+  const sweep = await heldMemberBarriers(db, tenantId, peer);
+  expect(sweep).toEqual([
+    { version: 1, id: barrierId, peerEnvironment: envId },
+  ]);
+  expect(
+    (await armWriteWaits(db, tenantId, peer, 1, [x], false, sweep)).map(
+      (w) => w.readyAt,
+    ),
+  ).toEqual([null]);
+  expect(await armWriteWaits(db, tenantId, peer, 1, [x], false, [])).toEqual(
+    [],
+  );
+  await sql`delete from resource_drift where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(await held()).toEqual([]);
+  expect(await heldMemberBarriers(db, tenantId, peer)).toEqual([]);
+
+  // A membership Overwrite of that network interface in flight.
+  const overwrite = "overwrite/" + randomUUID();
+  await insert(envId, 1, overwrite, "updateNic", [], "inflight");
+  expect(await held()).toEqual([
+    [x, null],
+    [y, null],
+  ]);
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now() where id=${overwrite}`.execute(
+    db,
+  );
+  expect(await held()).toEqual([]);
+
+  // A recovery Handover of that Environment nobody confirmed yet.
+  await sql`insert into recovery_handover(environment_id,previous_instance,previous_instances,new_instance,copied_through)
+    values(${envId},${randomUUID()},array[${randomUUID()}]::uuid[],${randomUUID()},1)`.execute(
+    db,
+  );
+  expect(await held()).toEqual([
+    [x, null],
+    [y, null],
+  ]);
+  await sql`update recovery_handover set confirmed_at=now() where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(await held()).toEqual([]);
+
+  // The other Environment writes that network interface's next member step.
+  // The edge waits for a target Azure no longer holds; the barrier compared
+  // its target once and stays released.
+  await sql`update deployed_member set value=${JSON.stringify({ ...target, asgs: [asgId("green")] })}::jsonb,confirmed_at=now()
+    where environment_id=${envId}`.execute(db);
+  expect(await held()).toEqual([[y, null]]);
 }, 60000);
 
 it("keeps a worker before migration 053 away from an Environment while a barrier is unfinished", async () => {

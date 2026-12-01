@@ -1078,11 +1078,12 @@ it("takes a membership someone added to another network interface out before the
   );
 }, 60000);
 
-it("restores a membership swap of a whole VNet through one barrier row, which waits for every leave and holds every join a Settle time", async () => {
-  const { fake, jobs, drift, sent } = await estate();
-  // Leaving blue or green only closes and joining one opens, both into data.
-  // The network interfaces' own NSG references both, so every leave bounds
-  // every join (issue 221).
+/** Deploys blue and green with the network interfaces' membership swapped in
+ * Azure and requests the Overwrite. Leaving blue or green only closes and
+ * joining one opens, both into data. The network interfaces' own NSG
+ * references both, so every leave bounds every join (issue 221). */
+async function membershipSwap(estate: Estate) {
+  const { fake, jobs, drift } = estate;
   const swapped = zoneVersion(
     [object("blue", ["vm-app1"]), object("green", ["vm-web1", "vm-web2"])],
     [
@@ -1115,20 +1116,32 @@ it("restores a membership swap of a whole VNet through one barrier row, which wa
   const item = finding(await report(cookies), nicId("vm-web1"));
   expect(item.overwrites).toHaveLength(3);
   expect((await overwrite(cookies, item)).statusCode).toBe(202);
+}
+async function overwriteSteps() {
+  return (
+    await sql<{
+      id: string;
+      kind: string;
+      resource: string;
+      status: string;
+      error: string | null;
+      started: Date | null;
+      succeeded: Date | null;
+      dependencies: { id: string; wait: string; seconds: number }[];
+    }>`select id,kind,lower(resource_id) resource,status,error,retry_started_at started,succeeded_at succeeded,dependencies
+      from arm_resource_write where id like 'overwrite/%' order by position`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("restores a membership swap of a whole VNet through one barrier row, which waits for every leave and holds every join a Settle time", async () => {
+  const swap = await estate();
+  const { jobs, sent } = swap;
+  await membershipSwap(swap);
   sent.length = 0;
   await settleOverwrites(jobs);
-  const { rows: steps } = await sql<{
-    id: string;
-    kind: string;
-    resource: string;
-    status: string;
-    started: Date | null;
-    succeeded: Date | null;
-    dependencies: { id: string; wait: string; seconds: number }[];
-  }>`select id,kind,lower(resource_id) resource,status,retry_started_at started,succeeded_at succeeded,dependencies
-    from arm_resource_write where id like 'overwrite/%' order by position`.execute(
-    db,
-  );
+  const steps = await overwriteSteps();
   const barrier = steps.find((w) => w.kind === "memberBarrier");
   if (!barrier?.succeeded) throw Error("No confirmed barrier row");
   const index = steps.indexOf(barrier);
@@ -1174,6 +1187,71 @@ it("restores a membership swap of a whole VNet through one barrier row, which wa
       { timeout: 10000, interval: 100 },
     )
     .toEqual([]);
+}, 60000);
+
+it("fails the barrier of a membership Overwrite whose leave failed as a dependency without an Audit entry, and holds every join", async () => {
+  const swap = await estate();
+  const { fake, jobs, sent } = swap;
+  await membershipSwap(swap);
+  // Someone changes vm-web1 between the read and the PUT of its leave.
+  const send = fake.writer.sendRequest.bind(fake.writer);
+  let changed = false;
+  fake.writer.sendRequest = (request) => {
+    const web1 = fake.resources.get(nicId("vm-web1"));
+    if (
+      !changed &&
+      request.method === "PUT" &&
+      new URL(request.url).pathname === nicId("vm-web1") &&
+      web1
+    ) {
+      changed = true;
+      web1.etag = '"portal-' + randomUUID() + '"';
+    }
+    return send(request);
+  };
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  const steps = await overwriteSteps();
+  const barrier = steps.find((w) => w.kind === "memberBarrier");
+  if (!barrier) throw Error("No barrier row");
+  const index = steps.indexOf(barrier);
+  const leaves = steps.slice(0, index),
+    joins = steps.slice(index + 1);
+  expect(leaves.map((w) => [w.resource, w.status, w.error]).sort()).toEqual(
+    [
+      [nicId("vm-app1"), "confirmed", null],
+      [nicId("vm-web1"), "failed", "ARM HTTP 412"],
+      [nicId("vm-web2"), "confirmed", null],
+    ].sort(),
+  );
+  expect([barrier.status, barrier.error]).toEqual([
+    "failed",
+    "Dependency failed.",
+  ]);
+  expect(joins.map((w) => [w.status, w.error])).toEqual(
+    joins.map(() => ["failed", "Dependency failed."]),
+  );
+  // Only the leaves went to Azure.
+  expect(sent.map((s) => s.nic).sort()).toEqual(
+    ["vm-app1", "vm-web1", "vm-web2"].map(nicId).sort(),
+  );
+  // The barrier is no write of the Audit log, the joins are.
+  expect(
+    (
+      await sql`select from audit_entry where subject like ${"%" + barrier.id + "%"}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  for (const join of joins)
+    expect(
+      (
+        await sql<{
+          result: string;
+        }>`select result from audit_entry where subject ilike ${"%updateNic " + join.resource}
+          and reason='Dependency failed.'`.execute(db)
+      ).rows,
+    ).toHaveLength(1);
 }, 60000);
 
 it("locks a membership Overwrite while NSG Drift or unfinished writes are open in the VNet, and an NSG Overwrite while membership Drift is", async () => {

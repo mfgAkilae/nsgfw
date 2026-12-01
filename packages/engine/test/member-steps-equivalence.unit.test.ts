@@ -8,6 +8,12 @@ import type * as WritePlan from "../src/write-plan.js";
 // with the grouped planner checked against the planner before issue 209.
 // Issue 221: every write plan of those examples is checked against the write
 // plan before issue 221, with each barrier expanded into its edges.
+// The reference planners make the case above 4,096 combinations take about
+// 5 s in CI. The imported tests take their timeout when they are defined,
+// before the body of this file runs.
+vi.hoisted(() => {
+  vi.setConfig({ testTimeout: 60_000 });
+});
 const calls = vi.hoisted(() => ({
   total: 0,
   differing: [] as string[],

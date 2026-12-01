@@ -35,6 +35,7 @@ import {
 import {
   armWriteWaits,
   confirmMemberBarriers,
+  heldMemberBarriers,
   memberBarrier,
   onlyPeerWork,
   pendingPeerReplan,
@@ -354,11 +355,23 @@ async function runWrites(
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
+  // The send permit reads the barriers again for its write.
+  const held = await heldMemberBarriers(db, tenant, env);
   for (const step of rows) {
     // Dependencies may be completed by another Environment between two writes.
     if (
       step.status === "pending" &&
-      (await armWriteWaits(db, tenant, env, step.version, [step.id])).length
+      (
+        await armWriteWaits(
+          db,
+          tenant,
+          env,
+          step.version,
+          [step.id],
+          false,
+          held,
+        )
+      ).length
     )
       continue;
     if (step.kind === memberBarrier) {
