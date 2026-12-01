@@ -26,3 +26,8 @@ export function freezeJson(value: unknown): void {
   for (const child of Object.values(value)) freezeJson(child);
   Object.freeze(value);
 }
+
+export function isFrozenJson(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return true;
+  return Object.isFrozen(value) && Object.values(value).every(isFrozenJson);
+}

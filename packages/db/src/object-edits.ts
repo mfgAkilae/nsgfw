@@ -1,7 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { validateRuleBase, type RuleBase } from "@nsgfw/model";
+import {
+  validateRuleBase,
+  validateRuleBaseWithCheckedZones,
+  zoneSchema,
+  type RuleBase,
+  type Zone,
+} from "@nsgfw/model";
 import type { ObservedExternalAsg } from "@nsgfw/model/inventory";
 import type { ColumnType, JSONColumnType } from "kysely";
+import { isFrozenJson } from "./retained-json.js";
 
 export type Collection = "addresses" | "services" | "serviceGroups";
 export type LibraryObject = RuleBase[Collection][number];
@@ -55,6 +62,18 @@ export function applyObject(
   else rows[index] = value;
 }
 
+// A deeply frozen Zone cannot change, so its zoneSchema result holds.
+const checkedZones = new WeakSet<Zone>(),
+  rejectedZones = new WeakSet<Zone>();
+function checkedZone(zone: Zone) {
+  if (checkedZones.has(zone)) return true;
+  if (rejectedZones.has(zone) || !isFrozenJson(zone)) return false;
+  const result = zoneSchema.safeParse(zone);
+  const checked = result.success && isDeepStrictEqual(result.data, zone);
+  (checked ? checkedZones : rejectedZones).add(zone);
+  return checked;
+}
+
 export function prepareObject(
   base: Base,
   edit: ObjectEdit,
@@ -78,10 +97,10 @@ export function prepareObject(
     return { status: 200, value: null } as const;
   }
   const candidate = base[edit.collection].filter((o) => o.id !== edit.id);
-  const result = validateRuleBase({
-    ...base,
-    [edit.collection]: [...candidate, edit.value],
-  });
+  const input = { ...base, [edit.collection]: [...candidate, edit.value] };
+  const result = base.zones.every(checkedZone)
+    ? validateRuleBaseWithCheckedZones(input)
+    : validateRuleBase(input);
   if (!result.ok)
     return { status: 422, body: { errors: result.errors } } as const;
   const value = result.data[edit.collection].at(-1);

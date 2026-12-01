@@ -1,7 +1,7 @@
 export type * from "./flows.js";
 export { transportProtocol } from "./flows.js";
 import { z } from "zod";
-import { ruleBaseFields, type RuleBase } from "./schemas.js";
+import { ruleBaseFields, type RuleBase, type Zone } from "./schemas.js";
 import { checkReferences } from "./references.js";
 import type { RelationCode } from "./references.js";
 
@@ -30,11 +30,16 @@ export type {
   ServiceGroup,
 } from "./schemas.js";
 
-export const ruleBaseSchema = ruleBaseFields.superRefine((base, ctx) => {
+function relations(base: RuleBase, ctx: z.RefinementCtx) {
   checkReferences(base, (code, path, value) => {
     ctx.addIssue({ code: "custom", path, params: { modelCode: code, value } });
   });
-});
+}
+export const ruleBaseSchema = ruleBaseFields.superRefine(relations);
+// Each Zone already parsed unchanged with zoneSchema, so it adds no issue.
+const checkedZonesSchema = ruleBaseFields
+  .extend({ zones: z.array(z.custom<Zone>()) })
+  .superRefine(relations);
 
 export type ModelErrorCode =
   | RelationCode
@@ -93,6 +98,15 @@ function modelErrors(issue: z.core.$ZodIssue): ModelError[] {
 
 export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
   const result = ruleBaseSchema.safeParse(input);
+  return result.success
+    ? { ok: true, data: result.data }
+    : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
+}
+/** As validateRuleBase, for input whose Zones each parse unchanged with zoneSchema. */
+export function validateRuleBaseWithCheckedZones(
+  input: unknown,
+): ValidationResult<RuleBase> {
+  const result = checkedZonesSchema.safeParse(input);
   return result.success
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
