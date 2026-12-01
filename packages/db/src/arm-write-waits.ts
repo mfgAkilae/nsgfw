@@ -85,6 +85,21 @@ const waiting = (includeSuperseded: boolean) =>
   sql`(w.status in ('pending','inflight') or (${includeSuperseded} and w.status='superseded') or
     (w.status='failed' and w.error='Dependency failed.' and w.retry_started_at is null))`;
 
+// The asked writes w, each read by its primary key (version, id). Offset 0
+// keeps the lookup and keeps w.environment_id outside the subquery: without
+// statistics PostgreSQL otherwise prefers the narrower arm_environment_writes
+// index and scans every write of the Deployment per asked id, turning
+// quadratic (issue 250). Only public columns are selected so the scoped REST
+// serving role can run it.
+const askedWrites = (
+  environmentId: string | RawBuilder<unknown>,
+  version: number | RawBuilder<unknown>,
+  writeIds: RawBuilder<unknown>,
+) => sql`(select distinct id from unnest(${writeIds}) id) asked
+  join lateral (select x.environment_id,x.version,x.id,x.position,x.status,x.error,x.attempts,x.dependencies,x.due_at,x.retry_started_at,x.legacy_settle
+    from arm_resource_write x
+    where (x.version,x.id)=(${version},asked.id) offset 0) w on w.environment_id=${environmentId}`;
+
 // Both the worker and the scoped REST read use the same active barrier and deadline.
 export function writeWaitQuery(
   tenant: string,
@@ -99,10 +114,9 @@ export function writeWaitQuery(
         h(version int,id text,"peerEnvironment" uuid,"peerResource" text,"peerWrite" text,"provenAt" timestamptz)`
     : heldBarriers(
         environmentId,
-        sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w
+        sql`select coalesce(dep.version,w.version),dep.id from ${askedWrites(environmentId, version, writeIds)}
           cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
-          where dep."peerEnvironment" is null and w.environment_id=${environmentId} and w.version=${version}
-            and w.id=any(${writeIds}) and ${waiting(includeSuperseded)}`,
+          where dep."peerEnvironment" is null and ${waiting(includeSuperseded)}`,
       );
   return sql<ArmWriteWait>`with held_barrier as materialized (${barriers})
     select w.id as "writeId",dep.id as "dependencyId",
@@ -111,7 +125,7 @@ export function writeWaitQuery(
     coalesce(dep."peerEnvironment",hold."peerEnvironment") as "peerEnvironment",coalesce(dep."peerResource",hold."peerResource") as "peerResource",
     hold."peerWrite",p.error as "dependencyError",coalesce(dep.wait,case when dep.seconds=0 then 'succeeded' else 'settle' end) as wait,
     dep.seconds,deadline.at as "readyAt",coalesce(dep.crossings,'[]'::jsonb) as crossings
-    from arm_resource_write w join arm_deployment job using(environment_id,version)
+    from ${askedWrites(environmentId, version, writeIds)} join arm_deployment job using(environment_id,version)
     join environment e on e.id=w.environment_id
     cross join lateral (
       select edge.*, (witness->>'confirmedAt')::timestamptz as "legacyConfirmedAt"
@@ -133,8 +147,7 @@ export function writeWaitQuery(
       and hold."peerEnvironment" is null then greatest(coalesce(p.succeeded_at,p.confirmed_at),hold."provenAt") end) as at) success
     cross join lateral (select case when success.at is not null then
       greatest(success.at,job.settle_from)+dep.seconds*interval '1 second' end as at) deadline
-    where e.tenant_id=${tenant} and w.environment_id=${environmentId} and w.version=${version}
-      and w.id=any(${writeIds}) and ${waiting(includeSuperseded)}
+    where e.tenant_id=${tenant} and ${waiting(includeSuperseded)}
       and (deadline.at is null or (dep.seconds>0 and deadline.at>statement_timestamp()))
     order by w.position,dep.id,dep.version`;
 }
@@ -381,12 +394,13 @@ export async function passedBarrierWaits(
  * Every pending write must wait for a peer or for a pending write of the same
  * Version. While the local edges of a Version form no cycle, following such
  * waits always ends at a write that waits for a peer: the chain the old
- * recursive walk found, without walking it. With hash joins on both sides
- * the check reads each write and each of its dependencies once (issue 235).
- * The SQL does not force them: the planner estimates local_work from the
- * average Deployment, and for one much larger than the others it picks
- * nested loops, so the check turns quadratic above about 5,000 writes
- * (issue 250).
+ * recursive walk found, without walking it (issue 235). So only the pending
+ * writes without a pending write before them (root) must wait for a peer,
+ * and only their waits are read; without a root, a cycle, those of every
+ * pending write. The check finds writes in jsonb maps, built once, rather
+ * than by joins: the planner estimates local_work from the average
+ * Deployment, and for one much larger than the others it chose nested
+ * loops over the CTEs, which grew with the square of the writes (issue 250).
  *
  * The engine refuses a plan with a cycle ("Not orderable."). A Deployment
  * that plans again under a newer Commit keeps its local edges and barriers
@@ -403,21 +417,22 @@ export function onlyPeerWork(tenant: string) {
     tenant,
     sql`d.environment_id`,
     sql`d.version`,
-    sql`array(select id from local_work)`,
+    sql`array(select id from root union all select id from local_work where status='pending' and not exists(select from root))`,
   );
   return sql`(with local_work as materialized (
-    select id,status,dependencies from arm_resource_write local where
-      (local.environment_id,local.version)=(d.environment_id,d.version) and local.id not like 'overwrite/%'
+    select id,status,dependencies from arm_resource_write local where (local.environment_id,local.version)=(d.environment_id,d.version)
+      and local.status in ('pending','inflight','failed','uncertain') and local.id not like 'overwrite/%'
+  ), pending as materialized (
+    select coalesce(jsonb_object_agg(id,true),'{}') ids from local_work where status='pending'
+  ), root as materialized (
+    select w.id from local_work w where w.status='pending' and not exists(
+      select from jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
+      where edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version and (select ids from pending) ? edge.id)
   ), peer_wait as materialized (
-    select a."writeId" as id from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
-  ), held as materialized (
-    select id from peer_wait
-    union select w.id from local_work w
-      cross join lateral jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
-      join local_work before on before.id=edge.id
-    where w.status='pending' and before.status='pending' and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
-  ) select exists(select from peer_wait) and not exists(select from local_work w left join held h on h.id=w.id where
-    w.status in ('inflight','failed','uncertain') or (w.status='pending' and h.id is null)))`;
+    select count(*)>0 as found,coalesce(jsonb_object_agg(a."writeId",true),'{}') ids from (${waits}) a
+    where a."peerEnvironment" is not null and a."readyAt" is null
+  ) select not exists(select from local_work w where w.status in ('inflight','failed','uncertain'))
+    and (select found from peer_wait) and not exists(select from root r where not (select ids from peer_wait) ? r.id))`;
 }
 
 /** In the worker this expression is correlated with running Deployment d.
@@ -426,27 +441,30 @@ export function onlyPeerWork(tenant: string) {
  * through pending writes before it. As in onlyPeerWork, each pending write
  * must wait for a peer or for a pending, failed or uncertain write of the
  * same Version, which decides this without walking the chain while the
- * local edges form no cycle (issue 235). On a cycle the walk kept the
- * Deployment running; this check ends it as failed. */
+ * local edges form no cycle (issue 235): only the pending writes without
+ * such a write before them must wait for a peer. On a cycle the walk kept
+ * the Deployment running; this check ends it as failed. */
 export function failureEndsWork(tenant: string) {
   const waits = writeWaitQuery(
     tenant,
     sql`d.environment_id`,
     sql`d.version`,
-    sql`array(select id from local_work where status='pending')`,
+    sql`array(select id from root)`,
   );
   return sql`(with local_work as materialized (
     select id,status,dependencies from arm_resource_write local where (local.environment_id,local.version)=(d.environment_id,d.version)
+      and local.status in ('pending','inflight','failed','uncertain')
+  ), blocking as materialized (
+    select coalesce(jsonb_object_agg(id,true),'{}') ids from local_work where status in ('pending','failed','uncertain')
+  ), root as materialized (
+    select w.id from local_work w where w.status='pending' and not exists(
+      select from jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
+      where edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version and (select ids from blocking) ? edge.id)
   ), peer_wait as materialized (
-    select a."writeId" as id from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
-  ), blocked as materialized (
-    select id from peer_wait
-    union select w.id from local_work w
-      cross join lateral jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
-      join local_work before on before.id=edge.id
-    where w.status='pending' and before.status in ('pending','failed','uncertain') and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
-  ) select exists(select from local_work w where w.status in ('failed','uncertain')) and not exists(select from local_work w
-    left join blocked b on b.id=w.id where w.status='inflight' or (w.status='pending' and b.id is null)))`;
+    select coalesce(jsonb_object_agg(a."writeId",true),'{}') ids from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
+  ) select exists(select from local_work w where w.status in ('failed','uncertain'))
+    and not exists(select from local_work w where w.status='inflight')
+    and not exists(select from root r where not (select ids from peer_wait) ? r.id))`;
 }
 
 /** The other Environment (`peer`) wrote network interface `resource` in a
