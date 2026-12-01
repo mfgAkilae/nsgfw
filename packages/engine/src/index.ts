@@ -27,6 +27,13 @@ export {
   type TranslationSnapshot,
 } from "./incremental.js";
 export { previewResources } from "./preview.js";
+export {
+  addressList,
+  expandPreviewNsgs,
+  visibleAddressLists,
+  type AddressList,
+  type PreviewRow,
+} from "./preview-lists.js";
 export * from "./write-plan.js";
 export * from "./draft-preview.js";
 

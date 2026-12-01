@@ -6,7 +6,8 @@ import { ReviewDecision } from "./ReviewDecision.js";
 import { PathImpact } from "./ToolPaths.js";
 import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
-import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
+import type { DraftPreview, PreviewSummary, PreviewRow } from "@nsgfw/engine";
+import { previewAddresses } from "./preview-lists.js";
 import { ImportNote } from "./ImportNote.js";
 import { draftChanged, DraftClosedEvent } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
@@ -101,11 +102,16 @@ function Blocker({
     </div>
   );
 }
-function ruleLine(rule: PolicyRow) {
+function ruleLine(
+  rule: PreviewRow,
+  lists: readonly (readonly string[])[] | undefined,
+) {
   return [
     rule.priority,
     rule.access,
-    rule.source.join(", ") + " → " + rule.destination.join(", "),
+    previewAddresses(rule.source, lists).join(", ") +
+      " → " +
+      previewAddresses(rule.destination, lists).join(", "),
     rule.protocol,
     formatPorts(rule.destinationPorts),
   ].join(" · ");
@@ -553,13 +559,19 @@ export function Review({
                           {"before" in change && (
                             <div>
                               {t("previewBefore")} ·{" "}
-                              {ruleLine(change.before.rule)}
+                              {ruleLine(
+                                change.before.rule,
+                                artifact.preview.addressLists,
+                              )}
                             </div>
                           )}
                           {"after" in change && (
                             <div>
                               {t("previewAfter")} ·{" "}
-                              {ruleLine(change.after.rule)}
+                              {ruleLine(
+                                change.after.rule,
+                                artifact.preview.addressLists,
+                              )}
                             </div>
                           )}
                         </li>

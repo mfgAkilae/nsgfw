@@ -2,6 +2,7 @@ import {
   addressRange,
   addressUnion,
   firstOverlap,
+  visibleAddressLists,
   type DraftPreview,
   type ResourceWrite,
   type WriteBarrier,
@@ -300,6 +301,8 @@ export async function projectPreview(
             vnetId: m.vnetId,
           })),
     );
+  const nsgs = p.nsgs.filter((n) => resource(n.managedNsgId));
+  const addressLists = visibleAddressLists(p.addressLists, nsgs);
   const preview = {
     ...(p.privateEndpoints && {
       privateEndpoints: p.privateEndpoints.filter(
@@ -328,7 +331,8 @@ export async function projectPreview(
         return after ? [{ kind: "added" as const, after }] : [];
       }),
     }),
-    nsgs: p.nsgs.filter((n) => resource(n.managedNsgId)),
+    nsgs,
+    ...(addressLists && { addressLists }),
     affectedZoneIds: p.affectedZoneIds.filter((id) => zones.has(id)),
     usage: p.usage.filter((u) => resource(u.managedNsgId)),
     associations: p.associations.filter(
