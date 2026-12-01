@@ -9,6 +9,7 @@ import type {
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
+import { ruleBaseAsgPairs } from "./external-asg.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -41,6 +42,8 @@ import {
   nicCheckpoint,
   observedMembers,
   restorable,
+  touchesPairedAsg,
+  unmarkedAsgDrift,
   type MemberDrift,
   type MemberFacts,
 } from "./member-drift.js";
@@ -706,10 +709,12 @@ export async function driftReport(
     await sql<
       Omit<DriftReport["resources"][number], "zones"> & {
         member: MemberFacts | null;
+        unmarked: boolean;
       }
     >`
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
-      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member
+      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member,
+      ${unmarkedAsgDrift} unmarked
     from resource_drift d join environment e on e.id=d.environment_id
     where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id
@@ -742,21 +747,41 @@ export async function driftReport(
   const editor = (zones: readonly Zone[]) =>
     zones.length > 0 &&
     zones.every((z) => hasRole(grants, "editor", committedZonePath(nodes, z)));
-  const resources = rows.flatMap(({ member, ...row }) => {
+  const paired = rows.some((r) => memberKind(r.kind))
+    ? new Set((await ruleBaseAsgPairs(db)).map((p) => p.asgId))
+    : new Set<string>();
+  const resources = rows.flatMap(({ member, unmarked, ...row }) => {
     const owners = driftZones(current, { ...row, member });
     const scoped = owners.filter((zone) => visibleZones.has(zone.id));
-    const group = groupOf({ ...row, member });
+    const group = groupOf({ ...row, member, unmarked });
     const restored = (group ? (groups.get(group) ?? []) : []).filter(
       restorable,
     );
-    // A private endpoint member and a deleted network interface have no
-    // Overwrite (ADR 0006): the tool cannot write them.
+    // A private endpoint member, a deleted network interface and a Managed
+    // ASG adopted in place without marker have no Overwrite (ADR 0006): the
+    // tool cannot write them.
     const overwritable =
       !memberKind(row.kind) ||
       (!(member && "privateEndpoint" in member) &&
-        !(row.kind === "nic" && deletedNic(row)));
+        !(row.kind === "nic" && deletedNic(row)) &&
+        !unmarked);
+    // Someone else marked it before the tool did.
+    const handover =
+      unmarked &&
+      row.differences.some(
+        (d) =>
+          d.field === "tags/nsgfw-managed-by" &&
+          typeof JSON.parse(d.azure) === "string",
+      );
+    // An External ASG object references a Managed ASG the Overwrite writes.
+    const asgPair =
+      paired.size > 0 &&
+      memberKind(row.kind) &&
+      (touchesPairedAsg(row, paired) ||
+        restored.some((m) => touchesPairedAsg(m, paired)));
     const canResolve =
       overwritable &&
+      !asgPair &&
       editor(owners) &&
       restored.every((m) =>
         editor(memberZones(current, row.environmentId, m.member)),
@@ -769,6 +794,8 @@ export async function driftReport(
             zones: scoped.map((zone) => zone.name),
             ...(row.kind === "nic" &&
               deletedNic(row) && { deleted: true as const }),
+            ...(handover && { handover: true as const }),
+            ...(asgPair && { asgPair: true as const }),
             ...(row.kind === "nic" &&
               overwritable && {
                 overwrites: restored.map((m) => m.resourceId).sort(),

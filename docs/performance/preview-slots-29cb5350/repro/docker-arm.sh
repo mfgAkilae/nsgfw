@@ -25,10 +25,14 @@ stop() {
   for name in "${names[@]}"; do docker rm -f "$name" > /dev/null 2>&1 || true; done
   restore
   if [[ -f "$pg/postmaster.pid" ]]; then pg_ctl -D "$pg" -m fast -w stop; fi
+  # A failed arm must not leave its cluster behind, or the next initdb fails.
+  rm -rf "$pg"
 }
 trap stop EXIT
 trap 'exit 130' TERM INT
 git rev-parse HEAD > "$out/commit.txt" 2>/dev/null || cat .measured-commit > "$out/commit.txt"
+# Issue 212 candidates arrive through docker-matrix.sh's SETTINGS column.
+{ echo "NSGFW_PREVIEW_WORKERS=$slots"; env | grep -E '^(NSGFW_PREVIEW_DEBOUNCE_MS|NSGFW_RULE_WRITE_LIMIT|NSGFW_DATABASE_POOL_SIZE|BENCH_RULE_RESPONSE)=' || true; } | sort > "$out/settings.txt"
 initdb -D "$pg" -U postgres --no-locale -A trust > "$out/init.log"
 pg_ctl -D "$pg" -l "$out/pg.log" -o "-p $port -h 127.0.0.1 -k $run -c shared_preload_libraries=pg_stat_statements" -w start
 # The client uses the seeded public schema, as in arm.sh.
@@ -45,6 +49,7 @@ for name in "${names[@]}"; do
     -e DATABASE_URL="postgresql://postgres@host.docker.internal:$port/postgres" \
     -e BENCH_WEB_ROOT="$PWD/apps/web/dist" -e WORKER_LOG=/tmp/worker.jsonl -e LOOP_LOG=/tmp/loop.jsonl \
     -e NSGFW_PREVIEW_WORKERS="$slots" \
+    -e NSGFW_PREVIEW_DEBOUNCE_MS -e NSGFW_RULE_WRITE_LIMIT -e NSGFW_DATABASE_POOL_SIZE \
     node:24-bookworm-slim node "$b/api.mjs" > /dev/null
   origins+=("http://$(docker port "$name" 8080/tcp | head -1)")
 done
@@ -64,8 +69,12 @@ echo "client exit $rc" | tee "$out/client.rc"
 for name in "${names[@]}"; do
   cg "$name" > "$out/$name.cgroup-after.txt"
   docker stop -t 30 "$name" > /dev/null
-  docker cp "$name:/tmp/worker.jsonl" - | tar -xO >> "$out/worker.jsonl"
-  docker cp "$name:/tmp/loop.jsonl" - | tar -xO >> "$out/loop.jsonl"
+  # Every container runs the API as pid 1, so summarize.py reads each
+  # container's records from its own file.
+  docker cp "$name:/tmp/worker.jsonl" - | tar -xO > "$out/$name.worker.jsonl"
+  docker cp "$name:/tmp/loop.jsonl" - | tar -xO > "$out/$name.loop.jsonl"
+  cat "$out/$name.worker.jsonl" >> "$out/worker.jsonl"
+  cat "$out/$name.loop.jsonl" >> "$out/loop.jsonl"
   docker logs "$name" > "$out/$name.log" 2>&1
   grep '"phase":"api process"' "$out/$name.log" >> "$out/client.log" || true
   docker inspect "$name" --format '{{json .HostConfig.NanoCpus}} {{json .HostConfig.Memory}} {{json .State.OOMKilled}} {{.State.ExitCode}}' > "$out/$name.inspect.txt"

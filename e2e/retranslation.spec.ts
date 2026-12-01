@@ -195,3 +195,93 @@ for (const labels of [
     }
   });
 }
+
+test("asks to confirm a touched Terraform root module before the manual Commit of a Re-translation", async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60000);
+  if (!baseURL) throw new Error("Missing Re-translation fixture URL");
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Test administrator" }).click();
+  await expect
+    .poll(
+      async () => {
+        expect(
+          (await page.request.post("/fixture/retranslation-worker")).ok(),
+        ).toBe(true);
+        const inbox = await page.request.get("/api/me/inbox");
+        return ((await inbox.json()) as Proposal[]).find(
+          (entry) => entry.kind === "proposalCommit",
+        );
+      },
+      { timeout: 20000 },
+    )
+    .toMatchObject({ kind: "proposalCommit" });
+
+  // The fixture Environment is ARM; the browser sees a Terraform root module.
+  const root = {
+    environmentId: "00000000-0000-4000-8000-0000000000aa",
+    environmentName: "Production",
+    root: ".",
+    path: "nsgfw.contract.json",
+    reviewed: "b".repeat(64),
+    handEdit: false,
+    drift: 1,
+    open: true,
+  };
+  await page.route("**/previews/*/terraform", (route) =>
+    route.fulfill({ json: [root] }),
+  );
+  const commits: unknown[] = [];
+  await page.route("**/api/versions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    commits.push(route.request().postDataJSON());
+    // The first Commit meets findings that changed since the review read them.
+    if (commits.length === 1)
+      return route.fulfill({
+        status: 409,
+        json: { reason: "terraformConfirmationRequired" },
+      });
+    return route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: /^Inbox \(\d+ waiting\)$/ }).click();
+  const entry = page
+    .getByRole("region", { name: "Waiting for you" })
+    .getByRole("listitem")
+    .filter({ hasText: "Re-translation" });
+  await entry.getByRole("button", { name: "Review", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Review", exact: true });
+  await expect(review.getByRole("region", { name: "Terraform" })).toContainText(
+    "The apply overwrites the Drift on 1 resource in the root module of nsgfw.contract.json.",
+  );
+  const publish = review.getByRole("button", {
+    name: "Create Version",
+    exact: true,
+  });
+  await expect(publish).toBeDisabled();
+  const confirm = review.getByLabel(
+    "I confirm this for nsgfw.contract.json in Production.",
+  );
+  await confirm.check();
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(
+    review.getByText(
+      "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
+    ),
+  ).toBeVisible();
+  await expect(confirm).not.toBeChecked();
+  await expect(publish).toBeDisabled();
+  await confirm.check();
+  await publish.click();
+  await expect(entry).toHaveCount(0);
+  const confirmation = [
+    { environmentId: root.environmentId, root: ".", reviewed: root.reviewed },
+  ];
+  expect(commits).toEqual([
+    expect.objectContaining({ terraformConfirmations: confirmation }),
+    expect.objectContaining({ terraformConfirmations: confirmation }),
+  ]);
+});

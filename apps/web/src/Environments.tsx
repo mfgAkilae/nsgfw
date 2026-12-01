@@ -12,6 +12,7 @@ import {
   type RepositoryProvider,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
+import { TerraformContractFiles } from "./TerraformContractFiles.js";
 import "./environments.css";
 
 const endpoint = "/api/environments";
@@ -333,6 +334,9 @@ export function Environments({
                 </p>
               )}
               <Report check={env.check} />
+              {env.terraform && (
+                <TerraformContractFiles environmentId={env.id} />
+              )}
               <EnvironmentForm env={env} />
             </details>
           ))}

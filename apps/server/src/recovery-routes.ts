@@ -44,94 +44,109 @@ export function recoveryRoutes(
       options.recoveryResources,
     );
   });
-  app.post<{
-    Body: {
-      environmentId: string;
-      resourceId: string;
-      revision: string;
-      since: string;
-    };
-  }>(
-    "/api/instance/recovery/leave",
-    {
-      schema: {
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["environmentId", "resourceId", "revision", "since"],
-          properties: {
-            environmentId: { type: "string", format: "uuid" },
-            resourceId: { type: "string", minLength: 1, maxLength: 2048 },
-            revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
-            since: { type: "string", format: "date-time" },
+  // Confirm is the Terraform way out: the difference was seen, is wanted and
+  // stays Drift. Recovery mode has no pull requests to overwrite it.
+  for (const [path, confirm] of [
+    ["/api/instance/recovery/leave", false],
+    ["/api/instance/recovery/confirm", true],
+  ] as const)
+    app.post<{
+      Body: {
+        environmentId: string;
+        resourceId: string;
+        revision: string;
+        since: string;
+      };
+    }>(
+      path,
+      {
+        schema: {
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["environmentId", "resourceId", "revision", "since"],
+            properties: {
+              environmentId: { type: "string", format: "uuid" },
+              resourceId: { type: "string", minLength: 1, maxLength: 2048 },
+              revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+              since: { type: "string", format: "date-time" },
+            },
           },
         },
       },
-    },
-    async (request, reply) => {
-      if (!options || !acceptsOrigin(request, options.origin))
-        return reply.code(403).send();
-      const browser = await session(request);
-      if (!browser) return reply.code(401).send();
-      if (!browser.instanceAdmin) return reply.code(403).send();
-      if (!options.recoveryResources) return reply.code(503).send();
-      const { revision, resourceId, environmentId, since } = request.body;
-      const differences = await recoveryDifferences(
-        options.db,
-        options.tenantId,
-        browser.grants,
-        options.recoveryResources,
-      );
-      if (
-        !differences.some(
-          (d) =>
-            d.present &&
-            d.revision === revision &&
-            d.resourceId === resourceId &&
-            d.environmentId === environmentId,
-        )
-      )
-        return reply.code(409).send();
-      const status = await auditTransaction(options.db, async (trx, record) => {
-        const state = await sql<{
-          since: Date;
-        }>`select since from instance_recovery where not identity_pending and not check_pending and checked_at>now()-interval '24 hours' and since is not null for share`.execute(
-          trx,
+      async (request, reply) => {
+        if (!options || !acceptsOrigin(request, options.origin))
+          return reply.code(403).send();
+        const browser = await session(request);
+        if (!browser) return reply.code(401).send();
+        if (!browser.instanceAdmin) return reply.code(403).send();
+        if (!options.recoveryResources) return reply.code(503).send();
+        const { revision, resourceId, environmentId, since } = request.body;
+        const differences = await recoveryDifferences(
+          options.db,
+          options.tenantId,
+          browser.grants,
+          options.recoveryResources,
         );
-        if (state.rows[0]?.since.toISOString() !== since) return 409;
-        const admin = await trx
-          .selectFrom("auth_session")
-          .select(["object_id", "display_name"])
-          .where("tenant_id", "=", options.tenantId)
-          .where("session_hash", "=", browser.sessionHash)
-          .where("instance_admin", "=", true)
-          .where(
-            sql<boolean>`least(expires_at,idle_until)>statement_timestamp()`,
+        if (
+          !differences.some(
+            (d) =>
+              d.present &&
+              d.revision === revision &&
+              d.resourceId === resourceId &&
+              d.environmentId === environmentId &&
+              (!confirm ||
+                (d.deploymentMode === "Terraform" && d.group !== "unknown")),
           )
-          .forShare()
-          .executeTakeFirst();
-        if (!admin) return 403;
-        const saved =
-          await sql`insert into recovery_difference_decision(environment_id,recovery_since,revision,resource_id) values(${environmentId},(select since from instance_recovery),${revision},${resourceId}) on conflict do nothing returning revision`.execute(
-            trx,
-          );
-        if (saved.rows.length)
-          record({
-            tenantId: options.tenantId,
-            actorId: admin.object_id,
-            actor: admin.display_name,
-            kind: "settings",
-            action: "leaveAsDrift",
-            subject: resourceId,
-            reason: "Leave as Drift",
-            result: revision,
-            scopes: ["environment:" + environmentId],
-          });
-        return 204;
-      });
-      return reply.code(status).send();
-    },
-  );
+        )
+          return reply.code(409).send();
+        const status = await auditTransaction(
+          options.db,
+          async (trx, record) => {
+            const state = await sql<{
+              since: Date;
+            }>`select since from instance_recovery where not identity_pending and not check_pending and checked_at>now()-interval '24 hours' and since is not null for share`.execute(
+              trx,
+            );
+            if (state.rows[0]?.since.toISOString() !== since) return 409;
+            const admin = await trx
+              .selectFrom("auth_session")
+              .select(["object_id", "display_name"])
+              .where("tenant_id", "=", options.tenantId)
+              .where("session_hash", "=", browser.sessionHash)
+              .where("instance_admin", "=", true)
+              .where(
+                sql<boolean>`least(expires_at,idle_until)>statement_timestamp()`,
+              )
+              .forShare()
+              .executeTakeFirst();
+            if (!admin) return 403;
+            const saved =
+              await sql`insert into recovery_difference_decision(environment_id,recovery_since,revision,resource_id,confirmed)
+            values(${environmentId},(select since from instance_recovery),${revision},${resourceId},${confirm})
+            on conflict(environment_id,recovery_since,revision) do update set confirmed=true
+              where excluded.confirmed and not recovery_difference_decision.confirmed
+            returning revision`.execute(trx);
+            if (saved.rows.length)
+              record({
+                tenantId: options.tenantId,
+                actorId: admin.object_id,
+                actor: admin.display_name,
+                kind: "settings",
+                action: confirm ? "confirmTerraformDifference" : "leaveAsDrift",
+                subject: resourceId,
+                reason: confirm
+                  ? "Seen and wanted; it stays Drift"
+                  : "Leave as Drift",
+                result: revision,
+                scopes: ["environment:" + environmentId],
+              });
+            return 204;
+          },
+        );
+        return reply.code(status).send();
+      },
+    );
   app.get("/api/instance/recovery/workspace", async (request, reply) => {
     const browser = await session(request);
     if (!options || !browser) return reply.code(401).send();

@@ -5962,15 +5962,28 @@ it.each([
         policy.properties.provisioningState = "Succeeded";
       }
     }
+    // The writes come with the status, so a timeout names what the Deployment waits for.
     await expect
       .poll(
         async () => {
           await run();
-          return (await jobFor(id)).status;
+          const job = await jobFor(id);
+          return {
+            status: job.status,
+            error: job.error,
+            writes: await deployments
+              .selectFrom("arm_resource_write")
+              .select(["id", "status", "error"])
+              .where("environment_id", "=", id)
+              .orderBy("id")
+              .execute(),
+          };
         },
         { timeout: 7000 },
       )
-      .toBe(issue.endsWith("recovery") ? "deployed" : "failed");
+      .toMatchObject({
+        status: issue.endsWith("recovery") ? "deployed" : "failed",
+      });
     if (issue === "final drift" || issue.endsWith("recovery")) {
       expect(fake.writes).toEqual([nsg, subnet]);
       if (issue === "final drift")

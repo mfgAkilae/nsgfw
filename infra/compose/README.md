@@ -20,6 +20,15 @@ Editors peaked at 3.4 GiB and reached a Preview p95 of 3.8 s at this limit,
 above the 2 s target. To change the thread count, change `cpus` or add
 `NSGFW_PREVIEW_WORKERS` to `api`, and keep the memory limit in step. [Preview slot measurement](../../docs/performance/preview-slots-29cb5350/README.md)
 
+The Preview debounce, the Rule write admission and the database pool size are
+optional. Without them `api` uses 150 ms, four Rule writes and ten
+connections, the values the
+[issue 212 measurement](../../docs/performance/preview-target-212/README.md)
+chose. Add `NSGFW_PREVIEW_DEBOUNCE_MS`, `NSGFW_RULE_WRITE_LIMIT` or
+`NSGFW_DATABASE_POOL_SIZE` to `api` to change them, and keep the total of all
+pools below the 100 connections the Compose PostgreSQL allows. The
+[main README](../../README.md#change-set-preview) describes them.
+
 ## Register the Tool identity
 
 Create one single-tenant Microsoft Entra app registration and use its service

@@ -30,6 +30,7 @@ interface Reads {
     setId: string;
     at: string;
     reason: string;
+    detail?: string | null;
   }[];
   "/api/versions": VersionRow[];
   "/api/deployments": DeploymentSummary[];

@@ -20,6 +20,7 @@ import {
   type InventoryProposal,
   type PollFacts,
 } from "./inventory-delta.js";
+import { pairedAsgs } from "./external-asg.js";
 import { pinnedTranslation } from "./pinned-translation.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 
@@ -162,7 +163,9 @@ export function applyMemberFacts<T extends Pick<RuleBase, "addresses">>(
   };
 }
 
-/** ASGs whose every External ASG object adopts all member changes. */
+/** ASGs whose every External ASG object adopts all member changes. An ASG a
+ * Managed ASG pin holds too pauses: the tool writes its membership, and
+ * adopting what it reads back would loop with the membership Overwrite. */
 export function automaticExternalAsgs(addresses: RuleBase["addresses"]) {
   const flags = new Map<string, boolean>();
   for (const o of addresses)
@@ -171,7 +174,10 @@ export function automaticExternalAsgs(addresses: RuleBase["addresses"]) {
         key(o.asgId),
         (flags.get(key(o.asgId)) ?? true) && !!o.adoptMemberChanges,
       );
-  return new Set([...flags].flatMap(([id, on]) => (on ? [id] : [])));
+  const paired = pairedAsgs(addresses);
+  return new Set(
+    [...flags].flatMap(([id, on]) => (on && !paired.has(id) ? [id] : [])),
+  );
 }
 
 export function automaticFacts(
@@ -435,8 +441,9 @@ export function provenExternalFacts(
 
 /** What a Resource Graph read no longer shows and an ARM GET must prove: the
  * members of the Environment's ASG objects, and the network interfaces still
- * in one of its Managed ASGs, that a complete workload catalog lacks; and the
- * members an External ASG that adopts member changes lost, or that ASG. */
+ * in one of its Managed ASGs, that a complete workload catalog lacks; the
+ * members an External ASG that adopts member changes lost, or that ASG; and
+ * an ASG adopted in place but not marked yet that the ASG listing lacks. */
 export async function memberEvidenceCandidates(
   db: Kysely<Database>,
   environment: string,
@@ -498,6 +505,17 @@ export async function memberEvidenceCandidates(
       for (const member of asg.members)
         if (!kept.has(key(member.id))) candidates.push(key(member.id));
     }
+  }
+  if (network.externalAsgs) {
+    const listed = new Set(network.externalAsgs.map((a) => key(a.id)));
+    const { rows } = await sql<{
+      id: string;
+    }>`select resource_id id from deployed_member where environment_id=${environment}
+      and kind='asg' and jsonb_typeof(arm_state->'tags'->'nsgfw-managed-by') is distinct from 'string'`.execute(
+      db,
+    );
+    for (const { id } of rows)
+      if (!listed.has(key(id))) candidates.push(key(id));
   }
   return [...new Set(candidates)]
     .filter((id) => observed.has(subscription(id)))

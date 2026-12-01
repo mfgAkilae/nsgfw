@@ -78,6 +78,11 @@ export async function withDriftRoles(
       await sql`grant select(environment_id,version,position,pull,status) on terraform_stage to ${api}`.execute(
         db,
       );
+      // The Deployment history lists Terraform Overwrites beside ARM ones.
+      await sql`grant select on terraform_overwrite to ${api}`.execute(db);
+      // ARM writes accept the exact difference their Version adopted, while
+      // the Version holds the adopted Rule. Migration 049 derives the reads.
+      await sql`select grant_terraform_drift_console_roles()`.execute(db);
     }
     await sql`grant select on nsgfw_instance to ${worker}`.execute(db);
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(

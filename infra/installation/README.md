@@ -75,6 +75,15 @@ one 4 vCPU replica reached a Preview p95 of 3.8 s and two replicas 2.5 to
 replica plus the Deployment Worker's measured 0.45 GiB. Check the PostgreSQL
 server's CPU when you raise replicas: the waves used up to two cores.
 
+The optional `preview_tuning` input sets the Preview debounce (`debounce_ms`),
+the Rule writes a replica admits at once (`rule_write_limit`) and its
+database pool size (`database_pool_size`). Unset values keep 150 ms, four
+writes and ten connections, the values the
+[issue 212 measurement](../../docs/performance/preview-target-212/README.md)
+chose. With them two replicas reached a Preview p95 of 2.9 s, still above
+the 2 s target. The pool must keep four connections beyond the admitted
+writes. Raising the admission had no measurable effect.
+
 ### Ingress and health
 
 From a client on the VNet, resolve the private origin to the environment's

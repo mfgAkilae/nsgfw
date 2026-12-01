@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { validateRuleBase, type RuleBase } from "@nsgfw/model";
+import {
+  validateRuleBaseReusingFrozenZones,
+  type RuleBase,
+} from "@nsgfw/model";
 import type { ObservedExternalAsg } from "@nsgfw/model/inventory";
 import type { ColumnType, JSONColumnType } from "kysely";
 
@@ -78,10 +81,8 @@ export function prepareObject(
     return { status: 200, value: null } as const;
   }
   const candidate = base[edit.collection].filter((o) => o.id !== edit.id);
-  const result = validateRuleBase({
-    ...base,
-    [edit.collection]: [...candidate, edit.value],
-  });
+  const input = { ...base, [edit.collection]: [...candidate, edit.value] };
+  const result = validateRuleBaseReusingFrozenZones(input);
   if (!result.ok)
     return { status: 422, body: { errors: result.errors } } as const;
   const value = result.data[edit.collection].at(-1);

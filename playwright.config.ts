@@ -3,6 +3,7 @@ import { defineConfig } from "@playwright/test";
 const appPort = "18080";
 const healthPort = "18081";
 const folderCommitPort = process.env.FOLDER_COMMIT_PORT ?? "18118";
+const terraformCommitPort = process.env.TERRAFORM_COMMIT_PORT ?? "18140";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -124,6 +125,14 @@ export default defineConfig({
       command: "node e2e/identity-server.ts --versions",
       env: { VERSIONS_PORT: folderCommitPort },
       url: `http://127.0.0.1:${folderCommitPort}/api/session`,
+      reuseExistingServer: false,
+      stderr: "pipe",
+    },
+    {
+      // The Terraform Commit dialog needs its own Change set and Approval settings.
+      command: "node e2e/identity-server.ts --versions",
+      env: { VERSIONS_PORT: terraformCommitPort },
+      url: `http://127.0.0.1:${terraformCommitPort}/api/session`,
       reuseExistingServer: false,
       stderr: "pipe",
     },

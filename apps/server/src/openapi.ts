@@ -159,6 +159,12 @@ function successResponses(url: string, method: string) {
           properties: {
             setId: { type: "string", format: "uuid" },
             reason: { type: "string" },
+            detail: {
+              type: "string",
+              nullable: true,
+              description:
+                "The root modules for terraformConfirmationChanged and terraformConfirmationForbidden, else null",
+            },
             at: { type: "string" },
           },
         },
