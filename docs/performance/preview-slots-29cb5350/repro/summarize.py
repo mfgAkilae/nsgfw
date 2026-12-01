@@ -33,7 +33,19 @@ for label in sys.argv[3:]:
     samples = [r for r in client if "wallReady" in r or "error" in r and "id" in r]
     wave = next(r for r in client if "passed" in r)
     usage = [r for r in client if r.get("phase") == "api process"]
-    wk = load(d / "worker.jsonl")
+    # Container arms run every API as pid 1. docker-arm.sh keeps each
+    # container's records in CONTAINER.worker.jsonl and CONTAINER.loop.jsonl;
+    # series are keyed by replica and pid.
+    replica_logs = sorted(d.glob("*.worker.jsonl"))
+    if replica_logs:
+        wk, loop = [], []
+        for n, path in enumerate(replica_logs):
+            name = path.name.removesuffix(".worker.jsonl")
+            wk += [dict(r, replica=n) for r in load(path)]
+            loop += [dict(r, replica=n) for r in load(d / (name + ".loop.jsonl"))]
+    else:
+        wk, loop = load(d / "worker.jsonl"), load(d / "loop.jsonl")
+    process_key = lambda r: (r.get("replica"), r.get("pid"))
     claims = {r["id"]: r for r in wk if r["type"] == "claim"}
     jobs = {r["id"]: r for r in wk if r["type"] == "job"}
     warms = [r for r in wk if r["type"] == "warm"]
@@ -41,7 +53,6 @@ for label in sys.argv[3:]:
     audit = {r["setId"]: epoch_ms(r["timestamp"]) for r in load(d / "audit.jsonl")}
     details = {r["setId"]: r for r in load(d / "details.jsonl")}
     oracle = {r["id"]: r for r in load(d / "oracle.jsonl")}
-    loop = load(d / "loop.jsonl")
     sampled = load(d / "samples.jsonl")
     size = int(label.split("-")[1])
     # Settings the arm passed to the API and client (issue 212), from arm.sh.
@@ -89,7 +100,7 @@ for label in sys.argv[3:]:
         # Capped containers: the API's own monitor, one series per process.
         by_pid = {}
         for r in loop:
-            by_pid.setdefault(r["pid"], []).append(r)
+            by_pid.setdefault(process_key(r), []).append(r)
         walls = sorted({r["wall"] for r in loop})
         sampled = []
         for wall in walls:
@@ -110,14 +121,14 @@ for label in sys.argv[3:]:
     warm_before = [r for r in warms if r["endWall"] <= w0]
     first_warms = {}
     for r in warms:
-        first_warms.setdefault((r.get("pid"), r["threadId"]), r)
+        first_warms.setdefault((process_key(r), r["threadId"]), r)
     arms[label] = dict(
         commit=(d / "commit.txt").read_text().strip(), size=size, targetMs=target, settings=settings,
         slots=None, replicas=len(usage), samples=len(samples), errors=wave["errors"], timeouts=wave["timeouts"],
         withinTarget=sum(r["editToReadyMs"] <= target for r in rows), passed=wave["passed"],
         oracleMatches=len(oracle), claims=sum(1 for r in wk if r["type"] == "claim"),
         releases=sum(1 for r in wk if r["type"] == "release"),
-        jobs=len(jobs), threadsUsed=len({(r.get("pid"), r["threadId"]) for r in jobs.values()}),
+        jobs=len(jobs), threadsUsed=len({(process_key(r), r["threadId"]) for r in jobs.values()}),
         cache={k: sum(r["cache"] == k for r in rows) for k in ("warm", "partial", "cold")},
         idleBeforeBurstMs=idle["ms"] if idle else 0,
         warmups=dict(count=len(warms), threads=len(first_warms), loaded=sum(r["loaded"] for r in warms),
@@ -125,7 +136,7 @@ for label in sys.argv[3:]:
                      firstMs=stats([r["ms"] for r in first_warms.values()]),
                      firstCpuMs=stats([r["cpuMs"] for r in first_warms.values()]),
                      laterMs=stats([r["ms"] for r in warms if r not in first_warms.values()]),
-                     finishedBeforeBurst=len({(r.get("pid"), r["threadId"]) for r in warm_before}),
+                     finishedBeforeBurst=len({(process_key(r), r["threadId"]) for r in warm_before}),
                      lastFirstWarmEndToBurstMs=round(w0 - max(r["endWall"] for r in first_warms.values()), 1) if first_warms else None),
         postgresStatementTimeouts=sum("canceling statement due to statement timeout" in l for l in (d / "pg.log").read_text().splitlines()),
         apiPeakRssMiB=[round(u["maxRSS"] / 1024, 1) for u in usage],

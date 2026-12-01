@@ -12,7 +12,7 @@ variable "alert_mail" {
   default = null
 }
 variable "preview_tuning" {
-  description = "Optional Preview debounce, Rule write admission and database pool size per replica (issue 212). Unset values keep 500 ms, four writes and ten connections."
+  description = "Optional Preview debounce, Rule write admission and database pool size per replica (issue 212). Unset values keep 150 ms, four writes and ten connections."
   type = object({
     debounce_ms        = optional(number)
     rule_write_limit   = optional(number)
@@ -23,7 +23,7 @@ variable "preview_tuning" {
   validation {
     condition = alltrue([
       for setting in [
-        { value = coalesce(var.preview_tuning.debounce_ms, 500), min = 0, max = 2000 },
+        { value = coalesce(var.preview_tuning.debounce_ms, 150), min = 0, max = 2000 },
         { value = coalesce(var.preview_tuning.rule_write_limit, 4), min = 1, max = 32 },
         { value = coalesce(var.preview_tuning.database_pool_size, 10), min = 5, max = 100 },
       ] : floor(setting.value) == setting.value && setting.value >= setting.min && setting.value <= setting.max

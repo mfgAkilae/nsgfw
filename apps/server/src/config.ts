@@ -13,6 +13,8 @@ export const defaultRuleWriteLimit = 4;
  * Sessions, Preview polls and claims and health checks need the rest. */
 export const ruleWritePoolReserve = 4;
 export const maxPreviewDebounceMs = 2000;
+/** Preview debounce without NSGFW_PREVIEW_DEBOUNCE_MS, chosen in issue 212. */
+export const defaultPreviewDebounceMs = 150;
 
 function readInteger(
   value: string | undefined,
@@ -36,15 +38,16 @@ function readDatabaseOptions(env: NodeJS.ProcessEnv): DatabaseOptions {
     ruleWritePoolReserve + 1,
     100,
   );
-  const previewDebounceMs = readInteger(
-    env.NSGFW_PREVIEW_DEBOUNCE_MS,
-    "NSGFW_PREVIEW_DEBOUNCE_MS",
-    0,
-    maxPreviewDebounceMs,
-  );
+  const previewDebounceMs =
+    readInteger(
+      env.NSGFW_PREVIEW_DEBOUNCE_MS,
+      "NSGFW_PREVIEW_DEBOUNCE_MS",
+      0,
+      maxPreviewDebounceMs,
+    ) ?? defaultPreviewDebounceMs;
   return {
     ...(poolSize !== undefined && { poolSize }),
-    ...(previewDebounceMs !== undefined && { previewDebounceMs }),
+    previewDebounceMs,
   };
 }
 

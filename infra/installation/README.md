@@ -77,10 +77,12 @@ server's CPU when you raise replicas: the waves used up to two cores.
 
 The optional `preview_tuning` input sets the Preview debounce (`debounce_ms`),
 the Rule writes a replica admits at once (`rule_write_limit`) and its
-database pool size (`database_pool_size`). Unset values keep 500 ms, four
-writes and ten connections. The pool must keep four connections beyond the
-admitted writes. The [issue 212 measurement](../../docs/performance/preview-target-212/MEASURE.md)
-will choose the values.
+database pool size (`database_pool_size`). Unset values keep 150 ms, four
+writes and ten connections, the values the
+[issue 212 measurement](../../docs/performance/preview-target-212/README.md)
+chose. With them two replicas reached a Preview p95 of 2.9 s, still above
+the 2 s target. The pool must keep four connections beyond the admitted
+writes. Raising the admission had no measurable effect.
 
 ### Ingress and health
 

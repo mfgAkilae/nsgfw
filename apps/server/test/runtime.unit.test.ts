@@ -58,8 +58,9 @@ it("reads an optional Preview worker count for serving roles", () => {
 it("reads the Preview debounce, pool size and Rule write admission, keeping room in the pool", () => {
   expect(readConfig([], databaseEnv)).toMatchObject({
     ruleWriteLimit: undefined,
-    database: {},
+    database: { previewDebounceMs: 150 },
   });
+  expect(readConfig([], databaseEnv).database).not.toHaveProperty("poolSize");
   expect(
     readConfig(["--role", "worker"], {
       ...databaseEnv,
