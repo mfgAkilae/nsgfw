@@ -10768,11 +10768,6 @@ async function terraformObservationWorkerDb() {
   const roles = sql.join([sql.id(api), sql.id(worker)]);
   await sql.raw(await splitRoleGrants(api, worker)).execute(db);
   await sql`grant usage on schema ${sql.id(schema)} to ${roles}`.execute(db);
-  // Every installation applies grant-drift-runtime.sql after the serving
-  // grants; the hold of a member-step barrier reads resource_drift.
-  await sql`grant select on drift_check, resource_drift to ${roles}`.execute(
-    db,
-  );
   const url = new URL(address);
   url.searchParams.set(
     "options",

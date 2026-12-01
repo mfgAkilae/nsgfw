@@ -165,7 +165,12 @@ export interface HeldMemberBarrier {
 // Nor does it check environment_member again: once the subscription leaves
 // that Environment, the barrier releases where an edge held for good. Each
 // barrier reads the writes before it once per query, not once per write
-// after it, and only a barrier that a write still waiting refers to.
+// after it, and only a barrier that a write still waiting refers to. It reads
+// the other Environment through member_barrier_peer_state, as the Deployment
+// reader may not read its Drift or Handover. Offset 0 keeps the filter on
+// environment_id inside the view; unnest keeps the planner at a few
+// Environments, where distinct over the CTE assumes 100 and the estimate
+// crosses the JIT threshold.
 //
 // An NSG or subnet write before it is compared again through
 // peer_write_confirmation, as by its edge, the membership of its
@@ -186,22 +191,19 @@ function heldBarriers(
       select b.version,b.id,dep."peerEnvironment",dep."peerResource" from referenced b
       cross join lateral jsonb_to_recordset(b.dependencies) dep("peerEnvironment" uuid,"peerResource" text)
       where dep."peerEnvironment" is not null
+    ), peer_state as materialized (
+      select s.environment_id,s.resource,s.held,s.proven_at from unnest(array(select distinct "peerEnvironment" from peer_before)) peer(id)
+      cross join lateral (select * from member_barrier_peer_state s where s.environment_id=peer.id offset 0) s
     ), proven as (
-      select x.version,x.id,max(s.confirmed_at) at from peer_before x
-      join (select environment_id,lower(resource_id) resource,confirmed_at from deployed_state
-          where environment_id in (select "peerEnvironment" from peer_before)
-        union all select environment_id,lower(resource_id),confirmed_at from deployed_member
-          where environment_id in (select "peerEnvironment" from peer_before)) s
-        on (s.environment_id,s.resource)=(x."peerEnvironment",x."peerResource")
+      select x.version,x.id,max(s.proven_at) at from peer_before x
+      join peer_state s on (s.environment_id,s.resource)=(x."peerEnvironment",x."peerResource")
       group by x.version,x.id
     )
     select b.version,b.id,bad."peerEnvironment",proven.at as "provenAt" from referenced b
     left join proven using(version,id)
     left join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
-      where dep."peerEnvironment" in (select h.environment_id from recovery_handover h where h.confirmed_at is null)
-        or (dep."peerEnvironment",dep."peerResource") in (select d.environment_id,d.resource_id from resource_drift d)
-        or (dep."peerEnvironment",dep."peerResource") in (select active.environment_id,lower(active.resource_id)
-          from arm_resource_write active where active.status in ('inflight','uncertain'))
+      where dep."peerEnvironment" in (select s.environment_id from peer_state s where s.resource is null)
+        or (dep."peerEnvironment",dep."peerResource") in (select s.environment_id,s.resource from peer_state s where s.held)
         or (dep."peerEnvironment" is not null and (dep.id like 'nsg:%' or dep.id like 'subnet:%') and not exists(
           select from peer_write_confirmation proof where proof.environment_id=dep."peerEnvironment"
             and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))))

@@ -96,4 +96,29 @@ export async function up(db: Kysely<unknown>) {
   await sql`do $$ begin execute format('alter function member_overwrite_lock(uuid,text,uuid) set search_path to pg_catalog, %I, pg_temp',current_schema()); end $$`.execute(
     db,
   );
+  // What a confirmed barrier checks again on each write before it in another
+  // Environment (047's rule without the target): held while the resource has
+  // Drift or a write in flight or uncertain, or the Environment a Handover
+  // nobody confirmed; proven_at is the latest confirmation of its Deployed
+  // rows. The row with a null resource holds every resource of an
+  // Environment with such a Handover, also one without a row here. Like
+  // peer_write_confirmation it runs with its owner's rights, so the
+  // Deployment reader needs no Drift grants. Filter it by environment_id in
+  // a lateral subquery: the filter reaches every table, a join does not.
+  await sql`create view member_barrier_peer_state as select p.environment_id,p.resource,
+      bool_or(p.held) or p.environment_id in (select h.environment_id from recovery_handover h where h.confirmed_at is null) held,
+      max(p.confirmed_at) proven_at
+    from (select environment_id,lower(resource_id) resource,false held,confirmed_at from deployed_state
+      union all select environment_id,lower(resource_id),false,confirmed_at from deployed_member
+      union all select environment_id,resource_id,true,null from resource_drift
+      union all select environment_id,lower(resource_id),true,null from arm_resource_write where status in ('inflight','uncertain')
+      union all select environment_id,null,true,null from recovery_handover where confirmed_at is null) p
+    group by p.environment_id,p.resource`.execute(db);
+  await sql`do $$ declare reader record; begin
+    for reader in select distinct case when a.grantee=0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end principal
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='peer_write_confirmation'::regclass and a.grantee<>c.relowner and a.privilege_type='SELECT'
+    loop execute format('grant select on member_barrier_peer_state to %s',reader.principal); end loop;
+  end $$`.execute(db);
 }
