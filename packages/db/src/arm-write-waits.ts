@@ -95,8 +95,8 @@ export function writeWaitQuery(
   held?: readonly HeldMemberBarrier[],
 ) {
   const barriers = held
-    ? sql`select version,id,"peerEnvironment" from jsonb_to_recordset(${JSON.stringify(held)}::jsonb)
-        h(version int,id text,"peerEnvironment" uuid)`
+    ? sql`select version,id,"peerEnvironment","provenAt" from jsonb_to_recordset(${JSON.stringify(held)}::jsonb)
+        h(version int,id text,"peerEnvironment" uuid,"provenAt" timestamptz)`
     : heldBarriers(
         environmentId,
         sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w
@@ -129,7 +129,7 @@ export function writeWaitQuery(
     left join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment"
       and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))
     cross join lateral (select coalesce(dep."legacyConfirmedAt",case when dep."peerEnvironment" is not null then proof.confirmed_at when p.status='confirmed' and p.confirmed_at is not null
-      and hold.id is null then coalesce(p.succeeded_at,p.confirmed_at) end) as at) success
+      and hold."peerEnvironment" is null then greatest(coalesce(p.succeeded_at,p.confirmed_at),hold."provenAt") end) as at) success
     cross join lateral (select case when success.at is not null then
       greatest(success.at,job.settle_from)+dep.seconds*interval '1 second' end as at) deadline
     where e.tenant_id=${tenant} and w.environment_id=${environmentId} and w.version=${version}
@@ -143,62 +143,88 @@ export function writeWaitQuery(
 export const memberBarrier = "memberBarrier";
 
 /** A confirmed member-step barrier that holds the writes after it again for a
- * write before it in another Environment. */
+ * write before it in another Environment (peerEnvironment), or whose writes
+ * after it wait a Settle time from a later confirmation of a resource before
+ * it (provenAt). */
 export interface HeldMemberBarrier {
   version: number;
   id: string;
-  peerEnvironment: string;
+  peerEnvironment: string | null;
+  /** Text keeps the microseconds the worker hands back to the query. */
+  provenAt: string | null;
 }
 
 // A barrier compares the target of each write before it in another
 // Environment once, when it is confirmed. Like that write's edge, it then
 // holds the writes after it while that resource has Drift or a write in
-// flight there, or that Environment a Handover nobody confirmed (047). It
-// does not compare the target again: the other Environment writes the next
-// member step of the same network interface, after which an edge waited for
-// good. Each barrier reads the writes before it once per query, not once per
-// write after it, and only a barrier that a write still waiting refers to.
+// flight there, or that Environment a Handover nobody confirmed (047), and
+// starts their Settle time again when the Deployed row of that resource is
+// confirmed again. It does not compare the target again: the other
+// Environment writes the next member step of the same network interface,
+// after which an edge waited for good and the barrier waits one Settle time.
+// Nor does it check environment_member again: once the subscription leaves
+// that Environment, the barrier releases where an edge held for good. Each
+// barrier reads the writes before it once per query, not once per write
+// after it, and only a barrier that a write still waiting refers to.
 function heldBarriers(
   environmentId: string | RawBuilder<unknown>,
   referenced: RawBuilder<unknown>,
 ) {
-  return sql`with referenced as materialized (select b.version,b.id,b.dependencies from arm_resource_write b
-      where b.environment_id=${environmentId} and b.kind=${memberBarrier} and b.status='confirmed' and (b.version,b.id) in (${referenced}))
-    select b.version,b.id,bad."peerEnvironment" from referenced b
-    cross join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep("peerEnvironment" uuid,"peerResource" text)
+  return sql`with referenced as materialized (select b.version,b.id,b.dependencies,coalesce(b.succeeded_at,b.confirmed_at) succeeded
+      from arm_resource_write b
+      where b.environment_id=${environmentId} and b.kind=${memberBarrier} and b.status='confirmed' and (b.version,b.id) in (${referenced})
+    ), peer_before as materialized (
+      select b.version,b.id,dep."peerEnvironment",dep."peerResource" from referenced b
+      cross join lateral jsonb_to_recordset(b.dependencies) dep("peerEnvironment" uuid,"peerResource" text)
+      where dep."peerEnvironment" is not null
+    ), proven as (
+      select x.version,x.id,max(s.confirmed_at) at from peer_before x
+      join (select environment_id,lower(resource_id) resource,confirmed_at from deployed_state
+          where environment_id in (select "peerEnvironment" from peer_before)
+        union all select environment_id,lower(resource_id),confirmed_at from deployed_member
+          where environment_id in (select "peerEnvironment" from peer_before)) s
+        on (s.environment_id,s.resource)=(x."peerEnvironment",x."peerResource")
+      group by x.version,x.id
+    )
+    select b.version,b.id,bad."peerEnvironment",proven.at as "provenAt" from referenced b
+    left join proven using(version,id)
+    left join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep("peerEnvironment" uuid,"peerResource" text)
       where dep."peerEnvironment" in (select h.environment_id from recovery_handover h where h.confirmed_at is null)
         or (dep."peerEnvironment",dep."peerResource") in (select d.environment_id,d.resource_id from resource_drift d)
         or (dep."peerEnvironment",dep."peerResource") in (select active.environment_id,lower(active.resource_id)
           from arm_resource_write active where active.status in ('inflight','uncertain'))
-      limit 1) bad`;
+      limit 1) bad on true
+    where bad."peerEnvironment" is not null or proven.at>b.succeeded`;
 }
 
-/** The barriers that hold a pending or inflight write of the Environment, read
- * once per sweep of the worker. */
+/** The barriers that hold a pending or inflight write of the Environment or
+ * start its Settle time again, read once per sweep of the worker. */
 export async function heldMemberBarriers(
   db: Kysely<Database>,
   tenant: string,
   environmentId: string,
 ) {
-  const { rows } = await sql<HeldMemberBarrier>`${heldBarriers(
-    environmentId,
-    sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w join environment e on e.id=w.environment_id
+  const { rows } =
+    await sql<HeldMemberBarrier>`select version,id,"peerEnvironment","provenAt"::text as "provenAt" from (${heldBarriers(
+      environmentId,
+      sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w join environment e on e.id=w.environment_id
       cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
       where dep."peerEnvironment" is null and e.tenant_id=${tenant} and w.environment_id=${environmentId}
         and w.status in ('pending','inflight')`,
-  )}`.execute(db);
+    )}) held`.execute(db);
   return rows;
 }
 
 // The writes before barrier b and when each of them succeeded: a write of
 // this Environment when it was confirmed, one of another Environment when its
-// target was.
+// target was. A write of this Environment is found by its key; one case for
+// both kinds hid the version from the key and scanned it for each write.
 const barrierBefores = sql`left join lateral jsonb_to_recordset(b.dependencies) dep(id text,version int,"confirmedAt" timestamptz,
     "peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb) on true
-  left join lateral (select prior.version,prior.status,prior.confirmed_at,prior.succeeded_at from arm_resource_write prior where prior.id=dep.id and
-    (case when dep."peerEnvironment" is null then prior.version=coalesce(dep.version,b.version)
-      else prior.environment_id=dep."peerEnvironment" end)
-    order by prior.version desc limit 1) p on true
+  left join lateral (select prior.version,prior.status,prior.confirmed_at,prior.succeeded_at from arm_resource_write prior
+      where dep."peerEnvironment" is null and (prior.version,prior.id)=(coalesce(dep.version,b.version),dep.id)
+    union all (select prior.version,prior.status,prior.confirmed_at,prior.succeeded_at from arm_resource_write prior
+      where prior.id=dep.id and prior.environment_id=dep."peerEnvironment" order by prior.version desc limit 1)) p on true
   left join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment"
     and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))
   cross join lateral (select coalesce(dep."confirmedAt",case when dep."peerEnvironment" is not null then proof.confirmed_at
@@ -228,7 +254,10 @@ export function confirmMemberBarriers(
 /** The Settle time that the writes after an unconfirmed barrier would still
  * wait for the writes before it that succeeded, had the barrier been edges:
  * the writes after it that it holds, and the writes before it they wait for
- * (issue 221). A newer Version carries both on, as it does an active wait. */
+ * (issue 221). A newer Version carries both on, as it does an active wait.
+ * A confirmed barrier that holds the writes after it again passes nothing
+ * on: the Settle time left of the writes before it in this Environment ends
+ * with its Version, where their edges would have carried it. */
 export async function passedBarrierWaits(
   db: Kysely<Database>,
   tenant: string,
@@ -253,15 +282,19 @@ export async function passedBarrierWaits(
       where w.environment_id=${environmentId} and w.version=${version} and w.id=any(${writeIds}::text[])
         and dep."peerEnvironment" is null and dep.seconds>0
     ), before as materialized (
-      select b.id barrier,dep.id,coalesce(p.version,dep.version,b.version) as version,success.at,b.settle_from
+      select b.id barrier,dep.id,coalesce(p.version,dep.version,b.version) as version,greatest(success.at,b.settle_from) as at
       from barrier b ${barrierBefores} where success.at is not null
-    ) select
-      coalesce((select jsonb_agg(distinct jsonb_build_object('id',x.id,'version',x.version)) from before x
-        where exists(select from after a where a.barrier=x.barrier
-          and greatest(x.at,x.settle_from)+a.seconds*interval '1 second'>statement_timestamp())),'[]'::jsonb) as before,
-      coalesce((select jsonb_agg(jsonb_build_object('writeId',a.id,'wait',a.wait,'seconds',a.seconds)) from after a
-        where exists(select from before x where x.barrier=a.barrier
-          and greatest(x.at,x.settle_from)+a.seconds*interval '1 second'>statement_timestamp())),'[]'::jsonb) as after`.execute(
+    ),
+    -- A pair waits longer the later its write before and the longer its write
+    -- after waits, so each side needs only the other side's maximum per
+    -- barrier, not every pair.
+    reach as (select barrier,max(seconds) seconds from after group by barrier),
+    latest as (select barrier,max(at) at from before group by barrier)
+    select
+      coalesce((select jsonb_agg(distinct jsonb_build_object('id',x.id,'version',x.version)) from before x join reach a using(barrier)
+        where x.at+a.seconds*interval '1 second'>statement_timestamp()),'[]'::jsonb) as before,
+      coalesce((select jsonb_agg(jsonb_build_object('writeId',a.id,'wait',a.wait,'seconds',a.seconds)) from after a join latest x using(barrier)
+        where x.at+a.seconds*interval '1 second'>statement_timestamp()),'[]'::jsonb) as after`.execute(
     db,
   );
   return passed ?? { before: [], after: [] };
