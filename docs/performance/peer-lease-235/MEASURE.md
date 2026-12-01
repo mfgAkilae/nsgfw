@@ -10,18 +10,23 @@ The worker's check whether the writes of a running Deployment have ended (`ended
 
 ## Benchmark
 
-`packages/db/test/peer-lease.perf.test.ts` runs in the `perf` Vitest project, which exists only with `NSGFW_BENCH=1`. Each scenario migrates a fresh schema and seeds one waiting Deployment in Environment *peer*: a member-step barrier with `NSGFW_BENCH_AFTERS` network interface writes after it (Settle time 60 s), and the writes before it in Environment *own*.
+`packages/db/test/peer-lease.perf.test.ts` runs in the `perf` Vitest project, which exists only with `NSGFW_BENCH=1`. Each scenario migrates a fresh schema and seeds one waiting Deployment in Environment *peer*: a member-step barrier with `NSGFW_BENCH_AFTERS` network interface writes after it (Settle time 60 s), and the writes before it in Environment *own*. Issue 250 adds skew scenarios (`NSGFW_BENCH_SKEW`, default `5000,20000`) and a multi-Deployment scheduler scenario (`NSGFW_BENCH_WAITING`, default `100`), each run with and without `analyze` (without statistics, autovacuum is disabled for the schema). `NSGFW_BENCH_ONLY` filters scenarios by regular expression.
 
-| Scenario | Barrier | Writes before it | Older writes in own |
-| --- | --- | ---: | ---: |
+| Scenario | Barrier | Writes before it | Older / other writes |
+| --- | --- | ---: | --- |
 | held | confirmed, held again by Drift on the network interface before it | 1 | 0 |
 | waiting | pending, its write before it pending | 1 | 0 |
 | waiting-befores | pending, all writes before it pending | `NSGFW_BENCH_BEFORES` | 0 |
 | waiting-history | as waiting-befores | `NSGFW_BENCH_BEFORES` | `NSGFW_BENCH_HISTORY`, the same interfaces in older Versions |
 | running-held | as held, but the Deployment of *peer* is running | 1 | 0 |
 | running-held-failed | as running-held, plus a failed write of *peer* that the barrier does not order | 1 | 0 |
+| skew-waiting-{5000,20000}-{analyzed,nostats} | as waiting, with `NSGFW_BENCH_SKEW` writes after it | 1 | 200 other Environments × 19 Versions × 10 writes (38,000) |
+| skew-running-failed-{5000,20000}-{analyzed,nostats} | as skew-waiting, running with one independent failed write | 1 | 200 other Environments × 19 Versions × 10 writes (38,000) |
+| skew-held-waiting-{5000,20000}-{analyzed,nostats} | as held (confirmed barrier held by Drift; all `NSGFW_BENCH_SKEW` writes in `root`) | 1 | 200 other Environments × 19 Versions × 10 writes (38,000) |
+| skew-held-running-failed-{5000,20000}-{analyzed,nostats} | as skew-held-waiting, running with one independent failed write | 1 | 200 other Environments × 19 Versions × 10 writes (38,000) |
+| scheduler-100x2000-{analyzed,nostats} | 100 waiting Environments, each with one pending barrier and `NSGFW_BENCH_AFTERS` writes after it | 1 | 200,000 waiting writes across 100 Deployments |
 
-For the first four scenarios the test asserts that `onlyPeerWork` returns true and that `dueArmDeployments` leaves *peer* out. It reports the median of three `EXPLAIN (ANALYZE)` runs of `select onlyPeerWork(...) from arm_deployment d` for the Deployment of *peer* (planning, execution, JIT, total plan cost), the median wall time of `dueArmDeployments` from the client, and whether `dueArmDeployments` finishes on a runtime pool, which sets `statement_timeout` to 3 s (`openDatabase`). For the two running scenarios it measures `endedDeploymentsQuery` the same way and asserts that only the failure ends the Deployment: running-held returns no row, running-held-failed returns the Deployment with its error. The measuring pool runs without the timeout, so a slow check is measured instead of cancelled. `analyze` runs after seeding. The test fails if a check misses the timeout on the runtime pool or if its plan cost, or that of the scheduler's whole query (`dueArmDeploymentsQuery`), reaches the server's `jit_above_cost`.
+For the waiting scenarios the test asserts that `onlyPeerWork` returns true (or `localWorkQuery` returns false for the multi-Deployment scheduler scenarios) and that `dueArmDeployments` leaves all *peer* Environments out. It reports the median of three `EXPLAIN (ANALYZE)` runs of the check (`onlyPeerWork`, `localWorkQuery`, or `endedDeploymentsQuery`) — planning, execution, JIT, total plan cost — plus `EXPLAIN (ANALYZE)` of `dueArmDeploymentsQuery`, the median wall time of `dueArmDeployments` (or `endedDeploymentsQuery`) from the client, and whether it finishes on a runtime pool, which sets `statement_timeout` to 3 s (`openDatabase`). For the running scenarios it asserts that only the failure ends the Deployment: running-held returns no row, running-held-failed returns the Deployment with its error. The measuring pool runs without the timeout, so a slow check is measured instead of cancelled. The test fails if a check misses the timeout on the runtime pool or if its plan cost reaches `jit_above_cost` (and likewise for `dueArmDeploymentsQuery`, except in `scheduler-100x2000-analyzed`, see [Limit](#limit)).
 
 ```sh
 corepack pnpm exec tsc -b
@@ -56,7 +61,7 @@ In the plans of `0e7097bb` the recursive walk took 95 to 99.5% of the execution 
 * waiting: the barrier waits for its peer, so the walk takes two steps, the barrier and then the 2,000 writes after it: 4,004,001 expansions, 3.5 s.
 * waiting-befores and waiting-history: the same two steps, but the barrier lists 2,000 dependencies, and the walk expanded them again for each of the 2,000 writes after it: 6.2 s and 6.1 s. Another 230 to 330 ms went to `writeWaitQuery`, whose 2,001 predecessor lookups each scanned `arm_resource_write` (4,000 rows removed by the filter per lookup) or walked its primary key from the newest Version down.
 
-After this issue the plans of these scenarios show a hash join of the local dependencies against the pending writes and a hash right join for the final check (see [Limit](#limit) for when the planner picks nested loops instead); the predecessor lookups use `arm_resource_write_pkey` and `arm_peer_write_history`.
+After issue 235 the plans of these scenarios showed a hash join of the local dependencies against the pending writes and a hash right join for the final check (see [Skew and many waiting Deployments (issue 250)](#skew-and-many-waiting-deployments-issue-250) for how issue 250 replaced those joins with plan-independent `jsonb` lookups); the predecessor lookups use `arm_resource_write_pkey` and `arm_peer_write_history`.
 
 ### Scaling after the change
 
@@ -135,18 +140,52 @@ A confirmed barrier that a write before it in another Environment holds again no
 * The Deployment view at this size. The new query reads the confirmed barriers of the other Environments once per request and only those that still hold a waiting write; its cost was not measured.
 * Windows with Docker Desktop is not the Mac of #128, and not the CI runner (GitHub Actions with `postgres:17-alpine`), where the timeouts appeared. The fix rests on the plan cost, which does not depend on the host.
 
+## Skew and many waiting Deployments (issue 250)
+
+In issue 235 the SQL relied on PostgreSQL choosing hash joins over the materialized CTEs `local_work` and `held`. The planner estimates `local_work` from the average selectivity of `(environment_id, version)` across the table. When one Deployment is much larger than the others (200 Environments × 19 Versions × 10 writes = 38,000 other writes, plus one Deployment of 5,000 or 20,000 writes), or without table statistics, the planner underestimated `local_work` (e.g. 11 rows) and picked nested loops over the CTE scans — 25M to 50M rows removed by join filters at 5,000 writes, turning both `onlyPeerWork` and `failureEndsWork` quadratic. In addition, `writeWaitQuery` matched requested ids with `w.id = any(writeIds)`, which could scan a Version and compare every write against every asked id, and `dueArmDeploymentsQuery` evaluated `onlyPeerWork` for all waiting Deployments in a single statement, pushing its plan cost to 936k at 100 × 2,000 waiting writes (627 JIT functions, 2.6 s JIT) and 83 s without statistics.
+
+Issue 250 changes three things without a schema migration:
+
+* **Plan-independent lookups (`onlyPeerWork`, `failureEndsWork` in `packages/db/src/arm-write-waits.ts`):** Both checks aggregate the pending (or pending/failed/uncertain) write ids into a single `jsonb_object_agg` map (`pending` / `blocking`) and test local edges with `?` instead of joining CTEs. Only pending writes with no pending (or blocking) local predecessor (`root`) are passed to `writeWaitQuery` (in `onlyPeerWork`, if `root` is empty due to a cycle, all pending writes are passed as fallback); `peer_wait` is likewise aggregated into a `jsonb` map checked with `?`. Execution stays linear in the Deployment's writes regardless of planner row estimates.
+* **`writeWaitQuery` without `any(array)` (`askedWrites` in `packages/db/src/arm-write-waits.ts`):** Requested ids are deduplicated via `select distinct id from unnest(writeIds) id` and joined laterally against `arm_resource_write` by primary key `(version, id)` behind `offset 0`, with `w.environment_id = environmentId` checked *outside* the `offset 0` barrier. Keeping `environment_id` outside `offset 0` prevents PostgreSQL without statistics from choosing the narrower `arm_environment_writes` index and scanning every write of the Deployment per asked id (40–43 s at 20,000 `held` root writes without statistics).
+* **Per-Deployment peer lease checks in the scheduler (`dueArmDeployments`, `peerLeaseChecksQuery`, `localWorkQuery` in `packages/db/src/arm-deployments.ts`):** `dueArmDeploymentsQuery` now handles other due work and waiting Deployments with `replanDue`. Waiting Deployments that only the peer lease check can make due are listed by `peerLeaseChecksQuery` and checked one statement each with `localWorkQuery` (`not onlyPeerWork`, scoped to tenant ARM Environments), keeping each check's plan cost far below `jit_above_cost`.
+
+Windows developer host (Endorian), Docker Desktop with PostgreSQL 17 (default settings, JIT on, `temp_file_limit = 1GB`), 1 December 2026. *Before* is `17327f31`; *after* is `feat/250-peer-skew`. Times in ms. All 16 before rows and 24 after rows (including the 2,000-write baseline and `skew-held-*` scenarios) are under `issue250` in [bench.json](bench.json).
+
+### Skew (38,000 other writes + one large Deployment)
+
+| Scenario | Writes | Stats | Check before | Check after | End-to-end before | End-to-end after | Within 3 s before | Within 3 s after |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
+| skew-waiting (`onlyPeerWork`) | 5,000 | analyzed | 4,637 | 10 | 3,104 | 36 | no | yes |
+| skew-waiting (`onlyPeerWork`) | 5,000 | nostats | 2,411 | 9 | 1,686 | 26 | yes | yes |
+| skew-running-failed (`failureEndsWork`) | 5,000 | analyzed | 4,722 | 13 | 3,168 | 19 | no | yes |
+| skew-running-failed (`failureEndsWork`) | 5,000 | nostats | 4,706 | 16 | 3,236 | 25 | no | yes |
+| skew-held-waiting (`onlyPeerWork`) | 5,000 | analyzed | — | 69 | — | 85 | — | yes |
+| skew-held-waiting (`onlyPeerWork`) | 5,000 | nostats | — | 119 | — | 125 | — | yes |
+| skew-held-running-failed (`failureEndsWork`) | 5,000 | analyzed | — | 71 | — | 66 | — | yes |
+| skew-held-running-failed (`failureEndsWork`) | 5,000 | nostats | — | 110 | — | 99 | — | yes |
+| skew-waiting (`onlyPeerWork`) | 20,000 | analyzed | 59,136 | 34 | 51,820 | 72 | no | yes |
+| skew-waiting (`onlyPeerWork`) | 20,000 | nostats | 47,659 | 34 | 35,006 | 69 | no | yes |
+| skew-running-failed (`failureEndsWork`) | 20,000 | analyzed | 62,727 | 46 | 54,614 | 50 | no | yes |
+| skew-running-failed (`failureEndsWork`) | 20,000 | nostats | 94,629 | 47 | 70,950 | 52 | no | yes |
+| skew-held-waiting (`onlyPeerWork`) | 20,000 | analyzed | — | 314 | — | 312 | — | yes |
+| skew-held-waiting (`onlyPeerWork`) | 20,000 | nostats | — | 474 | — | 460 | — | yes |
+| skew-held-running-failed (`failureEndsWork`) | 20,000 | analyzed | — | 312 | — | 267 | — | yes |
+| skew-held-running-failed (`failureEndsWork`) | 20,000 | nostats | — | 537 | — | 486 | — | yes |
+
+*Check* is `EXPLAIN (ANALYZE)` execution time of `onlyPeerWork` or `endedDeploymentsQuery`; *End-to-end* is `dueMs` (`dueArmDeployments`) or `sweepMs` (`endedDeploymentsQuery`). Every 20,000-write skew check answers in 34 to 47 ms (`held: false`) and 312 to 537 ms (`held: true`, where all 20,000 writes are in `root` and exercise `writeWaitQuery` / `askedWrites`), well below the 1 s target and with 0 ms JIT. `packages/db/test/peer-lease-skew.db.test.ts` guards both `held: false` and `held: true` at 5,000 writes with skew (with and without statistics), asserting runtime timeout compliance, linear total plan rows (`< 10 * writes` for `held: false`, `< 50 * writes` for `held: true`, vs. > 25M–50M rows on `17327f31`), and `localWorkQuery` plan cost below `jit_above_cost`. Differential testing across 600 random acyclic write graphs (plus 200 biased acyclic graphs) matched the pre-#235 recursive walks and `17327f31` on 100% of cases for `onlyPeerWork`, `endedDeploymentsQuery`, and `writeWaitQuery`.
+
+### Scheduler (100 waiting Deployments × 2,000 writes)
+
+| Scenario | Stats | Cost before | Check cost after | `dueArmDeploymentsQuery` cost after | Exec before (JIT) | Check exec after (JIT) | `dueArmDeploymentsQuery` exec after (JIT) | `dueMs` before | `dueMs` after | Within 3 s before | Within 3 s after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| scheduler-100x2000 | analyzed | 936,272 | 10,934 | 542,286 | 4,672 (2,571) | 5 (0) | 444 (492) | 4,759 | 1,567 | no | yes |
+| scheduler-100x2000 | nostats | 29,876 | 4,722 | 25,546 | 83,313 (0) | 4 (0) | 49 (0) | 58,520 | 1,264 | no | yes |
+
+*Check* in *after* is one `localWorkQuery` call; `dueMs` is the full `dueArmDeployments` wall time across all 100 waiting Deployments (`dueArmDeploymentsQuery` + `peerTargetMovedQuery` + `peerLeaseChecksQuery` + 100 × `localWorkQuery`).
+
 ## Limit
 
-The SQL does not force the hash joins. The planner estimates `local_work` from the average selectivity of `(environment_id, version)`, and in the scenarios above the measured Deployment dominates the table, so the estimate holds. The verification review measured a tenant with 200 Environments of 19 Deployments with 10 writes each, plus one running Deployment with many writes behind a peer barrier and one failure. There the planner picks nested loops over the CTE scans, and `endedDeploymentsQuery` turns quadratic:
-
-| Writes | analyzed | without statistics |
-| ---: | ---: | ---: |
-| 2,000 | 559 ms | 583 ms |
-| 5,000 | 1,478 ms | 3,479 ms |
-| 20,000 | 34 s | 55 s |
-
-`onlyPeerWork` in the scheduler took 0.53 s for a waiting Deployment with 3,000 writes and 2.3 s with 5,000. Above the 3 s `statement_timeout` the worker fails and the Deployment stays `running`; in the scheduler the whole query fails for the tenant.
-
-The scheduler's plan cost grows by about 10 per pending write, summed over all waiting Deployments of the tenant: JIT starts at about 10,000 waiting writes, and 100 waiting Deployments with 2,000 writes each took 4.0 s (3.9 s before this issue). The scheduler skips Environments leased by another worker before the check.
-
-So the acceptance size of this issue, 2,000 writes behind one barrier, holds with skew too. Larger Deployments and many large waiting Deployments are issue 250.
+* `onlyPeerWork` and `failureEndsWork` no longer depend on hash-join row estimates: they stay linear under table skew and without statistics (measured up to 20,000 writes with 38,000 other writes: 34–47 ms for pending barriers and 312–537 ms for confirmed drift-held barriers where all 20,000 writes are in `root`, 0 ms JIT).
+* `dueArmDeployments` runs one `localWorkQuery` per unleased waiting Deployment that neither has a pending peer replan nor `replanDue`. Each statement stays small (4–5 ms, cost 4.7k–10.9k, 0 ms JIT) and far below the 3 s `statement_timeout`, while total client wall time grows linearly with the number of unleased waiting Deployments (1.3–1.6 s at 100 waiting Deployments of 2,000 writes each).
+* In `dueArmDeploymentsQuery` itself, with statistics and many pending writes across the tenant (e.g. 58,000 writes in `skew-*-20000-analyzed` reaching cost 87k–91k, or 200,000 writes in `scheduler-100x2000-analyzed` reaching cost 542k), the final `OR exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))` has no partial index for pending `overwrite/%` writes, so the planner picks a Parallel Seq Scan over `arm_resource_write`. At 200,000 writes this crosses `jit_above_cost`, adding ~492 ms JIT (444 ms execution, still well inside the 3 s `statement_timeout`). Without statistics the planner uses bitmap index scans (cost 25.5k, 49 ms, 0 ms JIT). If a tenant ever holds many hundreds of thousands of simultaneous pending writes so that this single scan approaches 3 s, a partial index on `arm_resource_write(environment_id) where status='pending' and id like 'overwrite/%'` would remove the scan.

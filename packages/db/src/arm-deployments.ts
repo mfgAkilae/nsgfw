@@ -138,31 +138,29 @@ type Execute = (
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
 ) => Promise<WriteResult>;
-/** The ARM Environments of the tenant that have work for a worker.
- *
- * The peer lease check of a waiting Deployment costs about as much as
- * reading its writes, and the planner counts a filter once for each row it
- * expects to read, not for each row the cheaper conditions leave. Checked
- * within the scan of the Environments, that was each Deployment of each
- * Environment: without statistics a few hundred Environments, with a long
- * history many Deployments each. The estimate crossed the JIT thresholds,
- * and compiling took longer than the statement timeout on CI runners (issue
- * 235). So the waiting Deployments of the tenant are found first (offset 0
- * keeps that step apart) and checked once each, skipping Environments whose
- * lease another worker holds. The plan cost still grows with all pending
- * writes of the waiting Deployments (issue 250). */
+/** The waiting Deployments of the tenant, in Environments whose lease no
+ * other worker holds, found first (offset 0 keeps that step apart): a filter
+ * within the scan of the Environments was counted once for each Deployment
+ * of each Environment (issue 235). */
+const waitingDeployments = (
+  tenant: string,
+) => sql`(select d.* from arm_deployment d
+  join environment e on e.id=d.environment_id
+  where e.tenant_id=${tenant} and e.deployment_mode='ARM' and d.status='waiting'
+    and not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp())
+  offset 0) d`;
+const replanDue = (tenant: string) => sql`(d.replan_hold is not null
+  or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}))`;
+
+/** The ARM Environments of the tenant that have work for a worker, apart
+ * from waiting Deployments that only the peer lease check can make due
+ * (peerLeaseChecksQuery). */
 export function dueArmDeploymentsQuery(tenant: string) {
   return sql<{
     id: string;
     tenant_id: string;
   }>`with waiting as materialized (
-      select d.environment_id from (select d.* from arm_deployment d join environment e on e.id=d.environment_id
-        where e.tenant_id=${tenant} and e.deployment_mode='ARM' and d.status='waiting'
-          and not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp())
-        offset 0) d
-      where not ${pendingPeerReplan} and (d.replan_hold is not null
-        or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant})
-        or not ${onlyPeerWork(tenant)})
+      select d.environment_id from ${waitingDeployments(tenant)} where not ${pendingPeerReplan} and ${replanDue(tenant)}
     ) select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
@@ -178,10 +176,47 @@ export function dueArmDeploymentsQuery(tenant: string) {
       and not d.member_steps_planned and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version))
     or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`;
 }
+/** The waiting Deployments that only the peer lease check can make due:
+ * neither a replan nor a newer Version is due for them. */
+export function peerLeaseChecksQuery(tenant: string) {
+  return sql<{
+    id: string;
+    version: number;
+  }>`select d.environment_id as id,d.version from ${waitingDeployments(tenant)}
+    where not ${pendingPeerReplan} and ${replanDue(tenant)} is not true order by d.environment_id,d.version`;
+}
+
+/** Whether waiting Deployment (environmentId, version) has work of its own,
+ * one statement for each such Deployment. The check costs about as much as
+ * reading the writes of the Deployment, and in one statement for all waiting
+ * Deployments the plan cost added up over all their writes: from about
+ * 10,000 waiting writes PostgreSQL compiled it with JIT on every tick, 2.8 s
+ * for 100 Deployments of 2,000 writes each (issue 250). */
+export function localWorkQuery(
+  tenant: string,
+  environmentId: string,
+  version: number,
+) {
+  return sql<{
+    due: boolean;
+  }>`select not ${onlyPeerWork(tenant)} as due from arm_deployment d
+    join environment e on e.id=d.environment_id
+    where (d.environment_id,d.version)=(${environmentId},${version})
+      and d.status='waiting' and e.tenant_id=${tenant} and e.deployment_mode='ARM'`;
+}
+
 export async function dueArmDeployments(db: Db, tenant: string) {
   const { rows } = await dueArmDeploymentsQuery(tenant).execute(db);
   const { rows: moved } = await peerTargetMovedQuery(tenant).execute(db);
   const due = new Map([...rows, ...moved].map((e) => [e.id, e]));
+  const { rows: checks } = await peerLeaseChecksQuery(tenant).execute(db);
+  for (const { id, version } of checks) {
+    if (due.has(id)) continue;
+    const {
+      rows: [work],
+    } = await localWorkQuery(tenant, id, version).execute(db);
+    if (work?.due) due.set(id, { id, tenant_id: tenant });
+  }
   return [...due.values()].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );

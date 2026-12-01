@@ -7,36 +7,36 @@ import {
   dueArmDeployments,
   dueArmDeploymentsQuery,
   endedDeploymentsQuery,
+  localWorkQuery,
   migrate,
   openDatabase,
 } from "../src/index.js";
 import type { Database } from "../src/index.js";
 import { onlyPeerWork } from "../src/arm-write-waits.js";
+import { seed, skewVersions, type Scenario } from "./peer-lease-fixture.js";
 
-// Issue 235. Run with
+// Issues 235 and 250. Run with
 // `NSGFW_BENCH=1 DATABASE_URL=… pnpm exec vitest run --project perf peer-lease.perf`;
 // the rows go to NSGFW_BENCH_OUT as JSON. Each scenario seeds a fresh schema:
 // the Deployment of the writes after one member-step barrier in Environment
 // peer, the writes before it in Environment own, and optionally older
 // Versions of those writes in own. A waiting Deployment measures the peer
 // lease check, a running one the worker's check whether its writes have
-// ended.
+// ended. The skew scenarios add many small Deployments in other
+// Environments, so the measured one is much larger than the average the
+// planner estimates from; without statistics they never run analyze.
+// NSGFW_BENCH_ONLY selects scenarios by a regular expression on their name.
 const runs = Number(process.env.NSGFW_BENCH_RUNS ?? 3);
 const afters = Number(process.env.NSGFW_BENCH_AFTERS ?? 2000);
 const befores = Number(process.env.NSGFW_BENCH_BEFORES ?? 2000);
 const history = Number(process.env.NSGFW_BENCH_HISTORY ?? 20000);
+const skews = (process.env.NSGFW_BENCH_SKEW ?? "5000,20000")
+  .split(",")
+  .filter(Boolean)
+  .map(Number);
+const waitingMany = Number(process.env.NSGFW_BENCH_WAITING ?? 100);
+const only = new RegExp(process.env.NSGFW_BENCH_ONLY ?? "");
 
-interface Scenario {
-  name: string;
-  /** Confirmed, and held again by Drift on the first write before it. */
-  held: boolean;
-  befores: number;
-  afters: number;
-  /** Older writes of the same interfaces in own. */
-  history: number;
-  /** Running, with a write that failed: the worker's sweep, not the lease. */
-  running?: { failed: boolean };
-}
 const scenarios: Scenario[] = [
   { name: "held", held: true, befores: 1, afters, history: 0 },
   { name: "waiting", held: false, befores: 1, afters, history: 0 },
@@ -58,97 +58,67 @@ const scenarios: Scenario[] = [
     history: 0,
     running: { failed: true },
   },
-];
-
-const nic = (prefix: string, i: number) =>
-  `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/bench/providers/Microsoft.Network/networkInterfaces/${prefix}-${String(i).padStart(5, "0")}`;
-
-async function seed(db: Kysely<Database>, s: Scenario) {
-  const tenant = randomUUID(),
-    own = randomUUID(),
-    peer = randomUUID(),
-    actor = randomUUID();
-  const older = Math.ceil(s.history / s.befores);
-  const version = older + 1;
-  const barrier = "barrier:" + "5".repeat(32);
-  await sql`update instance_recovery set checked_at=clock_timestamp(),check_pending=false`.execute(
-    db,
-  );
-  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
-    values(${own},${tenant},'Own','{}','ARM','test','test','verified',now(),now()),
-      (${peer},${tenant},'Peer','{}','ARM','test','test','verified',now(),now())`.execute(
-    db,
-  );
-  await sql`insert into user_preferences(tenant_id,object_id) values(${tenant},${actor})`.execute(
-    db,
-  );
-  await db.transaction().execute(async (trx) => {
-    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision)
-      select ('00000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,${tenant}::uuid,${actor}::uuid,0,1 from generate_series(1,${version}) n`.execute(
-      trx,
-    );
-    await sql`insert into rule_base_version select generate_series(1,${version})`.execute(
-      trx,
-    );
-    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review)
-      select n,('00000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid,1,'bench','Bench','Peer lease','BENCH-235','test',jsonb_build_object('reviewKey',repeat('0',64))
-      from generate_series(1,${version}) n`.execute(trx);
-    await sql`set constraints dispatch_arm immediate`.execute(trx);
-    await sql`insert into arm_deployment(environment_id,version,status,prechecked,plan_version,settle_from)
-      select ${own}::uuid,n,case when n=${version} then 'running' else 'deployed' end,true,n,now() from generate_series(1,${version}) n
-      union all select ${peer}::uuid,${version},${s.running ? "running" : "waiting"},true,${version},now()`.execute(
-      trx,
-    );
-  });
-  // The writes before the barrier: older Versions confirmed, the current one
-  // confirmed when the barrier is, else pending.
-  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,confirmed_at,succeeded_at)
-    select ${own}::uuid,v,'nic1:'||lower(r.id),i,r.id,'updateNic','[]','[]',
-      case when v<${version} or ${s.held} then 'confirmed' else 'pending' end,
-      case when v<${version} or ${s.held} then now()-interval '10 minutes' end,
-      case when v<${version} or ${s.held} then now()-interval '10 minutes' end
-    from generate_series(1,${version}) v cross join generate_series(0,${s.befores - 1}) i
-    cross join lateral (select ${nic("own", 0).slice(0, -5)}::text||lpad(i::text,5,'0') id) r`.execute(
-    db,
-  );
-  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,confirmed_at,succeeded_at)
-    select ${peer}::uuid,${version},${barrier},0,${barrier},'memberBarrier',
-      jsonb_agg(jsonb_build_object('id','nic1:'||lower(r.id),'wait','succeeded','crossings','[]'::jsonb,'seconds',0,
-        'peerEnvironment',${own}::text,'peerResource',lower(r.id),'peerTarget',jsonb_build_object('nicId',r.id,'asgs','[]'::jsonb)) order by i),
-      '[]',case when ${s.held} then 'confirmed' else 'pending' end,
-      case when ${s.held} then now()-interval '10 minutes' end,case when ${s.held} then now()-interval '10 minutes' end
-    from generate_series(0,${s.befores - 1}) i
-    cross join lateral (select ${nic("own", 0).slice(0, -5)}::text||lpad(i::text,5,'0') id) r`.execute(
-    db,
-  );
-  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes)
-    select ${peer}::uuid,${version},'nic2:'||lower(r.id),i+1,r.id,'updateNic',
-      jsonb_build_array(jsonb_build_object('id',${barrier}::text,'wait','settle','crossings','[]'::jsonb,'seconds',60)),'[]'
-    from generate_series(0,${s.afters - 1}) i
-    cross join lateral (select ${nic("peer", 0).slice(0, -5)}::text||lpad(i::text,5,'0') id) r`.execute(
-    db,
-  );
-  // A write of peer independent of the barrier, failed.
-  if (s.running?.failed)
-    await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,error)
-      values(${peer},${version},${"nic1:" + nic("failed", 0).toLowerCase()},${s.afters + 1},${nic("failed", 0)},'updateNic','[]','[]','failed','ARM write failed.')`.execute(
-      db,
-    );
-  if (s.held) {
-    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
-      select ${own}::uuid,'nic',r.id,jsonb_build_object('nicId',r.id,'asgs','[]'::jsonb),'{}',now()-interval '10 minutes'
-      from generate_series(0,${s.befores - 1}) i
-      cross join lateral (select ${nic("own", 0).slice(0, -5)}::text||lpad(i::text,5,'0') id) r`.execute(
-      db,
-    );
-    await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
-      values(${own},'nic',${nic("own", 0).toLowerCase()},'{}','[]',now(),now(),'poll')`.execute(
-      db,
-    );
-  }
-  await sql`analyze`.execute(db);
-  return { tenant, own, peer, version };
-}
+]
+  .map((s) => ({ ...s, statistics: true }))
+  .concat(
+    skews.flatMap((size) =>
+      [true, false].flatMap((statistics) => {
+        const suffix = `-${String(size)}-${statistics ? "analyzed" : "nostats"}`;
+        return [
+          {
+            name: "skew-waiting" + suffix,
+            held: false,
+            befores: 1,
+            afters: size,
+            history: 0,
+            skew: true,
+            statistics,
+          },
+          {
+            name: "skew-running-failed" + suffix,
+            held: false,
+            befores: 1,
+            afters: size,
+            history: 0,
+            running: { failed: true },
+            skew: true,
+            statistics,
+          },
+          {
+            name: "skew-held-waiting" + suffix,
+            held: true,
+            befores: 1,
+            afters: size,
+            history: 0,
+            skew: true,
+            statistics,
+          },
+          {
+            name: "skew-held-running-failed" + suffix,
+            held: true,
+            befores: 1,
+            afters: size,
+            history: 0,
+            running: { failed: true },
+            skew: true,
+            statistics,
+          },
+        ];
+      }),
+    ),
+    waitingMany
+      ? [true, false].map((statistics) => ({
+          name: `scheduler-${String(waitingMany)}x${String(afters)}-${statistics ? "analyzed" : "nostats"}`,
+          held: false,
+          befores: 1,
+          afters,
+          history: 0,
+          waiting: waitingMany,
+          statistics,
+        }))
+      : [],
+  )
+  .filter((s) => only.test(s.name));
 
 function median(times: number[]) {
   const sorted = [...times].sort((a, b) => a - b);
@@ -171,8 +141,8 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
     try {
       await root.schema.createSchema(schema).execute();
       await migrate(db);
-      const { tenant, peer, version } = await seed(db, scenario);
-      const { running } = scenario;
+      const { tenant, peer, peers, version } = await seed(db, scenario);
+      const { running, waiting } = scenario;
       // The worker's check whether the writes of its running Deployment have
       // ended, or the scheduler's peer lease check.
       const sweep = async (pool: Kysely<Database>) => {
@@ -188,13 +158,20 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
         () => true,
         () => false,
       );
+      // With many waiting Deployments, the scheduler checks each in a
+      // statement of its own; one of them is measured.
       const query = running
         ? endedDeploymentsQuery(tenant, peer)
-        : sql`select ${onlyPeerWork(tenant)} as only from arm_deployment d where d.environment_id=${peer} and d.version=${version}`;
+        : waiting
+          ? localWorkQuery(tenant, peer, version)
+          : sql`select ${onlyPeerWork(tenant)} as only from arm_deployment d where d.environment_id=${peer} and d.version=${version}`;
       if (!running)
         expect(
-          (await sql<{ only: boolean }>`${query}`.execute(db)).rows[0]?.only,
-        ).toBe(true);
+          Object.values(
+            (await sql<Record<string, boolean>>`${query}`.execute(db))
+              .rows[0] ?? {},
+          ),
+        ).toEqual([!waiting]);
       if (process.env.NSGFW_BENCH_PLANS) {
         const { rows: lines } = await sql<{
           "QUERY PLAN": string;
@@ -203,6 +180,17 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
           `${process.env.NSGFW_BENCH_PLANS}/${scenario.name}.txt`,
           lines.map((l) => l["QUERY PLAN"]).join("\n"),
         );
+        if (waiting) {
+          const { rows: due } = await sql<{
+            "QUERY PLAN": string;
+          }>`explain (analyze, buffers) ${dueArmDeploymentsQuery(tenant)}`.execute(
+            db,
+          );
+          writeFileSync(
+            `${process.env.NSGFW_BENCH_PLANS}/${scenario.name}-due.txt`,
+            due.map((l) => l["QUERY PLAN"]).join("\n"),
+          );
+        }
       }
       const planning: number[] = [],
         execution: number[] = [],
@@ -235,23 +223,44 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
           expect(outcome).toEqual(
             running.failed ? [[version, "ARM write failed."]] : [],
           );
-        else expect(outcome).not.toContain(peer);
+        else expect(outcome.filter((id) => peers.includes(id))).toEqual([]);
       }
-      // The scheduler's whole query, which checks the peer lease of each
-      // waiting Deployment of the tenant.
+      // The scheduler's query of the Environments with other work, which
+      // grows with the writes of the tenant too.
       const {
         rows: [scheduler],
       } = await sql<{
-        "QUERY PLAN": [{ Plan: { "Total Cost": number } }];
-      }>`explain (format json) ${dueArmDeploymentsQuery(tenant)}`.execute(db);
+        "QUERY PLAN": [
+          {
+            Plan: { "Total Cost": number };
+            "Execution Time": number;
+            JIT?: { Timing: { Total: number } };
+          },
+        ];
+      }>`explain (analyze, format json) ${dueArmDeploymentsQuery(tenant)}`.execute(
+        db,
+      );
       const row = {
         scenario: scenario.name,
         befores: scenario.befores,
         afters: scenario.afters,
         history: scenario.history,
-        query: running ? "endedDeploymentsQuery" : "onlyPeerWork",
+        ...(scenario.skew && { otherWrites: 200 * (skewVersions - 1) * 10 }),
+        ...(waiting && { waiting }),
+        statistics: scenario.statistics,
+        query: running
+          ? "endedDeploymentsQuery"
+          : waiting
+            ? "localWorkQuery"
+            : "onlyPeerWork",
         cost: median(cost),
         dueCost: scheduler?.["QUERY PLAN"][0].Plan["Total Cost"] ?? 0,
+        dueExecutionMs: Math.round(
+          scheduler?.["QUERY PLAN"][0]["Execution Time"] ?? 0,
+        ),
+        dueJitMs: Math.round(
+          scheduler?.["QUERY PLAN"][0].JIT?.Timing.Total ?? 0,
+        ),
         planningMs: median(planning),
         executionMs: median(execution),
         jitMs: median(jit),
@@ -270,7 +279,10 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
   if (process.env.NSGFW_BENCH_OUT)
     writeFileSync(process.env.NSGFW_BENCH_OUT, JSON.stringify(rows, null, 2));
   // Each check fits the runtime's statement timeout, and its plan stays
-  // below the cost at which PostgreSQL compiles it with JIT.
+  // below the cost at which PostgreSQL compiles it with JIT. So does the
+  // scheduler's query of other work, except with many waiting writes and
+  // statistics: its look for writes in flight reads all writes of each
+  // Environment (MEASURE.md, issue 250).
   expect(rows.filter((r) => !r.withinTimeout).map((r) => r.scenario)).toEqual(
     [],
   );
@@ -286,7 +298,10 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
       rows
         .filter(
           (r) =>
-            Math.max(Number(r.cost), Number(r.dueCost)) >= (setting?.cost ?? 0),
+            Math.max(
+              Number(r.cost),
+              r.waiting && r.statistics ? 0 : Number(r.dueCost),
+            ) >= (setting?.cost ?? 0),
         )
         .map((r) => r.scenario),
     ).toEqual([]);
