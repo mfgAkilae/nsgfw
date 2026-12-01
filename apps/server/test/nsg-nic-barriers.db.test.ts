@@ -856,10 +856,17 @@ it("holds the joins after a confirmed barrier while an NSG before it in another 
       .map((w) => [w.writeId, w.dependencyId])
       .sort();
   expect(await held()).toEqual(joins.map((id) => [id, barrier.id]).sort());
+  // The first NSG before it that lacks its target holds it.
+  const [first] = barrier.dependencies as {
+    id: string;
+    peerResource?: string;
+  }[];
   expect(await heldMemberBarriers(db, tenantId, envId)).toContainEqual({
     version: 2,
     id: barrier.id,
     peerEnvironment: remote.peer,
+    peerResource: first?.peerResource,
+    peerWrite: first?.id,
     provenAt: expect.any(String) as string,
   });
   // The plan for Version 3 releases them.

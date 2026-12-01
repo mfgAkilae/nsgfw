@@ -1,0 +1,188 @@
+{
+  "before": {
+    "commit": "0e7097bb",
+    "rows": [
+      {
+        "scenario": "held",
+        "befores": 1,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 3406,
+        "jitMs": 0,
+        "dueMs": 2814,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting",
+        "befores": 1,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 3338,
+        "jitMs": 0,
+        "dueMs": 2691,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-befores",
+        "befores": 2000,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 6098,
+        "jitMs": 0,
+        "dueMs": 4878,
+        "withinTimeout": false
+      },
+      {
+        "scenario": "waiting-history",
+        "befores": 2000,
+        "afters": 2000,
+        "history": 20000,
+        "planningMs": 3,
+        "executionMs": 6303,
+        "jitMs": 0,
+        "dueMs": 6937,
+        "withinTimeout": false
+      }
+    ]
+  },
+  "after": {
+    "commit": "feat/235-lease-linear (uncommitted on 0e7097bb)",
+    "rows": [
+      {
+        "scenario": "held",
+        "befores": 1,
+        "afters": 1000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 14,
+        "jitMs": 0,
+        "dueMs": 18,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting",
+        "befores": 1,
+        "afters": 1000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 13,
+        "jitMs": 0,
+        "dueMs": 17,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-befores",
+        "befores": 1000,
+        "afters": 1000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 24,
+        "jitMs": 0,
+        "dueMs": 27,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-history",
+        "befores": 1000,
+        "afters": 1000,
+        "history": 10000,
+        "planningMs": 4,
+        "executionMs": 32,
+        "jitMs": 0,
+        "dueMs": 41,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "held",
+        "befores": 1,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 23,
+        "jitMs": 0,
+        "dueMs": 26,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting",
+        "befores": 1,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 25,
+        "jitMs": 0,
+        "dueMs": 27,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-befores",
+        "befores": 2000,
+        "afters": 2000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 61,
+        "jitMs": 0,
+        "dueMs": 62,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-history",
+        "befores": 2000,
+        "afters": 2000,
+        "history": 20000,
+        "planningMs": 3,
+        "executionMs": 53,
+        "jitMs": 0,
+        "dueMs": 53,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "held",
+        "befores": 1,
+        "afters": 4000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 47,
+        "jitMs": 0,
+        "dueMs": 47,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting",
+        "befores": 1,
+        "afters": 4000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 52,
+        "jitMs": 0,
+        "dueMs": 50,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-befores",
+        "befores": 4000,
+        "afters": 4000,
+        "history": 0,
+        "planningMs": 3,
+        "executionMs": 120,
+        "jitMs": 0,
+        "dueMs": 115,
+        "withinTimeout": true
+      },
+      {
+        "scenario": "waiting-history",
+        "befores": 4000,
+        "afters": 4000,
+        "history": 40000,
+        "planningMs": 3,
+        "executionMs": 109,
+        "jitMs": 0,
+        "dueMs": 106,
+        "withinTimeout": true
+      }
+    ]
+  }
+}

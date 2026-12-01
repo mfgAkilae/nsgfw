@@ -941,6 +941,8 @@ it("holds the writes after a confirmed barrier like an edge while the network in
       version: 1,
       id: barrierId,
       peerEnvironment: envId,
+      peerResource: resource,
+      peerWrite: before,
       provenAt: expect.any(String) as string,
     },
   ]);
@@ -1022,6 +1024,169 @@ it("holds the writes after a confirmed barrier like an edge while the network in
   ]);
   await reconfirm(sql`now()-interval '2 minutes'`);
   expect(await held()).toEqual([[y, null]]);
+}, 60000);
+
+it("shows a confirmed barrier that a write before it in another Environment holds again in both Deployments, with the reason and that write", async () => {
+  await publish(1, v1);
+  const peer = await peerEnvironment();
+  const resource = nicId("vm-a1").toLowerCase();
+  const before = nic(1, "vm-a1");
+  const target = { nicId: nicId("vm-a1"), asgs: [] };
+  const barrierId = "barrier:" + "3".repeat(32);
+  await sql`insert into arm_deployment(environment_id,version) values(${peer},1)`.execute(
+    db,
+  );
+  await sql`update arm_deployment set status='running',prechecked=true,plan_version=1,settle_from=now()-interval '1 hour'
+    where version=1 and environment_id in (${envId},${peer})`.execute(db);
+  const insert = (
+    environment: string,
+    position: number,
+    id: string,
+    resourceId: string,
+    kind: string,
+    dependencies: unknown[],
+    status = "pending",
+  ) =>
+    sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status)
+      values(${environment},1,${id},${position},${resourceId},${kind},${JSON.stringify(dependencies)}::jsonb,'[]',${status})`.execute(
+      db,
+    );
+  await insert(envId, 0, before, resource, "updateNic", []);
+  await insert(peer, 0, barrierId, barrierId, "memberBarrier", [
+    {
+      id: before,
+      wait: "succeeded",
+      crossings: [],
+      seconds: 0,
+      peerEnvironment: envId,
+      peerResource: resource,
+      peerTarget: target,
+    },
+  ]);
+  const x = nic(2, "vm-p1");
+  await insert(peer, 1, x, x.slice(5), "updateNic", [
+    { id: barrierId, wait: "settle", crossings: [], seconds: 60 },
+  ]);
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'nic',${nicId("vm-a1")},${JSON.stringify(target)}::jsonb,'{}',now()-interval '10 minutes')`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '10 minutes',succeeded_at=now()-interval '10 minutes'
+    where environment_id=${envId} and id=${before}`.execute(db);
+  expect(
+    (await confirmMemberBarriers(tenantId, peer, 1, [barrierId]).execute(db))
+      .rows,
+  ).toHaveLength(1);
+
+  const cookies = await session(randomUUID());
+  const view = async (environment: string) => {
+    const response = await app.inject({
+      url: "/api/deployments/" + environment + "/1",
+      cookies,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<DeploymentDetail>();
+  };
+  // The write before the barrier lists it as a waiting write; the write
+  // after it waits for that write, as its edge would.
+  const shown = async (own: string, after: string) => {
+    const [mine, theirs] = await Promise.all([view(envId), view(peer)]);
+    return {
+      waiting: mine.writes.find((w) => w.id === own)?.waitingWrites,
+      waits: theirs.writes
+        .find((w) => w.id === after)
+        ?.waits?.map((w) => [
+          w.resourceId,
+          w.environmentId,
+          w.version,
+          w.readyAt,
+        ]),
+    };
+  };
+  const held = (barrier: string, reason: string, holder: string) => ({
+    waiting: [
+      {
+        environmentId: peer,
+        version: 1,
+        resourceId: barrier,
+        kind: "memberBarrier",
+        reason,
+      },
+    ],
+    waits: [[holder, envId, 1, null]],
+  });
+  const free = { waiting: [], waits: [] };
+  expect(await shown(before, x)).toEqual(free);
+
+  await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+    values(${envId},'nic',${resource},'{}','[]',now(),now(),'poll')`.execute(
+    db,
+  );
+  expect(await shown(before, x)).toEqual(held(barrierId, "drift", resource));
+  await sql`delete from resource_drift where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(await shown(before, x)).toEqual(free);
+
+  const overwrite = "overwrite/" + randomUUID();
+  await insert(envId, 1, overwrite, resource, "updateNic", [], "inflight");
+  expect(await shown(before, x)).toEqual(held(barrierId, "write", resource));
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now() where id=${overwrite}`.execute(
+    db,
+  );
+  expect(await shown(before, x)).toEqual(free);
+
+  await sql`insert into recovery_handover(environment_id,previous_instance,previous_instances,new_instance,copied_through)
+    values(${envId},${randomUUID()},array[${randomUUID()}]::uuid[],${randomUUID()},1)`.execute(
+    db,
+  );
+  expect(await shown(before, x)).toEqual(held(barrierId, "handover", resource));
+  await sql`update recovery_handover set confirmed_at=now() where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(await shown(before, x)).toEqual(free);
+
+  // An NSG before a barrier holds it until that NSG holds the target the
+  // barrier waits for (issue 230).
+  const nsgResource = data.managedNsgId.toLowerCase();
+  const nsgWrite = "nsg:" + nsgResource;
+  const nsgTarget = { kind: "nsg", rules: [] };
+  const nsgBarrier = "barrier:" + "4".repeat(32);
+  const y = nic(2, "vm-p2");
+  await insert(
+    envId,
+    2,
+    nsgWrite,
+    data.managedNsgId,
+    "updateNsg",
+    [],
+    "confirmed",
+  );
+  await insert(peer, 2, nsgBarrier, nsgBarrier, "memberBarrier", [
+    {
+      id: nsgWrite,
+      wait: "succeeded",
+      crossings: [],
+      seconds: 0,
+      peerEnvironment: envId,
+      peerResource: nsgResource,
+      peerTarget: nsgTarget,
+    },
+  ]);
+  await insert(peer, 3, y, y.slice(5), "updateNic", [
+    { id: nsgBarrier, wait: "settle", crossings: [], seconds: 60 },
+  ]);
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '10 minutes',succeeded_at=now()-interval '10 minutes'
+    where environment_id=${peer} and id=${nsgBarrier}`.execute(db);
+  expect(await shown(nsgWrite, y)).toEqual(
+    held(nsgBarrier, "target", data.managedNsgId),
+  );
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value,confirmed_at)
+    values(${envId},'nsg',${data.managedNsgId},${JSON.stringify(nsgTarget)}::jsonb,now()-interval '20 minutes')
+    on conflict(environment_id,kind,resource_id) do update set value=excluded.value,confirmed_at=excluded.confirmed_at`.execute(
+    db,
+  );
+  expect(await shown(nsgWrite, y)).toEqual(free);
 }, 60000);
 
 it("keeps a worker before migration 053 away from an Environment while a barrier is unfinished", async () => {
