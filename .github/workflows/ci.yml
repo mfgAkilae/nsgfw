@@ -109,12 +109,15 @@ jobs:
           repo_digest="${target%:main}@$digest"
           docker buildx imagetools inspect "$repo_digest" > /dev/null
           mkdir -p "$RUNNER_TEMP/installation"
-          git archive "$GITHUB_SHA" README.md infra scripts packages/azure/src/roles.json \
+          git archive "$GITHUB_SHA" README.md LICENSE GLOSSARY.md infra scripts packages/azure/src/roles.json \
+            docs/design/architecture.md docs/operations-reference.md docs/images \
             docs/runbooks/backup-recovery-exit.md docs/runbooks/nightly-azure.md docs/runbooks/alert-channel.md \
             .github/workflows/ci.yml .github/workflows/azure-nightly.yml .github/workflows/contract-nightly.yml \
             packages/contract/test/nightly/README.md \
             docs/performance/worker-sizing.md docs/performance/worker-sizing-windows-full.json \
             docs/performance/preview-slots-29cb5350 docs/performance/preview-target-212 \
+            docs/performance/member-barriers-221 docs/performance/nsg-nic-barriers-230 \
+            docs/performance/preview-size-238 docs/performance/deployment-view-247 \
             docs/version-export.md docs/adr | tar -x -C "$RUNNER_TEMP/installation"
           jq -n --arg image "$repo_digest" '{image:$image}' > "$RUNNER_TEMP/installation/infra/installation/release.auto.tfvars.json"
           printf 'NSGFW_IMAGE=%s\n' "$repo_digest" >> "$RUNNER_TEMP/installation/infra/compose/.env.example"
