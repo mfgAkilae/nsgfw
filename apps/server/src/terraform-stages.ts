@@ -752,7 +752,7 @@ async function writeImports(
 /** Managed ASGs and memberships that the Terraform state may hold apart from
  * the Deployed state: a merged step that Azure showed only after the apply
  * timeout changed them, or an observed stage imported them, and no observed
- * step of the root changed them since. Azure cannot show an import, and the
+ * stage of the root without imports came since. Azure cannot show an import, and the
  * Overwrite deletes an imported association only in its next pull request.
  * Keys follow the Data contract; the value tells whether the state holds it.
  * Only stages of the given root paths count: a root module that moved to a

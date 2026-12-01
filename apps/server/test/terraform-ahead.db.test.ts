@@ -30,13 +30,11 @@ const contract = ({ held, imports }: { held: string[]; imports?: string[] }) =>
     asgMemberships: Object.fromEntries(
       held.filter((k) => k.includes("|")).map((k) => [k, {}]),
     ),
-    ...(imports
-      ? {
-          imports: {
-            asgMemberships: Object.fromEntries(imports.map((k) => [k, {}])),
-          },
-        }
-      : {}),
+    // The renderer always writes imports, empty on a stage that imports
+    // nothing, so a clean stage carries the empty object too.
+    imports: {
+      asgMemberships: Object.fromEntries((imports ?? []).map((k) => [k, {}])),
+    },
   });
 
 async function seed(env: string, stages: readonly Stage[]) {
