@@ -93,6 +93,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "053-member-barriers",
         "054-recovery-automerge",
         "055-terraform-member-imports",
+        "057-nsg-barriers",
       ]);
       expect(
         (

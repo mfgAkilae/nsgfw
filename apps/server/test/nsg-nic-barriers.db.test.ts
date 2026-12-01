@@ -446,6 +446,49 @@ it("writes the NSGs a member step holds back between the leaves and the joins th
   expect(view.writes.filter((w) => w.kind === "memberBarrier")).toHaveLength(3);
 }, 60000);
 
+it("keeps a worker before migration 057 away from an Environment while a barrier after NSG writes is unfinished", async () => {
+  const lease = (...configured: [string, string][]) =>
+    db.transaction().execute(async (trx) => {
+      // Every marker of a current worker but the one of migration 057.
+      await sql`select set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),
+        set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),
+        set_config('nsgfw.arm_regional_worker','022a',true),set_config('nsgfw.member_overwrite','047',true),set_config('nsgfw.member_barriers','053',true)`.execute(
+        trx,
+      );
+      for (const [name, value] of configured)
+        await sql`select set_config(${name},${value},true)`.execute(trx);
+      const { rows } =
+        await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+        values(${envId},${randomUUID()},now()+interval '1 minute')
+        on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at
+        returning owner`.execute(trx);
+      await sql`update arm_environment_lease set owner=null,expires_at=now() where environment_id=${envId}`.execute(
+        trx,
+      );
+      return rows.length;
+    });
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(1, v1);
+  await deploy(jobs, 1);
+  expect(await lease()).toBe(1);
+  await publish(2, v2);
+  await jobs.deploy(tenantId, envId);
+  expect(await job()).toMatchObject({ version: 2 });
+  expect(
+    (await rows(2)).some(
+      (w) =>
+        w.kind === "memberBarrier" &&
+        w.dependencies.some((d) => d.id.startsWith("nsg:")),
+    ),
+  ).toBe(true);
+  expect(await lease()).toBe(0);
+  expect(await lease(["nsgfw.nsg_barriers", "057"])).toBe(1);
+  await deploy(jobs, 2);
+  // A finished Deployment no longer fences.
+  expect(await lease()).toBe(1);
+}, 60000);
+
 it("passes no later Settle floor to a superseding Version than the edges of held NSG writes did", async () => {
   const fake = await estate();
   const jobs = worker(fake);
