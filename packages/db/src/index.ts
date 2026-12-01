@@ -92,6 +92,7 @@ import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 export { claimInventoryProposal } from "./inventory-adopt.js";
+export { ruleBaseAsgPairs, type AsgObjectPair } from "./external-asg.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";

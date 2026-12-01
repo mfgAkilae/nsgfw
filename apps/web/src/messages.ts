@@ -239,6 +239,8 @@ const en = {
   asgMemberUnsupported:
     "A member of this ASG is not a network interface the tool can manage.",
   asgWithoutMembers: "This ASG has no members to adopt.",
+  asgExternalAndManaged:
+    "{objects} reference the same ASG as External ASG object and as Managed ASG. An ASG is either one or the other.",
   cidr: "CIDR prefix",
   ipExample: "192.0.2.1 or 2001:db8::1",
   cidrExample: "192.0.2.0/24 or 2001:db8::/64",
@@ -661,6 +663,8 @@ const de: Record<keyof typeof en, string> = {
   asgMemberUnsupported:
     "Ein Member dieser ASG ist kein Network Interface, das das Tool verwalten kann.",
   asgWithoutMembers: "Diese ASG hat keine Members zum Übernehmen.",
+  asgExternalAndManaged:
+    "{objects} referenzieren dieselbe ASG als External-ASG-Object und als Managed ASG. Eine ASG ist entweder das eine oder das andere.",
   cidr: "CIDR-Präfix",
   ipExample: "192.0.2.1 oder 2001:db8::1",
   cidrExample: "192.0.2.0/24 oder 2001:db8::/64",

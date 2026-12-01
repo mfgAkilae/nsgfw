@@ -1,7 +1,7 @@
 import {
   workloadCatalog,
   bindWorkloads,
-  readableWorkload,
+  workloadReader,
 } from "./managed-asg.js";
 import { publishedCatalogRules } from "./rule-base-validation.js";
 import {
@@ -44,6 +44,7 @@ import {
 } from "./effective-operations.js";
 
 import {
+  asgPairRefusal,
   externalAsgPins,
   newExternalAsgBinding,
   observedExternalAsg,
@@ -322,7 +323,11 @@ export async function ruleWorkspace(
           : result;
       }
       const version = set?.base_version ?? head;
-      const reuseBase = !edit || edit.verb === "create" || edit.verb === "edit";
+      const reuseBase =
+        !edit ||
+        edit.verb === "create" ||
+        edit.verb === "edit" ||
+        edit.verb === "object";
       let reader = reuseBase ? workspaceBaseReaders.get(db) : undefined;
       if (reuseBase && !reader) {
         reader = publishedRuleBaseReader();
@@ -481,6 +486,7 @@ export async function ruleWorkspace(
       ].sort();
       async function workspace() {
         const { visible, throughChangeSet } = await visibility();
+        const readable = workloadReader(base.zones, access);
         const projected = projectFolders(layout, rules, visible);
         const closed = projected.folders.length
           ? (
@@ -566,9 +572,7 @@ export async function ruleWorkspace(
                 o.kind === "managedAsg" && !access.instance
                   ? {
                       ...o,
-                      workloads: o.workloads.filter((w) =>
-                        readableWorkload(w, base.zones, access),
-                      ),
+                      workloads: o.workloads.filter(readable),
                     }
                   : o,
               ),
@@ -1386,6 +1390,21 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         }
         if (result.status !== 200) return result;
         if (result.unchanged) return workspace();
+        if (ruleEdit.collection === "addresses" && result.value) {
+          const value = result.value as RuleBase["addresses"][number];
+          const refused = asgPairRefusal(
+            base.addresses,
+            [...base.addresses.filter((o) => o.id !== ruleEdit.id), value],
+            value.kind === "externalAsg"
+              ? "asgId"
+              : ruleEdit.value &&
+                  typeof ruleEdit.value === "object" &&
+                  "adoptAsgId" in ruleEdit.value
+                ? "adoptAsgId"
+                : "workloads",
+          );
+          if (refused) return refused;
+        }
         const previous = base[ruleEdit.collection].find(
           (o) => o.id === ruleEdit.id,
         );
@@ -1449,6 +1468,13 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
               ? [{ value: result.value, asg_pin: asgPin }]
               : []),
           ]);
+        const memberSubnets = new Set(
+          [previous, result.value].flatMap((o) =>
+            o?.kind === "managedAsg"
+              ? o.workloads.flatMap((w) => w.addresses.map((c) => c.subnetId))
+              : [],
+          ),
+        );
         record({
           ...identity,
           action: ruleEdit.action + "Object",
@@ -1465,15 +1491,7 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
             ...editScopes(base, usedBy, updatedInventory),
             ...zoneScopes(
               base.zones.filter((z) =>
-                [previous, result.value].some(
-                  (o) =>
-                    o?.kind === "managedAsg" &&
-                    o.workloads.some((w) =>
-                      w.addresses.some(
-                        (c) => c.subnetId === z.subnetId.toLowerCase(),
-                      ),
-                    ),
-                ),
+                memberSubnets.has(z.subnetId.toLowerCase()),
               ),
             ),
           ],

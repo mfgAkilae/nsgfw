@@ -233,6 +233,7 @@ export function decideEmergency(
             ownSubnets,
           )
         : null;
+    if (typeof revertId === "object" && revertId) return revertId;
     if (decision === "reject" && !revertId) return { status: 409 };
     // Revert preparation can wait on Publication. Roll back its Draft if
     // the Session or its directory membership expired while it was running.

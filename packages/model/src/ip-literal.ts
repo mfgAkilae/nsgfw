@@ -11,7 +11,16 @@ export function parseAddress(value: string) {
 }
 
 export function parseCidr(value: string) {
-  return ipaddr.parseCIDR(literal(value));
+  const prefix = literal(value);
+  // ipaddr.parseCIDR tries IPv6 first and throws for every IPv4 prefix. A
+  // string without a colon is never IPv6, so the IPv4 result is the same.
+  if (!prefix.includes(":"))
+    try {
+      return ipaddr.IPv4.parseCIDR(prefix);
+    } catch {
+      // Fall through for the combined error.
+    }
+  return ipaddr.parseCIDR(prefix);
 }
 
 export function networkAddress(prefix: string) {
