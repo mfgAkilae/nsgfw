@@ -255,6 +255,36 @@ export const driftReportSchema = z.object({
     )
     .optional(),
 });
+export const terraformContractFileSchema = z.object({
+  path: z.string(),
+  root: z.string(),
+  revision: z.string().nullable(),
+  writtenAt: z.string().nullable(),
+  observedAt: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  handEdit: z
+    .object({
+      commit: z.string().nullable(),
+      author: z.string().nullable(),
+      committedAt: z.string().nullable(),
+      detectedAt: z.string(),
+      missing: z.boolean(),
+    })
+    .nullable(),
+});
+export const terraformCommitRootSchema = z.object({
+  environmentId: z.string(),
+  environmentName: z.string(),
+  root: z.string(),
+  path: z.string().nullable(),
+  reviewed: z.string().nullable(),
+  handEdit: z.boolean(),
+  drift: z.int(),
+  open: z.boolean(),
+  outsideZones: z.boolean().optional(),
+});
+export type TerraformContractFile = z.infer<typeof terraformContractFileSchema>;
+export type TerraformCommitRootView = z.infer<typeof terraformCommitRootSchema>;
 export type DriftDifference = z.infer<typeof driftDifference>;
 export type DriftReport = z.infer<typeof driftReportSchema>;
 export type TerraformDriftRoot = NonNullable<DriftReport["terraform"]>[number];

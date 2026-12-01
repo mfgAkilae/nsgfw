@@ -193,6 +193,18 @@ export async function adoptDrift(
           }
       await appendRuleOperations(trx, set, { tenant, ...actor }, [operation]);
       await setCurrentRevision(trx, owner, set);
+      const adopted = [
+        ...(mapped
+          ? (["addresses", "services"] as const).flatMap((kind) =>
+              mapped[kind].map((value) => ({ kind, id: value.id, value })),
+            )
+          : []),
+        { kind: "rule", id: operation.value.id, value: operation.value },
+      ];
+      await sql`insert into drift_adoption(set_id,environment_id,resource_id,difference,adopted)
+        values(${set.id},${environmentId},${resourceId},${JSON.stringify(change)}::jsonb,${JSON.stringify(adopted)}::jsonb)`.execute(
+        trx,
+      );
       if (recovery.mode === "recovery")
         await sql`insert into recovery_adopted_field(recovery_since,environment_id,resource_id,difference,set_id)
         values((select since from instance_recovery),${environmentId},${resourceId},${JSON.stringify(change)}::jsonb,${set.id})`.execute(

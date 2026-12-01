@@ -57,14 +57,17 @@ export async function saveSchedule(
     ticket: request.ticket?.trim() ?? "",
     handover: request.handoverConfirmationId ?? null,
     confirmation: JSON.stringify(request.toolPathConfirmation ?? null),
+    terraform: request.terraformConfirmations?.length
+      ? JSON.stringify(request.terraformConfirmations)
+      : null,
   };
   const changed =
-    await sql`insert into scheduled_commit as q(set_id,due_at,actor_id,actor_name,actor_kind,description,ticket,handover_id,path_confirmation,after_retranslation)
-    select ${request.setId},${at},${actor.id},${actor.name},${"kind" in actor ? actor.kind : "user"},${params.description},${params.ticket},${params.handover}::uuid,${params.confirmation}::jsonb,${waiting}
+    await sql`insert into scheduled_commit as q(set_id,due_at,actor_id,actor_name,actor_kind,description,ticket,handover_id,path_confirmation,terraform_confirmations,after_retranslation)
+    select ${request.setId},${at},${actor.id},${actor.name},${"kind" in actor ? actor.kind : "user"},${params.description},${params.ticket},${params.handover}::uuid,${params.confirmation}::jsonb,${params.terraform}::jsonb,${waiting}
     where (${waiting} or ${at}>clock_timestamp()) and (${previousId}::uuid is null or exists(select from scheduled_commit where id=${previousId} and set_id=${request.setId}))
     on conflict(set_id) do update set id=gen_random_uuid(), due_at=excluded.due_at, actor_id=excluded.actor_id,actor_name=excluded.actor_name,actor_kind=excluded.actor_kind,
       description=excluded.description,ticket=excluded.ticket,handover_id=excluded.handover_id,path_confirmation=excluded.path_confirmation,
-      after_retranslation=excluded.after_retranslation where q.id=${previousId}::uuid returning id`.execute(
+      terraform_confirmations=excluded.terraform_confirmations,after_retranslation=excluded.after_retranslation where q.id=${previousId}::uuid returning id`.execute(
       db,
     );
   if (changed.rows.length) return "changed";
@@ -72,8 +75,8 @@ export async function saveSchedule(
   const same =
     (
       await sql`select from scheduled_commit where set_id=${request.setId} and actor_id=${actor.id} and after_retranslation=${waiting} and (${waiting} or due_at=${at})
-    and (description,ticket,handover_id,path_confirmation) is not distinct from
-      (${params.description}::text,${params.ticket}::text,${params.handover}::uuid,${params.confirmation}::jsonb)`.execute(
+    and (description,ticket,handover_id,path_confirmation,terraform_confirmations) is not distinct from
+      (${params.description}::text,${params.ticket}::text,${params.handover}::uuid,${params.confirmation}::jsonb,${params.terraform}::jsonb)`.execute(
         db,
       )
     ).rows.length > 0;
@@ -135,7 +138,8 @@ export function scheduleNotices(db: Db, tenant: string, actor: string) {
     setId: string;
     reason: string;
     at: string;
-  }>`select n.set_id as "setId",n.reason,n.occurred_at::text as at
+    detail: string | null;
+  }>`select n.set_id as "setId",n.reason,n.detail,n.occurred_at::text as at
     from scheduled_commit_notice n join change_set s on s.id=n.set_id
     where s.tenant_id=${tenant} and n.recipient=${actor} order by n.occurred_at desc,n.schedule_id`
     .execute(db)
@@ -150,6 +154,8 @@ export async function failSchedule(
   owner: string,
   reason: string,
   record: (event: import("./audit-log.js").AuditEvent) => void,
+  /** Names what the reason refers to, such as the Terraform root modules. */
+  detail?: string,
 ) {
   const removed =
     await sql`delete from scheduled_commit where set_id=${setId} and id=${actor.scheduleId} returning id`.execute(
@@ -157,7 +163,7 @@ export async function failSchedule(
     );
   if (!removed.rows.length) return;
   for (const recipient of new Set([actor.id, owner]))
-    await sql`insert into scheduled_commit_notice(schedule_id,recipient,set_id,reason) values(${actor.scheduleId},${recipient},${setId},${reason})`.execute(
+    await sql`insert into scheduled_commit_notice(schedule_id,recipient,set_id,reason,detail) values(${actor.scheduleId},${recipient},${setId},${reason},${detail ?? null})`.execute(
       db,
     );
   record({
@@ -180,7 +186,10 @@ export async function runDueSchedules(
   publish: (
     actor: ScheduledActor,
     request: CommitRequest,
-  ) => Promise<{ status: number; body: { reason?: string; number?: number } }>,
+  ) => Promise<{
+    status: number;
+    body: { reason?: string; number?: number; detail?: string };
+  }>,
 ) {
   if ((await recoveryStatus(db)).mode !== "normal") return;
   const due = await sql<{
@@ -195,8 +204,9 @@ export async function runDueSchedules(
     ticket: string;
     handover: string | null;
     confirmation: CommitRequest["toolPathConfirmation"] | null;
+    terraform: CommitRequest["terraformConfirmations"] | null;
   }>`select q.id,s.id as "setId",s.revision,s.base_version as base,q.actor_id as actor,q.actor_name as name,q.actor_kind as kind,
-      q.description,q.ticket,q.handover_id as handover,q.path_confirmation as confirmation
+      q.description,q.ticket,q.handover_id as handover,q.path_confirmation as confirmation,q.terraform_confirmations as terraform
       from scheduled_commit q join change_set s on s.id=q.set_id where s.tenant_id=${tenant} and q.due_at<=clock_timestamp() order by q.due_at,q.id`.execute(
     db,
   );
@@ -224,6 +234,7 @@ export async function runDueSchedules(
         ticket: row.ticket,
         ...(row.handover && { handoverConfirmationId: row.handover }),
         ...(row.confirmation && { toolPathConfirmation: row.confirmation }),
+        ...(row.terraform && { terraformConfirmations: row.terraform }),
       });
       if (
         result.status < 400 ||
@@ -249,6 +260,9 @@ export async function runDueSchedules(
           set.owner,
           result.body.reason ?? "validation",
           record,
+          result.body.reason === "terraformConfirmationChanged"
+            ? result.body.detail
+            : undefined,
         );
       });
     });

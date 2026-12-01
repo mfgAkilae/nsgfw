@@ -119,6 +119,69 @@ async function contractReferences(
   return references;
 }
 
+/**
+ * The hand edits that the base branch holds now in the given Data contract
+ * files that a Drift poll compared before, found like the poll finds them.
+ * Undefined while the last comparison of the Environment was unavailable.
+ */
+export async function liveContractEdits(
+  db: Db,
+  tenant: string,
+  env: string,
+  git: RepositoryReader,
+  paths: readonly string[],
+) {
+  const {
+    rows: [check],
+  } = await sql<{
+    unavailable: boolean;
+  }>`select unavailable from terraform_contract_check where environment_id=${env}`.execute(
+    db,
+  );
+  if (check?.unavailable) return undefined;
+  const compared = new Set(
+    (
+      await sql<{
+        path: string;
+      }>`select path from terraform_contract_file where environment_id=${env}
+        and path=any(${paths}::text[])`.execute(db)
+    ).rows.map((row) => row.path),
+  );
+  if (!compared.size) return [];
+  const [entry] = await environmentCatalog(db, tenant, env);
+  const settings = entry?.environment.terraform;
+  if (!entry || !settings) return undefined;
+  const references = (
+    await contractReferences(
+      db,
+      env,
+      settings,
+      entry.environment.subscriptionIds,
+    )
+  ).filter((reference) => compared.has(reference.path));
+  const revision = await git.baseRevision?.(settings);
+  const edits = [];
+  for (const reference of references) {
+    const bytes = await git.readFile(settings, reference.path, revision);
+    if (
+      bytes === reference.bytes ||
+      (bytes !== null && reference.pending.includes(bytes))
+    )
+      continue;
+    const commit = await (
+      git.lastCommit?.(settings, reference.path, revision) ??
+      Promise.resolve(null)
+    ).catch(() => null);
+    edits.push({
+      path: reference.path,
+      root: reference.root,
+      commit: commit?.sha ?? null,
+      observed: bytes === null ? null : terraformContractHash(bytes),
+    });
+  }
+  return edits;
+}
+
 async function compareContracts(
   db: Db,
   tenant: string,

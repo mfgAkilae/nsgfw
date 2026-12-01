@@ -8,10 +8,12 @@ import {
   type RepositoryWriter,
 } from "@nsgfw/git";
 import {
+  appendAudit,
   terraformContractHash,
   terraformDriftCheckpoints,
   terraformDriftHash,
   terraformOverwriteStillAllowed,
+  terraformOverwriteSuperseded,
   terraformRootFindings,
   type AccessActor,
   type openDatabase,
@@ -40,14 +42,37 @@ interface Overwrite {
   reviewed: string;
   findings: TerraformOverwriteFindings;
   actor: AccessActor | null;
+  scopes: string[];
 }
 
 class OverwriteRejected extends Error {}
 
+// The worker records how each Overwrite pull request ended.
+function auditOutcome(
+  trx: Db,
+  tenant: string,
+  overwrite: Overwrite,
+  result: "observed" | "closed" | "applyTimeout",
+  reason: string,
+) {
+  return appendAudit(trx, [
+    {
+      tenantId: tenant,
+      actorId: "nsgfw",
+      actor: "nsgfw",
+      kind: "deployments",
+      action: "terraformOverwrite",
+      subject: overwrite.path,
+      reason,
+      result,
+      scopes: overwrite.scopes,
+    },
+  ]);
+}
+
 const applyFailure =
   "Terraform pull request merged, but Azure did not show the contract before the apply timeout.";
-const supersededFailure =
-  "A newer Deployment superseded the Overwrite pull request.";
+const supersededFailure = terraformOverwriteSuperseded;
 const resumedFailure =
   "The Deployment of this Version resumed before the Overwrite pull request opened.";
 const foreignHeadFailure =
@@ -79,7 +104,7 @@ export async function terraformOverwriteStep(
     const {
       rows: [overwrite],
     } =
-      await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor from terraform_overwrite
+      await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor,scopes from terraform_overwrite
       where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
         trx,
       );
@@ -116,7 +141,7 @@ export async function terraformOverwriteStep(
   const {
     rows: [pending],
   } =
-    await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor from terraform_overwrite
+    await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor,scopes from terraform_overwrite
     where environment_id=${env} and not consumed for update`.execute(trx);
   if (!pending) return null;
   await dispatchOverwrite(trx, tenant, env, settings, job, pending);
@@ -316,6 +341,7 @@ async function mergeRejection(
 
 async function closeStage(
   trx: Db,
+  tenant: string,
   env: string,
   stage: Stage,
   overwrite: Overwrite,
@@ -326,6 +352,7 @@ async function closeStage(
   await sql`update terraform_overwrite set error=${error} where id=${overwrite.id}`.execute(
     trx,
   );
+  await auditOutcome(trx, tenant, overwrite, "closed", error);
 }
 
 async function publishOverwrite(
@@ -374,12 +401,13 @@ async function publishOverwrite(
         !(error instanceof TerraformMembershipChanged)
       )
         throw error;
-      await closeStage(trx, env, stage, overwrite, error.message);
+      await closeStage(trx, tenant, env, stage, overwrite, error.message);
       return;
     }
     if (!pull) {
       await closeStage(
         trx,
+        tenant,
         env,
         stage,
         overwrite,
@@ -437,9 +465,15 @@ async function publishOverwrite(
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,
   );
-  if (observed.state === "closed" || failed)
-    await sql`update terraform_overwrite set error=${rejection ?? (superseded ? supersededFailure : "Terraform pull request was closed.")}
-      where id=${overwrite.id}`.execute(trx);
+  if (observed.state === "closed" || failed) {
+    const error =
+      rejection ??
+      (superseded ? supersededFailure : "Terraform pull request was closed.");
+    await sql`update terraform_overwrite set error=${error} where id=${overwrite.id}`.execute(
+      trx,
+    );
+    await auditOutcome(trx, tenant, overwrite, "closed", error);
+  }
 }
 
 async function observeOverwrite(
@@ -582,4 +616,13 @@ async function observeOverwrite(
     await sql`update terraform_overwrite set error=${applyFailure} where id=${overwrite.id}`.execute(
       trx,
     );
+  await auditOutcome(
+    trx,
+    tenant,
+    overwrite,
+    observed ? "observed" : "applyTimeout",
+    observed
+      ? "Azure shows the Data contract of the merged Overwrite pull request."
+      : applyFailure,
+  );
 }

@@ -39,6 +39,7 @@ import {
   type commitVersion,
   type CommitSettings,
   type AccessActor,
+  changeSetTerraformRoots,
 } from "@nsgfw/db";
 import type { WriterTarget } from "@nsgfw/model";
 import type { SessionOptions } from "./session-routes.js";
@@ -472,6 +473,34 @@ export function versionRoutes(
     },
   );
   app.get<{ Params: { id: string; revision: number } }>(
+    "/api/change-sets/:id/previews/:revision/terraform",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["id", "revision"],
+          properties: {
+            id: { type: "string", format: "uuid" },
+            revision: { ...integer, minimum: 1 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await changeSetTerraformRoots(
+        db,
+        tenantId,
+        actor(req),
+        req.params.id,
+        req.params.revision,
+      );
+      return reply
+        .header("Cache-Control", "no-store")
+        .code(result.status)
+        .send("body" in result ? result.body : undefined);
+    },
+  );
+  app.get<{ Params: { id: string; revision: number } }>(
     "/api/change-sets/:id/previews/:revision/handover",
     {
       schema: {
@@ -718,6 +747,20 @@ export function versionRoutes(
         properties: {
           reviewKey: { type: "string", pattern: "^[0-9a-f]{64}$" },
           reason: { type: "string", maxLength: 2000, pattern: "\\S" },
+        },
+      },
+      terraformConfirmations: {
+        type: "array",
+        maxItems: 200,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["environmentId", "root", "reviewed"],
+          properties: {
+            environmentId: { type: "string", format: "uuid" },
+            root: { type: "string", minLength: 1, maxLength: 1024 },
+            reviewed: { type: "string", pattern: "^[0-9a-f]{64}$" },
+          },
         },
       },
     },

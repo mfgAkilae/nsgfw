@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import { armDifferences } from "@nsgfw/azure";
-import { runDriftCheck, saveNetworkRead } from "@nsgfw/db";
+import {
+  confirmedTerraformRoots,
+  runDriftCheck,
+  saveNetworkRead,
+  saveTerraformCommitConfirmations,
+} from "@nsgfw/db";
 import {
   armSecurityRules,
   createTranslationSnapshot,
@@ -922,7 +927,7 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
   const lease = (...configured: [string, string][]) =>
     db.transaction().execute(async (trx) => {
       await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),
-        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','044',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
+        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','049',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
         trx,
       );
       for (const [name, value] of configured)
@@ -1479,4 +1484,75 @@ it("keeps Drift of a network interface outside every Managed ASG out of its root
   const { report, root } = await driftRoot(await session(randomUUID()));
   expect(report.resources.map((r) => r.resourceId)).toContain(nicId("vm-web1"));
   expect(root).toMatchObject({ resources: [], canOverwrite: false });
+}, 90000);
+
+const nsgData = data.managedNsgId.toLowerCase();
+const withHttps = version(
+  [object("admins", ["vm-web1"]), object("batch", ["vm-web2"])],
+  [
+    rule("rdp", 101, asgId("admins"), 3389),
+    rule("sql", 102, asgId("batch"), 1433),
+    rule("https", 103, "10.0.0.0/24", 443, false),
+  ],
+);
+
+/** Someone lets the NSG of data flush connections and takes vm-web2 out of
+ * its Managed ASG. The next Version opens a port on that NSG alone, and its
+ * committer confirms the findings of the root as the Commit dialog does. */
+async function confirmedRoot(azure: Map<string, Resource>) {
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  const nsg = azure.get(nsgData);
+  const [web2] = ipConfigurations(azure, "vm-web2");
+  if (!nsg || !web2) throw Error("Missing Azure fixture");
+  nsg.properties.flushConnection = true;
+  web2.properties.applicationSecurityGroups = [];
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  const { root } = await driftRoot(await session(randomUUID()));
+  expect(root.resources).toEqual([nicId("vm-web2"), nsgData]);
+  await settledBefore();
+  await publish(2, withHttps);
+  const { rows, missing } = await confirmedTerraformRoots(
+    db,
+    tenantId,
+    randomUUID(),
+    1,
+    [data.managedNsgId],
+    [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+  );
+  expect(missing).toEqual([]);
+  expect(rows.map((row) => Object.keys(row.drift).sort())).toEqual([
+    [nicId("vm-web2"), nsgData],
+  ]);
+  await saveTerraformCommitConfirmations(db, 2, rows);
+  return { ...run, nsg, web2 };
+}
+
+it("lets a Commit confirm NSG and membership Drift of a Terraform root through the stage pre-check, and its pull request restores both", async () => {
+  const azure = await estate();
+  const { pulls, step, settle, nsg, web2 } = await confirmedRoot(azure);
+  const contract = await step();
+  expect(pulls.size).toBe(4);
+  expect(ruleNames(contract)).toContain("https");
+  expect(memberships(contract)).toEqual([
+    pair("vm-web1", "admins"),
+    pair("vm-web2", "batch"),
+  ]);
+  await settle(2);
+  expect(nsg.properties.flushConnection).toBe(false);
+  expect(web2.properties.applicationSecurityGroups).toEqual([
+    { id: asgId("batch").toLowerCase() },
+  ]);
+}, 90000);
+
+it("fails the stage pre-check of a confirmed root once its membership Drift changed after the Commit", async () => {
+  const azure = await estate();
+  const { pulls, settle, web2 } = await confirmedRoot(azure);
+  // vm-web2 now holds the admins ASG as well, beyond the confirmed finding.
+  web2.properties.applicationSecurityGroups = [{ id: asgId("admins") }];
+  await settle(2, "failed");
+  expect(await job()).toMatchObject({ error: "Drift: " + nicId("vm-web2") });
+  expect(pulls.size).toBe(3);
 }, 90000);

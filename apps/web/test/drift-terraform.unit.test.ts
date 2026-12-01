@@ -46,12 +46,13 @@ function render(deploymentMode: "ARM" | "Terraform") {
   );
 }
 
-it("offers no ARM Overwrite or Adopt for Terraform Drift whose root module the reader cannot see", () => {
+it("offers Adopt but no ARM Overwrite for Terraform Drift whose root module the reader cannot see", () => {
   const arm = render("ARM");
   expect(arm).toContain(">Overwrite</button>");
   expect(arm).toContain(">Prepare Adopt Change set</button>");
   const terraform = render("Terraform");
   expect(terraform).toContain("hand-allow-rdp");
   expect(terraform).not.toContain(">Overwrite</button>");
-  expect(terraform).not.toContain(">Prepare Adopt Change set</button>");
+  // Adopt reads Azure, never the Data contract file.
+  expect(terraform).toContain(">Prepare Adopt Change set</button>");
 });

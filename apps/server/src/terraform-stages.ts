@@ -21,14 +21,21 @@ import {
 import {
   UnverifiableRevision,
   type PullRequest,
+  type RepositoryReader,
   type RepositoryWriter,
 } from "@nsgfw/git";
 import {
   armWriteWaits,
   deployedBaseline,
+  terraformAcceptedDrift,
+  terraformDriftCheckpoints,
+  terraformDriftHash,
   terraformPlanClosesOnly,
+  terraformUnconfirmedEdits,
   type openDatabase,
 } from "@nsgfw/db";
+import { adoptedOnly } from "./deployment-precheck.js";
+import { liveContractEdits } from "./terraform-drift.js";
 import {
   terraformRoot,
   type ArmTarget,
@@ -717,15 +724,70 @@ async function memberTargets(db: Db, env: string, stage: Stage) {
   );
 }
 
+/** Drift that the Version's Change set adopted or its committer confirmed. */
+function acceptedDrift(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  checkpoints: Awaited<ReturnType<typeof terraformDriftCheckpoints>>,
+  accepted: Awaited<ReturnType<typeof terraformAcceptedDrift>>,
+) {
+  const key = id.toLowerCase();
+  const checkpoint = checkpoints.get(key);
+  if (!checkpoint?.baseline) return false;
+  let differences;
+  try {
+    differences = armDifferences(live, checkpoint.baseline);
+  } catch {
+    return false;
+  }
+  const adopted = accepted.adopted.get(key);
+  if (adopted && adoptedOnly(differences, adopted)) return true;
+  const confirmed = accepted.confirmed.get(key);
+  return (
+    confirmed !== undefined &&
+    confirmed === terraformDriftHash(checkpoint.checkpoint, differences)
+  );
+}
+
 async function precheck(
   db: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
+  git: RepositoryReader,
   stage: Stage,
   armReader: ArmReader,
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
+  // The base branch can change after the last Drift poll.
+  const edits = await liveContractEdits(
+    db,
+    tenant,
+    env,
+    git,
+    Object.keys(stage.files),
+  );
+  if (!edits)
+    throw new TerraformDrift(
+      "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
+    );
+  const [edited] = await terraformUnconfirmedEdits(
+    db,
+    env,
+    stage.version,
+    edits,
+  );
+  if (edited)
+    throw new TerraformDrift(
+      "The Data contract file " +
+        edited +
+        " holds a hand edit that the Commit did not confirm. A new Commit must confirm the hand edit.",
+    );
+  const accepted = await terraformAcceptedDrift(db, env, stage.version);
+  const checkpoints =
+    accepted.adopted.size || accepted.confirmed.size
+      ? await terraformDriftCheckpoints(db, env)
+      : undefined;
   const targets = await memberTargets(db, env, stage);
   const ahead = await terraformAhead(db, env, Object.keys(stage.files));
   const rewritten = aheadWrites(ahead, stage.files);
@@ -762,7 +824,8 @@ async function precheck(
         targets.has(key) &&
         armMatches(live, target) &&
         aheadAsTarget(ahead, key, baseline, target)
-      )
+      ) &&
+      !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
     )
       throw new TerraformDrift("Drift: " + id);
     const refusal = ipv6UnionRefusal(
@@ -1022,7 +1085,7 @@ export async function terraformStep(
         branch,
         recoverOnly: superseded,
         beforeCreate: () =>
-          precheck(trx, tenant, env, settings, stage, armReader),
+          precheck(trx, tenant, env, settings, git, stage, armReader),
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -1080,7 +1143,7 @@ export async function terraformStep(
             settings,
             observed.number,
             expectedHead,
-            () => precheck(trx, tenant, env, settings, stage, armReader),
+            () => precheck(trx, tenant, env, settings, git, stage, armReader),
           );
       }
     } catch (error) {

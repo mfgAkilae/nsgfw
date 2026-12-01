@@ -30,7 +30,7 @@ import {
   type openDatabase,
 } from "@nsgfw/db";
 
-import { deploymentPrecheck } from "./deployment-precheck.js";
+import { adoptedOnly, deploymentPrecheck } from "./deployment-precheck.js";
 type Adapter = Omit<ReturnType<typeof deploymentArm>, "handover">;
 type Resource = Awaited<ReturnType<Adapter["get"]>>;
 function provisioning(live: Resource) {
@@ -229,7 +229,12 @@ async function deliver(
     const matchesReview =
       step.overwrite && step.target && !memberStep
         ? isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
-        : armMatches(live, step.previous);
+        : armMatches(live, step.previous) ||
+          Boolean(
+            step.adopted &&
+            step.previous &&
+            adoptedOnly(armDifferences(live, step.previous), step.adopted),
+          );
     if (!matchesReview)
       return {
         status: "failed",

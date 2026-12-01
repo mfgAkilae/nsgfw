@@ -4,14 +4,15 @@ import { memberStepsRequired } from "./042-asg-member-steps.js";
 
 export async function up(db: Kysely<unknown>) {
   await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
-  // A 045 worker plans a Terraform Environment without member steps: it holds
-  // every write behind a Managed ASG member, records the plan as one with
-  // member steps and leaves the Deployment running. Only a worker that puts
-  // member steps into pull requests may lease a Terraform Environment.
+  // A 045 or 049 worker plans a Terraform Environment without member steps:
+  // it holds every write behind a Managed ASG member, records the plan as one
+  // with member steps and leaves the Deployment running. Only a worker that
+  // puts member steps into pull requests may lease a Terraform Environment.
+  // The 049 fence stays: an older worker fails an Adopt or confirmed Drift.
   await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
     begin
       if exists(select from environment where id=new.environment_id and deployment_mode='Terraform'
-        and (current_setting('nsgfw.terraform_worker',true) is distinct from '044'
+        and (current_setting('nsgfw.terraform_worker',true) is distinct from '049'
           or current_setting('nsgfw.terraform_members',true) is distinct from '052'
           or (coalesce(terraform_settings->>'provider','GitHub')<>'GitHub'
             and current_setting('nsgfw.terraform_providers',true) is distinct from '045'))) then
@@ -22,7 +23,7 @@ export async function up(db: Kysely<unknown>) {
   await sql`update arm_environment_lease l set expires_at=clock_timestamp()
     from environment e where e.id=l.environment_id and e.deployment_mode='Terraform'
     and l.owner is not null and l.expires_at>clock_timestamp()`.execute(db);
-  // The latest plan a 045 worker held is planned again with member steps.
+  // The latest plan such a worker held is planned again with member steps.
   // Other Deployments keep their plans, payloads and retry history.
   await sql`update arm_deployment d set member_steps_planned=false from environment e
     where e.id=d.environment_id and e.deployment_mode='Terraform' and d.member_steps_planned

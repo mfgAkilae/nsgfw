@@ -134,15 +134,17 @@ function ScheduleInbox() {
             {result.data.map((n) => (
               <li key={n.at + n.setId}>
                 <strong>{t("scheduleFailed")}</strong> · {n.setId} ·{" "}
-                {t(
-                  n.reason === "precheckFailed"
-                    ? "schedulePrecheck"
-                    : n.reason === "approvalRequired"
-                      ? "commitApproval"
-                      : n.reason === "editorRequired"
-                        ? "scheduleRole"
-                        : "commitStale",
-                )}{" "}
+                {n.reason === "terraformConfirmationChanged"
+                  ? t("scheduleTerraform", { roots: n.detail ?? "" })
+                  : t(
+                      n.reason === "precheckFailed"
+                        ? "schedulePrecheck"
+                        : n.reason === "approvalRequired"
+                          ? "commitApproval"
+                          : n.reason === "editorRequired"
+                            ? "scheduleRole"
+                            : "commitStale",
+                    )}{" "}
                 · <time dateTime={n.at}>{new Date(n.at).toLocaleString()}</time>
               </li>
             ))}
