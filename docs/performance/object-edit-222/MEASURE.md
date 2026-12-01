@@ -79,6 +79,20 @@ The first object PUT after a new published Version checks each Zone once against
 
 **Result.** For one Editor, an object PUT that moves 2,000 interfaces takes 0.49 to 0.54 s at p50, within the 0.84 s budget. p95 does not reliably meet it: up to 1.15 s in the probe and 0.79 to 0.90 s for the blue PUT in the waves. The first object PUT after a new Version takes 0.8 to 0.9 s. The outliers coincide with slow commits under Docker Desktop; that they are caused by them is an assumption, not proven. Four Editors no longer hit the timeout in these waves, but their p95 of up to 3.1 s leaves little margin. Edit→ready stays above the 2 s target, because the Preview after the PUTs takes 5 to 6 s at this size (#209).
 
+### Mac (main `d74739a7`)
+
+Apple M3 Max (14 cores, 36 GiB), macOS 27.2, Node 24.22, PostgreSQL 17.12 in colima (6 CPUs, 8 GiB, virtiofs), the same seed and scripts as above. Times in ms.
+
+| PUT | probe p50 | probe p95 | wave, 1 Editor | wave, 4 Editors (max of 4) |
+| --- | ---: | ---: | ---: | ---: |
+| Rule create (reference) | 146 | 312 | | |
+| blue, 2,000 interfaces leave | 257 | 353 | 482 | 931 |
+| green, 2,000 interfaces join | 289 | 298 | 365 | 914 |
+
+The first object PUT after a new Version or a fresh API process took 353 ms in the probe and 482 ms in the wave, against 0.8 to 0.9 s on Windows. The PostgreSQL log (`log_min_duration_statement = 250`) shows no slow commit in any measured window, and no statement of 250 ms or more during the probe. Every Preview ended ready; no PUT failed. Edit→ready was 2.5 s with one Editor and 3.8 to 4.9 s with four.
+
+**Result on the Mac.** One Editor's object PUT that moves 2,000 interfaces stays within the 0.84 s budget at p95 (353 ms blue, 298 ms green). That the Windows outliers come from Docker Desktop I/O is consistent with this run but not proven, because host and container runtime both differ. With four Editors the PUTs reach 0.91 to 0.93 s; the budget is per Editor, and the API process, four Preview workers and PostgreSQL share six CPUs there.
+
 ### Remaining costs
 
 Per object PUT: `node --cpu-prof` over four probe rounds after the fix, per object PUT: `editScopes` about 100 ms (two `resolveCoverage` over all Zones, before and after the edit), `validateRuleBaseReusingFrozenZones` 40 ms, response serialization about 40 ms, `workloadCatalog` about 12 ms on the green PUT. SQL: the draft facts query (83 to 90 ms) and short statements. A Rule PUT reuses a cached `publishedEditScopeResolver`; the object PUT cannot, because its base differs from the published one.
@@ -120,7 +134,6 @@ BENCH_WEB_ROOT=$PWD/apps/web/dist DATABASE_URL=postgresql://postgres@127.0.0.1:5
 
 ## Limits
 
-* Windows numbers are not Mac numbers, and Docker Desktop adds commit latency; the Mac run of #209 decides p95.
-* Ten probe rounds and three waves per row are few samples.
+* Windows numbers are not Mac numbers, and Docker Desktop adds commit latency; the Mac run above decides p95.
+* Ten probe rounds and three waves per row are few samples; the Mac run had one wave per Editor count.
 * Editors without instance scope were not measured. Their object PUT also runs `workloadReader`.
-* The Mac measurement is still open.
