@@ -31,6 +31,8 @@ initdb -D "$pg" -U postgres --no-locale -A trust > "$out/init.log"
 pg_ctl -D "$pg" -l "$out/pg.log" -o "-p $port -h 127.0.0.1 -k $run -c shared_preload_libraries=pg_stat_statements" -w start
 export BENCH_WEB_ROOT="$PWD/apps/web/dist" BENCH_ISOLATED=1 DATABASE_URL="postgresql://postgres@127.0.0.1:$port/postgres" WORKER_LOG="$out/worker.jsonl" LOOP_LOG="$out/loop.jsonl"
 if [[ $slots != default ]]; then export NSGFW_PREVIEW_WORKERS=$slots; fi
+# Issue 212 candidates arrive through matrix.sh's SETTINGS column.
+{ env | grep -E '^(NSGFW_PREVIEW_WORKERS|NSGFW_PREVIEW_DEBOUNCE_MS|NSGFW_RULE_WRITE_LIMIT|NSGFW_DATABASE_POOL_SIZE|BENCH_RULE_RESPONSE)=' || true; } | sort > "$out/settings.txt"
 psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -c 'create extension pg_stat_statements'
 node "$b/setup.mjs" full > "$out/seed.jsonl"
 du -sk "$pg" > "$out/disk.txt"

@@ -109,6 +109,9 @@ replicas would provide 20 slots and 20 admissions. That was not measurable on
 this host, and PostgreSQL would need more than its current two vCores.
 Shortening the 500 ms debounce or the PUT's response would also help. Each
 changes product behavior and is outside this measurement.
+[Issue 212](../preview-target-212/README.md) measured both and a higher write
+admission at the chosen container shape: all together reached 2.89 s, and
+the 150 ms debounce and the minimal answer became the defaults.
 
 ## Chosen sizes
 
@@ -189,3 +192,5 @@ cut -d' ' -f1 repro/matrix-native-*.txt repro/matrix-container.txt | xargs pytho
 build the parallel client from the pinned single-thread client.
 [summarize.py](repro/summarize.py) asserts each artifact digest against the
 uncached oracle and that each Preview covers all affected NSGs.
+Issue 212 added an optional SETTINGS column to the matrix files; lines
+without it run as before. See [its measurement guide](../preview-target-212/MEASURE.md).

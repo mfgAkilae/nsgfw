@@ -75,6 +75,7 @@ import * as managedAsg from "./migrations/039c-managed-asg.js";
 import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstrap.js";
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformAzureDevOps from "./migrations/045-terraform-azure-devops.js";
+import * as previewSettings from "./migrations/050-preview-settings.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as memberSteps from "./migrations/042-asg-member-steps.js";
@@ -270,6 +271,7 @@ const migrations = {
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
   "049-terraform-drift-console": terraformDriftConsole,
+  "050-preview-settings": previewSettings,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -279,13 +281,30 @@ export function databaseUrlForWorker(db: Kysely<Database>) {
   if (!url) throw new Error("Missing worker database configuration.");
   return url;
 }
+/** pg's own default pool size. */
+export const defaultDatabasePoolSize = 10;
+export interface DatabaseOptions {
+  /** Connections this pool may open. */
+  poolSize?: number;
+  /** Delay before a Preview of this pool's Change set writes is due. Unset
+   * keeps the trigger's 500 ms. */
+  previewDebounceMs?: number;
+}
 export function openDatabase(
   connectionString: string,
   mode: "runtime" | "migrate" = "runtime",
+  options: DatabaseOptions = {},
 ) {
+  const { previewDebounceMs } = options;
+  if (
+    previewDebounceMs !== undefined &&
+    (!Number.isSafeInteger(previewDebounceMs) || previewDebounceMs < 0)
+  )
+    throw new Error("Invalid Preview debounce.");
   const pool = new pg.Pool({
     application_name: "nsgfw-recovery-aware",
     ...connectionOptions(connectionString),
+    max: options.poolSize ?? defaultDatabasePoolSize,
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });
@@ -306,6 +325,12 @@ export function openDatabase(
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.member_write_reader = '048'"),
         );
+        if (previewDebounceMs !== undefined)
+          await connection.executeQuery(
+            CompiledQuery.raw(
+              `set nsgfw.preview_debounce_ms = '${String(previewDebounceMs)}'`,
+            ),
+          );
       },
     }),
   });

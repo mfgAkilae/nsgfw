@@ -18,7 +18,25 @@ import sys
 s = sys.stdin.read().replace("../dist/http.js", "../http.js")
 old = "  accessContact: \"\",\n"
 assert s.count(old) == 1
-s = s.replace(old, old + "  ...(process.env.NSGFW_PREVIEW_WORKERS && { previewWorkers: Number(process.env.NSGFW_PREVIEW_WORKERS) }),\n")
+s = s.replace(old, old + "  ...(process.env.NSGFW_PREVIEW_WORKERS && { previewWorkers: Number(process.env.NSGFW_PREVIEW_WORKERS) }),\n"
+  + "  ...(__setting(\"NSGFW_RULE_WRITE_LIMIT\") !== undefined && { ruleWriteLimit: __setting(\"NSGFW_RULE_WRITE_LIMIT\") }),\n")
+# Issue 212 candidates. Checkouts without them ignore the extra options.
+db = "const db = openDatabase(process.env.DATABASE_URL);\n"
+assert s.count(db) == 1
+s = s.replace(db, """const __setting = (name) => {
+  const value = process.env[name];
+  if (value === undefined || value === "") return undefined;
+  if (!/^\\d+$/.test(value)) throw new Error(name + " must be a non-negative integer.");
+  return Number(value);
+};
+if ((__setting("NSGFW_RULE_WRITE_LIMIT") ?? 4) > (__setting("NSGFW_DATABASE_POOL_SIZE") ?? 10) - 4)
+  throw new Error("NSGFW_RULE_WRITE_LIMIT must leave 4 of the NSGFW_DATABASE_POOL_SIZE connections free.");
+const db = openDatabase(process.env.DATABASE_URL, "runtime", {
+  ...(__setting("NSGFW_DATABASE_POOL_SIZE") !== undefined && { poolSize: __setting("NSGFW_DATABASE_POOL_SIZE") }),
+  ...(__setting("NSGFW_PREVIEW_DEBOUNCE_MS") !== undefined && { previewDebounceMs: __setting("NSGFW_PREVIEW_DEBOUNCE_MS") }),
+});
+console.log(JSON.stringify({ phase: "api settings", pid: process.pid, ...Object.fromEntries(["NSGFW_PREVIEW_WORKERS", "NSGFW_PREVIEW_DEBOUNCE_MS", "NSGFW_RULE_WRITE_LIMIT", "NSGFW_DATABASE_POOL_SIZE"].map((name) => [name, process.env[name] ?? null])) }));
+""")
 s = """import { monitorEventLoopDelay as __loop } from "node:perf_hooks";
 import { appendFileSync as __append } from "node:fs";
 if (process.env.LOOP_LOG) {

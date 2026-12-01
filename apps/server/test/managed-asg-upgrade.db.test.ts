@@ -203,6 +203,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "047-asg-membership-drift",
         "048-preview-member-writes",
         "049-terraform-drift-console",
+        "050-preview-settings",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);

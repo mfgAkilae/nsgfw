@@ -1008,6 +1008,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "047-asg-membership-drift",
         "048-preview-member-writes",
         "049-terraform-drift-console",
+        "050-preview-settings",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
