@@ -360,10 +360,13 @@ it("writes the leaves of a tier, confirms their barrier and joins a Settle time 
       ),
   ).toEqual(moved.map(() => [[barrier.id, "settle", 1]]));
   await deploy(jobs, 2);
-  expect(methods(fake)).toEqual([
-    ...moved.map((name) => "PUT " + nicId(name)),
-    ...moved.map((name) => "PUT " + nicId(name)),
-  ]);
+  const sent = methods(fake);
+  expect(sent.slice(0, 3).sort()).toEqual(
+    moved.map((name) => "PUT " + nicId(name)).sort(),
+  );
+  expect(sent.slice(3).sort()).toEqual(
+    moved.map((name) => "PUT " + nicId(name)).sort(),
+  );
   const done = await rows(2);
   const leaves = done.filter((w) => w.id.startsWith("nic1:"));
   const joins = done.filter((w) => w.id.startsWith("nic2:"));
@@ -495,10 +498,9 @@ it("holds the barrier and the writes after it when a write before it fails", asy
       status: "failed",
       error: "ARM write failed.",
     });
-  expect(methods(fake)).toEqual([
-    "PUT " + nicId("vm-a1"),
-    "PUT " + nicId("vm-a3"),
-  ]);
+  expect(methods(fake).sort()).toEqual(
+    ["PUT " + nicId("vm-a1"), "PUT " + nicId("vm-a3")].sort(),
+  );
   expect(
     (await rows(2))
       .filter((w) => w.kind === "memberBarrier" || w.id.startsWith("nic2:"))

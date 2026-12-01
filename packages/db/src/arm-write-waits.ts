@@ -171,6 +171,17 @@ export interface HeldMemberBarrier {
 // environment_id inside the view; unnest keeps the planner at a few
 // Environments, where distinct over the CTE assumes 100 and the estimate
 // crosses the JIT threshold.
+//
+// An NSG or subnet write before it is compared again through
+// peer_write_confirmation, as by its edge, the membership of its
+// subscription included (issue 230). Unlike a network interface, such a
+// resource gets another target only from a newer Version, and the
+// Deployment of the writes after the barrier then plans again
+// (prepareDeployment) and gives the barrier the new targets of the writes
+// the new plan still orders before the writes after it, keeps a peer whose
+// state still equals its target and drops the others, as it replaces the
+// edges; a newer Deployment there replaces the barrier instead. Either way
+// the hold ends once the other Environment confirms the newest target.
 function heldBarriers(
   environmentId: string | RawBuilder<unknown>,
   referenced: RawBuilder<unknown>,
@@ -192,9 +203,12 @@ function heldBarriers(
     )
     select b.version,b.id,bad."peerEnvironment",proven.at as "provenAt" from referenced b
     left join proven using(version,id)
-    left join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep("peerEnvironment" uuid,"peerResource" text)
+    left join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
       where dep."peerEnvironment" in (select s.environment_id from peer_state s where s.resource is null)
         or (dep."peerEnvironment",dep."peerResource") in (select s.environment_id,s.resource from peer_state s where s.held)
+        or (dep."peerEnvironment" is not null and (dep.id like 'nsg:%' or dep.id like 'subnet:%') and not exists(
+          select from peer_write_confirmation proof where proof.environment_id=dep."peerEnvironment"
+            and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))))
       limit 1) bad on true
     where bad."peerEnvironment" is not null or proven.at>b.succeeded`;
 }
@@ -259,13 +273,20 @@ export function confirmMemberBarriers(
  * (issue 221). A newer Version carries both on, as it does an active wait.
  * A confirmed barrier that holds the writes after it again passes nothing
  * on: the Settle time left of the writes before it in this Environment ends
- * with its Version, where their edges would have carried it. */
+ * with its Version, where their edges would have carried it.
+ *
+ * A confirmed barrier after NSG or subnet writes that an active wait names
+ * (`confirmed`) passes on the writes before it alone. A newer Version does
+ * not count such a barrier as a recent write, and without them it would
+ * miss their Crossing flows once a worker restart moved the wait past the
+ * window of recent writes (issue 230). */
 export async function passedBarrierWaits(
   db: Kysely<Database>,
   tenant: string,
   environmentId: string,
   version: number,
   writeIds: readonly string[],
+  confirmed: readonly string[] = [],
 ) {
   const {
     rows: [passed],
@@ -273,10 +294,11 @@ export async function passedBarrierWaits(
     before: { id: string; version: number }[];
     after: { writeId: string; wait: ArmWriteWait["wait"]; seconds: number }[];
   }>`with barrier as materialized (
-      select b.version,b.id,b.dependencies,job.settle_from from arm_resource_write b
+      select b.version,b.id,b.dependencies,job.settle_from,b.status<>'confirmed' as open from arm_resource_write b
       join arm_deployment job using(environment_id,version) join environment e on e.id=b.environment_id
       where e.tenant_id=${tenant} and b.environment_id=${environmentId} and b.version=${version}
-        and b.kind=${memberBarrier} and b.status<>'confirmed'
+        and b.kind=${memberBarrier} and (b.status<>'confirmed' or (b.id=any(${confirmed}::text[]) and exists(
+          select from jsonb_array_elements(b.dependencies) d where d->>'id' like 'nsg:%' or d->>'id' like 'subnet:%')))
     ), after as materialized (
       select b.id barrier,w.id,dep.wait,dep.seconds from arm_resource_write w
       cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,wait text,seconds int,"peerEnvironment" uuid)
@@ -296,7 +318,8 @@ export async function passedBarrierWaits(
       coalesce((select jsonb_agg(distinct jsonb_build_object('id',x.id,'version',x.version)) from before x join reach a using(barrier)
         where x.at+a.seconds*interval '1 second'>statement_timestamp()),'[]'::jsonb) as before,
       coalesce((select jsonb_agg(jsonb_build_object('writeId',a.id,'wait',a.wait,'seconds',a.seconds)) from after a join latest x using(barrier)
-        where x.at+a.seconds*interval '1 second'>statement_timestamp()),'[]'::jsonb) as after`.execute(
+        where x.at+a.seconds*interval '1 second'>statement_timestamp()
+          and a.barrier in (select id from barrier where open)),'[]'::jsonb) as after`.execute(
     db,
   );
   return passed ?? { before: [], after: [] };
