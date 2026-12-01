@@ -1478,6 +1478,19 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       ["nsgfw.terraform_members", "052"],
     ),
   ).toBe(0);
+  // It keeps the provider fence of 045 and the member step fence of 052.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
   expect(
     await lease(
       ["nsgfw.terraform_worker", "054"],
@@ -1608,6 +1621,12 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
     ),
   ).toBe(0);
   expect(await lease(["nsgfw.terraform_worker", "054"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
   expect(
     await lease(
       ["nsgfw.terraform_worker", "054"],

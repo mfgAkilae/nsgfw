@@ -11,6 +11,7 @@ import {
   type RepositoryWriter,
 } from "@nsgfw/git";
 import {
+  drainRecoveryWrites,
   environmentCatalog,
   memberStepsRequired,
   recoveryStatus,
@@ -157,8 +158,12 @@ export function terraformGithubJobs(
           settings &&
           (!git.providers ||
             git.providers.includes(repositoryProvider(settings)))
-        )
+        ) {
+          // A step that passed the Recovery gate before the mode started can
+          // still request auto-merge until its transaction ends.
+          await drainRecoveryWrites(db);
           await withdrawAutoMerge(db, tenant, id, settings, git);
+        }
         return;
       }
       await withDeploymentLease(

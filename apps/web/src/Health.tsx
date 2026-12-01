@@ -43,7 +43,7 @@ type Readiness = {
   jobs?:
     | { name: string; retrying: number; failed: number; stalled: number }[]
     | null;
-  armedPullRequests?: ArmedPullRequest[];
+  armedPullRequests?: ArmedPullRequest[] | null;
 };
 
 function useReadiness(grants: AccessGrant[]) {
@@ -71,6 +71,7 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
     data?.jobs?.length ||
     data?.jobs === null ||
     data?.armedPullRequests?.length ||
+    data?.armedPullRequests === null ||
     data?.alertConfigured === false ||
     (certificate &&
       certificate !== "valid" &&
@@ -213,7 +214,7 @@ export function Health({
         <p>{t("healthRotateCertificate")}</p>
       )}
       {data?.jobs === null && <p>{t("healthReadJobs")}</p>}
-      <ArmedPullRequests pulls={data?.armedPullRequests ?? []} />
+      <ArmedPullRequests pulls={data?.armedPullRequests} />
       {jobProblems.map(([field, label]) => {
         const affected = data?.jobs?.filter((job) => job[field] > 0);
         if (!affected?.length) return null;

@@ -371,37 +371,48 @@ function Detail({
             {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>
           {job.terraformPullRequests?.map((pull) => (
-            <section className="dep-panel" key={pull.position}>
-              <a href={pull.url}>
-                {t("depPullRequest", { number: pull.number })}
-              </a>
-              <p>
-                {t(
-                  pull.status === "open"
-                    ? pull.rejectedByPolicy
-                      ? "depPullRejectedByPolicy"
-                      : pull.autoMerge
-                        ? pull.provider === "AzureDevOps"
-                          ? "depPullAutoComplete"
-                          : "depPullAutoMerge"
-                        : "depPullManualMerge"
-                    : pull.status === "merged"
-                      ? "depPullAwaitAzure"
-                      : pull.status === "observed"
-                        ? "depPullObserved"
-                        : pull.status === "applyTimeout"
-                          ? "depPullApplyTimeout"
-                          : pull.foreignMerge
-                            ? "depPullForeignMerge"
-                            : "depPullClosed",
-                )}
-              </p>
-            </section>
+            <TerraformPullRequest key={pull.position} pull={pull} />
           ))}
           <WritePlan job={job} />
         </>
       )}
     </>
+  );
+}
+
+export function TerraformPullRequest({
+  pull,
+}: {
+  pull: NonNullable<DeploymentDetail["terraformPullRequests"]>[number];
+}) {
+  const t = useText();
+  return (
+    <section className="dep-panel">
+      <a href={pull.url}>{t("depPullRequest", { number: pull.number })}</a>
+      <p>
+        {t(
+          pull.status === "open"
+            ? pull.rejectedByPolicy
+              ? "depPullRejectedByPolicy"
+              : pull.autoMerge
+                ? pull.provider === "AzureDevOps"
+                  ? "depPullAutoComplete"
+                  : "depPullAutoMerge"
+                : "depPullManualMerge"
+            : pull.status === "merged"
+              ? "depPullAwaitAzure"
+              : pull.status === "observed"
+                ? "depPullObserved"
+                : pull.status === "applyTimeout"
+                  ? "depPullApplyTimeout"
+                  : pull.recoveryMerge
+                    ? "depPullRecoveryMerge"
+                    : pull.foreignMerge
+                      ? "depPullForeignMerge"
+                      : "depPullClosed",
+        )}
+      </p>
+    </section>
   );
 }
 

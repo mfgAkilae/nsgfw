@@ -17,9 +17,20 @@ export type ArmedPullRequest = {
   error: string | null;
 };
 
-export function ArmedPullRequests({ pulls }: { pulls: ArmedPullRequest[] }) {
+export function ArmedPullRequests({
+  pulls,
+}: {
+  pulls: ArmedPullRequest[] | null | undefined;
+}) {
   const t = useText();
-  if (!pulls.length) return null;
+  if (pulls === null)
+    return (
+      <section>
+        <h4>{t("recoveryArmedPulls")}</h4>
+        <p>{t("recoveryArmedUnread")}</p>
+      </section>
+    );
+  if (!pulls?.length) return null;
   return (
     <section>
       <h4>{t("recoveryArmedPulls")}</h4>
@@ -114,7 +125,7 @@ export function RecoveryPanel({
           zones: string[];
           resources: string[] | null;
         }[];
-        armedPullRequests: ArmedPullRequest[];
+        armedPullRequests: ArmedPullRequest[] | null;
       }>,
   });
   const [shutDown, setShutDown] = useState(false),
@@ -278,7 +289,7 @@ export function RecoveryPanel({
         </dl>
       )}
       {canStart && (
-        <ArmedPullRequests pulls={workspace.data?.armedPullRequests ?? []} />
+        <ArmedPullRequests pulls={workspace.data?.armedPullRequests} />
       )}
       {canStart && workspace.data?.identity && (
         <fieldset>
