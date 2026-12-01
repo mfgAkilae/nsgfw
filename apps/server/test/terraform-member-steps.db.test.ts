@@ -849,6 +849,180 @@ it("puts each member step into its own pull request after Azure shows the previo
   ).toEqual([]);
 }, 90000);
 
+/** The Zone of the network interfaces references both ASGs, so every
+ * leave of blue bounds every join of green: one barrier, not six edges
+ * (#221). */
+function tiers(blue: string[], green: string[], withBlue: boolean) {
+  return {
+    ...first,
+    base: {
+      ...first.base,
+      addresses: [
+        ...(blue.length ? [object("blue", blue)] : []),
+        object("green", green),
+      ],
+    },
+    nsgs: first.nsgs.map((n) =>
+      n.zoneId === zone.id
+        ? {
+            ...n,
+            inbound: [
+              ...(withBlue
+                ? [rule("blue-metrics", 101, asgId("blue"), 9100)]
+                : []),
+              rule("green-metrics", 102, asgId("green"), 9101),
+              ...n.inbound,
+            ],
+            outbound: [egress, ...n.outbound],
+          }
+        : {
+            ...n,
+            inbound: [
+              ...(withBlue ? [rule("blue-pg", 101, asgId("blue"), 5432)] : []),
+              rule("green-sql", 102, asgId("green"), 1433),
+              ...n.inbound,
+            ],
+          },
+    ),
+  };
+}
+
+it("opens no pull request for a member-step barrier and opens the joins behind it a Settle time after the leaves (#221)", async () => {
+  const azure = await estate();
+  const { deploy } = pipeline(azure);
+  await publish(1, tiers(["vm-web1", "vm-web2", "vm-app1"], ["vm-web1"], true));
+  await deploy(1, 3);
+  await settledBefore();
+  await publish(2, tiers([], ["vm-web1", "vm-web2", "vm-app1"], false));
+  await deploy(2, 3);
+  const { rows } = await sql<{
+    id: string;
+    kind: string;
+    status: string;
+    terraform_step: number | null;
+  }>`select id,kind,status,terraform_step from arm_resource_write
+    where environment_id=${envId} and version=2 order by position,id`.execute(
+    db,
+  );
+  const barrier = rows.find((w) => w.kind === "memberBarrier");
+  expect(barrier).toMatchObject({ status: "confirmed", terraform_step: null });
+  const { rows: stages } = await sql<{
+    write_ids: string[];
+    opened_at: Date;
+    succeeded: Date;
+  }>`select s.write_ids,s.opened_at,
+      (select max(w.succeeded_at) from arm_resource_write w where w.environment_id=s.environment_id
+        and w.version=s.version and w.id=any(s.write_ids)) succeeded
+    from terraform_stage s where s.environment_id=${envId} and s.version=2 order by s.position`.execute(
+    db,
+  );
+  expect(stages.map((s) => [...s.write_ids].sort())).toEqual([
+    ["vm-app1", "vm-web1", "vm-web2"].map((n) => "nic1:" + nicId(n)),
+    [
+      "nsg:" + data.managedNsgId.toLowerCase(),
+      "nsg:" + zone.managedNsgId.toLowerCase(),
+    ].sort(),
+    [
+      "asg:" + asgId("blue"),
+      "nic2:" + nicId("vm-app1"),
+      "nic2:" + nicId("vm-web2"),
+    ],
+  ]);
+  expect(
+    (stages[2]?.opened_at.getTime() ?? 0) -
+      (stages[0]?.succeeded.getTime() ?? 0),
+  ).toBeGreaterThanOrEqual(1000);
+  expect((await detail(2)).totalWrites).toBe(rows.length - 1);
+}, 90000);
+
+it("holds a member-step barrier and the joins behind it when its leaves time out, and a Retry of a leave releases them (#221)", async () => {
+  const azure = await estate();
+  const { pulls, revisions, terraform, deploy, step, settle, apply } =
+    pipeline(azure);
+  await publish(1, tiers(["vm-web1", "vm-web2", "vm-app1"], ["vm-web1"], true));
+  await deploy(1, 3);
+  await settledBefore();
+  await publish(2, tiers([], ["vm-web1", "vm-web2", "vm-app1"], false));
+  // The pipeline does not apply the leaves before the apply timeout.
+  await step(false);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from terraform_stage where environment_id=${envId} and version=2`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("merged");
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and version=2`.execute(db);
+  await settle(2, "failed");
+  const states = async () =>
+    (
+      await sql<{
+        kind: string;
+        status: string;
+        error: string | null;
+      }>`select kind,status,error from arm_resource_write where environment_id=${envId} and version=2
+        and (kind='memberBarrier' or id like 'nic2:%') order by position,id`.execute(
+        db,
+      )
+    ).rows.map((w) => [w.kind, w.status, w.error]);
+  /** Merge and apply every pull request the worker opens until the
+   * Deployment ends. */
+  let merged = pulls.size;
+  const run = async () => {
+    const limit = pulls.size + 5;
+    for (;;) {
+      await terraform.deploy(tenantId, envId);
+      if ((await job())?.status !== "running") return;
+      while (merged < pulls.size) {
+        merged++;
+        const bytes = revisions.get("merge-" + String(merged))?.get(path);
+        const pull = pulls.get(merged);
+        if (!bytes || !pull) throw Error("Missing Terraform pull request");
+        pull.state = "merged";
+        revisions.set("main", new Map([[path, bytes]]));
+        apply(JSON.parse(bytes) as Contract);
+      }
+      if (pulls.size > limit) throw Error("Too many pull requests");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  const retry = async (writeId?: string) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/deployments/" + envId + "/2/retry",
+      headers: { origin },
+      cookies: await session(randomUUID()),
+      ...(writeId && { payload: { writeId } }),
+    });
+    expect(response.statusCode, response.body).toBe(202);
+  };
+  // The leaves failed as one pull request; the barrier and the joins behind
+  // it stay unsent.
+  expect(await states()).toEqual([
+    ["memberBarrier", "pending", null],
+    ["updateNic", "pending", null],
+    ["updateNic", "pending", null],
+  ]);
+  // A Retry of a leave writes its pull request again and releases them.
+  await retry("nic1:" + nicId("vm-web1"));
+  await run();
+  expect(await job()).toMatchObject({ version: 2, status: "deployed" });
+  expect((await states()).map(([, status]) => status)).toEqual([
+    "confirmed",
+    "confirmed",
+    "confirmed",
+  ]);
+}, 90000);
+
 it("ends a Terraform Deployment whose writes are held for member steps as failed, as an ARM Deployment", async () => {
   const azure = await estate();
   const { pulls, terraform, deploy, step, settle } = pipeline(azure);

@@ -27,7 +27,9 @@ import {
 import {
   armWriteWaits,
   auditRestoredHandEdits,
+  confirmMemberBarriers,
   deployedBaseline,
+  memberBarrier,
   terraformAcceptedDrift,
   terraformDriftCheckpoints,
   terraformDriftHash,
@@ -946,6 +948,27 @@ export async function terraformStep(
   if (deadlineOnly) return;
   if (!active) {
     if (job.status !== "running" || batched) return;
+    // A member-step barrier is no part of a pull request (issue 221).
+    const barriers = (
+      await sql<{
+        id: string;
+      }>`select id from arm_resource_write where environment_id=${env}
+        and version=${job.version} and kind=${memberBarrier} and status='pending'`.execute(
+        trx,
+      )
+    ).rows.map((row) => row.id);
+    if (barriers.length) {
+      const held = new Set(
+        (await armWriteWaits(trx, tenant, env, job.version, barriers)).map(
+          (wait) => wait.writeId,
+        ),
+      );
+      const done = barriers.filter((id) => !held.has(id));
+      if (done.length)
+        await confirmMemberBarriers(tenant, env, job.version, done).execute(
+          trx,
+        );
+    }
     const { rows } = await sql<
       PlannedWrite & { status: string; error: string | null }
     >`
@@ -976,7 +999,10 @@ export async function terraformStep(
         }
     }
     const pending = rows.filter(
-      (write) => write.status === "pending" && !blocked.has(write.id),
+      (write) =>
+        write.status === "pending" &&
+        !blocked.has(write.id) &&
+        write.kind !== memberBarrier,
     );
     if (!pending.length) {
       if (rows.every((write) => write.status === "confirmed"))
@@ -1004,12 +1030,16 @@ export async function terraformStep(
     const current = pending.filter(
       (write) => (write.terraform_step ?? 0) === phase,
     );
-    const isolated = (write: PlannedWrite) =>
-      write.dependencies.some(
-        (dep) =>
-          dep.peerEnvironment ||
-          (dep.version !== undefined && dep.version !== job.version),
-      );
+    const byId = new Map(rows.map((write) => [write.id, write]));
+    const isolated = (write: PlannedWrite): boolean =>
+      write.dependencies.some((dep) => {
+        const barrier = dep.id === undefined ? undefined : byId.get(dep.id);
+        return (
+          !!dep.peerEnvironment ||
+          (dep.version !== undefined && dep.version !== job.version) ||
+          (barrier?.kind === memberBarrier && isolated(barrier))
+        );
+      });
     const groups = [
       current.filter((write) => !isolated(write)),
       ...current.filter(isolated).map((write) => [write]),

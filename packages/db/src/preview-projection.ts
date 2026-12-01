@@ -4,6 +4,7 @@ import {
   firstOverlap,
   type DraftPreview,
   type ResourceWrite,
+  type WriteBarrier,
   type WriteEdge,
 } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
@@ -385,6 +386,16 @@ export async function projectPreview(
       plan: {
         writes,
         edges: edges(artifact.plan.edges, (id) => ids.has(id)),
+        // A Preview before migration 053 states every boundary as edges.
+        barriers: (
+          (artifact.plan.barriers as readonly WriteBarrier[] | undefined) ?? []
+        ).flatMap((barrier) => {
+          const before = barrier.before.filter((id) => ids.has(id)),
+            after = barrier.after.filter((id) => ids.has(id));
+          return before.length && after.length
+            ? [{ ...barrier, before, after }]
+            : [];
+        }),
         steps: artifact.plan.steps
           .map((s) => s.filter((id) => ids.has(id)))
           .filter((s) => s.length),

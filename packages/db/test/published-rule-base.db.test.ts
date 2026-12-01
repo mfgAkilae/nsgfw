@@ -100,6 +100,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "050-preview-settings",
       "051-pe-dualstack-adopt",
       "052-terraform-managed-asg",
+      "053-member-barriers",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

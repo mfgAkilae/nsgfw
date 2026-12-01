@@ -23,6 +23,9 @@ import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
+  memberBarrier,
+  passedBarrierWaits,
   recordLegacySettle,
   onlyPeerWork,
   pendingPeerReplan,
@@ -377,6 +380,18 @@ export async function prepareDeployment(
         trx,
       );
     await auditDeployment(trx, record, tenant, superseded.rows);
+    // A barrier whose writes before it all succeeded passes their Settle
+    // time on to the writes after it and to this Version, as their edges
+    // did (issue 221).
+    const { rows: ready } = await sql<{
+      version: number;
+      ids: string[];
+    }>`select version,array_agg(id) ids from arm_resource_write where environment_id=${env} and version<${job.version}
+      and kind=${memberBarrier} and status='pending' group by version`.execute(
+      trx,
+    );
+    for (const { version, ids } of ready)
+      await confirmMemberBarriers(tenant, env, version, ids).execute(trx);
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
@@ -583,12 +598,21 @@ export async function prepareDeployment(
     // For an ambiguous preimage the engine fences all openings behind the
     // latest success. Keep the longest still-active interval on each opener.
     active.sort((a, b) => b.seconds - a.seconds);
-    const recoveryFloor = active.length ? (prior?.floor ?? null) : null;
-    const predecessors = active.flatMap((w) =>
-      w.dependencyId === null
-        ? []
-        : [{ id: w.dependencyId, version: w.dependencyVersion }],
-    );
+    // A barrier that only some writes before it passed shows the writes after
+    // it no active wait. Their edges would have (issue 221).
+    const passed = prior
+      ? await passedBarrierWaits(trx, tenant, env, prior.version, prior.ids)
+      : { before: [], after: [] };
+    const recoveryFloor =
+      active.length || passed.after.length ? (prior?.floor ?? null) : null;
+    const predecessors = [
+      ...active.flatMap((w) =>
+        w.dependencyId === null
+          ? []
+          : [{ id: w.dependencyId, version: w.dependencyVersion }],
+      ),
+      ...passed.before,
+    ];
     const recent = await sql<
       RecentWrite & { version: number }
     >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
@@ -628,13 +652,19 @@ export async function prepareDeployment(
       crossings,
       seconds: plannedSeconds,
     } of inherited) {
-      const carried = active.find(
-        (w) =>
-          w.writeId === after &&
-          (!crossings.length ||
-            (w.dependencyId === predecessor.id &&
-              w.dependencyVersion === predecessor.version)),
-      );
+      const carried =
+        active.find(
+          (w) =>
+            w.writeId === after &&
+            (!crossings.length ||
+              (w.dependencyId === predecessor.id &&
+                w.dependencyVersion === predecessor.version)),
+        ) ??
+        (crossings.length
+          ? undefined
+          : passed.after
+              .filter((w) => w.writeId === after)
+              .sort((a, b) => b.seconds - a.seconds)[0]);
       const seconds = Math.max(plannedSeconds, carried?.seconds ?? 0);
       const at =
         Math.max(
@@ -686,7 +716,11 @@ export async function prepareDeployment(
           ),
         ]),
     );
-    for (const { before, after, wait, crossings } of plan.edges) {
+    const dependency = (
+      before: string,
+      wait: WriteEdge["wait"],
+      crossings: WriteEdge["crossings"],
+    ): Dependency => {
       const seconds =
         wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
       const resource = before.slice(before.indexOf(":") + 1);
@@ -699,7 +733,7 @@ export async function prepareDeployment(
       const peerTarget = member
         ? (member.value ?? undefined)
         : (policies.get(resource) ?? associations.get(resource));
-      addDependency(after, {
+      return {
         id: before,
         wait,
         crossings,
@@ -711,8 +745,42 @@ export async function prepareDeployment(
             peerResource: resource,
             peerTarget,
           }),
-      });
-    }
+      };
+    };
+    for (const { before, after, wait, crossings } of plan.edges)
+      addDependency(after, dependency(before, wait, crossings));
+    // Issue 221: a barrier is a row of the Environment of the writes after
+    // it. It waits for the writes before it to succeed, and the writes after
+    // it wait the Settle time from the latest of them.
+    const positions = new Map(plan.writes.map((w, i) => [w.id, i]));
+    const barriers = plan.barriers.map((barrier) => {
+      const owner = members.get(barrier.after[0] ?? "")?.environmentId;
+      if (!owner) throw new Error("Member-step barrier without Environment.");
+      let position = Number.POSITIVE_INFINITY;
+      for (const after of barrier.after) {
+        addDependency(after, dependency(barrier.id, barrier.wait, []));
+        position = Math.min(position, positions.get(after) ?? 0);
+      }
+      return {
+        region: null,
+        previous_value: null,
+        due_at: null,
+        legacy_settle: null,
+        scopes: ["environment:" + owner],
+        environment_id: owner,
+        id: barrier.id,
+        position,
+        terraform_step: null,
+        resource_id: barrier.id,
+        kind: memberBarrier,
+        target: null,
+        engine_value: null,
+        member_baseline: null,
+        dependencies: barrier.before.map((before) =>
+          dependency(before, "succeeded", []),
+        ),
+      };
+    });
     const terraformSteps = new Map(
       plan.steps.flatMap((step, index) =>
         step.map((id) => [id, index] as const),
@@ -824,6 +892,7 @@ export async function prepareDeployment(
         dependencies: dependencies.get(write.id) ?? [],
       };
     });
+    const rows = [...writes, ...barriers];
     // Check both possible outcomes of each unresolved operation. Crossings
     // depend on pairs of Zones, so each ambiguous peer can be examined separately.
     const ownerOf = (resource: string) =>
@@ -887,27 +956,36 @@ export async function prepareDeployment(
           ...planWrites(deployed, during, facts).edges,
           ...planWrites(projected, target, facts).edges,
         ];
-        paired = edges.some((edge) => {
-          const before = edge.before.slice(edge.before.indexOf(":") + 1);
-          const after = edge.after.slice(edge.after.indexOf(":") + 1);
-          return (
-            (before === id && ownerOf(after) === env) ||
-            (after === id && ownerOf(before) === env)
+        const resource = (write: string) => write.slice(write.indexOf(":") + 1);
+        paired =
+          edges.some((edge) => {
+            const before = resource(edge.before);
+            const after = resource(edge.after);
+            return (
+              (before === id && ownerOf(after) === env) ||
+              (after === id && ownerOf(before) === env)
+            );
+          }) ||
+          plan.barriers.some(
+            ({ before, after }) =>
+              (before.some((w) => resource(w) === id) &&
+                after.some((w) => ownerOf(resource(w)) === env)) ||
+              (after.some((w) => resource(w) === id) &&
+                before.some((w) => ownerOf(resource(w)) === env)),
           );
-        });
       } catch {
         // A hypothetical state cannot establish independence.
       }
       if (paired) return park();
     }
-    const affected = [...new Set(writes.map((w) => w.environment_id))];
+    const affected = [...new Set(rows.map((w) => w.environment_id))];
     if (affected.length)
       await sql`insert into arm_deployment(environment_id,version)
         select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[])
         and not exists(select from arm_deployment existing where existing.environment_id=e.id and
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
-    const local = writes.filter((w) => w.environment_id === env);
+    const local = rows.filter((w) => w.environment_id === env);
     // Publication can precede an Import baseline or an inflight readback.
     // Check this actual planning baseline too, including a retained older job.
     const held = managedAsgWriteDependencies(
@@ -946,6 +1024,16 @@ export async function prepareDeployment(
           ? [id]
           : [];
       });
+      // The writes after a barrier of the new plan wait for it too. Its local
+      // writes before are rows of this Deployment.
+      const added = local.filter((w) => w.kind === memberBarrier);
+      if (added.length)
+        await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,due_at,scopes)
+          select n.environment_id,${version},n.id,n.position,n.resource_id,n.kind,(select coalesce(jsonb_agg(dep),'[]'::jsonb)
+            from jsonb_array_elements(n.dependencies) dep where dep ? 'peerEnvironment' or exists(select from arm_resource_write r
+              where r.environment_id=n.environment_id and r.version=${version} and r.id=dep->>'id')),clock_timestamp(),n.scopes
+          from jsonb_to_recordset(${JSON.stringify(added)}::jsonb) as n(environment_id uuid,id text,position int,resource_id text,kind text,dependencies jsonb,scopes jsonb)
+          on conflict(version,id) do nothing`.execute(trx);
       await sql`with planned as (
         select id,dependencies from jsonb_to_recordset(${JSON.stringify(updated)}::jsonb) n(id text,dependencies jsonb)
       ) update arm_resource_write w set dependencies=(
@@ -957,7 +1045,7 @@ export async function prepareDeployment(
             or (not dep ? 'peerEnvironment' and not exists(select from arm_resource_write peer
             where peer.id=dep->>'id' and peer.environment_id<>w.environment_id and peer.version=coalesce((dep->>'version')::int,w.version)))
           union select edge from planned n, lateral jsonb_array_elements(n.dependencies) edge
-            where n.id=w.id and (edge ? 'peerEnvironment' or edge ? 'version')
+            where n.id=w.id and (edge ? 'peerEnvironment' or edge ? 'version' or edge->>'id' like 'barrier:%')
           union select (dep-'peerEnvironment'-'peerResource'-'peerTarget') || jsonb_build_object('confirmedAt',s.confirmed_at,
               'version',receipt.version,'id',receipt.id)
             from jsonb_array_elements(w.dependencies) dep join deployed_state s

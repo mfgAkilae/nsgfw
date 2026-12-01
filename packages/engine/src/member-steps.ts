@@ -338,7 +338,114 @@ function memberClasses(
     }
     result.set(id, index);
   }
-  return { of: (id: string) => result.get(id) ?? -1, count: classes.size };
+  return { of: (id: string) => result.get(id) ?? -1 };
+}
+
+/** Every first-step write of `before` precedes every last-step write of
+ * `after` (ADR 0024). */
+export interface MemberBoundary {
+  before: string[];
+  after: string[];
+}
+
+/** A last-step write waits for a first-step write when the atoms of both
+ * interfaces can decide a common flow, and always on the same interface.
+ * They can when an NSG of either interface's subnets references an ASG of
+ * each one's atoms. That depends only on the ASGs of an interface's atoms
+ * and on the ASGs its subnets' NSGs reference, so interfaces alike in both
+ * share their boundaries (issue 221). */
+function memberBoundaries(
+  first: readonly MemberAtom[],
+  last: readonly MemberAtom[],
+  nics: ReadonlyMap<string, NicMembership>,
+  ctxs: readonly Context[],
+): MemberBoundary[] {
+  const atomAsgs = (group: readonly MemberAtom[]) => {
+    const result = new Map<string, Set<string>>();
+    for (const atom of group)
+      result.set(
+        atom.nicId,
+        (result.get(atom.nicId) ?? new Set<string>()).add(atom.asg),
+      );
+    return result;
+  };
+  const firstNics = atomAsgs(first),
+    lastNics = atomAsgs(last);
+  const relevant = new Set([...first, ...last].map((a) => a.asg));
+  const byPolicy = new Map<PlanPolicy, string[]>();
+  const referenced = (nic: NicMembership) => {
+    const result = new Set<string>();
+    for (const ctx of ctxs)
+      for (const ip of nic.ips) {
+        const policy = ctx.subnetOf(ip)?.policy;
+        if (!policy) continue;
+        let asgs = byPolicy.get(policy);
+        if (!asgs) {
+          asgs = [...policy.inbound, ...policy.outbound]
+            .flatMap(asgsOf)
+            .filter((id) => relevant.has(id));
+          byPolicy.set(policy, asgs);
+        }
+        for (const id of asgs) result.add(id);
+      }
+    return result;
+  };
+  const meets = (asgs: ReadonlySet<string>, refs: ReadonlySet<string>) =>
+    [...asgs].some((id) => refs.has(id));
+  const signature = (asgs: ReadonlySet<string>, refs: ReadonlySet<string>) =>
+    JSON.stringify([[...asgs].sort(), [...refs].sort()]);
+
+  const groups: { asgs: Set<string>; refs: Set<string>; nics: string[] }[] = [];
+  const groupOf = new Map<string, number>();
+  const named = new Map<string, number>();
+  for (const [id, asgs] of firstNics) {
+    const nic = nics.get(id);
+    if (!nic) continue;
+    const refs = referenced(nic);
+    const name = signature(asgs, refs);
+    let index = named.get(name);
+    if (index === undefined) {
+      index = groups.length;
+      named.set(name, index);
+      groups.push({ asgs, refs, nics: [] });
+    }
+    groups[index]?.nics.push(id);
+    groupOf.set(id, index);
+  }
+  const links = new Map<string, number[]>();
+  const result = new Map<string, MemberBoundary>();
+  const own: MemberBoundary[] = [];
+  for (const [id, asgs] of lastNics) {
+    const nic = nics.get(id);
+    if (!nic) continue;
+    const refs = referenced(nic);
+    const name = signature(asgs, refs);
+    let linked = links.get(name);
+    if (!linked) {
+      linked = groups.flatMap((g, i) =>
+        (meets(g.asgs, g.refs) || meets(g.asgs, refs)) &&
+        (meets(asgs, g.refs) || meets(asgs, refs))
+          ? [i]
+          : [],
+      );
+      links.set(name, linked);
+    }
+    const mine = groupOf.get(id);
+    if (mine !== undefined && !linked.includes(mine))
+      own.push({ before: [id], after: [id] });
+    if (!linked.length) continue;
+    const across = linked.join();
+    let boundary = result.get(across);
+    if (!boundary) {
+      boundary = {
+        before: linked.flatMap((i) => groups[i]?.nics ?? []),
+        after: [],
+      };
+      result.set(across, boundary);
+    }
+    boundary.after.push(id);
+  }
+  return [...result.values(), ...own];
 }
 
 /** ADR 0024: plan membership as atoms in two member steps and test every
@@ -385,7 +492,7 @@ export function planMemberSteps(input: MemberStepInput) {
   const context = (state: MemberState) => memberContext(state, input.local);
   const classes = atoms.length
     ? memberClasses(input, nics, managed)
-    : { of: () => -1, count: 0 };
+    : { of: () => -1 };
 
   const exceeds = (group: readonly MemberAtom[], ctx: Context) =>
     group.length > Math.log2(memberCombinationLimit) &&
@@ -668,43 +775,7 @@ export function planMemberSteps(input: MemberStepInput) {
       });
     }
   }
-  // A last-step write waits for a first-step write when the atoms of both
-  // interfaces can decide a common flow, and always on the same interface.
-  const firstNics = new Map<string, Set<string>>();
-  const lastNics = new Map<string, Set<string>>();
-  for (const [group, into] of [
-    [first, firstNics],
-    [last, lastNics],
-  ] as const)
-    for (const atom of group)
-      into.set(
-        atom.nicId,
-        (into.get(atom.nicId) ?? new Set<string>()).add(atom.asg),
-      );
-  const boundaries: [string, string][] = [];
-  const linked = new Map<number, boolean>();
-  for (const [a, asgsA] of firstNics) {
-    const x = nics.get(a);
-    if (!x) continue;
-    const row = classes.of(a) * classes.count;
-    for (const [b, asgsB] of lastNics) {
-      const y = nics.get(b);
-      if (!y) continue;
-      if (a === b) {
-        boundaries.push([a, b]);
-        continue;
-      }
-      const cell = row + classes.of(b);
-      let link = linked.get(cell);
-      if (link === undefined) {
-        link =
-          affects(asgsA, x, y, [before, after]) &&
-          affects(asgsB, x, y, [before, after]);
-        linked.set(cell, link);
-      }
-      if (link) boundaries.push([a, b]);
-    }
-  }
+  const boundaries = memberBoundaries(first, last, nics, [before, after]);
   return {
     atoms: { first, last },
     writes,

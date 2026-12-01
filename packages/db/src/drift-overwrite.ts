@@ -16,6 +16,7 @@ import { deployedArmCheckpoint } from "./deployed-arm-checkpoint.js";
 import type { Zone } from "@nsgfw/model";
 import type { LeaseGuard } from "./deployment-lease.js";
 import { auditDeployment } from "./deployment-audit.js";
+import { memberBarrier } from "./arm-write-waits.js";
 import { ruleBaseAsgPairs } from "./external-asg.js";
 import {
   driftZones,
@@ -289,8 +290,10 @@ export async function dispatchOverwrites(
         trx,
       );
       if (!blocked.rows.length) break;
+      // A member-step barrier writes nothing (issue 221).
       for (const { tenant, ...change } of blocked.rows)
-        await auditDeployment(trx, record, tenant, [change]);
+        if (change.resource.kind !== memberBarrier)
+          await auditDeployment(trx, record, tenant, [change]);
     }
     const pending = await sql<{
       id: string;
