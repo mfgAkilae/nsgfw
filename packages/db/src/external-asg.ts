@@ -56,15 +56,35 @@ export function asgObjectPairs(
 export const pairedAsgs = (addresses: RuleBase["addresses"]) =>
   new Set(asgObjectPairs(addresses).map((p) => p.asgId));
 
-/** The refusal of an edit that leaves Object `id` in a pair. */
-export function asgPairRefusal(
-  addresses: RuleBase["addresses"],
-  id: string,
-  path: string,
-) {
-  const pair = asgObjectPairs(addresses).find((p) =>
-    [...p.external, ...p.managed].some((o) => o.id === id),
+const pairObjects = (pair: AsgObjectPair) => [
+  ...pair.external,
+  ...pair.managed,
+];
+const pairKeys = (addresses: RuleBase["addresses"]) =>
+  new Set(
+    asgObjectPairs(addresses).flatMap((p) =>
+      pairObjects(p).map((o) => p.asgId + "|" + o.id),
+    ),
   );
+
+/** The refusal of a change from `before` to `after` that puts an Object in a
+ * pair on an ASG it did not share in `before`: a new pair, an Object joining
+ * one, or an Object of one reaching another ASG. Any other edit of a pair
+ * `before` holds goes ahead. With `id`, only the pairs of that Object count. */
+export function asgPairRefusal(
+  before: RuleBase["addresses"],
+  after: RuleBase["addresses"],
+  path: string,
+  id?: string,
+) {
+  const known = pairKeys(before);
+  const pair = asgObjectPairs(after).find((p) => {
+    const objects = pairObjects(p);
+    return (
+      (id === undefined || objects.some((o) => o.id === id)) &&
+      objects.some((o) => !known.has(p.asgId + "|" + o.id))
+    );
+  });
   if (!pair) return undefined;
   return {
     status: 422,
@@ -75,7 +95,7 @@ export function asgPairRefusal(
           params: {
             path: [path],
             value: pair.asgId,
-            objects: [...pair.external, ...pair.managed],
+            objects: pairObjects(pair),
           },
         },
       ],
@@ -85,7 +105,7 @@ export function asgPairRefusal(
 
 /** The pairs the newest Version holds. A Rule base from before the check can
  * hold one: it stays valid, Health reports it, and automatic adoption and
- * Overwrites of its ASG pause until one of the Objects changes. */
+ * Overwrites of its ASG pause until an edit separates the Objects. */
 export async function ruleBaseAsgPairs(db: Kysely<Database>) {
   const head = await db
     .selectFrom("rule_base_version")

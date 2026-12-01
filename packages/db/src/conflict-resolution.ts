@@ -615,18 +615,16 @@ export function resolveConflict(
         tags.flatMap((t) => t.names),
       );
       if (valid.status !== 200 || !valid.value) return 422;
-      if (
-        collection === "addresses" &&
-        asgPairRefusal(
-          [
-            ...base.addresses.filter((o) => o.id !== id),
-            valid.value as RuleBase["addresses"][number],
-          ],
+      if (collection === "addresses") {
+        const value = valid.value as RuleBase["addresses"][number];
+        const refused = asgPairRefusal(
+          base.addresses,
+          [...base.addresses.filter((o) => o.id !== id), value],
+          value.kind === "externalAsg" ? "asgId" : "workloads",
           id,
-          "asgId",
-        )
-      )
-        return 422;
+        );
+        if (refused) return refused;
+      }
       const binding = newExternalAsgBinding(
         base.addresses.find((address) => address.id === id),
         valid.value,
@@ -675,10 +673,19 @@ export function resolveConflict(
     else if (conflict.kind === "object") {
       // Keeping ours must not keep an External ASG object and a Managed ASG
       // on the same ASG.
-      const draft = await baseline(trx, set.base_version);
+      const published = await baseline(trx, set.base_version);
+      const draft = structuredClone(published);
       for (const o of await objectOperations(trx, set.id))
         applyObject(draft, o.kind, o.object_id, o.value);
-      if (asgPairRefusal(draft.addresses, id, "asgId")) return 422;
+      const refused = asgPairRefusal(
+        published.addresses,
+        draft.addresses,
+        draft.addresses.find((o) => o.id === id)?.kind === "managedAsg"
+          ? "workloads"
+          : "asgId",
+        id,
+      );
+      if (refused) return refused;
     }
     await sql`update rebase_conflict set resolved_revision=${set.revision + 1},resolution=${JSON.stringify(request.choice === "edit" ? { choice: request.choice, value: request.value } : { choice: request.choice })}::jsonb,
       resolver_tenant=${owner.tenant},resolver_id=${owner.id} where id=${conflictId}`.execute(

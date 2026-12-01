@@ -40,6 +40,7 @@ import {
 } from "../../../packages/db/src/version-values.js";
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
+import { memberDriftBaseline } from "../../../packages/db/src/member-drift.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { recoveryDifferences } from "../src/recovery-differences.js";
@@ -2055,4 +2056,196 @@ it("pauses the membership Overwrite of a Managed ASG that an External ASG object
   expect(resumed.asgPair).toBeUndefined();
   const response = await overwrite(cookies, resumed);
   expect(response.statusCode, response.body).toBe(202);
+}, 60000);
+
+it.each([
+  ["legacy", false],
+  ["legacy and admins", true],
+] as const)(
+  "drops the membership Drift of a network interface in an ASG adopted in place with the seeded rows once ARM proves the ASG deleted (vm-web1 left %s)",
+  async (_, leftAdmins) => {
+    const e = await estate();
+    await adoptBeforeMarker(e, "deleted");
+    if (leftAdmins) nic(e.fake, "vm-web1").set();
+    await poll(e.drift, e.fake, nicId("vm-web1"));
+    const fields = async () =>
+      (await drifts())
+        .filter((d) => d.kind === "nic")
+        .map((d) => ({
+          id: d.resource_id,
+          fields: d.differences.map((f) => f.field).sort(),
+        }));
+    expect(await fields()).toEqual([
+      {
+        id: nicId("vm-web1"),
+        fields: leftAdmins
+          ? [asgField("admins"), asgField("legacy")]
+          : [asgField("legacy")],
+      },
+    ]);
+    const arm = legacyEvidence(404);
+    await saveNetworkRead(db, envId, 1, await estateNetwork(), arm.probe);
+    expect(await marker(legacy)).toBeUndefined();
+    expect(await fields()).toEqual(
+      leftAdmins
+        ? [{ id: nicId("vm-web1"), fields: [asgField("admins")] }]
+        : [],
+    );
+    // The Drift left is measured against the Deployed state without legacy.
+    expect(
+      (
+        await sql<{
+          current: boolean;
+        }>`select ${memberDriftBaseline}=d.baseline current from resource_drift d where d.kind='nic'`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(leftAdmins ? [{ current: true }] : []);
+  },
+  90000,
+);
+
+it.each(["inflight", "uncertain"])(
+  "keeps the seeded rows of a deleted ASG adopted in place while a write on it is %s",
+  async (status) => {
+    const e = await estate();
+    await adoptBeforeMarker(e, "deleted");
+    await sql`update arm_resource_write set status=${status} where environment_id=${envId} and lower(resource_id)=${legacy}`.execute(
+      db,
+    );
+    const arm = legacyEvidence(404);
+    await saveNetworkRead(db, envId, 1, await estateNetwork(), arm.probe);
+    expect(arm.gets).toEqual([legacy]);
+    expect(await marker(legacy)).toBeNull();
+  },
+  90000,
+);
+
+it("fails the Retry with Drift and writes nothing when someone creates another ASG under the name of the dropped one", async () => {
+  const e = await estate();
+  await adoptBeforeMarker(e, "deleted");
+  const arm = legacyEvidence(404);
+  await saveNetworkRead(db, envId, 1, await estateNetwork(), arm.probe);
+  expect(await marker(legacy)).toBeUndefined();
+  const foreign = {
+    id: legacy,
+    etag: '"foreign"',
+    location: "eastus",
+    tags: { team: "other" },
+    properties: { provisioningState: "Succeeded" },
+  };
+  e.fake.resources.set(legacy, foreign);
+  const cookies = await session(randomUUID());
+  const retry = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/2/retry",
+    headers: { origin },
+    cookies,
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+  e.sent.length = 0;
+  await deploy(e.jobs, 2, "failed");
+  expect(await job()).toMatchObject({ error: "Drift: " + legacy });
+  expect(e.fake.resources.get(legacy)).toEqual(foreign);
+  expect(e.sent.filter((s) => s.asgs.includes(legacy))).toEqual([]);
+}, 90000);
+
+it.each(["running", "waiting"])(
+  "plans a %s Deployment again without a Retry once ARM proves the ASG adopted in place deleted, and creates it with the marker",
+  async (status) => {
+    const e = await estate();
+    await adoptBeforeMarker(e, "deleted");
+    await sql`update arm_deployment set status=${status},error=null where environment_id=${envId} and version=2`.execute(
+      db,
+    );
+    const arm = legacyEvidence(404);
+    await saveNetworkRead(db, envId, 1, await estateNetwork(), arm.probe);
+    expect(await marker(legacy)).toBeUndefined();
+    e.sent.length = 0;
+    await deploy(e.jobs, 2, "deployed");
+    const instance = await instanceId();
+    expect(e.fake.resources.get(legacy)?.tags?.["nsgfw-managed-by"]).toBe(
+      instance,
+    );
+    expect(await marker(legacy)).toBe(instance);
+    expect(e.sent).toEqual([
+      { nic: nicId("vm-web1"), asgs: [external, asgId("admins"), legacy] },
+    ]);
+  },
+  90000,
+);
+
+it("reads no ARM evidence for a marked Managed ASG that the ASG listing lacks", async () => {
+  const { jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  expect(await marker(asgId("admins"))).toBe(await instanceId());
+  const network = await estateNetwork();
+  network.externalAsgs = network.externalAsgs?.filter(
+    (a) => a.id !== asgId("admins"),
+  );
+  const arm = legacyEvidence(404);
+  await saveNetworkRead(db, envId, 1, network, arm.probe);
+  expect(arm.gets).not.toContain(asgId("admins"));
+  expect(await marker(asgId("admins"))).toBe(await instanceId());
+}, 60000);
+
+it("refuses to dispatch an accepted membership Overwrite once an External ASG object references its Managed ASG", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const rules = [
+    rule("rdp", 101, asgId("admins"), 3389),
+    rule("sql", 102, asgId("batch"), 1433),
+  ];
+  const objects = [object("admins", ["vm-web1"]), object("batch", ["vm-web2"])];
+  nic(fake, "vm-web2").set(asgId("batch"), asgId("admins"));
+  await poll(drift, fake, nicId("vm-web2"));
+  const cookies = await session(randomUUID());
+  const accepted = await overwrite(
+    cookies,
+    finding(await report(cookies), nicId("vm-web2")),
+  );
+  expect(accepted.statusCode, accepted.body).toBe(202);
+  // A replica from before the check publishes the pair.
+  await publish(
+    2,
+    version(
+      [
+        ...objects,
+        {
+          kind: "externalAsg",
+          id: "admins-external",
+          name: "Admins external",
+          asgId: asgId("admins"),
+        },
+      ],
+      rules,
+    ),
+  );
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (
+          await sql`select reason,result from audit_entry where action='overwriteDrift' and kind='failed'`.execute(
+            db,
+          )
+        ).rows;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual([
+      {
+        reason:
+          "An External ASG object references a Managed ASG of this Overwrite.",
+        result: "superseded",
+      },
+    ]);
+  expect(await overwriteWrites()).toEqual([]);
+  expect(
+    (await sql`select consumed from drift_overwrite`.execute(db)).rows,
+  ).toEqual([{ consumed: true }]);
 }, 60000);

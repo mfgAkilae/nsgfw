@@ -298,8 +298,8 @@ export async function seedAdoptedAsgs(
 
 /** An ASG adopted in place that ARM proves deleted before the tool marked
  * it (ResourceNotFound or ResourceGroupNotFound): the tool no longer holds
- * its seeded row, nor the memberships seeded with it, since Azure holds no
- * membership of a deleted ASG. The next Deployment or Retry then creates it
+ * its seeded row, nor the memberships seeded with it or their Drift, since
+ * Azure holds no membership of a deleted ASG. The next Deployment or Retry then creates it
  * with the marker and joins the pinned members. A write on it that may be
  * in flight keeps the rows. Returns the ASGs no longer held. */
 export async function dropDeletedAdoptedAsgs(
@@ -330,6 +330,25 @@ export async function dropDeletedAdoptedAsgs(
       coalesce(m.value->'asgs','[]'::jsonb)||coalesce(m.arm_state->'asgs','[]'::jsonb)||coalesce(m.arm_state->'managed','[]'::jsonb)) a
       where lower(a)=any(${gone}::text[]))`.execute(db);
   await sql`delete from resource_drift where environment_id=${environment} and kind='asg' and resource_id=any(${gone}::text[])`.execute(
+    db,
+  );
+  const fields = gone.flatMap((id) => [
+    "applicationsecuritygroups/" + id,
+    "ipv6applicationsecuritygroups/" + id,
+  ]);
+  const stale = sql`lower(f->>'field')=any(${fields}::text[])`;
+  await sql`delete from resource_drift d where d.environment_id=${environment} and d.kind='nic'
+    and exists(select from jsonb_array_elements(d.differences) f where ${stale})
+    and not exists(select from jsonb_array_elements(d.differences) f where not ${stale})`.execute(
+    db,
+  );
+  await sql`update resource_drift d set differences=(select jsonb_agg(f order by n)
+      from jsonb_array_elements(d.differences) with ordinality e(f,n) where not ${stale}),
+    baseline=case when d.baseline ? 'managed'
+      then jsonb_set(jsonb_set(d.baseline,'{asgs}',${without(sql`d.baseline->'asgs'`)}),'{managed}',${without(sql`d.baseline->'managed'`)})
+      else jsonb_set(d.baseline,'{asgs}',${without(sql`d.baseline->'asgs'`)}) end
+    where d.environment_id=${environment} and d.kind='nic'
+      and exists(select from jsonb_array_elements(d.differences) f where ${stale})`.execute(
     db,
   );
   return gone;

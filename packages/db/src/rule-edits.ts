@@ -1390,8 +1390,8 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         if (ruleEdit.collection === "addresses" && result.value) {
           const value = result.value as RuleBase["addresses"][number];
           const refused = asgPairRefusal(
+            base.addresses,
             [...base.addresses.filter((o) => o.id !== ruleEdit.id), value],
-            ruleEdit.id,
             value.kind === "externalAsg"
               ? "asgId"
               : ruleEdit.value &&
