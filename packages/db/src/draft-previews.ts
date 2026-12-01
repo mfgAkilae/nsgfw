@@ -1,5 +1,5 @@
 import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
-import { readManagedAsgWriterScopes } from "./managed-asg.js";
+import { readManagedAsgWriterScopes, workloadCatalog } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import { applyMemberFacts } from "./member-adopt.js";
@@ -38,7 +38,12 @@ import {
   previewDeployedMembersReader,
   previewDeployedResourcesReader,
 } from "./preview-deployed-state.js";
-import { confirmedMembership } from "./deployment-members.js";
+import {
+  adoptedAsgSeeds,
+  adoptsInPlace,
+  confirmedMembership,
+  withAdoptedSeeds,
+} from "./deployment-members.js";
 import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
@@ -359,6 +364,25 @@ export async function loadPreviewSource(
     ? readTranslation(trx, set.tenant_id, set.base_version)
     : pinnedTranslation(trx, set.base_version));
   const policy = await readToolPaths(trx, set.tenant_id);
+  const observed = await observedPreviewState(
+    trx,
+    set.tenant_id,
+    readDeployed,
+    readMembers,
+  );
+  // The Deployment seeds an ASG adopted in place before it plans.
+  const adoptionCatalog = adoptsInPlace(
+    [
+      ...base.addresses,
+      ...objects.flatMap((o) =>
+        o.value?.kind === "managedAsg" ? [o.value] : [],
+      ),
+    ],
+    observed.members,
+    new Set(observed.memberEnvironments),
+  )
+    ? await workloadCatalog(trx, set.tenant_id, base.zones)
+    : null;
   return {
     toolPaths: reviewToolPaths(
       claim.set_id,
@@ -381,12 +405,8 @@ export async function loadPreviewSource(
     stored: pinned?.stored ?? null,
     spaceEdits,
     internalAddressSpace: pinned?.internalAddressSpace,
-    ...(await observedPreviewState(
-      trx,
-      set.tenant_id,
-      readDeployed,
-      readMembers,
-    )),
+    adoptionCatalog,
+    ...observed,
   };
 }
 
@@ -551,43 +571,54 @@ export function materializePreview(source: PreviewSource): DraftInput {
       continue;
     deployed.nsgs.push(snapshotPolicy(entry.snapshot));
   }
+  const candidateInventory =
+    adoptedInventory ||
+    source.zones.some((op) => op.verb === "onboard") ||
+    objects.some((op) => op.asg_pin)
+      ? externalAsgPins(
+          pinnedInventory(
+            adoptedInventory ?? stored?.inventory,
+            baseline.zones,
+            source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
+          ),
+          candidate.addresses,
+          objects,
+        )
+      : undefined;
+  const parsed =
+    !source.zones.length && !objects.length && !source.spaceEdits.length
+      ? {
+          ...candidate,
+          rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
+        }
+      : ruleBaseSchema.parse(candidate);
+  const members = source.adoptionCatalog
+    ? withAdoptedSeeds(
+        source.members,
+        adoptedAsgSeeds(
+          parsed.addresses,
+          candidateInventory ?? stored?.inventory ?? {},
+          source.adoptionCatalog,
+          source.members,
+          new Set(source.memberEnvironments),
+        ),
+      )
+    : source.members;
   return {
     ...(source.imports.length && { imports: source.imports }),
     writerScopes: source.writerScopes,
     pendingMembers: source.pendingMembers,
     memberSteps: {
       environments: source.memberEnvironments,
-      deployed: confirmedMembership(source.members),
+      deployed: confirmedMembership(members),
     },
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
     ...(adoptedInventory && { inventoryAdopt: true }),
-    ...(adoptedInventory ||
-    source.zones.some((op) => op.verb === "onboard") ||
-    objects.some((op) => op.asg_pin)
-      ? {
-          candidateInventory: externalAsgPins(
-            pinnedInventory(
-              adoptedInventory ?? stored?.inventory,
-              baseline.zones,
-              source.zones
-                .filter((z) => z.verb === "onboard")
-                .map((z) => z.pins),
-            ),
-            candidate.addresses,
-            objects,
-          ),
-        }
-      : {}),
-    candidate:
-      !source.zones.length && !objects.length && !source.spaceEdits.length
-        ? {
-            ...candidate,
-            rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
-          }
-        : ruleBaseSchema.parse(candidate),
+    ...(candidateInventory && { candidateInventory }),
+    candidate: parsed,
     stored,
     deployed,
     observedVnets,
