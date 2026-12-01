@@ -389,8 +389,10 @@ export * from "./deployment-recovery.js";
 export {
   armWriteWaits,
   confirmMemberBarriers,
+  heldMemberBarriers,
   memberBarrier,
   type ArmWriteWait,
+  type HeldMemberBarrier,
 } from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";

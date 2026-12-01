@@ -9,9 +9,32 @@ const barrier = {
   after: ["nsg:one", "nsg:two", "subnet:three"],
 };
 
-it("keeps the name of a barrier whose writes after it belong to one Environment", () => {
-  expect(barrierRows(barrier, () => "env1")).toEqual([
-    { id: barrier.id, owner: "env1", after: barrier.after },
+it("names the row of a barrier before NSG and subnet writes by its Environment too when they belong to one", () => {
+  // The name of the barrier leaves the Environment out, and a row of one
+  // Version and name can belong to one Environment only.
+  const [one] = barrierRows(barrier, () => "env1");
+  const [two] = barrierRows(barrier, () => "env2");
+  expect(one).toEqual({
+    id: expect.stringMatching(/^barrier:[0-9a-f]{32}$/) as string,
+    owner: "env1",
+    after: barrier.after,
+  });
+  expect(new Set([one?.id, two?.id, barrier.id]).size).toBe(3);
+  const owners: Record<string, string> = {
+    "nsg:one": "env1",
+    "nsg:two": "env2",
+  };
+  expect(
+    barrierRows(barrier, (id) => owners[id] ?? "env1").find(
+      (row) => row.owner === "env1",
+    )?.id,
+  ).toBe(one?.id);
+});
+
+it("keeps the name of a barrier before network interface writes", () => {
+  const joins = { ...barrier, after: ["nic2:one", "nic2:two"] };
+  expect(barrierRows(joins, () => "env1")).toEqual([
+    { id: barrier.id, owner: "env1", after: joins.after },
   ]);
 });
 

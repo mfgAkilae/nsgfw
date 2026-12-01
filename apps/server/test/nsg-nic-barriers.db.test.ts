@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
+  armWriteWaits,
+  heldMemberBarriers,
   prepareDeployment,
   sharedReadBudget,
+  terraformPlanClosesOnly,
   withDeploymentLease,
 } from "@nsgfw/db";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
@@ -311,6 +314,7 @@ async function rows(number: number) {
         wait: string;
         seconds: number;
         version?: number;
+        crossings?: unknown[];
       }[];
     }>`select id,kind,status,position,retry_started_at started,succeeded_at succeeded,dependencies from arm_resource_write
       where environment_id=${envId} and version=${number} order by position,id`.execute(
@@ -459,3 +463,374 @@ it("passes no later Settle floor to a superseding Version than the edges of held
   expect(inherited.length).toBeGreaterThan(0);
   expect(inherited.map((d) => d.id)).not.toContain(barrier?.id);
 }, 60000);
+
+it("keeps the closing-only exemption of NSG writes that a barrier holds", async () => {
+  await estate();
+  await publish(1, first);
+  const policy = versionWriteState(first).nsgs.find(
+    (n) => n.zoneId === zone.id,
+  );
+  if (!policy) throw Error("Missing policy");
+  // The Deployed NSG still allows web; the pending write only takes it away.
+  const open = {
+    ...policy,
+    inbound: [rule("web", 103, "10.0.0.0/24", 8080, false), ...policy.inbound],
+  };
+  await sql`update deployed_state set value=${JSON.stringify(open)}::jsonb
+    where environment_id=${envId} and kind='nsg' and resource_id=${zone.managedNsgId}`.execute(
+    db,
+  );
+  const insert = (id: string, position: number, kind: string, value: unknown) =>
+    sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,engine_value,dependencies,scopes)
+      values(${envId},1,${id},${position},${zone.managedNsgId},${kind},${JSON.stringify(value)}::jsonb,'[]','[]')`.execute(
+      db,
+    );
+  await insert(nsg(zone), 0, "updateNsg", policy);
+  const closesOnly = () => terraformPlanClosesOnly(db, tenantId, envId, 1, 1);
+  expect(await closesOnly()).toBe(true);
+  // A barrier row writes nothing, so it keeps the exemption.
+  await insert("barrier:" + "3".repeat(32), 1, "memberBarrier", null);
+  expect(await closesOnly()).toBe(true);
+}, 60000);
+
+/** Version builder with an NSG rule from the Zone into data that denies
+ * `blocked`, beside the web rule on `port`. */
+function crossing(
+  blue: string[],
+  green: string[],
+  blocked: number,
+  port: number,
+): TranslationSnapshot {
+  const snapshot = version(blue, green, port);
+  return {
+    ...snapshot,
+    nsgs: snapshot.nsgs.map((n) =>
+      n.zoneId === zone.id
+        ? {
+            ...n,
+            outbound: [
+              {
+                ...rule("block-data", 99, "10.0.0.0/24", blocked, false),
+                access: "deny" as const,
+                destination: ["10.0.1.0/24"],
+                destinationPartition: ["prefix", 4],
+              },
+              ...n.outbound,
+            ],
+          }
+        : n,
+    ),
+  };
+}
+
+it("passes the NSG writes before a confirmed barrier on to a superseding Version while a worker restart holds the writes after it past the window", async () => {
+  const fake = await estate();
+  const jobs = worker(fake);
+  await publish(
+    1,
+    crossing(["vm-a1", "vm-a2", "vm-a3", "vm-b1"], ["vm-a4"], 7100, 8080),
+  );
+  await deploy(jobs, 1);
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where environment_id=${envId} and version=1`.execute(db);
+  await publish(
+    2,
+    crossing(["vm-b1"], ["vm-a1", "vm-a2", "vm-a3", "vm-a4"], 7200, 8443),
+  );
+  const nsgs = [zone, data].map(nsg);
+  const toJoins = async () =>
+    (await rows(2)).find(
+      (w) =>
+        w.kind === "memberBarrier" &&
+        w.dependencies.every((d) => nsgs.includes(d.id)),
+    );
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await toJoins())?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  // Version 2's writes succeeded long ago, but a worker restart started the
+  // Settle time of the joins again, past the window of recent writes.
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where environment_id=${envId} and version=2 and status='confirmed'`.execute(
+    db,
+  );
+  await sql`update arm_deployment set settle_from=now()+interval '1 hour' where environment_id=${envId} and version=2`.execute(
+    db,
+  );
+  // Version 3 opens data on 7000, which the Zone's NSG allowed before
+  // Version 2 and denies from now on. Data opens a Settle time after the
+  // Zone's write of Version 2, as the edge between them would have said.
+  await publish(
+    3,
+    crossing(["vm-b1"], ["vm-a1", "vm-a2", "vm-a3", "vm-a4"], 7000, 7000),
+  );
+  await withDeploymentLease(db, tenantId, envId, (conn, guard) =>
+    prepareDeployment(conn, tenantId, envId, guard, new Date().toISOString()),
+  );
+  const inherited = (
+    (await rows(3)).find((w) => w.id === nsg(data))?.dependencies ?? []
+  ).filter((d) => d.version === 2 && d.id === nsg(zone));
+  expect(inherited).toHaveLength(1);
+  expect(inherited[0]?.crossings?.length).toBeGreaterThan(0);
+}, 60000);
+
+/** An Environment of another subscription with two Zones in a VNet of their
+ * own. Their NSGs allow web from the network interfaces on a port, so the
+ * member steps hold back each write that changes it. */
+async function remoteEstate(fake: ReturnType<typeof deploymentFixture>) {
+  const peer = randomUUID(),
+    subscription = randomUUID();
+  await sql`insert into environment(id,tenant_id,name,scope,deployment_mode,nsg_pattern,resource_group_pattern,inventory,checked_at,next_check_at)
+    values(${peer},${tenantId},'Peer',${JSON.stringify({ kind: "subscriptions", subscriptionIds: [subscription] })}::jsonb,'ARM','test','test','verified',now(),now())`.execute(
+    db,
+  );
+  await sql`insert into environment_member(environment_id,resource) values(${peer},${"/subscriptions/" + subscription})`.execute(
+    db,
+  );
+  const vnet = zone.vnetId
+    .replace(subscriptionId, subscription)
+    .replace("estate", "remote");
+  const remotes = ["a", "b"].map((name, index): Zone => ({
+    ...zone,
+    id: "remote-" + name,
+    name: "Remote " + name,
+    environmentId: peer,
+    vnetId: vnet,
+    subnetId: vnet + "/subnets/remote-" + name,
+    managedNsgId:
+      network.replace(subscriptionId, subscription) +
+      "networksecuritygroups/nsg-remote-" +
+      name,
+    prefixes: ["10.1." + String(index) + ".0/24"],
+  }));
+  const spread = createTranslationSnapshot(
+    { ...base, zones: [zone, data, ...remotes] },
+    {
+      ...snapshotInventory,
+      subnets: [
+        ...snapshotInventory.subnets,
+        ...remotes.map((z) => ({
+          id: z.subnetId,
+          vnetId: vnet,
+          prefixes: z.prefixes,
+          region: "eastus",
+        })),
+      ],
+      vnets: [
+        ...inventory.vnets,
+        { id: vnet, addressSpaces: ["10.1.0.0/16"], peerings: [] },
+      ],
+    },
+  );
+  /** The Version `local` with the remote NSGs allowing web on `port`. */
+  const spanning = (
+    local: TranslationSnapshot,
+    port: number,
+  ): TranslationSnapshot => ({
+    ...local,
+    base: { ...local.base, zones: spread.base.zones },
+    inventory: spread.inventory,
+    nsgs: [
+      ...local.nsgs,
+      ...spread.nsgs.flatMap((n) =>
+        remotes.some((z) => z.id === n.zoneId)
+          ? [
+              {
+                ...n,
+                inbound: [
+                  rule("web", 103, "10.0.0.0/24", port, false),
+                  ...n.inbound,
+                ],
+              },
+            ]
+          : [],
+      ),
+    ],
+  });
+  const deployed = versionWriteState(spanning(first, 8080));
+  for (const z of remotes) {
+    const policy = deployed.nsgs.find((n) => n.zoneId === z.id);
+    const subnet = deployed.subnets.find((s) => s.zoneId === z.id);
+    if (!policy || !subnet) throw Error("Missing remote baseline");
+    const baseline = {
+      kind: "nsg",
+      location: "eastus",
+      rules: armSecurityRules(policy),
+      tags: { "nsgfw-zone": z.id },
+      flushConnection: false,
+    };
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state) values
+      (${peer},'nsg',${z.managedNsgId},${JSON.stringify(policy)}::jsonb,${JSON.stringify(baseline)}::jsonb),
+      (${peer},'subnet',${z.subnetId},${JSON.stringify(subnet)}::jsonb,null)`.execute(
+      db,
+    );
+    fake.resources.set(z.subnetId, {
+      id: z.subnetId,
+      etag: '"subnet"',
+      properties: {
+        addressPrefix: z.prefixes[0],
+        networkSecurityGroup: { id: z.managedNsgId },
+        provisioningState: "Succeeded",
+      },
+    });
+    fake.resources.set(z.managedNsgId, {
+      id: z.managedNsgId,
+      etag: '"before"',
+      location: "eastus",
+      tags: baseline.tags,
+      properties: {
+        securityRules: baseline.rules,
+        provisioningState: "Succeeded",
+        flushConnection: false,
+      },
+    });
+  }
+  const job = async () =>
+    (
+      await sql<{
+        status: string;
+        version: number;
+      }>`select status,version from arm_deployment where environment_id=${peer} order by version desc limit 1`.execute(
+        db,
+      )
+    ).rows[0];
+  const deployPeer = async (jobs: ReturnType<typeof worker>, number: number) =>
+    expect
+      .poll(
+        async () => {
+          await jobs.deploy(tenantId, peer);
+          return (await job()) ?? { version: number, status: "deployed" };
+        },
+        { timeout: 25000, interval: 100 },
+      )
+      .toMatchObject({ version: number, status: "deployed" });
+  const nsgWrites = async (number: number) =>
+    (
+      await sql<{
+        id: string;
+        succeeded: Date | null;
+      }>`select id,succeeded_at succeeded from arm_resource_write where environment_id=${peer} and version=${number}
+        and id like 'nsg:%' order by id`.execute(db)
+    ).rows;
+  return { peer, remotes, spanning, deploy: deployPeer, nsgWrites };
+}
+
+/** Version 1 deployed in both Environments, then Version 2 joins three
+ * network interfaces to green as well and moves the remote NSGs from web on
+ * 8080 to 8443. Runs both until the barrier from the remote NSG writes to
+ * the joins is confirmed, before any join is sent. Joins alone leave the
+ * pending membership of a later Commit unchanged, so its Managed ASG holds
+ * queue no new Deployment here and this one plans again. */
+async function remoteJoinsBarrier() {
+  const fake = await estate();
+  const remote = await remoteEstate(fake);
+  const jobs = worker(fake);
+  const blue = ["vm-a1", "vm-a2", "vm-a3", "vm-b1"];
+  const local1 = version(blue, ["vm-a4"], 8080);
+  const local2 = version(blue, ["vm-a1", "vm-a2", "vm-a3", "vm-a4"], 8080);
+  await publish(1, remote.spanning(local1, 8080));
+  await deploy(jobs, 1);
+  await remote.deploy(jobs, 1);
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where version=1`.execute(db);
+  await publish(2, remote.spanning(local2, 8443));
+  const remoteNsgs = remote.remotes.map(nsg);
+  const barrier = async () =>
+    (await rows(2)).find(
+      (w) =>
+        w.kind === "memberBarrier" &&
+        w.dependencies.length > 0 &&
+        w.dependencies.every((d) => remoteNsgs.includes(d.id)),
+    );
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, remote.peer);
+        await jobs.deploy(tenantId, envId);
+        return (await barrier())?.status;
+      },
+      { timeout: 30000, interval: 100 },
+    )
+    .toBe("confirmed");
+  const joins = moved.map((name) => nic(2, name));
+  expect(
+    (await rows(2)).filter((w) => joins.includes(w.id)).map((w) => w.status),
+  ).toEqual(joins.map(() => "pending"));
+  const confirmed = await barrier();
+  if (!confirmed) throw Error("Missing barrier");
+  return { fake, jobs, remote, local2, joins, barrier: confirmed };
+}
+const replan = () =>
+  withDeploymentLease(db, tenantId, envId, (conn, guard) =>
+    prepareDeployment(conn, tenantId, envId, guard, new Date().toISOString()),
+  );
+
+it("plans another barrier before the joins when a newer Version changes the NSG writes before a confirmed one in another Environment", async () => {
+  const { fake, jobs, remote, local2, joins, barrier } =
+    await remoteJoinsBarrier();
+  fake.history.length = 0;
+  // Version 3 changes only the remote NSGs. The Deployment of the joins
+  // plans again before the other Environment writes them.
+  await publish(3, remote.spanning(local2, 9443));
+  await replan();
+  const fresh = (await armWriteWaits(db, tenantId, envId, 2, joins)).filter(
+    (w) =>
+      w.dependencyId?.startsWith("barrier:") &&
+      w.dependencyId !== barrier.id &&
+      w.readyAt === null,
+  );
+  expect(fresh.map((w) => w.writeId).sort()).toEqual([...joins].sort());
+  await remote.deploy(jobs, 3);
+  await deploy(jobs, 2);
+  const lastNsg = Math.max(
+    ...(await remote.nsgWrites(3)).map((w) => w.succeeded?.getTime() ?? 0),
+  );
+  const sent = methods(fake);
+  for (const z of remote.remotes)
+    expect(sent.indexOf("PUT " + z.managedNsgId.toLowerCase())).toBeLessThan(
+      sent.indexOf("PUT " + nicId("vm-a1").toLowerCase()),
+    );
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect((w.started?.getTime() ?? 0) - lastNsg).toBeGreaterThanOrEqual(1000);
+}, 90000);
+
+it("holds the joins after a confirmed barrier while an NSG before it in another Environment holds the target of a newer Version, until their Deployment plans again", async () => {
+  const { fake, jobs, remote, local2, joins, barrier } =
+    await remoteJoinsBarrier();
+  fake.history.length = 0;
+  // The other Environment writes Version 3 before the Deployment of the
+  // joins plans again, and their Settle time passes.
+  await publish(3, remote.spanning(local2, 9443));
+  await remote.deploy(jobs, 3);
+  // Only Version 3's NSG writes count as recent, so the plan for it does
+  // not reconstruct two writes of the same NSG.
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where environment_id=${remote.peer} and version=2`.execute(db);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const held = async () =>
+    (await armWriteWaits(db, tenantId, envId, 2, joins))
+      .filter((w) => w.readyAt === null)
+      .map((w) => [w.writeId, w.dependencyId])
+      .sort();
+  expect(await held()).toEqual(joins.map((id) => [id, barrier.id]).sort());
+  expect(await heldMemberBarriers(db, tenantId, envId)).toContainEqual({
+    version: 2,
+    id: barrier.id,
+    peerEnvironment: remote.peer,
+    provenAt: expect.any(String) as string,
+  });
+  // The plan for Version 3 releases them.
+  await replan();
+  expect(await held()).toEqual([]);
+  await deploy(jobs, 2);
+  const lastNsg = Math.max(
+    ...(await remote.nsgWrites(3)).map((w) => w.succeeded?.getTime() ?? 0),
+  );
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect((w.started?.getTime() ?? 0) - lastNsg).toBeGreaterThanOrEqual(1000);
+}, 90000);

@@ -446,6 +446,7 @@ function addMemberWrites(
   changes: readonly Change[],
   old: ReadonlyMap<string, WriteState["nsgs"][number]>,
   desired: ReadonlyMap<string, WriteState["nsgs"][number]>,
+  targets: ReadonlyMap<string, PlanSubnet>,
   addEdge: (before: string, after: string, wait: WriteEdge["wait"]) => void,
 ) {
   const { before, after } = members.asgs;
@@ -534,14 +535,23 @@ function addMemberWrites(
           change.subnet.hasPrivateEndpoint ? "privateEndpointSettle" : "settle",
         );
     }
+  // What a write before a barrier writes. A replan stores a barrier only
+  // under a new name, so a Version that changes an NSG before it must name
+  // another one.
+  const content = (id: string) =>
+    writes.get(id)?.member ??
+    (id.startsWith("nsg:")
+      ? desired.get(id.slice(4))
+      : targets.get(id.slice(id.indexOf(":") + 1))) ??
+    null;
   return [
-    ...heldBarriers(heldNsgs, () => "", writes, addEdge),
+    ...heldBarriers(heldNsgs, () => "", content, addEdge),
     ...heldBarriers(
       heldNics,
       (after) =>
         members.nics.get(after.slice(after.indexOf(":") + 1))?.environmentId ??
         "",
-      writes,
+      content,
       addEdge,
     ),
     ...memberBarriers(members, writes, addEdge),
@@ -556,7 +566,7 @@ function addMemberWrites(
 function heldBarriers(
   held: ReadonlyMap<string, ReadonlyMap<string, WriteEdge["wait"]>>,
   environment: (after: string) => string,
-  writes: ReadonlyMap<string, ResourceWrite>,
+  content: (write: string) => unknown,
   addEdge: (before: string, after: string, wait: WriteEdge["wait"]) => void,
 ) {
   const names = [
@@ -599,7 +609,7 @@ function heldBarriers(
         "held",
         env,
         wait,
-        before.map((id) => [id, writes.get(id)?.member]),
+        before.map((id) => [id, content(id)]),
       ]),
     );
     barriers.push({
@@ -877,7 +887,7 @@ export function planWrites(
     );
   });
   const barriers = members
-    ? addMemberWrites(members, writes, changes, old, desired, addEdge)
+    ? addMemberWrites(members, writes, changes, old, desired, targets, addEdge)
     : [];
   const dependencies = [...edges.values()];
   const steps = order(writes, dependencies, barriers);

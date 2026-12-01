@@ -200,3 +200,36 @@ it("waits the private endpoint Settle time behind held NSG writes of private end
     planShape(referencePlanWrites(before, after, facts)),
   );
 });
+
+it("names a barrier after held NSG writes by what they write, so a Version that changes them plans another one", () => {
+  const { deployed, target, facts } = memberMove(12, "realistic", "", 3);
+  const port = (from: number) => ({
+    ...target,
+    nsgs: target.nsgs.map((n) =>
+      n.managedNsgId.startsWith("spoke-")
+        ? {
+            ...n,
+            inbound: n.inbound.map((r) =>
+              r.name === "web-api"
+                ? { ...r, destinationPorts: { from, to: from } }
+                : r,
+            ),
+          }
+        : n,
+    ),
+  });
+  const ids = (state: WriteState) =>
+    planWrites(deployed, state, facts).barriers.map((b) => [
+      b.before[0]?.slice(0, 4),
+      b.after[0]?.slice(0, 4),
+      b.id,
+    ]);
+  const [first, second] = [ids(port(8443)), ids(port(9443))];
+  expect(first.map(([before, after]) => [before, after])).toEqual(
+    second.map(([before, after]) => [before, after]),
+  );
+  for (const [index, [before, , id]] of first.entries())
+    if (before === "nsg:") expect(second[index]?.[2]).not.toBe(id);
+    else expect(second[index]?.[2]).toBe(id);
+  expect(first.filter(([before]) => before === "nsg:")).toHaveLength(1);
+});
