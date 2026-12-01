@@ -1209,6 +1209,75 @@ it("asks the Commit to confirm a hand edit and Drift in a touched root module an
   expect(await deployment()).not.toMatchObject({ status: "failed" });
 }, 60_000);
 
+it("fails the stage on a hand edit pushed after the last Drift poll, and while the comparison is unavailable", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-late", "Late opening", "create", {
+    action: "allow",
+  });
+  expect((await terraformRoots(owner, draft)).json()).toEqual([
+    expect.objectContaining({ handEdit: false, open: false }),
+  ]);
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+
+  // The hand edit lands after the last poll; no poll runs before the stage.
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect(git.publish).toHaveBeenCalledTimes(2);
+  expect(await deployment()).toMatchObject({
+    status: "failed",
+    error:
+      "The Data contract file " +
+      path +
+      " holds a hand edit that the Commit did not confirm. A new Commit must confirm the hand edit.",
+  });
+
+  // A comparison the last poll could not make fails the stage as well.
+  scenario.revisions.set("main", new Map([[path, scenario.bytes]]));
+  await sql`update terraform_contract_check set unavailable=true where environment_id=${envId}`.execute(
+    db,
+  );
+  const retry = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/2/retry",
+    headers: { origin },
+    cookies: owner,
+  });
+  expect(retry.statusCode, retry.body).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(1);
+  expect(await deployment()).toMatchObject({
+    status: "failed",
+    error:
+      "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
+  });
+
+  // Once the comparison is back, the restored file lets the stage open its pull request.
+  await sql`update terraform_contract_check set unavailable=false where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/deployments/" + envId + "/2/retry",
+        headers: { origin },
+        cookies: owner,
+      })
+    ).statusCode,
+  ).toBe(202);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await deployment()).not.toMatchObject({ status: "failed" });
+}, 120_000);
+
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
   const { fake, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
@@ -1327,7 +1396,7 @@ it.each(["confirmed", "unknown"] as const)(
       error:
         "The Data contract file " +
         path +
-        " was edited by hand after the Commit confirmed it. A new Commit must confirm the hand edit.",
+        " holds a hand edit that the Commit did not confirm. A new Commit must confirm the hand edit.",
     });
   },
   60_000,
@@ -1420,6 +1489,72 @@ it("carries the confirmation into a scheduled Commit and fails the schedule, nam
       setId: second.setId,
       reason: "terraformConfirmationChanged",
       detail: "Versions · " + path,
+    }),
+  ]);
+}, 60_000);
+
+it("names only the root module in the schedule notice of a Zone editor whose findings reach other Zones", async () => {
+  const { drift } = await deployed();
+  await drift.observe(tenantId, envId);
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${editorId},'editor','test')`.execute(
+    db,
+  );
+  // An NSG outside every Zone in the same root module shows Drift.
+  const other = zone.managedNsgId + "-b";
+  const checkpoint = JSON.stringify({
+    kind: "nsg",
+    rules: [],
+    location: "westeurope",
+    tags: {},
+    flushConnection: false,
+  });
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+    select environment_id,kind,${other},jsonb_set(value::jsonb,'{managedNsgId}',to_jsonb(${other}::text)),${checkpoint}::jsonb
+    from deployed_state where environment_id=${envId} and resource_id=${zone.managedNsgId}`.execute(
+    db,
+  );
+  const peerDrift = (azure: string) =>
+    sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+    values(${envId},'nsg',${other.toLowerCase()},${checkpoint}::jsonb,
+      ${JSON.stringify([{ field: "flushConnection", deployed: "false", azure }])}::jsonb,now(),now(),'poll')
+    on conflict(environment_id,kind,resource_id) do update set differences=excluded.differences`.execute(
+      db,
+    );
+  await peerDrift("true");
+  const draft = await edit(editor, "tf-zone-later", "Zone opening", "create", {
+    action: "allow",
+  });
+  const queued = await app.inject({
+    method: "POST",
+    url: "/api/versions/schedule",
+    headers: { origin },
+    cookies: editor,
+    payload: {
+      ...(await confirmed(editor, draft)),
+      schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+    },
+  });
+  expect(queued.statusCode, queued.body).toBe(202);
+  // The findings change outside the editor's Zones before the run.
+  await peerDrift('"yes"');
+  await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await publishScheduledCommits(db, { tenantId, paths: options.paths }, () =>
+    Promise.resolve(null),
+  );
+  const notices = await app.inject({
+    url: "/api/change-sets/schedule-notices",
+    cookies: editor,
+  });
+  expect(notices.json()).toEqual([
+    expect.objectContaining({
+      setId: draft.setId,
+      reason: "terraformConfirmationChanged",
+      detail: "Versions · .",
     }),
   ]);
 }, 60_000);
@@ -1642,6 +1777,103 @@ it("adopts Terraform Drift from Azure, never the Data contract file, and deploys
   await terraform.deploy(tenantId, envId);
   expect(await deployment()).toMatchObject({ status: "deployed" });
 }, 120_000);
+
+it.each(["keep", "disable", "delete"] as const)(
+  "takes adopted Terraform Drift without confirmation only while the Change set keeps the adopted rule unchanged (%s)",
+  async (change) => {
+    const { fake, arm, pulls, drift, owner } = await deployed();
+    await restartServer("app", {
+      commitPrecheck: commitPrecheck(db, tenantId, {
+        get: (id) => arm.get(id),
+        nsgUsage: () => Promise.resolve({ currentValue: 1, limit: 5000 }),
+      }),
+    });
+    await drift.observe(tenantId, envId);
+    const resource = live(fake, nsg);
+    resource.properties.securityRules = [
+      {
+        name: "portal-https",
+        properties: {
+          priority: 3000,
+          direction: "Inbound",
+          access: "Allow",
+          protocol: "Tcp",
+          sourcePortRange: "*",
+          sourceAddressPrefix: "203.0.113.0/24",
+          destinationAddressPrefix: zone.prefixes[0],
+          destinationPortRange: "443",
+        },
+      },
+      ...(resource.properties.securityRules as unknown[]),
+    ];
+    fake.changes(nsg);
+    await nextPoll();
+    await drift.observe(tenantId, envId);
+    const item = (await report(owner)).resources.find(
+      (r) => r.resourceId === nsg,
+    );
+    if (!item) throw new Error("Missing Terraform Drift");
+    const adopt = await app.inject({
+      method: "POST",
+      url: "/api/deployments/drift/adopt",
+      headers: { origin },
+      cookies: owner,
+      payload: {
+        environmentId: envId,
+        resourceId: nsg,
+        checkedAt: item.checkedAt,
+        field: "securityRules/portal-https",
+      },
+    });
+    expect(adopt.statusCode, adopt.body).toBe(201);
+    await readyPreview(owner);
+    const ws = await workspace(owner);
+    const adopted = ws.rules.find((r) => r.name === "portal-https");
+    if (!adopted) throw new Error("Missing adopted rule");
+    if (change !== "keep") {
+      const action = await app.inject({
+        method: "POST",
+        url: "/api/rules/actions",
+        headers: { origin },
+        cookies: owner,
+        payload: { token: ws.token, verb: change, ids: [adopted.id] },
+      });
+      expect(action.statusCode, action.body).toBe(200);
+    }
+    // Another edit keeps a write on the same NSG.
+    const draft = await edit(owner, "tf-extra", "Extra on the NSG", "create");
+    const adoptions = async () =>
+      (
+        await sql`select from drift_adoption where set_id=${draft.setId}`.execute(
+          db,
+        )
+      ).rows.length;
+    if (change === "keep") {
+      expect((await terraformRoots(owner, draft)).json()).toEqual([
+        expect.objectContaining({ drift: 0, open: false }),
+      ]);
+      const committed = await post(app, owner, draft);
+      expect(committed.statusCode, committed.body).toBe(201);
+      expect(await adoptions()).toBe(1);
+      return;
+    }
+    // The apply overwrites the foreign rule again, so the Commit asks for it.
+    expect((await terraformRoots(owner, draft)).json()).toEqual([
+      expect.objectContaining({ drift: 1, open: true }),
+    ]);
+    const refused = await post(app, owner, draft);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      reason: "terraformConfirmationRequired",
+    });
+    expect(pulls.size).toBe(1);
+    // Confirmed like any other Drift, the Commit drops the adoption.
+    const committed = await post(app, owner, await confirmed(owner, draft));
+    expect(committed.statusCode, committed.body).toBe(201);
+    expect(await adoptions()).toBe(0);
+  },
+  120_000,
+);
 
 it("records an Overwrite whose apply timed out and lists the Data contract files for Environment readers", async () => {
   const scenario = await deployed();

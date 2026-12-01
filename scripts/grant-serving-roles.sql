@@ -11,6 +11,8 @@ grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,a
 grant select on drift_adoption to :"worker_role";
 grant select, insert on terraform_commit_confirmation to :"worker_role";
 grant select, insert on drift_adoption, terraform_commit_confirmation to :"api_role";
+-- A Version publisher drops the adoptions its Change set no longer holds.
+grant delete on drift_adoption to :"worker_role", :"api_role";
 grant select, insert, update, delete on environment, environment_member, permission_check to :"worker_role";
 grant select, insert, update on azure_read_budget to :"worker_role", :"api_role";
 grant select, insert, update on environment_rule_hits to :"worker_role";

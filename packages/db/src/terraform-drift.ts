@@ -821,6 +821,7 @@ async function touchedTerraformRoots(
   tenant: string,
   resourceIds: readonly string[],
   setId: string,
+  revision: number,
 ) {
   if (!resourceIds.length) return [];
   const environments = (
@@ -836,7 +837,7 @@ async function touchedTerraformRoots(
   if (!environments.length) return [];
   const verified = await verifiedPrecheckScopes(db, tenant);
   // Drift that the Change set adopts is not overwritten.
-  const adopted = await driftAdoptions(db, setId);
+  const adopted = await driftAdoptions(db, setId, revision);
   const overwritten = (found: RootFindings | undefined) =>
     (found?.drift ?? []).filter(
       (d) =>
@@ -933,68 +934,89 @@ export async function changeSetTerraformRoots(
         )
       )
         return undefined;
-      const roots = await touchedTerraformRoots(
+      return readerRoots(
         trx,
         tenant,
-        (preview.writes ?? []).map((w) => w.resourceId),
-        setId,
+        access.grants,
+        await touchedTerraformRoots(
+          trx,
+          tenant,
+          (preview.writes ?? []).map((w) => w.resourceId),
+          setId,
+          revision,
+        ),
       );
-      if (!roots.some((root) => root.view.open))
-        return roots.map((root) => root.view);
-      const nodes = await scopeNodes(trx, tenant);
-      const zones = await currentZones(trx, tenant);
-      // Like the Drift view: findings in a Zone the reader cannot see stay hidden.
-      return roots.map(({ view, found }) => {
-        if (!view.open || !found) return view;
-        const scope = resourceScope(
-          zones,
-          view.environmentId,
-          found.resources,
-          found.truncated,
-        );
-        const visible =
-          hasRole(access.grants, "viewer", [
-            "environment:" + view.environmentId,
-            "instance",
-          ]) ||
-          (!scope.whole &&
-            scope.zones.length > 0 &&
-            scope.zones.every((z) =>
-              hasRole(access.grants, "viewer", committedZonePath(nodes, z)),
-            ));
-        return visible
-          ? view
-          : {
-              ...view,
-              path: null,
-              handEdit: false,
-              drift: 0,
-              outsideZones: true,
-            };
-      });
     },
     { currentMembership: true },
   );
 }
 
+/** Like the Drift view: findings in a Zone the reader cannot see stay hidden. */
+async function readerRoots(
+  db: Db,
+  tenant: string,
+  grants: readonly AccessGrant[],
+  roots: readonly {
+    view: TerraformCommitRoot;
+    found: RootFindings | undefined;
+  }[],
+) {
+  if (!roots.some((root) => root.view.open))
+    return roots.map((root) => root.view);
+  const nodes = await scopeNodes(db, tenant);
+  const zones = await currentZones(db, tenant);
+  return roots.map(({ view, found }): TerraformCommitRoot => {
+    if (!view.open || !found) return view;
+    const scope = resourceScope(
+      zones,
+      view.environmentId,
+      found.resources,
+      found.truncated,
+    );
+    const visible =
+      hasRole(grants, "viewer", [
+        "environment:" + view.environmentId,
+        "instance",
+      ]) ||
+      (!scope.whole &&
+        scope.zones.length > 0 &&
+        scope.zones.every((z) =>
+          hasRole(grants, "viewer", committedZonePath(nodes, z)),
+        ));
+    return visible
+      ? view
+      : {
+          ...view,
+          path: null,
+          handEdit: false,
+          drift: 0,
+          outsideZones: true,
+        };
+  });
+}
+
 /**
  * Every open root needs the committer's confirmation of its current findings.
- * Returns the rows to store with the Version and the open roots that lack one.
+ * Returns the rows to store with the Version and the open roots that lack one,
+ * as the reader with these grants may see them when given.
  */
 export async function confirmedTerraformRoots(
   db: Db,
   tenant: string,
   setId: string,
+  revision: number,
   resourceIds: readonly string[],
   confirmations: readonly TerraformCommitConfirmation[],
+  reader?: readonly AccessGrant[],
 ) {
   const rows = [];
-  const missing: TerraformCommitRoot[] = [];
+  const unconfirmed = [];
   for (const { view, found, overwritten } of await touchedTerraformRoots(
     db,
     tenant,
     resourceIds,
     setId,
+    revision,
   )) {
     if (!view.open) continue;
     if (
@@ -1006,7 +1028,7 @@ export async function confirmedTerraformRoots(
           c.reviewed === view.reviewed,
       )
     ) {
-      missing.push(view);
+      unconfirmed.push({ view, found });
       continue;
     }
     rows.push({
@@ -1026,6 +1048,10 @@ export async function confirmedTerraformRoots(
         : null,
     });
   }
+  const missing =
+    reader && unconfirmed.length
+      ? await readerRoots(db, tenant, reader, unconfirmed)
+      : unconfirmed.map((root) => root.view);
   return { rows, missing };
 }
 
@@ -1065,45 +1091,78 @@ export async function saveTerraformCommitConfirmations(
 }
 
 /**
- * The hand-edited Data contract files among `paths` whose edit the committer
- * of a person's Version did not confirm, or that changed after the Commit.
+ * The hand edits that the base branch holds now and that the committer of a
+ * person's Version did not confirm, by path.
  */
 export async function terraformUnconfirmedEdits(
   db: Db,
   env: string,
   version: number,
-  paths: readonly string[],
-) {
-  const { rows } = await sql<{
+  edits: readonly {
     path: string;
+    root: string;
     commit: string | null;
     observed: string | null;
-    confirmed: string | null;
-  }>`select f.path,f.edit_commit as commit,f.observed,c.findings->>'edit' confirmed
-    from terraform_contract_file f join version_commit v on v.number=${version}
-    join change_set s on s.id=v.set_id
-    left join terraform_commit_confirmation c on (c.version,c.environment_id,c.root)=(v.number,f.environment_id,f.root)
-    where f.environment_id=${env} and f.path=any(${paths}::text[])
-      and f.detected_at is not null and f.edit_resources is not null
-      and not coalesce(v.actor_id like 'tool:%',s.owner_id like 'tool:%')
-    order by f.path`.execute(db);
-  return rows
+  }[],
+) {
+  if (!edits.length) return [];
+  const {
+    rows: [commit],
+  } = await sql<{
+    automatic: boolean;
+    confirmed: Record<string, string | null> | null;
+  }>`select coalesce(v.actor_id like 'tool:%',s.owner_id like 'tool:%') automatic,
+      (select jsonb_object_agg(c.root,c.findings->'edit') from terraform_commit_confirmation c
+        where c.version=v.number and c.environment_id=${env}) confirmed
+    from version_commit v join change_set s on s.id=v.set_id where v.number=${version}`.execute(
+    db,
+  );
+  if (commit?.automatic) return [];
+  return edits
     .filter(
-      (row) =>
-        row.confirmed !== terraformEditFingerprint(row.commit, row.observed),
+      (edit) =>
+        commit?.confirmed?.[edit.root] !==
+        terraformEditFingerprint(edit.commit, edit.observed),
     )
-    .map((row) => row.path);
+    .map((edit) => edit.path)
+    .sort();
 }
 
-/** The Azure difference each Adopt of the Change set takes, in either Deployment mode. */
-export async function driftAdoptions(db: Db, setId: string) {
+// An adoption holds while the latest operation at the revision on each adopted
+// Rule or object still carries the adopted value.
+const adoptionKept = (revision: number) => sql`not exists(
+  select from jsonb_array_elements(a.adopted) x where x->'value' is distinct from (
+    select case when o.verb<>'delete' then o.value end from (
+      select r.verb,r.value,r.revision from rule_operation r where r.set_id=a.set_id
+        and x->>'kind'='rule' and r.rule_id=x->>'id' and r.revision<=${revision}
+      union all select b.verb,b.value,b.revision from object_operation b where b.set_id=a.set_id
+        and b.kind=x->>'kind' and b.object_id=x->>'id' and b.revision<=${revision}
+    ) o order by o.revision desc limit 1))`;
+
+/** The Commit keeps only the adoptions whose Rule and objects its revision holds unchanged. */
+export async function dropChangedAdoptions(
+  db: Db,
+  setId: string,
+  revision: number,
+) {
+  await sql`delete from drift_adoption a where a.set_id=${setId}
+    and not ${adoptionKept(revision)}`.execute(db);
+}
+
+/**
+ * The Azure difference each Adopt of the Change set takes, in either
+ * Deployment mode. Before the Commit, a revision drops the adoptions it changed.
+ */
+export async function driftAdoptions(db: Db, setId: string, revision?: number) {
   const adopted = new Map<string, DriftDifference[]>();
   for (const row of (
     await sql<{
       resource_id: string;
       difference: DriftDifference;
-    }>`select lower(resource_id) resource_id,difference from drift_adoption
-      where set_id=${setId}`.execute(db)
+    }>`select lower(resource_id) resource_id,difference from drift_adoption a
+      where set_id=${setId}${revision === undefined ? sql`` : sql` and ${adoptionKept(revision)}`}`.execute(
+      db,
+    )
   ).rows)
     adopted.set(row.resource_id, [
       ...(adopted.get(row.resource_id) ?? []),

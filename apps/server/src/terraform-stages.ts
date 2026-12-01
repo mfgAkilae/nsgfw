@@ -10,6 +10,7 @@ import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
 import {
   UnverifiableRevision,
   type PullRequest,
+  type RepositoryReader,
   type RepositoryWriter,
 } from "@nsgfw/git";
 import {
@@ -23,6 +24,7 @@ import {
   type openDatabase,
 } from "@nsgfw/db";
 import { adoptedOnly } from "./deployment-precheck.js";
+import { liveContractEdits } from "./terraform-drift.js";
 import {
   terraformRoot,
   type ArmTarget,
@@ -439,21 +441,34 @@ async function precheck(
   tenant: string,
   env: string,
   settings: TerraformSettings,
+  git: RepositoryReader,
   stage: Stage,
   armReader: ArmReader,
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
+  // The base branch can change after the last Drift poll.
+  const edits = await liveContractEdits(
+    db,
+    tenant,
+    env,
+    git,
+    Object.keys(stage.files),
+  );
+  if (!edits)
+    throw new TerraformDrift(
+      "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
+    );
   const [edited] = await terraformUnconfirmedEdits(
     db,
     env,
     stage.version,
-    Object.keys(stage.files),
+    edits,
   );
   if (edited)
     throw new TerraformDrift(
       "The Data contract file " +
         edited +
-        " was edited by hand after the Commit confirmed it. A new Commit must confirm the hand edit.",
+        " holds a hand edit that the Commit did not confirm. A new Commit must confirm the hand edit.",
     );
   const accepted = await terraformAcceptedDrift(db, env, stage.version);
   const checkpoints =
@@ -688,7 +703,7 @@ export async function terraformStep(
         branch,
         recoverOnly: superseded,
         beforeCreate: () =>
-          precheck(trx, tenant, env, settings, stage, armReader),
+          precheck(trx, tenant, env, settings, git, stage, armReader),
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -746,7 +761,7 @@ export async function terraformStep(
             settings,
             observed.number,
             expectedHead,
-            () => precheck(trx, tenant, env, settings, stage, armReader),
+            () => precheck(trx, tenant, env, settings, git, stage, armReader),
           );
       }
     } catch (error) {

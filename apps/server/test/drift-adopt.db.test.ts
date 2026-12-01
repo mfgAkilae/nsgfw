@@ -15,6 +15,7 @@ import {
   app,
   base,
   db,
+  edit,
   envId,
   inventory,
   origin,
@@ -127,7 +128,7 @@ it("maps a foreign rule into a private scoped Change set and retains the peer Zo
   );
 });
 
-it("deploys an ARM Adopt past stage 1, stage 2 and the write of the NSG that still shows the foreign rule", async () => {
+async function armAdopt() {
   const nsg = zone.managedNsgId.toLowerCase();
   const subnet = zone.subnetId.toLowerCase();
   const policy = createTranslationSnapshot(base, inventory).nsgs.find(
@@ -235,37 +236,47 @@ it("deploys an ARM Adopt past stage 1, stage 2 and the write of the NSG that sti
   });
   expect(adopt.statusCode, adopt.body).toBe(201);
   await readyPreview(owner);
-  const ws = await workspace(owner);
-  if (!ws.changeSet) throw new Error("Missing Adopt Change set");
-
-  // Stage 1 accepts the adopted rule that Azure still shows.
-  const committed = await post(app, owner, {
-    setId: ws.changeSet.id,
-    revision: ws.changeSet.revision,
-    token: ws.token,
-    description: "Adopt portal HTTPS",
-  });
-  expect(committed.statusCode, committed.body).toBe(201);
-
-  // Stage 2 and the write accept it too, and the write replaces it.
-  const jobs = armDeploymentJobs(
-    db,
-    tenantId,
-    azureEnvironmentAccess(tenantId, read),
-    arm,
-  );
-  fake.control.synchronous = true;
-  for (let i = 0; i < 4; i++) await jobs.deploy(tenantId, envId);
-  expect(
-    (
+  const deploy = async () => {
+    const jobs = armDeploymentJobs(
+      db,
+      tenantId,
+      azureEnvironmentAccess(tenantId, read),
+      arm,
+    );
+    fake.control.synchronous = true;
+    for (let i = 0; i < 4; i++) await jobs.deploy(tenantId, envId);
+    return (
       await sql<{
         status: string;
         error: string | null;
       }>`select status,error from arm_deployment where environment_id=${envId} order by version desc limit 1`.execute(
         db,
       )
-    ).rows[0],
-  ).toMatchObject({ status: "deployed", error: null });
+    ).rows[0];
+  };
+  return { nsg, fake, owner, deploy };
+}
+
+async function draftOf(owner: Awaited<ReturnType<typeof session>>) {
+  const ws = await workspace(owner);
+  if (!ws.changeSet) throw new Error("Missing Adopt Change set");
+  return {
+    setId: ws.changeSet.id,
+    revision: ws.changeSet.revision,
+    token: ws.token,
+    description: "Adopt portal HTTPS",
+  };
+}
+
+it("deploys an ARM Adopt past stage 1, stage 2 and the write of the NSG that still shows the foreign rule", async () => {
+  const { nsg, fake, owner, deploy } = await armAdopt();
+
+  // Stage 1 accepts the adopted rule that Azure still shows.
+  const committed = await post(app, owner, await draftOf(owner));
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  // Stage 2 and the write accept it too, and the write replaces it.
+  expect(await deploy()).toMatchObject({ status: "deployed", error: null });
   expect(fake.writes).toEqual([nsg]);
   const written = fake.resources.get(nsg)?.properties.securityRules as {
     name: string;
@@ -281,3 +292,59 @@ it("deploys an ARM Adopt past stage 1, stage 2 and the write of the NSG that sti
     }),
   );
 }, 60_000);
+
+it.each(["keep", "disable", "delete"] as const)(
+  "accepts the adopted ARM Drift only while the Change set keeps the adopted rule unchanged (%s)",
+  async (change) => {
+    const { nsg, fake, owner, deploy } = await armAdopt();
+    const ws = await workspace(owner);
+    const adopted = ws.rules.find(
+      (r) => !base.rules.some((b) => b.id === r.id),
+    );
+    if (!adopted) throw new Error("Missing adopted rule");
+    if (change !== "keep") {
+      const action = await app.inject({
+        method: "POST",
+        url: "/api/rules/actions",
+        headers: { origin },
+        cookies: owner,
+        payload: { token: ws.token, verb: change, ids: [adopted.id] },
+      });
+      expect(action.statusCode, action.body).toBe(200);
+    }
+    // Another edit keeps a write on the same NSG.
+    await edit(owner, "adopt-extra", "Extra on the adopted NSG", "create");
+    const draft = await draftOf(owner);
+    const committed = await post(app, owner, draft);
+    if (change === "keep") {
+      expect(committed.statusCode, committed.body).toBe(201);
+      expect(await deploy()).toMatchObject({ status: "deployed", error: null });
+      expect(fake.writes).toEqual([nsg]);
+      return;
+    }
+    // Stage 1 treats the foreign rule as Drift again.
+    expect(committed.statusCode).toBe(409);
+    expect(committed.json()).toMatchObject({ reason: "precheckFailed" });
+    expect(committed.json<{ detail: string }>().detail.toLowerCase()).toBe(
+      "drift: " + nsg,
+    );
+
+    // Without stage 1 the Commit drops the adoption: stage 2 fails and nothing is written.
+    await restartServer("app", {});
+    const unchecked = await post(app, owner, draft);
+    expect(unchecked.statusCode, unchecked.body).toBe(201);
+    expect(
+      (
+        await sql`select from drift_adoption where set_id=${draft.setId}`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(0);
+    expect(await deploy()).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(/^Drift/) as unknown,
+    });
+    expect(fake.writes).toEqual([]);
+  },
+  60_000,
+);

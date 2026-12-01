@@ -157,7 +157,7 @@ export const deploymentMessages = {
     commitTerraformOutside:
       "{environment}: a touched root module has hand edits or Drift that reach Zones outside yours. The next pull request restores its Data contract file, and the apply overwrites its Drift.",
     commitTerraformConfirmOutside:
-      "I confirm this for the root module in {environment}.",
+      "I confirm this for the root module {root} in {environment}.",
     commitTerraformUnavailable:
       "The touched Terraform root modules could not be checked.",
     commitTerraformChanged:
@@ -337,7 +337,7 @@ export const deploymentMessages = {
     commitTerraformOutside:
       "{environment}: Ein berührtes Root-Modul hat Handänderungen oder Drift, die Zonen außerhalb Ihrer erreichen. Der nächste Pull Request stellt seine Datenvertrag-Datei wieder her, und das Apply überschreibt seine Drift.",
     commitTerraformConfirmOutside:
-      "Ich bestätige das für das Root-Modul in {environment}.",
+      "Ich bestätige das für das Root-Modul {root} in {environment}.",
     commitTerraformUnavailable:
       "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
     commitTerraformChanged:

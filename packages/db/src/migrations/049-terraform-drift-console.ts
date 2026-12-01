@@ -3,12 +3,14 @@ import { sql, type Kysely } from "kysely";
 export async function up(db: Kysely<unknown>) {
   await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
   // The Azure difference an Adopt Change set takes into the Rule base. The
-  // Deployment pre-checks accept exactly this difference on its resource.
+  // Deployment pre-checks accept exactly this difference on its resource
+  // while the Change set still holds the adopted Rule and objects (adopted).
   await sql`create table drift_adoption (
     set_id uuid primary key references change_set on delete cascade,
     environment_id uuid not null references environment on delete cascade,
     resource_id text not null,
-    difference jsonb not null
+    difference jsonb not null,
+    adopted jsonb not null
   )`.execute(db);
   // What the committer confirmed in the Commit dialog for a touched root
   // module: the reviewed findings whose Drift the apply overwrites.
@@ -71,6 +73,8 @@ export async function up(db: Kysely<unknown>) {
       and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select, insert on terraform_commit_confirmation to %s',principal.name);
+      -- The Commit drops an adoption whose Rule the Change set no longer holds.
+      execute format('grant select, delete on drift_adoption to %s',principal.name);
     end loop;
 
     for principal in select distinct case when a.grantee=0 then 'public'

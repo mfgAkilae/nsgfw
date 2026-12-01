@@ -99,6 +99,7 @@ import {
   terraformContractPath,
   terraformConfirmedDrift,
   driftAdoptions,
+  dropChangedAdoptions,
   type TerraformCommitConfirmation,
   type TerraformCommitRoot,
 } from "./terraform-drift.js";
@@ -1150,7 +1151,7 @@ async function publishReviewedVersion(
       reviewedDraft.memberSteps?.deployed.members ?? [],
       targetMembership(snapshot.base.addresses, snapshot.inventory).members,
     );
-    const adopted = await driftAdoptions(db, request.setId);
+    const adopted = await driftAdoptions(db, request.setId, request.revision);
     const terraformRoots =
       "automatic" in actor
         ? { rows: [], missing: [] }
@@ -1158,8 +1159,12 @@ async function publishReviewedVersion(
             db,
             tenantId,
             request.setId,
+            request.revision,
             reviewed.plan.writes.map((w) => w.resourceId),
             request.terraformConfirmations ?? [],
+            "scheduleId" in actor
+              ? await publisherGrants(db, tenantId, actor)
+              : undefined,
           );
     if (terraformRoots.missing.length)
       return terraformRefusal(terraformRoots.missing);
@@ -1731,8 +1736,10 @@ async function publishReviewedVersion(
             trx,
             tenantId,
             request.setId,
+            request.revision,
             actual.plan.writes.map((w) => w.resourceId),
             request.terraformConfirmations ?? [],
+            "scheduleId" in actor ? grants : undefined,
           );
     if (
       !("automatic" in actor || "scheduleId" in actor) &&
@@ -1815,6 +1822,7 @@ async function publishReviewedVersion(
       await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
         trx,
       );
+    await dropChangedAdoptions(trx, request.setId, request.revision);
     const carryOwed = await publishVersion(
       trx,
       number,

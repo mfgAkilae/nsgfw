@@ -372,7 +372,7 @@ Decided with the map owner in [Prototype: Deployment, Drift and Import views][t3
 - The Rule editor lists the Managed NSGs where the Rule's NSG rules are not deployed yet, with the reason.
 - The inbox gets a row for a failed Deployment, for the committer, the Change set owner and the admins, and one for an open expiry or Emergency Commit pull request.
 - The Versions page keeps its Deployment dots, and the Version detail opens the Deployment view.
-- When a Change set touches a Terraform Environment, the Commit dialog says that each step of the write order is a pull request. It asks to confirm that the next pull request restores a hand-edited Data contract file, and that the apply overwrites Drift in a touched root module. Drift that the Change set adopts needs no confirmation.
+- When a Change set touches a Terraform Environment, the Commit dialog says that each step of the write order is a pull request. It asks to confirm that the next pull request restores a hand-edited Data contract file, and that the apply overwrites Drift in a touched root module. Drift that the Change set adopts needs no confirmation. A schedule keeps the confirmation; when the findings change before the run, the run fails with `terraformConfirmationChanged` and its inbox notice names the root modules.
 - Admin > Environments > a Terraform Environment lists its Data contract files with the revision, when nsgfw last wrote them and when Azure last showed them. A hand edit is flagged with its commit, author and age: the next pull request restores the file after the confirmation in the Commit dialog, and Adopt reads Azure, never the file.
 
 ### Drift

@@ -125,6 +125,7 @@ export function TerraformCommitReview({
                 />
                 {root.path === null
                   ? t("commitTerraformConfirmOutside", {
+                      root: root.root,
                       environment: root.environmentName,
                     })
                   : t("commitTerraformConfirm", {
