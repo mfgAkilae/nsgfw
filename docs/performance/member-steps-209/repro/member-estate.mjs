@@ -1,5 +1,8 @@
 // Issue 209: the #128 Full Estate plus one ARM VNet whose app tier moves
 // between two Managed ASGs. Imports the pinned #128 estate helpers.
+// Issue 230: the variant "app-asgs" adds Rules into the app Zone from blue
+// and from green, so the app Zone's NSG references both ASGs; SPOKES adds
+// that many Zones to the VNet whose NSGs list blue's members.
 import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -86,8 +89,11 @@ export function memberObjects(nics, moved) {
     },
   };
 }
-function observation(nics) {
-  const subnet = (name, prefix) => ({
+const spokeName = (i) => "spoke-" + i;
+/** 10.201.1.0/24 onwards, next to db. */
+const spokePrefix = (i) => `10.201.${i + 1}.0/24`;
+function observation(nics, spokes) {
+  const subnet = (name, prefix, asgUnsupported = false) => ({
     id: subnetOf(name),
     vnetId,
     name,
@@ -97,6 +103,7 @@ function observation(nics) {
     privateEndpointNetworkPolicies: "Enabled",
     privateEndpointIps: [],
     reasons: [],
+    ...(asgUnsupported && { asgUnsupported }),
   });
   return {
     workloadCatalogComplete: true,
@@ -111,7 +118,14 @@ function observation(nics) {
         peerings: [],
       },
     ],
-    subnets: [subnet("app", "10.200.0.0/20"), subnet("db", "10.201.0.0/24")],
+    subnets: [
+      subnet("app", "10.200.0.0/20"),
+      subnet("db", "10.201.0.0/24"),
+      // Spoke NSGs cannot reference the ASGs, so they list blue's IPs.
+      ...Array.from({ length: spokes }, (_, i) =>
+        subnet(spokeName(i), spokePrefix(i), true),
+      ),
+    ],
     networkInterfaces: Array.from({ length: nics + 2 }, (_, i) => ({
       id: nicId(i),
       name: "app-" + String(i).padStart(5, "0"),
@@ -136,9 +150,21 @@ async function insert(db, table, rows) {
 /** `count` Zones as in #128 and `nics` interfaces in asg-blue. Rules let blue
  * reach db on 5432 and green on 1433, so the leaves of blue form the first
  * member step and the joins of green the last. A strict app Zone carries
- * both rules on its own NSG, so each leave bounds each join. */
-export async function seed(db, count, nics, posture = "strict") {
+ * both rules on its own NSG, so each leave bounds each join. Issue 230:
+ * `variant` "app-asgs" lets blue reach app on 9100 and green on 9101;
+ * `spokes` Zones whose subnets support no ASGs each let blue in on 5432,
+ * so their NSGs list blue's IPs and change with the move. */
+export async function seed(
+  db,
+  count,
+  nics,
+  posture = "strict",
+  variant = "base",
+  spokes = 0,
+) {
   assert(nics + 2 <= 4091);
+  assert(["base", "app-asgs"].includes(variant));
+  assert(spokes >= 0 && spokes <= 254);
   const zones = Array.from({ length: count }, (_, i) => ({
     id: "z" + i,
     name: "Zone " + i,
@@ -158,7 +184,10 @@ export async function seed(db, count, nics, posture = "strict") {
     },
   }));
   const app = memberZone("app", "10.200.0.0/20", posture),
-    data = memberZone("db", "10.201.0.0/24", "destination-enforced");
+    data = memberZone("db", "10.201.0.0/24", "destination-enforced"),
+    spokeZones = Array.from({ length: spokes }, (_, i) =>
+      memberZone(spokeName(i), spokePrefix(i), "destination-enforced"),
+    );
   const addresses = Array.from({ length: count / 2 }, (_, i) => ({
     id: "a" + i,
     name: "Address " + i,
@@ -170,20 +199,36 @@ export async function seed(db, count, nics, posture = "strict") {
   );
   const { blue, green } = memberObjects(nics, false);
   const base = ruleBaseSchema.parse({
-    zones: [...zones, app, data],
+    zones: [...zones, app, data, ...spokeZones],
     addresses: [...addresses, blue, green],
     rules: [
       ...rules,
       { ...rule("r-blue", ["blue"], ["db"]), service: ["pg"] },
       { ...rule("r-green", ["green"], ["db"]), service: ["sql"] },
+      ...(variant === "app-asgs"
+        ? [
+            { ...rule("r-blue-app", ["blue"], ["app"]), service: ["metrics"] },
+            { ...rule("r-green-app", ["green"], ["app"]), service: ["jobs"] },
+          ]
+        : []),
+      ...(spokes
+        ? [
+            {
+              ...rule("r-spokes", ["blue"], spokeZones.map((z) => z.id)),
+              service: ["pg"],
+            },
+          ]
+        : []),
     ],
     services: [
       { kind: "service", id: "pg", name: "pg", protocol: "tcp", ports: { from: 5432, to: 5432 } },
       { kind: "service", id: "sql", name: "sql", protocol: "tcp", ports: { from: 1433, to: 1433 } },
+      { kind: "service", id: "metrics", name: "metrics", protocol: "tcp", ports: { from: 9100, to: 9100 } },
+      { kind: "service", id: "jobs", name: "jobs", protocol: "tcp", ports: { from: 9101, to: 9101 } },
     ],
     serviceGroups: [],
   });
-  const snapshotNetwork = observation(nics);
+  const snapshotNetwork = observation(nics, spokes);
   const inventory = {
     applicationGatewayV2SubnetIds: [],
     outsideZonePrefixes: [],
@@ -210,6 +255,9 @@ export async function seed(db, count, nics, posture = "strict") {
         region: s.region,
         privateEndpointIps: [],
         privateEndpointNetworkPolicies: "Enabled",
+        // As the inventory poll states it, so the Deployed NSGs reference
+        // the Managed ASGs as the Preview's do (issue 230).
+        ...(variant === "app-asgs" && { asgUnsupported: !!s.asgUnsupported }),
       })),
     ],
   };
@@ -218,13 +266,15 @@ export async function seed(db, count, nics, posture = "strict") {
   console.log(
     JSON.stringify({
       phase: "seed translation",
-      zones: count + 2,
+      zones: count + 2 + spokes,
       nics,
       posture,
+      variant,
+      spokes,
       ms: performance.now() - start,
     }),
   );
-  assert.equal(snapshot.nsgs.length, count + 2);
+  assert.equal(snapshot.nsgs.length, count + 2 + spokes);
   const deployed = versionWriteState(snapshot);
   await session(db, "publisher");
   const now = new Date();
@@ -327,7 +377,14 @@ export async function seed(db, count, nics, posture = "strict") {
         kind: "asg",
         resource_id: asgId(name),
         value: JSON.stringify(asg(name)),
-        arm_state: JSON.stringify({ kind: "asg", location: region, tags: {} }),
+        // Issue 230: with the tool's marker the variant's ASGs count as
+        // deployed by the tool, not as adopted ones still to be marked.
+        arm_state: JSON.stringify({
+          kind: "asg",
+          location: region,
+          tags:
+            variant === "app-asgs" ? { "nsgfw-managed-by": "bench" } : {},
+        }),
         confirmed_at: now,
       })),
       ...Array.from({ length: nics + 2 }, (_, i) => {

@@ -3,6 +3,7 @@ import {
   planWrites,
   remainingSettleTimes,
   type NicMembership,
+  type WriteState,
 } from "../src/index.js";
 import { planShape } from "./member-barriers.js";
 import { memberMove } from "./member-scale.js";
@@ -141,5 +142,61 @@ it("lets a later plan wait a Settle time after a recent barrier, as after the wr
   expect([...waits.keys()].sort()).toEqual(writes.map((w) => w.id).sort());
   expect(new Set(waits.values())).toEqual(
     new Set([succeededAt.getTime() + 10_000]),
+  );
+});
+
+// Issue 230: the NSG writes a member step holds back wait for the first-step
+// writes, and hold back the last-step writes, through barriers too.
+
+const spoke = (i: number) => "nsg:spoke-" + String(i);
+
+it("states the NSG writes a member step holds back as barriers on both sides", () => {
+  const { deployed, target, facts } = memberMove(12, "realistic", "", 3);
+  const plan = planWrites(deployed, target, facts);
+  expect(
+    plan.barriers
+      .map(({ before, after, wait }) => [before, after, wait])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ).toEqual(
+    [
+      [range(12).map(nic1), range(3).map(spoke), "settle"],
+      [range(3).map(spoke), range(12).map(nic2), "settle"],
+      [range(12).map(nic1), range(12).map(nic2), "settle"],
+    ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  );
+  expect(plan.edges).toEqual([]);
+  expect(new Set(plan.barriers.map((b) => b.id)).size).toBe(3);
+  expect(plan.steps).toEqual([
+    range(12).map(nic1),
+    range(3).map(spoke),
+    range(12).map(nic2),
+  ]);
+  expect(planShape(plan)).toEqual(
+    planShape(referencePlanWrites(deployed, target, facts)),
+  );
+});
+
+it("waits the private endpoint Settle time behind held NSG writes of private endpoint subnets", () => {
+  const { deployed, target, facts } = memberMove(12, "realistic", "", 3);
+  const endpoints = (subnets: WriteState["subnets"]) =>
+    subnets.map((s) =>
+      /spoke-[01]$/.test(s.subnetId) ? { ...s, hasPrivateEndpoint: true } : s,
+    );
+  const before = { ...deployed, subnets: endpoints(deployed.subnets) },
+    after = { ...target, subnets: endpoints(target.subnets) };
+  const plan = planWrites(before, after, facts);
+  expect(
+    plan.barriers.flatMap(({ before, after, wait }) =>
+      before[0]?.startsWith("nsg:") ? [[before, after, wait]] : [],
+    ),
+  ).toEqual([
+    [[spoke(0), spoke(1)], range(12).map(nic2), "privateEndpointSettle"],
+  ]);
+  // One NSG before twelve writes lists no more writes as edges.
+  expect(plan.edges.map((e) => [e.before, e.after, e.wait])).toEqual(
+    range(12).map((i) => [spoke(2), nic2(i), "settle"]),
+  );
+  expect(planShape(plan)).toEqual(
+    planShape(referencePlanWrites(before, after, facts)),
   );
 });

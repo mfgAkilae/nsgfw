@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
@@ -6,6 +7,7 @@ import {
   planWrites,
   pinnedAsgMembers,
   remainingSettleDependencies,
+  type WriteBarrier,
   type WriteEdge,
   type RecentWrite,
   WriteOrderError,
@@ -52,6 +54,32 @@ export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 // ordinary resource writes prove the worker actually materialized a plan.
 export const hasDeploymentPlan = sql`(d.write_order_recorded or exists(select from arm_resource_write planned
   where (planned.environment_id,planned.version)=(d.environment_id,d.version) and planned.id not like 'overwrite/%'))`;
+/** Issue 230: a barrier is a row of the Environment of the writes after it.
+ * NSG and subnet writes after one barrier can belong to several; each gets a
+ * row named by the barrier and its Environment. */
+export function barrierRows(
+  barrier: Pick<WriteBarrier, "id" | "after">,
+  owner: (write: string) => string | undefined,
+) {
+  const byOwner = new Map<string, string[]>();
+  for (const after of barrier.after) {
+    const env = owner(after);
+    if (!env) throw new Error("Member-step barrier without Environment.");
+    byOwner.set(env, [...(byOwner.get(env) ?? []), after]);
+  }
+  return [...byOwner].map(([env, after]) => ({
+    id:
+      byOwner.size === 1
+        ? barrier.id
+        : "barrier:" +
+          createHash("sha256")
+            .update(JSON.stringify([barrier.id, env]))
+            .digest("hex")
+            .slice(0, 32),
+    owner: env,
+    after,
+  }));
+}
 export function plannedArmTarget(
   value:
     | TranslationSnapshot["nsgs"][number]
@@ -603,10 +631,15 @@ export async function prepareDeployment(
         ? []
         : [{ id: w.dependencyId, version: w.dependencyVersion }],
     );
+    // A barrier after NSG or subnet writes succeeded with the last of them,
+    // which stand here themselves; as a member write it would move the
+    // Settle floor of every write past them (issue 230).
     const recent = await sql<
       RecentWrite & { version: number }
     >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
       where e.tenant_id=${tenant} and w.version<=${planVersion} and w.confirmed_at is not null and
+        not (w.kind=${memberBarrier} and exists(select from jsonb_array_elements(w.dependencies) d
+          where d->>'id' like 'nsg:%' or d->>'id' like 'subnet:%')) and
         (w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'
         or (w.version,w.id) in (select version,id from jsonb_to_recordset(${JSON.stringify(predecessors)}::jsonb) p(version int,id text)))`.execute(
       trx,
@@ -733,38 +766,48 @@ export async function prepareDeployment(
     };
     for (const { before, after, wait, crossings } of plan.edges)
       addDependency(after, dependency(before, wait, crossings));
+    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
+      members.get(write.id)?.environmentId ??
+      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
+        write.resourceId.toLowerCase(),
+      )?.environmentId ??
+      owners.get(write.resourceId.toLowerCase())?.environment_id;
     // Issue 221: a barrier is a row of the Environment of the writes after
     // it. It waits for the writes before it to succeed, and the writes after
     // it wait the Settle time from the latest of them.
     const positions = new Map(plan.writes.map((w, i) => [w.id, i]));
-    const barriers = plan.barriers.map((barrier) => {
-      const owner = members.get(barrier.after[0] ?? "")?.environmentId;
-      if (!owner) throw new Error("Member-step barrier without Environment.");
-      let position = Number.POSITIVE_INFINITY;
-      for (const after of barrier.after) {
-        addDependency(after, dependency(barrier.id, barrier.wait, []));
-        position = Math.min(position, positions.get(after) ?? 0);
-      }
-      return {
-        region: null,
-        previous_value: null,
-        due_at: null,
-        legacy_settle: null,
-        scopes: ["environment:" + owner],
-        environment_id: owner,
-        id: barrier.id,
-        position,
-        terraform_step: null,
-        resource_id: barrier.id,
-        kind: memberBarrier,
-        target: null,
-        engine_value: null,
-        member_baseline: null,
-        dependencies: barrier.before.map((before) =>
-          dependency(before, "succeeded", []),
-        ),
-      };
-    });
+    const planned = new Map(plan.writes.map((w) => [w.id, w]));
+    const barriers = plan.barriers.flatMap((barrier) =>
+      barrierRows(barrier, (id) => {
+        const write = planned.get(id);
+        return write && ownerOfWrite(write);
+      }).map(({ id, owner, after }) => {
+        let position = Number.POSITIVE_INFINITY;
+        for (const write of after) {
+          addDependency(write, dependency(id, barrier.wait, []));
+          position = Math.min(position, positions.get(write) ?? 0);
+        }
+        return {
+          region: null,
+          previous_value: null,
+          due_at: null,
+          legacy_settle: null,
+          scopes: ["environment:" + owner],
+          environment_id: owner,
+          id,
+          position,
+          terraform_step: null,
+          resource_id: id,
+          kind: memberBarrier,
+          target: null,
+          engine_value: null,
+          member_baseline: null,
+          dependencies: barrier.before.map((before) =>
+            dependency(before, "succeeded", []),
+          ),
+        };
+      }),
+    );
     const terraformSteps = new Map(
       plan.steps.flatMap((step, index) =>
         step.map((id) => [id, index] as const),
@@ -786,12 +829,6 @@ export async function prepareDeployment(
     const afterDeletion = new Set(
       plan.edges.flatMap((e) => (deferred.has(e.before) ? [e.after] : [])),
     );
-    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
-      members.get(write.id)?.environmentId ??
-      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
-        write.resourceId.toLowerCase(),
-      )?.environmentId ??
-      owners.get(write.resourceId.toLowerCase())?.environment_id;
     const lastSteps = new Map<string, number>();
     for (const write of plan.writes) {
       const owner = ownerOfWrite(write);
