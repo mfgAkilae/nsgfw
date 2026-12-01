@@ -1012,6 +1012,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "051-pe-dualstack-adopt",
         "052-terraform-managed-asg",
         "053-member-barriers",
+        "054-recovery-automerge",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

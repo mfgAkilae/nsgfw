@@ -5,6 +5,8 @@ grant update(status,attempts,due_at) on alert_delivery to :"worker_role";
 grant select on kysely_migration to :"worker_role", :"api_role";
 grant select, insert, update on terraform_stage to :"worker_role";
 grant select(environment_id,version,position,pull,status) on terraform_stage to :"api_role";
+grant select, insert, update, delete on terraform_recovery_pull to :"worker_role";
+grant select on terraform_recovery_pull to :"api_role";
 grant select on terraform_contract_check, terraform_contract_file to :"worker_role", :"api_role";
 grant select, update(consumed,position,error) on terraform_overwrite to :"worker_role";
 grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor) on terraform_overwrite to :"api_role";

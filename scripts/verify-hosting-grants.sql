@@ -47,7 +47,9 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE'),
       ('emergency_commit','SELECT'),('emergency_commit','INSERT'),
       ('drift_adoption','SELECT'),('drift_adoption','INSERT'),('drift_adoption','DELETE'),
-      ('terraform_commit_confirmation','SELECT'),('terraform_commit_confirmation','INSERT')) as needed(tbl,priv)
+      ('terraform_commit_confirmation','SELECT'),('terraform_commit_confirmation','INSERT'),
+      ('terraform_recovery_pull','SELECT'),('terraform_recovery_pull','INSERT'),
+      ('terraform_recovery_pull','UPDATE'),('terraform_recovery_pull','DELETE')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok

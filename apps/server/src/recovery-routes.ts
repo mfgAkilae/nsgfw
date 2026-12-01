@@ -2,6 +2,7 @@ import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { sql } from "kysely";
 import {
+  armedPullRequests,
   auditTransaction,
   recoveryWorkspace,
   recoveryStatus,
@@ -151,7 +152,13 @@ export function recoveryRoutes(
     const browser = await session(request);
     if (!options || !browser) return reply.code(401).send();
     if (!browser.instanceAdmin) return reply.code(403).send();
-    const workspace = await recoveryWorkspace(options.db, options.tenantId);
+    const [workspace, armed] = await Promise.all([
+      recoveryWorkspace(options.db, options.tenantId),
+      armedPullRequests(options.db, options.tenantId).catch(() => {
+        request.log.warn("Armed pull requests unavailable.");
+        return null;
+      }),
+    ]);
     const handovers = [];
     for (const h of workspace.handovers) {
       let resources: string[] | null = null;
@@ -181,7 +188,7 @@ export function recoveryRoutes(
         resources,
       });
     }
-    return { ...workspace, handovers };
+    return { ...workspace, handovers, armedPullRequests: armed };
   });
   app.post<{ Body: { reason: string } }>(
     "/api/instance/recovery",

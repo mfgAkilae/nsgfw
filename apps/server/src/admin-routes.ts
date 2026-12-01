@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  armedPullRequests,
   permissionHealth,
   jobHealth,
   instanceSettings,
@@ -87,13 +88,17 @@ export function adminRoutes(
     const { grants } = actor(req);
     const problems = await permissionHealth(db, tenantId, grants);
     if (!hasRole(grants, "viewer", ["instance"])) return { problems };
-    const [settings, jobs, certificate, asgPairs] = await Promise.all([
+    const [settings, jobs, certificate, armed, asgPairs] = await Promise.all([
       instanceSettings(db, tenantId, accessContact),
       jobHealth(db).catch(() => {
         req.log.warn("Job health unavailable.");
         return null;
       }),
       certificateHealth(options.certificatePath),
+      armedPullRequests(db, tenantId).catch(() => {
+        req.log.warn("Armed pull requests unavailable.");
+        return null;
+      }),
       ruleBaseAsgPairs(db),
     ]);
     return {
@@ -101,6 +106,7 @@ export function adminRoutes(
       alertConfigured: settings.alertChannel !== null,
       jobs,
       certificate,
+      armedPullRequests: armed,
       asgPairs,
     };
   });

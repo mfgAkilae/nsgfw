@@ -21,6 +21,7 @@ import {
 } from "@nsgfw/db";
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
+import { mergedInRecovery, releaseRecoveryPull } from "./terraform-recovery.js";
 import {
   aheadWrites,
   ipv6CopyRefusal,
@@ -81,6 +82,8 @@ const foreignMergeFailure =
   "The merged Overwrite pull request holds changes nsgfw did not write.";
 const unverifiedMergeFailure =
   "The merged Overwrite pull request could not be verified: ";
+const recoveryMergeFailure =
+  "The Overwrite pull request merged during Recovery mode.";
 
 /**
  * Overwrite in Terraform mode is a pull request that writes the Deployed state
@@ -422,6 +425,7 @@ async function publishOverwrite(
   let observed = await git.pullRequest(settings, pull.number);
   let rejection: string | undefined;
   if (observed.state === "open") {
+    await releaseRecoveryPull(trx, env, stage);
     const foreign = observed.headSha !== expectedHead;
     try {
       if (foreign) throw new OverwriteRejected(foreignHeadFailure);
@@ -451,16 +455,15 @@ async function publishOverwrite(
     }
   }
   if (observed.state === "merged")
-    rejection = await mergeRejection(
-      git,
-      settings,
-      stage,
-      expectedHead,
-      observed,
-    );
+    rejection =
+      (await mergeRejection(git, settings, stage, expectedHead, observed)) ??
+      ((await mergedInRecovery(trx, env, stage, observed))
+        ? recoveryMergeFailure
+        : undefined);
   const failed = observed.state === "merged" && rejection !== undefined;
   // The receipt keeps the head nsgfw wrote, whatever the provider reports.
-  await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
+  const receipt = { ...observed, headSha: expectedHead };
+  await sql`update terraform_stage set pull=${JSON.stringify(rejection === recoveryMergeFailure ? { ...receipt, recoveryMerge: true } : receipt)}::jsonb,
     status=${failed ? "closed" : observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,

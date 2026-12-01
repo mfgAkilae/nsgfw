@@ -18,6 +18,8 @@ export const deploymentMessages = {
     depPullClosed: "Closed",
     depPullForeignMerge:
       "Merged with changes this step did not publish. Review the repository.",
+    depPullRecoveryMerge:
+      "Merged during Recovery mode. The apply shows as Drift.",
     deployments: "Deployments",
     depHistory: "Deployment history",
     driftTab: "Drift",
@@ -209,6 +211,8 @@ export const deploymentMessages = {
     depPullClosed: "Geschlossen",
     depPullForeignMerge:
       "Mit Änderungen gemergt, die dieser Step nicht veröffentlicht hat. Prüfe das Repository.",
+    depPullRecoveryMerge:
+      "Im Recovery-Modus gemergt. Der Apply erscheint als Drift.",
     deployments: "Deployments",
     depHistory: "Deployment-Verlauf",
     driftTab: "Drift",

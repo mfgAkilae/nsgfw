@@ -4,6 +4,11 @@ import {
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
 import {
+  mergedInRecovery,
+  recoveryMergeFailure,
+  releaseRecoveryPull,
+} from "./terraform-recovery.js";
+import {
   armDifferences,
   armMatches,
   ipv6OnlyAsgs,
@@ -1173,6 +1178,7 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    await releaseRecoveryPull(trx, env, stage);
     // Azure DevOps auto-complete has no head guard and survives a push.
     const moved = observed.headSha !== expectedHead;
     if (moved)
@@ -1204,20 +1210,23 @@ export async function terraformStep(
       observed = await git.pullRequest(settings, observed.number);
     }
   }
-  const foreign = await foreignMerge(
-    settings,
-    git,
-    active,
-    observed,
-    expectedHead,
-  );
+  const foreign =
+    (await foreignMerge(settings, git, active, observed, expectedHead)) ??
+    ((await mergedInRecovery(trx, env, active, observed))
+      ? recoveryMergeFailure
+      : undefined);
   rejection = foreign ?? rejection;
   const status = foreign ? "closed" : observed.state;
+  const receipt = foreign
+    ? foreign === recoveryMergeFailure
+      ? { ...observed, recoveryMerge: true }
+      : observed
+    : { ...observed, headSha: expectedHead };
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =
     !active.pull && !(active.version === job.version && batchExempt);
-  await sql`update terraform_stage set pull=${JSON.stringify(foreign ? observed : { ...observed, headSha: expectedHead })}::jsonb,
+  await sql`update terraform_stage set pull=${JSON.stringify(receipt)}::jsonb,
     opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,

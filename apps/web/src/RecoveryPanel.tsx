@@ -9,6 +9,47 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useText } from "./messages.js";
 import { request, type RecoveryStatus, type Session } from "./session.js";
 
+export type ArmedPullRequest = {
+  environmentId: string;
+  environmentName: string;
+  number: number;
+  url: string;
+  error: string | null;
+};
+
+export function ArmedPullRequests({
+  pulls,
+}: {
+  pulls: ArmedPullRequest[] | null | undefined;
+}) {
+  const t = useText();
+  if (pulls === null)
+    return (
+      <section>
+        <h4>{t("recoveryArmedPulls")}</h4>
+        <p>{t("recoveryArmedUnread")}</p>
+      </section>
+    );
+  if (!pulls?.length) return null;
+  return (
+    <section>
+      <h4>{t("recoveryArmedPulls")}</h4>
+      <p>{t("recoveryArmedHelp")}</p>
+      <ul>
+        {pulls.map((pull) => (
+          <li key={pull.environmentId + "/" + String(pull.number)}>
+            <strong>{pull.environmentName}</strong> ·{" "}
+            <a href={pull.url} target="_blank" rel="noreferrer">
+              #{pull.number}
+            </a>
+            {pull.error && " · " + pull.error}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function RecoveryPanel({
   canStart = false,
   handoversOnly = false,
@@ -84,6 +125,7 @@ export function RecoveryPanel({
           zones: string[];
           resources: string[] | null;
         }[];
+        armedPullRequests: ArmedPullRequest[] | null;
       }>,
   });
   const [shutDown, setShutDown] = useState(false),
@@ -245,6 +287,9 @@ export function RecoveryPanel({
             )
           )}
         </dl>
+      )}
+      {canStart && (
+        <ArmedPullRequests pulls={workspace.data?.armedPullRequests} />
       )}
       {canStart && workspace.data?.identity && (
         <fieldset>
