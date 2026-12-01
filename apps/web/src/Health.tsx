@@ -1,4 +1,8 @@
-import { RecoveryPanel } from "./RecoveryPanel.js";
+import {
+  ArmedPullRequests,
+  RecoveryPanel,
+  type ArmedPullRequest,
+} from "./RecoveryPanel.js";
 import { useQuery } from "@tanstack/react-query";
 import { useIntl } from "react-intl";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -36,6 +40,7 @@ type Readiness = {
   jobs?:
     | { name: string; retrying: number; failed: number; stalled: number }[]
     | null;
+  armedPullRequests?: ArmedPullRequest[];
 };
 
 function useReadiness(grants: AccessGrant[]) {
@@ -61,6 +66,7 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
     data?.problems.length ||
     data?.jobs?.length ||
     data?.jobs === null ||
+    data?.armedPullRequests?.length ||
     data?.alertConfigured === false ||
     (certificate &&
       certificate !== "valid" &&
@@ -203,6 +209,7 @@ export function Health({
         <p>{t("healthRotateCertificate")}</p>
       )}
       {data?.jobs === null && <p>{t("healthReadJobs")}</p>}
+      <ArmedPullRequests pulls={data?.armedPullRequests ?? []} />
       {jobProblems.map(([field, label]) => {
         const affected = data?.jobs?.filter((job) => job[field] > 0);
         if (!affected?.length) return null;

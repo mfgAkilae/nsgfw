@@ -22,7 +22,7 @@ import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { commitPrecheck } from "../src/deployment-precheck.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
-import { azureDevOpsFake } from "./azure-devops-fake.js";
+import { azureDevOpsFake, reviewerPolicy } from "./azure-devops-fake.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
 import {
   allowCommit,
@@ -2051,3 +2051,311 @@ it("confirms a Terraform difference in Recovery mode instead of a single-resourc
     expect.objectContaining({ subject: nsg, result: difference.revision }),
   ]);
 }, 60_000);
+
+async function startRecoveryMode() {
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/instance/recovery",
+    headers: { origin },
+    cookies: await session(randomUUID()),
+    payload: { reason: "restore drill" },
+  });
+  expect(response.statusCode, response.body).toBe(204);
+}
+
+// What the Recovery view and Health show as still armed.
+async function armedPullRequests() {
+  const cookies = await session(randomUUID());
+  const views = await Promise.all(
+    ["/api/instance/recovery/workspace", "/api/health/readiness"].map(
+      async (url) => {
+        const response = await app.inject({ url, cookies });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{ armedPullRequests?: unknown }>()
+          .armedPullRequests;
+      },
+    ),
+  );
+  expect(views[1]).toEqual(views[0]);
+  return views[0];
+}
+
+it("withdraws auto-merge from an open GitHub stage when Recovery mode starts, retries a refused withdrawal and distrusts a merge in the mode", async () => {
+  const scenario = await deployed();
+  const { fake, git, pulls, revisions, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-recovery", "Recovery opening", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  for (
+    let run = 0;
+    run < 5 && !git.mergeWhenAllowed.mock.calls.some(([, pr]) => pr === 2);
+    run++
+  )
+    await terraform.deploy(tenantId, envId);
+  const pull = pulls.get(2);
+  const bytes = git.publish.mock.calls[1]?.[1].files.get(path);
+  if (pull?.state !== "open" || !bytes)
+    throw new Error("Missing open Version 2 pull request");
+
+  await startRecoveryMode();
+  // GitHub refuses the first withdrawal.
+  git.cancelAutoMerge.mockRejectedValueOnce(
+    new Error("Resource not accessible by integration"),
+  );
+  expect(await terraform.due()).toContainEqual({
+    id: envId,
+    tenant_id: tenantId,
+  });
+  await terraform.deploy(tenantId, envId);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.objectContaining({ owner: "test" }),
+    2,
+  );
+  expect(await audit("withdrawAutoMerge")).toEqual([]);
+  expect(await armedPullRequests()).toEqual([
+    {
+      environmentId: envId,
+      environmentName: "Versions",
+      number: 2,
+      url: pull.url,
+      error: "Resource not accessible by integration",
+    },
+  ]);
+
+  // The worker retries until GitHub withdraws the request.
+  await terraform.deploy(tenantId, envId);
+  expect(git.cancelAutoMerge).toHaveBeenCalledTimes(2);
+  expect(await audit("withdrawAutoMerge")).toEqual([
+    { subject: pull.url, result: "withdrawn", actorId: "nsgfw" },
+  ]);
+  expect(await armedPullRequests()).toEqual([]);
+  expect(await terraform.due()).not.toContainEqual({
+    id: envId,
+    tenant_id: tenantId,
+  });
+  await terraform.deploy(tenantId, envId);
+  expect(git.cancelAutoMerge).toHaveBeenCalledTimes(2);
+
+  // Someone merges the pull request in the mode, and the pipeline applies it.
+  Object.assign(pull, { state: "merged", mergedAt: new Date().toISOString() });
+  revisions.set("main", new Map([[path, bytes]]));
+  apply(fake, bytes);
+  fake.changes(nsg);
+  await terraform.deploy(tenantId, envId);
+  await sql`update instance_recovery set since=null,reason=null`.execute(db);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(await deployment()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged during Recovery mode.",
+  });
+  const reader = await session(randomUUID());
+  expect(
+    (
+      await app.inject({
+        url: "/api/deployments/" + envId + "/2",
+        cookies: reader,
+      })
+    ).json(),
+  ).toMatchObject({
+    terraformPullRequests: [
+      { number: 2, status: "closed", foreignMerge: true },
+    ],
+  });
+  const checkpoint = await sql<{ version: string }>`
+    select arm_state->'tags'->>'nsgfw-version' as version from deployed_state
+    where environment_id=${envId} and kind='nsg'`.execute(db);
+  expect(checkpoint.rows).toEqual([{ version: "1" }]);
+  // Its apply shows as Drift against the Deployed state.
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect((await report(reader)).resources).toContainEqual(
+    expect.objectContaining({ resourceId: nsg, deploymentMode: "Terraform" }),
+  );
+}, 90_000);
+
+it("fails an Overwrite pull request that someone merges in Recovery mode", async () => {
+  const scenario = await deployed();
+  const { fake, git, pulls, terraform, owner } = scenario;
+  const root = await editedRoot(scenario);
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  for (
+    let run = 0;
+    run < 5 && !git.mergeWhenAllowed.mock.calls.some(([, pr]) => pr === 2);
+    run++
+  )
+    await terraform.deploy(tenantId, envId);
+  const pull = pulls.get(2);
+  const restored = git.publish.mock.calls[1]?.[1].files.get(path);
+  if (pull?.state !== "open" || !restored)
+    throw new Error("Missing open Overwrite pull request");
+
+  await startRecoveryMode();
+  await terraform.deploy(tenantId, envId);
+  expect(await audit("withdrawAutoMerge")).toEqual([
+    { subject: pull.url, result: "withdrawn", actorId: "nsgfw" },
+  ]);
+  Object.assign(pull, { state: "merged", mergedAt: new Date().toISOString() });
+  apply(fake, restored);
+  await sql`update instance_recovery set since=null,reason=null`.execute(db);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(await session(randomUUID()))).overwrite).toMatchObject({
+    status: "failed",
+    number: 2,
+    error: "The Overwrite pull request merged during Recovery mode.",
+  });
+  expect(await audit("terraformOverwrite")).toEqual([
+    {
+      subject: path,
+      result: "closed",
+      actorId: "nsgfw",
+    },
+  ]);
+}, 90_000);
+
+it("withdraws auto-complete from an Azure DevOps Overwrite pull request in Recovery mode and leaves it to the next run after the mode", async () => {
+  const { fake, devops, terraform, drift } =
+    await terraformEnvironment("AzureDevOps");
+  const actor = randomUUID();
+  const owner = await session(actor);
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-drift", "Terraform drift", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  for (
+    let run = 0;
+    run < 5 && devops.pulls.get(1)?.status !== "completed";
+    run++
+  )
+    await terraform.deploy(tenantId, envId);
+  const step = devops.pulls.get(1)?.lastMergeCommit?.commitId;
+  const bytes = step && devops.file(step, path);
+  if (!step || !bytes) throw new Error("Missing completed step");
+  apply(fake, bytes);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(await deployment()).toMatchObject({ status: "deployed" });
+
+  // A reviewed hand edit, restored by an Overwrite that waits for a reviewer.
+  await drift.observe(tenantId, envId);
+  const contract = JSON.parse(bytes) as Contract;
+  nsgEntry(contract).flushConnection = true;
+  const tree = new Map(
+    devops.files(step).map((file) => [
+      file,
+      {
+        mode: "100644",
+        objectId: devops.blob(devops.file(step, file) ?? ""),
+      },
+    ]),
+  );
+  tree.set(path, {
+    mode: "100644",
+    objectId: devops.blob(JSON.stringify(contract, null, 2) + "\n"),
+  });
+  devops.refs.set(
+    "refs/heads/main",
+    devops.commit(tree, [step], "Hand edit", "J. Doe"),
+  );
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const root = await rootOf(owner);
+  devops.policies.push({
+    isEnabled: true,
+    isBlocking: true,
+    type: { id: reviewerPolicy },
+    settings: { minimumApproverCount: 1 },
+  });
+  devops.control.policiesSatisfied = false;
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  for (let run = 0; run < 5 && !devops.pulls.get(2)?.autoCompleteSetBy; run++)
+    await terraform.deploy(tenantId, envId);
+  const pull = devops.pulls.get(2);
+  expect(pull).toMatchObject({
+    status: "active",
+    autoCompleteSetBy: { id: devops.identity },
+  });
+  if (!pull) throw new Error("Missing Overwrite pull request");
+  const url =
+    "https://dev.azure.com/contoso/Network%20Platform/_git/landing%20zones/pullrequest/2";
+
+  await startRecoveryMode();
+  await terraform.deploy(tenantId, envId);
+  expect(pull.autoCompleteSetBy).toBeUndefined();
+  expect(
+    devops.requests.some(
+      (request) =>
+        request.method === "PATCH" &&
+        (request.body as { autoCompleteSetBy?: { id?: string } })
+          .autoCompleteSetBy?.id === "00000000-0000-0000-0000-000000000000",
+    ),
+  ).toBe(true);
+  expect(await audit("withdrawAutoMerge")).toEqual([
+    { subject: url, result: "withdrawn", actorId: "nsgfw" },
+  ]);
+  expect(await armedPullRequests()).toEqual([]);
+  // The reviewer approves in the mode; nothing completes the pull request.
+  devops.satisfyPolicies();
+  expect(pull.status).toBe("active");
+
+  // An admin ends the mode with a fresh sign-in.
+  await restartServer("app", {
+    identityProvider: {
+      authorizationUrl: () => Promise.resolve("https://identity.invalid"),
+      redeem: () =>
+        Promise.resolve({
+          objectId: actor,
+          tenantId,
+          roles: ["InstanceAdmin"],
+          displayName: "Recovery admin",
+          authTime: Math.floor(Date.now() / 1000),
+        }),
+    },
+  });
+  const admin = await session(actor);
+  const { since } = (
+    await app.inject({ url: "/api/instance/recovery", cookies: admin })
+  ).json<{ since: string }>();
+  const end = await app.inject({
+    method: "POST",
+    url: "/api/instance/recovery/end",
+    headers: { origin, prefer: "interactive" },
+    cookies: admin,
+    payload: { reason: "Checked each resource", since },
+  });
+  expect(end.statusCode, end.body).toBe(428);
+  const callback = await app.inject({
+    url:
+      "/auth/callback?state=" +
+      end.json<{ state: string }>().state +
+      "&code=offline",
+    cookies: {
+      ...admin,
+      ...Object.fromEntries(end.cookies.map((c) => [c.name, c.value])),
+    },
+  });
+  expect(callback.headers.location).toContain("/done");
+  const reader = await session(actor);
+  expect(
+    (
+      await app.inject({ url: "/api/instance/recovery", cookies: reader })
+    ).json(),
+  ).toMatchObject({ mode: "normal" });
+  // Ending the mode does not set auto-complete again.
+  expect(pull).toMatchObject({ status: "active" });
+  expect(pull.autoCompleteSetBy).toBeUndefined();
+
+  // The next Deployment run decides, as after any Commit.
+  await terraform.deploy(tenantId, envId);
+  expect(pull.status).toBe("completed");
+  const merge = pull.lastMergeCommit?.commitId;
+  const restored = merge && devops.file(merge, path);
+  if (!restored) throw new Error("Missing restored Data contract");
+  apply(fake, restored);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect((await rootOf(reader)).overwrite).toMatchObject({
+    status: "observed",
+    number: 2,
+  });
+}, 90_000);

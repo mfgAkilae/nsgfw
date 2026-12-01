@@ -23,6 +23,7 @@ import {
   type TerraformBootstrapReceipt,
 } from "@nsgfw/db";
 import { terraformStep } from "./terraform-stages.js";
+import { withdrawAutoMerge, withdrawalsDue } from "./terraform-recovery.js";
 import {
   TerraformMembershipChanged,
   terraformMembership,
@@ -106,7 +107,10 @@ export function terraformGithubJobs(
 ) {
   return {
     async due() {
-      if ((await recoveryStatus(db)).mode !== "normal") return [];
+      const recovery = await recoveryStatus(db);
+      if (recovery.since)
+        return (await withdrawalsDue(db, tenant, git.providers)).rows;
+      if (recovery.mode !== "normal") return [];
       const { rows } = await sql<{ id: string; tenant_id: string }>`
         select id,tenant_id from environment where tenant_id=${tenant}
         and deployment_mode='Terraform'
@@ -136,6 +140,17 @@ export function terraformGithubJobs(
     },
     async deploy(requestTenant: string, id: string) {
       if (requestTenant !== tenant) return;
+      if ((await recoveryStatus(db)).since) {
+        const [entry] = await environmentCatalog(db, tenant, id);
+        const settings = entry?.environment.terraform;
+        if (
+          settings &&
+          (!git.providers ||
+            git.providers.includes(repositoryProvider(settings)))
+        )
+          await withdrawAutoMerge(db, tenant, id, settings, git);
+        return;
+      }
       await withDeploymentLease(
         db,
         tenant,

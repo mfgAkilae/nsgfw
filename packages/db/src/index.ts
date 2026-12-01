@@ -83,6 +83,7 @@ import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
 import * as terraformDriftConsole from "./migrations/049-terraform-drift-console.js";
+import * as recoveryAutoMerge from "./migrations/054-recovery-automerge.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -269,6 +270,7 @@ const migrations = {
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
   "049-terraform-drift-console": terraformDriftConsole,
+  "054-recovery-automerge": recoveryAutoMerge,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -354,6 +356,7 @@ export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";
 export * from "./terraform-drift.js";
+export { armedPullRequests } from "./terraform-recovery.js";
 export {
   findingKey,
   blockingEffect,

@@ -3,6 +3,11 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
+import {
+  mergedInRecovery,
+  recoveryMergeFailure,
+  releaseRecoveryPull,
+} from "./terraform-recovery.js";
 import { armDifferences, armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
@@ -749,6 +754,7 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    await releaseRecoveryPull(trx, env, stage);
     // Azure DevOps auto-complete has no head guard and survives a push.
     const moved = observed.headSha !== expectedHead;
     if (moved)
@@ -778,13 +784,11 @@ export async function terraformStep(
       observed = await git.pullRequest(settings, observed.number);
     }
   }
-  const foreign = await foreignMerge(
-    settings,
-    git,
-    active,
-    observed,
-    expectedHead,
-  );
+  const foreign =
+    (await foreignMerge(settings, git, active, observed, expectedHead)) ??
+    ((await mergedInRecovery(trx, env, active, observed))
+      ? recoveryMergeFailure
+      : undefined);
   rejection = foreign ?? rejection;
   const status = foreign ? "closed" : observed.state;
   // opened_at records a charged admission. Keep pure closing PRs out of

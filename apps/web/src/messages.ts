@@ -42,6 +42,9 @@ const en = {
   recoveryMove: "Move and keep Instance ID",
   recoveryCopy: "Copy with new Instance ID",
   recoveryHandovers: "Pending handovers",
+  recoveryArmedPulls: "Terraform pull requests still armed",
+  recoveryArmedHelp:
+    "Auto-merge or auto-complete is still set. The worker tries again to withdraw it; until then the pull request can merge and its apply reaches Azure.",
   recoveryHandover: "Confirm Handover",
   handoverStopped: "The previous Instance no longer writes here.",
   changedAzure: "Changed in Azure",
@@ -461,6 +464,9 @@ const de: Record<keyof typeof en, string> = {
   recoveryMove: "Umzug mit bestehender Instanz-ID",
   recoveryCopy: "Kopie mit neuer Instanz-ID",
   recoveryHandovers: "Ausstehende Übergaben",
+  recoveryArmedPulls: "Terraform Pull Requests mit aktivem Auto-merge",
+  recoveryArmedHelp:
+    "Auto-merge oder Auto-complete ist noch gesetzt. Der Worker versucht erneut, es zurückzuziehen; bis dahin kann der Pull Request mergen und sein Apply Azure erreichen.",
   recoveryHandover: "Übergabe bestätigen",
   handoverStopped: "Die vorherige Instanz schreibt hier nicht mehr.",
   changedAzure: "In Azure geändert",
