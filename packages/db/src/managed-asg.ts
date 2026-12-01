@@ -39,20 +39,38 @@ export async function readManagedAsgWriterScopes(
   return rows.map((row) => row.id + "|" + row.scope.toLowerCase());
 }
 
-export function readableWorkload(
-  w: Workload,
-  zones: readonly Zone[],
-  access: CoverageAccess,
-) {
-  return (
-    access.instance ||
-    w.addresses.every((c) => {
-      const zone = zones.find((z) => key(z.subnetId) === key(c.subnetId));
-      return access.canReadZone(
-        zone ?? { id: "", environmentId: w.environmentId, vnetId: w.vnetId },
-      );
-    })
-  );
+/** Whether the access reads every address of a workload. Each call indexes
+ * the Zones as they are then. */
+export function workloadReader(zones: readonly Zone[], access: CoverageAccess) {
+  let bySubnet: Map<string, Zone> | undefined;
+  return (w: Workload) => {
+    if (access.instance) return true;
+    if (!bySubnet) {
+      bySubnet = new Map();
+      for (const z of zones)
+        if (!bySubnet.has(key(z.subnetId))) bySubnet.set(key(z.subnetId), z);
+    }
+    const index = bySubnet;
+    return w.addresses.every((c) =>
+      access.canReadZone(
+        index.get(key(c.subnetId)) ?? {
+          id: "",
+          environmentId: w.environmentId,
+          vnetId: w.vnetId,
+        },
+      ),
+    );
+  };
+}
+
+export interface CatalogEnvironment {
+  id: string;
+  asg_pattern: string;
+  resource_group_pattern: string;
+  /** Terraform Environments refuse adoption in place (#201). */
+  deployment_mode?: string;
+  snapshot: NetworkObservation;
+  subscriptions: string[];
 }
 
 export async function workloadCatalog(
@@ -60,14 +78,7 @@ export async function workloadCatalog(
   tenant: string,
   zones: readonly Zone[],
 ) {
-  const { rows } = await sql<{
-    id: string;
-    asg_pattern: string;
-    resource_group_pattern: string;
-    deployment_mode: string;
-    snapshot: NetworkObservation;
-    subscriptions: string[];
-  }>`
+  const { rows } = await sql<CatalogEnvironment>`
     select e.id,e.asg_pattern,e.resource_group_pattern,e.deployment_mode,n.snapshot,
       array(select resource from environment_member where environment_id=e.id) as subscriptions
     from environment e join network_observation n on n.environment_id=e.id
@@ -76,6 +87,21 @@ export async function workloadCatalog(
       and n.snapshot->>'workloadCatalogComplete'='true' order by e.id`.execute(
     db,
   );
+  return catalogOf(rows, zones);
+}
+
+/** The workload catalog of the observed Environments, in Environment order. */
+export function catalogOf(
+  rows: readonly CatalogEnvironment[],
+  zones: readonly Zone[],
+) {
+  const zonesBySubnet = new Map<string, { index: number; name: string }[]>();
+  zones.forEach((z, index) => {
+    const zone = { index, name: z.name };
+    const matched = zonesBySubnet.get(key(z.subnetId));
+    if (matched) matched.push(zone);
+    else zonesBySubnet.set(key(z.subnetId), [zone]);
+  });
   const candidates = new Map<string, Candidate>();
   const occupied = new Set<string>();
   // An observation made before the reader recorded dual-stack members
@@ -169,8 +195,12 @@ export async function workloadCatalog(
         workload,
         namePattern: expand(row.asg_pattern),
         groupId: scope(vnet.id) + "/resourceGroups/" + group,
-        zones: zones
-          .filter((z) => addresses.some((c) => c.subnetId === key(z.subnetId)))
+        zones: [
+          ...new Set(
+            addresses.flatMap((c) => zonesBySubnet.get(c.subnetId) ?? []),
+          ),
+        ]
+          .sort((a, b) => a.index - b.index)
           .map((z) => z.name),
       });
     }
@@ -209,7 +239,7 @@ export async function bindWorkloads(
 ) {
   const old = base.addresses.find((o) => o.id === id);
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
-  if (previous.some((w) => !readableWorkload(w, base.zones, access)))
+  if (!previous.every(workloadReader(base.zones, access)))
     return { status: 403 } as const;
   const switching =
     !!input &&
