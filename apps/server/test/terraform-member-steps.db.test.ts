@@ -11,7 +11,7 @@ import {
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { AddressObject, Workload, Zone } from "@nsgfw/model";
-import type { DeploymentDetail } from "@nsgfw/model/deployments";
+import type { DeploymentDetail, DriftReport } from "@nsgfw/model/deployments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import { addWorkloads } from "../../../e2e/onboarding-fixture.js";
 import {
@@ -21,6 +21,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { up as terraformManagedAsg } from "../../../packages/db/src/migrations/052-terraform-managed-asg.js";
+import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
 import {
@@ -247,6 +248,10 @@ interface Contract {
  * interfaces match the Deployed state. */
 async function estate() {
   await terraformEnvironment();
+  const { id: instance } = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
   const azure = new Map<string, Resource>();
   const deployed = versionWriteState({ ...first, nsgs: policies([]) });
   for (const z of [zone, data]) {
@@ -257,7 +262,11 @@ async function estate() {
       kind: "nsg",
       location: "eastus",
       rules: armSecurityRules(policy),
-      tags: { "nsgfw-zone": z.id, "nsgfw-version": "0" },
+      tags: {
+        "nsgfw-managed-by": instance,
+        "nsgfw-zone": z.id,
+        "nsgfw-version": "0",
+      },
       flushConnection: false,
     };
     for (const [kind, id, value, state] of [
@@ -323,8 +332,10 @@ async function estate() {
 }
 
 /** The repository pipeline applies a merged Data contract. Like
- * azurerm_network_interface_application_security_group_association, a
- * membership touches the IPv4 IP configurations only and keeps other ASGs. */
+ * azurerm_network_interface_application_security_group_association (v4 and
+ * v5), a membership collects the ASGs of every IP configuration of the
+ * network interface, IPv6 included, and writes them on the IPv4 ones. Terraform
+ * creates an association of its state again when Azure lost it. */
 function apply(
   azure: Map<string, Resource>,
   contract: Contract,
@@ -352,24 +363,45 @@ function apply(
       tags: { ...asg.tags },
       properties: { provisioningState: "Succeeded" },
     });
-  const member = (entry: Contract["asgMemberships"][string], join: boolean) => {
+  const configurations = (entry: Contract["asgMemberships"][string]) => {
     const nic = azure.get(entry.networkInterfaceId.toLowerCase());
     if (!nic) throw Error("Missing network interface");
-    for (const config of nic.properties.ipConfigurations as IpConfiguration[]) {
-      if (config.properties.privateIPAddressVersion !== "IPv4") continue;
-      const kept = config.properties.applicationSecurityGroups.filter(
-        (ref) => ref.id.toLowerCase() !== entry.asgKey,
-      );
-      config.properties.applicationSecurityGroups = join
-        ? [...kept, { id: entry.asgKey }]
-        : kept;
-    }
+    return nic.properties.ipConfigurations as IpConfiguration[];
   };
+  const ipv4 = (config: IpConfiguration) =>
+    config.properties.privateIPAddressVersion === "IPv4";
+  const member = (entry: Contract["asgMemberships"][string], join: boolean) => {
+    // The refresh drops an association whose network interface is gone.
+    if (!join && !azure.has(entry.networkInterfaceId.toLowerCase())) return;
+    const configs = configurations(entry);
+    const held = new Map(
+      configs.flatMap((config) =>
+        config.properties.applicationSecurityGroups.map(
+          (ref) => [ref.id.toLowerCase(), ref.id] as const,
+        ),
+      ),
+    );
+    if (join) held.set(entry.asgKey, entry.asgKey);
+    else held.delete(entry.asgKey);
+    for (const config of configs.filter(ipv4))
+      config.properties.applicationSecurityGroups = [...held.values()].map(
+        (id) => ({ id }),
+      );
+  };
+  const holds = (entry: Contract["asgMemberships"][string]) =>
+    configurations(entry)
+      .filter(ipv4)
+      .every((config) =>
+        config.properties.applicationSecurityGroups.some(
+          (ref) => ref.id.toLowerCase() === entry.asgKey,
+        ),
+      );
   // Terraform destroys an association before the Managed ASG it references.
   for (const [key, entry] of Object.entries(prior?.asgMemberships ?? {}))
     if (!(key in contract.asgMemberships)) member(entry, false);
   for (const [key, entry] of Object.entries(contract.asgMemberships))
-    if (!(key in (prior?.asgMemberships ?? {}))) member(entry, true);
+    if (!(key in (prior?.asgMemberships ?? {})) || !holds(entry))
+      member(entry, true);
   for (const id of Object.keys(prior?.asgs ?? {}))
     if (!(id in contract.asgs)) azure.delete(id);
 }
@@ -400,8 +432,14 @@ function pipeline(azure: Map<string, Resource>) {
     get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null),
   });
   let applied: Contract | undefined;
-  /** Merge and apply the next pull request once nsgfw opened it. */
-  async function step() {
+  /** The pipeline applies a merged contract to Azure. */
+  function applyContract(contract: Contract) {
+    apply(azure, contract, applied);
+    applied = contract;
+  }
+  /** Merge the next pull request once nsgfw opened it, and apply it unless
+   * the pipeline runs late. */
+  async function step(pipelineRuns = true) {
     const number = repository.pulls.size + 1;
     await expect
       .poll(
@@ -419,8 +457,8 @@ function pipeline(azure: Map<string, Resource>) {
     if (!bytes || !pull) throw Error("Missing Terraform pull request");
     const contract = JSON.parse(bytes) as Contract;
     pull.state = "merged";
-    apply(azure, contract, applied);
-    applied = contract;
+    repository.revisions.set("main", new Map([[path, bytes]]));
+    if (pipelineRuns) applyContract(contract);
     return contract;
   }
   async function settle(number: number, status = "deployed") {
@@ -440,7 +478,39 @@ function pipeline(azure: Map<string, Resource>) {
     await settle(number);
     return contracts;
   }
-  return { ...repository, terraform, step, settle, deploy };
+  return {
+    ...repository,
+    terraform,
+    step,
+    settle,
+    deploy,
+    apply: applyContract,
+  };
+}
+
+/** The Drift poll compares Azure with the Deployed state, as in ARM mode. */
+async function driftPoll(azure: Map<string, Resource>) {
+  await runDriftCheck(db, tenantId, envId, {
+    authorize: async () => {},
+    authorizeMembership: async () => {},
+    changes: () => Promise.resolve(new Set()),
+    observe: (id, target) =>
+      Promise.resolve(
+        armDifferences(azure.get(id.toLowerCase()) ?? null, target),
+      ),
+    securityLayers: () =>
+      Promise.resolve({
+        avnm: new Map(),
+        nic: new Map(),
+        applicability: new Map(),
+      }),
+  });
+}
+
+function ipConfigurations(azure: Map<string, Resource>, name: string) {
+  const nic = azure.get(nicId(name));
+  if (!nic) throw Error("Missing network interface " + name);
+  return nic.properties.ipConfigurations as IpConfiguration[];
 }
 
 async function detail(number: number) {
@@ -763,11 +833,12 @@ it("ends a Terraform Deployment whose writes are held for member steps as failed
   });
   expect(pulls.size).toBe(4);
   const view = await detail(2);
+  // The writes behind the held one end with it.
   expect(view.writes.map((w) => [w.kind, w.status, w.error])).toEqual([
     ["updateNic", "confirmed", null],
     ["updateNsg", "failed", "Managed ASG member steps required."],
-    ["updateNic", "pending", null],
-    ["deleteAsg", "pending", null],
+    ["updateNic", "failed", "Dependency failed."],
+    ["deleteAsg", "failed", "Dependency failed."],
   ]);
 }, 90000);
 
@@ -863,4 +934,188 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
     [pair("vm-web1", "admins"), pair("vm-web2", "batch")],
   ]);
   expect(ruleNames(contracts[2])).toContain("rdp");
+}, 90000);
+
+it("refuses a member step on a network interface whose IPv6 IP configuration holds an ASG that its IPv4 ones lack, before the pull request opens", async () => {
+  const azure = await estate();
+  // The provider would copy this ASG onto the IPv4 IP configuration.
+  const foreign = network + "applicationsecuritygroups/asg-foreign";
+  const web1 = ipConfigurations(azure, "vm-web1");
+  const v6 = web1.find((c) => c.properties.privateIPAddressVersion === "IPv6");
+  if (!v6) throw Error("Missing IPv6 IP configuration");
+  v6.properties.applicationSecurityGroups = [{ id: foreign }];
+  const { pulls, step, settle } = pipeline(azure);
+  await publish(1, v1);
+  // The ASGs are created empty first; no network interface is written yet.
+  expect(memberships(await step())).toEqual([]);
+  await settle(1, "failed");
+  expect(pulls.size).toBe(1);
+  const failure = (await job())?.error ?? "";
+  expect(failure).toContain(nicId("vm-web1"));
+  expect(failure).toContain(foreign);
+  expect(
+    web1.map((c) => c.properties.applicationSecurityGroups.map((a) => a.id)),
+  ).toEqual([[external], [foreign]]);
+}, 90000);
+
+it("shows membership Drift of a Terraform root in its Overwrite, whose pull request restores the lost association", async () => {
+  const azure = await estate();
+  const { git, pulls, terraform, deploy, step } = pipeline(azure);
+  await publish(1, v1);
+  await deploy(1, 3);
+  // Someone takes vm-web2 out of its Managed ASG by hand.
+  const [web2] = ipConfigurations(azure, "vm-web2");
+  if (!web2) throw Error("Missing IP configuration");
+  web2.properties.applicationSecurityGroups = [];
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, git);
+  const owner = await session(randomUUID());
+  const root = async () => {
+    const response = await app.inject({
+      url: "/api/deployments/drift",
+      cookies: owner,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const found = response.json<DriftReport>().terraform?.[0];
+    if (!found) throw Error("Missing Terraform root");
+    return found;
+  };
+  const reviewed = await root();
+  expect(reviewed).toMatchObject({
+    resources: [nicId("vm-web2")],
+    canOverwrite: true,
+  });
+  const requested = await app.inject({
+    method: "POST",
+    url: "/api/deployments/drift/terraform-overwrite",
+    headers: { origin },
+    cookies: owner,
+    payload: { environmentId: envId, root: ".", reviewed: reviewed.reviewed },
+  });
+  expect(requested.statusCode, requested.body).toBe(202);
+  // The pull request writes the Deployed membership with a new revision.
+  const restored = await step();
+  expect(pulls.size).toBe(4);
+  expect(memberships(restored)).toEqual([
+    pair("vm-web1", "admins"),
+    pair("vm-web2", "batch"),
+  ]);
+  expect(web2.properties.applicationSecurityGroups).toEqual([
+    { id: asgId("batch").toLowerCase() },
+  ]);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (await root()).overwrite?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("observed");
+  expect(
+    (
+      await sql`select resource_id from resource_drift where environment_id=${envId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  expect((await root()).resources).toEqual([]);
+}, 90000);
+
+it("lets a later Version write a Managed ASG step again that the pipeline applied after the apply timeout", async () => {
+  const azure = await estate();
+  const { terraform, step, settle, deploy, apply: applyLate } = pipeline(azure);
+  await publish(1, v1);
+  const created = await step(false);
+  expect(managedAsgs(created)).toEqual([asgId("admins"), asgId("batch")]);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from terraform_stage where environment_id=${envId} and version=1`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("merged");
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and version=1`.execute(db);
+  await settle(1, "failed");
+  expect(await job()).toMatchObject({
+    error:
+      "Terraform pull request merged, but Azure did not show the contract before the apply timeout.",
+  });
+  // The pipeline applies the step after all. Terraform keeps both ASGs in
+  // its state; the Deployed state of nsgfw has neither.
+  applyLate(created);
+  expect(azure.get(asgId("admins"))?.tags).toMatchObject({
+    "nsgfw-version": "1",
+  });
+  await publish(2, v1);
+  const contracts = await deploy(2, 3);
+  expect(contracts.map(memberships)).toEqual([
+    [],
+    [pair("vm-web1", "admins"), pair("vm-web2", "batch")],
+    [pair("vm-web1", "admins"), pair("vm-web2", "batch")],
+  ]);
+  expect(azure.get(asgId("admins"))?.tags).toMatchObject({
+    "nsgfw-version": "2",
+  });
+  expect(
+    (
+      await sql`select kind,lower(resource_id) id from deployed_member order by kind,resource_id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "asg", id: asgId("admins") },
+    { kind: "asg", id: asgId("batch") },
+    { kind: "nic", id: nicId("vm-web1") },
+    { kind: "nic", id: nicId("vm-web2") },
+  ]);
+}, 90000);
+
+it("holds the whole root while a deleted member network interface is still pinned, until a Version drops it", async () => {
+  const azure = await estate();
+  const { pulls, deploy, settle } = pipeline(azure);
+  const sqlRule = rule("sql", 102, asgId("batch"), 1433);
+  const https = rule("https", 103, "10.0.0.0/24", 443, false);
+  const ssh = rule("ssh", 104, "10.0.0.0/24", 22, false);
+  await publish(
+    1,
+    version([object("batch", ["vm-web2", "vm-app1"])], [sqlRule]),
+  );
+  await deploy(1, 3);
+  azure.delete(nicId("vm-app1"));
+  await settledBefore();
+  // A change to an NSG alone still re-applies every membership of the root,
+  // so the pre-check of its pull request reads the deleted interface too.
+  await publish(
+    2,
+    version([object("batch", ["vm-web2", "vm-app1"])], [sqlRule, https]),
+  );
+  await settle(2, "failed");
+  expect(await job()).toMatchObject({ error: "Drift: " + nicId("vm-app1") });
+  expect(pulls.size).toBe(3);
+  // The Version of the inventory Adopt no longer pins the interface, and the
+  // inventory poll proved the deletion.
+  await publish(
+    3,
+    version([object("batch", ["vm-web2"])], [sqlRule, https, ssh]),
+  );
+  await sql`insert into inventory_poll(environment_id,revision,facts)
+    values(${envId},1,${JSON.stringify({ deletedMembers: [nicId("vm-app1")] })}::jsonb)
+    on conflict(environment_id) do update set facts=inventory_poll.facts||excluded.facts`.execute(
+    db,
+  );
+  const [contract] = await deploy(3, 1);
+  expect(memberships(contract)).toEqual([pair("vm-web2", "batch")]);
+  expect(ruleNames(contract)).toEqual(
+    expect.arrayContaining(["sql", "https", "ssh"]),
+  );
 }, 90000);

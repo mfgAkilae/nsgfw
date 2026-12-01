@@ -3,7 +3,7 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
-import { armMatches, type deploymentArm } from "@nsgfw/azure";
+import { armMatches, ipv6OnlyAsgs, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import {
@@ -67,6 +67,25 @@ async function deployedMembers(db: Db, env: string) {
     db,
   );
   return rows;
+}
+/** Membership the tool confirmed in the roots. Every apply of a root writes
+ * it again, so Azure must still show it (ADR 0010). */
+export async function rootMembers(
+  db: Db,
+  env: string,
+  settings: TerraformSettings,
+  roots: ReadonlySet<string>,
+) {
+  const targets = new Map<string, ArmTarget>();
+  for (const row of await deployedMembers(db, env)) {
+    const id = row.resource_id.toLowerCase();
+    if (
+      roots.has(terraformRoot(settings.pathPattern, id.split("/")[2] ?? "")) &&
+      (row.kind === "asg" || (row.value as MemberNic).asgs.length)
+    )
+      targets.set(id, row.arm_state);
+  }
+  return targets;
 }
 export interface Stage {
   version: number;
@@ -323,18 +342,13 @@ async function observeStage(
             targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
         }
         // Membership the step leaves alone must still show in Azure.
-        const roots = stageRoots(stage);
-        for (const row of await deployedMembers(trx, env)) {
-          const id = row.resource_id.toLowerCase();
-          if (
-            roots.has(
-              terraformRoot(settings.pathPattern, id.split("/")[2] ?? ""),
-            ) &&
-            (row.kind === "asg" || (row.value as MemberNic).asgs.length) &&
-            !targets.has(id)
-          )
-            targets.set(id, row.arm_state);
-        }
+        for (const [id, target] of await rootMembers(
+          trx,
+          env,
+          settings,
+          stageRoots(stage),
+        ))
+          if (!targets.has(id)) targets.set(id, target);
         const scopedResources = new Set(
           [...baselines.keys()].map((id) => id.toLowerCase()),
         );
@@ -524,6 +538,55 @@ export async function stageBaselines(
   return baselines;
 }
 
+/** An apply would copy the ASGs of an IPv6 IP configuration of the network
+ * interface onto its IPv4 ones (ADR 0006). */
+export function ipv6UnionRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+) {
+  const copied = live ? ipv6OnlyAsgs(live) : [];
+  return copied.length
+    ? "Terraform would copy ASGs from an IPv6 IP configuration of " +
+        id +
+        " onto its IPv4 IP configurations: " +
+        copied.join(", ")
+    : undefined;
+}
+
+/** Targets of the stage's membership writes. A merged step that Azure showed
+ * only after the apply timeout already holds them in the Terraform state, so
+ * Azure may show them before this step (ADR 0010). The content Version of a
+ * Managed ASG follows with the apply. */
+async function memberTargets(db: Db, env: string, stage: Stage) {
+  const { rows } = await sql<{
+    resource_id: string;
+    kind: string;
+    target: ArmTarget | null;
+  }>`select resource_id,kind,target from arm_resource_write
+    where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])`.execute(
+    db,
+  );
+  return new Map(
+    rows.flatMap((write) =>
+      isMember(write)
+        ? [
+            [
+              write.resource_id.toLowerCase(),
+              write.target?.kind === "asg"
+                ? {
+                    ...write.target,
+                    tags: {
+                      "nsgfw-managed-by": write.target.tags["nsgfw-managed-by"],
+                    },
+                  }
+                : write.target,
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+}
+
 async function precheck(
   db: Db,
   tenant: string,
@@ -533,6 +596,7 @@ async function precheck(
   armReader: ArmReader,
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
+  const targets = await memberTargets(db, env, stage);
   for (const [id, baseline] of baselines) {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
@@ -546,7 +610,14 @@ async function precheck(
       throw new TerraformDrift(
         "Terraform Drift pre-check found incomplete provisioning for " + id,
       );
-    if (!armMatches(live, baseline)) throw new TerraformDrift("Drift: " + id);
+    const key = id.toLowerCase();
+    if (
+      !armMatches(live, baseline) &&
+      !(targets.has(key) && armMatches(live, targets.get(key) ?? null))
+    )
+      throw new TerraformDrift("Drift: " + id);
+    const refusal = baseline?.kind === "nic" && ipv6UnionRefusal(id, live);
+    if (refusal) throw new TerraformDrift(refusal);
   }
 }
 
@@ -661,7 +732,8 @@ export async function terraformStep(
       from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
     `.execute(trx);
     // A write held for member steps fails without a stage. Like an ARM
-    // Deployment, this one ends once the writes behind it are all that is left.
+    // Deployment, this one ends once the writes behind it are all that is
+    // left, and they fail as "Dependency failed.", which a retry releases.
     const failed = rows.filter((write) => write.status === "failed");
     const blocked = new Set(failed.map((write) => write.id));
     for (let grown = true; grown;) {
@@ -690,11 +762,19 @@ export async function terraformStep(
         await sql`update arm_deployment set status='deployed' where environment_id=${env} and version=${job.version}`.execute(
           trx,
         );
-      else if (failed[0])
+      else if (failed[0]) {
+        const behind = rows.flatMap((write) =>
+          write.status === "pending" && blocked.has(write.id) ? [write.id] : [],
+        );
+        await sql`update arm_resource_write set status='failed',error='Dependency failed.'
+          where environment_id=${env} and version=${job.version} and status='pending' and id=any(${behind}::text[])`.execute(
+          trx,
+        );
         await sql`update arm_deployment set status='failed',error=${failed[0].error ?? "Terraform write failed."}
           where environment_id=${env} and version=${job.version} and status='running'`.execute(
           trx,
         );
+      }
       return;
     }
     const phase = Math.min(

@@ -399,7 +399,10 @@ export async function observedPreviewState(
   const resources = await readDeployed(trx, tenantId);
   const members = await readMembers(trx, tenantId);
   // Member steps run in both Deployment modes (ADR 0010, ADR 0024).
-  const steps = await sql<{ id: string }>`select id from environment
+  const steps = await sql<{
+    id: string;
+    terraform: boolean;
+  }>`select id,deployment_mode='Terraform' terraform from environment
     where tenant_id=${tenantId} order by id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
@@ -408,6 +411,9 @@ export async function observedPreviewState(
     resources,
     members,
     memberEnvironments: steps.rows.map((r) => r.id),
+    terraformEnvironments: steps.rows.flatMap((r) =>
+      r.terraform ? [r.id] : [],
+    ),
     observedVnets: peering.rows.flatMap((r) => r.vnets),
   };
 }
@@ -557,6 +563,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
       environments: source.memberEnvironments,
       deployed: confirmedMembership(source.members),
     },
+    terraformEnvironments: source.terraformEnvironments,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

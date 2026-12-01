@@ -9,6 +9,7 @@ const asgErrors = new Set([
   "asgPrivateEndpoint",
   "asgIpv6Configuration",
   "asgIpv6Unverified",
+  "asgAdoptTerraform",
   "asgTagged",
   "asgMemberUnsupported",
   "asgWithoutMembers",

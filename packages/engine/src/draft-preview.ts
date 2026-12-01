@@ -117,6 +117,8 @@ export interface DraftInput {
   pendingMembers?: readonly ManagedAsgBoundaryMember[];
   /** Confirmed membership and the Environments that run member steps. */
   memberSteps?: { environments: readonly string[]; deployed: MemberState };
+  /** Environments whose repository pipeline writes them (ADR 0010). */
+  terraformEnvironments?: readonly string[];
   releaseZoneIds?: readonly string[];
   inventoryAdopt?: boolean;
   engineReview?: "ordinary" | "proposal" | "carry";
@@ -455,6 +457,27 @@ export function computeDraftPreview(
         if (groups.has(member.asg))
           checkWriter(member.owner, member.asg, member.nic);
     }
+    // The repository pipeline only creates Managed ASGs (ADR 0010).
+    const terraform = new Set(input.terraformEnvironments);
+    const deployedAsgs = new Set(
+      input.memberSteps?.deployed.asgs.map((a) => a.id.toLowerCase()),
+    );
+    const adoptions = changedGroups.flatMap((group) =>
+      terraform.has(group.environmentId) &&
+      !deployedAsgs.has(group.id.toLowerCase()) &&
+      group.members.some((m) => m.adoptedInPlace)
+        ? [group.id]
+        : [],
+    );
+    if (adoptions.length)
+      return {
+        ...imported,
+        status: "blocked",
+        reason: "asgAdoptTerraform",
+        resources: [...new Set(adoptions)].sort(),
+        edits,
+        preview,
+      } as const;
     if (missingWriters.size)
       return {
         ...imported,
@@ -622,7 +645,7 @@ export function computeDraftPreview(
         status: "ready",
         edits,
         preview,
-        plan,
+        plan: pipelineWrites(plan, terraform, snapshot.inventory),
         ...(translation.waitingForRetranslation && {
           waitingForRetranslation: true as const,
         }),
@@ -663,6 +686,41 @@ export function computeDraftPreview(
       } as const;
     throw e;
   }
+}
+/** Marks the membership writes of Terraform Environments. Their pipeline
+ * writes them with permissions the tool cannot read (ADR 0010). The azurerm
+ * association copies the ASGs that a network interface holds on an IPv6 IP
+ * configuration alone onto its IPv4 ones, so the pre-check refuses such a
+ * write (ADR 0006); the inventory shows this for External ASGs. */
+function pipelineWrites(
+  plan: ReturnType<typeof planWrites>,
+  terraform: ReadonlySet<string>,
+  inventory: Pick<PlacementInventory, "externalAsgs">,
+) {
+  if (!terraform.size) return plan;
+  const ipv6 = new Map<string, string[]>();
+  for (const asg of inventory.externalAsgs ?? [])
+    if ("ipv6OnlyMemberIds" in asg)
+      for (const nic of asg.ipv6OnlyMemberIds)
+        ipv6.set(nic.toLowerCase(), [
+          ...(ipv6.get(nic.toLowerCase()) ?? []),
+          asg.id.toLowerCase(),
+        ]);
+  return {
+    ...plan,
+    writes: plan.writes.map((write) => {
+      const owner =
+        write.member?.value.environmentId ?? write.asg?.environmentId;
+      if (!owner || !terraform.has(owner)) return write;
+      const copied =
+        write.member && ipv6.get(write.member.value.nicId.toLowerCase());
+      return {
+        ...write,
+        pipeline: true as const,
+        ...(copied && { ipv6Copied: [...new Set(copied)].sort() }),
+      };
+    }),
+  };
 }
 type ReadyPreview = Extract<
   ReturnType<typeof computeDraftPreview>,

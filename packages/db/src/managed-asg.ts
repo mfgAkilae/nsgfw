@@ -64,10 +64,11 @@ export async function workloadCatalog(
     id: string;
     asg_pattern: string;
     resource_group_pattern: string;
+    deployment_mode: string;
     snapshot: NetworkObservation;
     subscriptions: string[];
   }>`
-    select e.id,e.asg_pattern,e.resource_group_pattern,n.snapshot,
+    select e.id,e.asg_pattern,e.resource_group_pattern,e.deployment_mode,n.snapshot,
       array(select resource from environment_member where environment_id=e.id) as subscriptions
     from environment e join network_observation n on n.environment_id=e.id
     join inventory_poll p on p.environment_id=e.id and p.revision=e.revision and p.available
@@ -81,7 +82,7 @@ export async function workloadCatalog(
   // cannot show that an ASG has none.
   const asgs = new Map<
     string,
-    ObservedExternalAsg & { dualStackMemberIds?: string[] }
+    ObservedExternalAsg & { dualStackMemberIds?: string[]; terraform?: true }
   >();
   for (const row of rows) {
     const network = row.snapshot;
@@ -93,6 +94,9 @@ export async function workloadCatalog(
           ...asg,
           ...(network.dualStackAsgMembers && {
             dualStackMemberIds: network.dualStackAsgMembers[asg.id] ?? [],
+          }),
+          ...(row.deployment_mode === "Terraform" && {
+            terraform: true as const,
           }),
         });
     }
@@ -297,6 +301,8 @@ export async function bindWorkloads(
     catalog ??= await workloadCatalog(db, tenant, base.zones);
     const asg = catalog.asgs.get(asgId);
     if (!asg) return refused("unknownReference");
+    // The repository pipeline only creates Managed ASGs (ADR 0010).
+    if (asg.terraform) return refused("asgAdoptTerraform");
     // ADR 0006: the tool could never take a private endpoint or an IPv6 IP
     // configuration out again. A tagged ASG needs a Handover first.
     if (asg.owner !== undefined) return refused("asgTagged");

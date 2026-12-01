@@ -1440,3 +1440,90 @@ it("seeds an ASG adopted in place expecting it untagged, under a lock on each me
     { managedAsgId: legacy.toLowerCase(), adoptedInPlace: true },
   ]);
 }, 60000);
+
+it("refuses adopting an ASG in place in a Terraform Environment and blocks a Preview that still carries one", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const network = observed();
+  const member = (name: string, address: string) => ({
+    id: nicId(name),
+    addresses: [{ subnetId: appSubnet, address }],
+  });
+  network.externalAsgs = [
+    {
+      id: asgId("legacy"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-1", "10.1.1.10")],
+    },
+    {
+      id: asgId("spare"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-2", "10.1.1.11")],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopt = (id: string, name: string) =>
+    putObject(admin, {
+      id,
+      name,
+      kind: "managedAsg",
+      workloads: [],
+      adoptAsgId: asgId(name),
+    });
+  // Drafted while the Environment still deployed through ARM.
+  const adopted = await adopt("legacy-hosts", "legacy");
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  await db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: false,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  // The pipeline would create the ASG that already exists.
+  const refused = await adopt("spare-hosts", "spare");
+  expect(refused.statusCode).toBe(422);
+  expect(refused.json()).toEqual({
+    errors: [{ code: "asgAdoptTerraform", params: { path: ["adoptAsgId"] } }],
+  });
+  // The next revision of the draft gets a Preview that names the adoption.
+  const probe = await putObject(admin, {
+    id: "probe",
+    name: "Probe",
+    kind: "ip",
+    address: "10.9.9.9",
+  });
+  expect(probe.statusCode, probe.body).toBe(200);
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: admin,
+          })
+        ).json<{ summary: { reason?: string } | null }>().summary?.reason,
+      { timeout: 10000 },
+    )
+    .toBe("asgAdoptTerraform");
+}, 60000);

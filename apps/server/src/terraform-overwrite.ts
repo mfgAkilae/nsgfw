@@ -20,6 +20,8 @@ import {
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
 import {
+  ipv6UnionRefusal,
+  rootMembers,
   stageBaselines,
   stageFiles,
   type ArmReader,
@@ -227,6 +229,8 @@ async function overwritePrecheck(
       throw new OverwriteRejected(
         "Terraform Overwrite found incomplete provisioning for " + id,
       );
+    const refusal = baseline?.kind === "nic" && ipv6UnionRefusal(id, live);
+    if (refusal) throw new OverwriteRejected(refusal);
     if (armMatches(live, baseline)) continue;
     const key = id.toLowerCase();
     if (!reviewed.has(key))
@@ -489,6 +493,13 @@ async function observeOverwrite(
         contract.subnetAssociations,
       ))
         targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
+      for (const [id, target] of await rootMembers(
+        trx,
+        env,
+        settings,
+        new Set([overwrite.root]),
+      ))
+        targets.set(id, target);
       const scoped = new Set(
         [
           ...(await stageBaselines(trx, tenant, env, settings, stage)).keys(),
@@ -532,6 +543,10 @@ async function observeOverwrite(
   if (observed && bytes !== undefined) {
     const ids = [...targets.keys()];
     await sql`update deployed_state set confirmed_at=clock_timestamp()
+      where environment_id=${env} and lower(resource_id)=any(${ids}::text[])`.execute(
+      trx,
+    );
+    await sql`update deployed_member set confirmed_at=clock_timestamp()
       where environment_id=${env} and lower(resource_id)=any(${ids}::text[])`.execute(
       trx,
     );
