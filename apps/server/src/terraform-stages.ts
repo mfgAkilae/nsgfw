@@ -756,7 +756,9 @@ async function writeImports(
  * Overwrite deletes an imported association only in its next pull request.
  * Keys follow the Data contract; the value tells whether the state holds it.
  * Only stages of the given root paths count: a root module that moved to a
- * new path starts with its own state. */
+ * new path starts with its own state. The walk starts at the root's last
+ * observed stage without imports, so its cost follows the stages since then,
+ * not the root's history. */
 export async function terraformAhead(
   db: Db,
   env: string,
@@ -765,24 +767,29 @@ export async function terraformAhead(
   type Key = { held: boolean; timedOut: boolean };
   const ahead = new Map<string, boolean>();
   for (const path of paths) {
-    // Before the first timed-out or importing stage every key follows the
-    // observed stage just ahead of it.
+    const merged = sql`environment_id=${env}
+      and status in ('observed','applyTimeout') and pull->>'state'='merged'`;
+    // From the apply of an observed stage without imports on, the state
+    // holds that stage's file, and so does the Deployed state. Only the
+    // timed-out and importing stages after it can set the state apart.
+    // "offset 0" and the order of the conditions keep the files of older
+    // stages unread.
+    const {
+      rows: [start],
+    } = await sql<{ version: number; position: number; later: boolean }>`
+      select s.version,s.position,exists(select from terraform_stage
+        where (version,position)>(s.version,s.position) and ${merged} and files ? ${path}) as later
+      from (select version,position,files from terraform_stage
+        where ${merged} and status='observed'
+        order by version desc,position desc offset 0) s
+      where s.files ? ${path}
+      and coalesce((s.files->>${path})::jsonb#>'{imports,asgMemberships}' in ('{}'::jsonb,'null'::jsonb),true)
+      order by s.version desc,s.position desc limit 1`.execute(db);
+    if (start && !start.later) continue;
     const { rows } = await sql<{ status: string; bytes: string }>`
-      with merged as (
-        select version,position,status,files->>${path} as bytes,
-          (files->>${path})::jsonb#>'{imports,asgMemberships}' not in ('{}'::jsonb,'null'::jsonb) as imports
-        from terraform_stage
-        where environment_id=${env} and files ? ${path}
-        and status in ('observed','applyTimeout') and pull->>'state'='merged'
-      ), first_timeout as (
-        select array[version,position] as at from merged where status='applyTimeout' or imports
-        order by version,position limit 1
-      )
-      select status,bytes from merged
-      where array[version,position] >= coalesce(
-        (select array[m.version,m.position] from merged m,first_timeout f
-          where array[m.version,m.position] < f.at order by m.version desc,m.position desc limit 1),
-        (select at from first_timeout))
+      select status,files->>${path} as bytes from terraform_stage
+      where ${start ? sql`(version,position)>=(${start.version},${start.position}) and ` : sql``}${merged}
+      and files ? ${path}
       order by version,position`.execute(db);
     const keys = new Map<string, Key>();
     for (const stage of rows) {
