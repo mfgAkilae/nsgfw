@@ -1695,6 +1695,7 @@ async function confirmedRoot(azure: Map<string, Resource>) {
     1,
     [data.managedNsgId],
     [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
   );
   expect(missing).toEqual([]);
   expect(rows.map((row) => Object.keys(row.drift).sort())).toEqual([
