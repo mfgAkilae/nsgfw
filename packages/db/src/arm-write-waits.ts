@@ -177,9 +177,11 @@ export interface HeldMemberBarrier {
 // subscription included (issue 230). Unlike a network interface, such a
 // resource gets another target only from a newer Version, and the
 // Deployment of the writes after the barrier then plans again
-// (prepareDeployment) and gives the barrier the new targets, as it replaces
-// the edges; a newer Deployment there replaces the barrier instead. Either
-// way the hold ends once the other Environment confirms the newest target.
+// (prepareDeployment) and gives the barrier the new targets of the writes
+// the new plan still orders before the writes after it, keeps a peer whose
+// state still equals its target and drops the others, as it replaces the
+// edges; a newer Deployment there replaces the barrier instead. Either way
+// the hold ends once the other Environment confirms the newest target.
 function heldBarriers(
   environmentId: string | RawBuilder<unknown>,
   referenced: RawBuilder<unknown>,

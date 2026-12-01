@@ -1082,34 +1082,104 @@ export async function prepareDeployment(
       });
       // A barrier waits for and holds on the targets of the NSG and subnet
       // writes before it in another Environment, as their edges did. The new
-      // Commit would replace those edges, so the barrier takes the new
-      // targets; a resource without one it no longer waits for (issue 230).
+      // Commit replaces those edges: the barrier takes the new target of a
+      // write that the new plan orders before a write after it, keeps a peer
+      // that still has the same desired state, and no longer waits for the
+      // others (issue 230).
       const { rows: peerBefores } = await sql<{
+        barrier: string;
+        id: string;
         resource: string;
-      }>`select distinct dep->>'peerResource' resource from arm_resource_write b
+        target: unknown;
+      }>`select b.id barrier,dep->>'id' id,dep->>'peerResource' resource,dep->'peerTarget' target from arm_resource_write b
         cross join lateral jsonb_array_elements(b.dependencies) dep
         where b.environment_id=${env} and b.version=${version} and b.kind=${memberBarrier}
           and dep ? 'peerEnvironment' and (dep->>'id' like 'nsg:%' or dep->>'id' like 'subnet:%')`.execute(
         trx,
       );
       if (peerBefores.length) {
-        const targets = peerBefores.map(({ resource }) => ({
-          resource,
-          target: policies.get(resource) ?? associations.get(resource) ?? null,
-        }));
+        const { rows: afters } = await sql<{
+          barrier: string;
+          writes: string[];
+        }>`select dep.id barrier,array_agg(w.id) writes from arm_resource_write w
+          cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
+          where w.environment_id=${env} and w.version=${version} and dep."peerEnvironment" is null
+            and coalesce(dep.version,w.version)=w.version and dep.id=any(${peerBefores.map((p) => p.barrier)}::text[])
+          group by dep.id`.execute(trx);
+        const after = new Map(
+          afters.map((a) => [a.barrier, new Set(a.writes)]),
+        );
+        const ordered = new Map<string, (readonly string[])[]>();
+        const order = (before: string, writes: readonly string[]) => {
+          const lists = ordered.get(before) ?? [];
+          lists.push(writes);
+          ordered.set(before, lists);
+        };
+        for (const edge of plan.edges) order(edge.before, [edge.after]);
+        for (const barrier of plan.barriers)
+          for (const before of barrier.before) order(before, barrier.after);
+        const matching = new Set(matchingPeers);
+        const targets = peerBefores.map(({ barrier, id, resource, target }) => {
+          const writes = after.get(barrier);
+          const held = (ordered.get(id) ?? []).some((next) =>
+            next.some((w) => writes?.has(w)),
+          );
+          return {
+            barrier,
+            id,
+            target:
+              matching.has(resource) &&
+              isDeepStrictEqual(owners.get(resource)?.value, target)
+                ? target
+                : held
+                  ? (policies.get(resource) ??
+                    associations.get(resource) ??
+                    null)
+                  : null,
+          };
+        });
+        // A later confirmation of a peer it drops may have started the Settle
+        // time of the writes after it again (heldBarriers). They keep it as a
+        // witness, as the edges below do.
+        const dropped = targets.filter((t) => t.target === null);
+        if (dropped.length)
+          await sql`with dropped as materialized (
+            select t.barrier,dep from jsonb_to_recordset(${JSON.stringify(dropped)}::jsonb) t(barrier text,id text)
+            join arm_resource_write b on b.environment_id=${env} and b.version=${version} and b.id=t.barrier
+            cross join lateral jsonb_array_elements(b.dependencies) dep
+            where dep ? 'peerEnvironment' and dep->>'id'=t.id
+          ), witness as (
+            select w.id,jsonb_agg(distinct a||jsonb_build_object('confirmedAt',s.confirmed_at,'version',receipt.version,'id',receipt.id)) dependencies
+            from arm_resource_write w join arm_deployment job using(environment_id,version)
+            cross join lateral jsonb_array_elements(w.dependencies) a
+            join dropped x on x.barrier=a->>'id'
+            join deployed_state s on s.environment_id=(x.dep->>'peerEnvironment')::uuid
+              and lower(s.resource_id)=x.dep->>'peerResource' and s.value=x.dep->'peerTarget'
+            left join lateral (select prior.version,prior.id from arm_resource_write prior where prior.id=x.dep->>'id'
+              and prior.environment_id=s.environment_id and prior.status='confirmed' and prior.engine_value=s.value
+              order by prior.confirmed_at desc limit 1) receipt on true
+            where w.environment_id=${env} and w.version=${version} and w.status='pending'
+              and not a ? 'peerEnvironment' and coalesce((a->>'version')::int,w.version)=w.version
+              and exists(select from peer_write_confirmation proof where proof.environment_id=s.environment_id and proof.resource=lower(s.resource_id))
+              and greatest(s.confirmed_at,job.settle_from)+(a->>'seconds')::int*interval '1 second'>statement_timestamp()
+            group by w.id
+          ) update arm_resource_write w set dependencies=w.dependencies||witness.dependencies from witness
+          where w.environment_id=${env} and w.version=${version} and w.id=witness.id`.execute(
+            trx,
+          );
         await sql`with target as (
-          select * from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) t(resource text,target jsonb)
+          select * from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) t(barrier text,id text,target jsonb)
         ) update arm_resource_write b set dependencies=(
-          select coalesce(jsonb_agg(case when t.resource is null then dep else jsonb_set(dep,'{peerTarget}',t.target) end
+          select coalesce(jsonb_agg(case when t.id is null then dep else jsonb_set(dep,'{peerTarget}',t.target) end
             order by x.ord),'[]'::jsonb)
           from jsonb_array_elements(b.dependencies) with ordinality x(dep,ord)
-          left join target t on dep ? 'peerEnvironment' and (dep->>'id' like 'nsg:%' or dep->>'id' like 'subnet:%')
-            and t.resource=dep->>'peerResource'
-          where t.resource is null or t.target is not null)
+          left join target t on t.barrier=b.id and dep ? 'peerEnvironment' and t.id=dep->>'id'
+          where t.id is null or t.target is not null)
         where b.environment_id=${env} and b.version=${version} and b.kind=${memberBarrier} and exists(
-          select from jsonb_array_elements(b.dependencies) dep join target t on t.resource=dep->>'peerResource'
-          where dep ? 'peerEnvironment' and (dep->>'id' like 'nsg:%' or dep->>'id' like 'subnet:%')
-            and t.target is distinct from dep->'peerTarget')`.execute(trx);
+          select from jsonb_array_elements(b.dependencies) dep join target t on t.barrier=b.id and t.id=dep->>'id'
+          where dep ? 'peerEnvironment' and t.target is distinct from dep->'peerTarget')`.execute(
+          trx,
+        );
       }
       // The writes after a barrier of the new plan wait for it too. Its local
       // writes before are rows of this Deployment.

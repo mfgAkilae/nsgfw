@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
   heldMemberBarriers,
   prepareDeployment,
   sharedReadBudget,
@@ -166,7 +167,11 @@ function version(
 const v1 = version(["vm-a1", "vm-a2", "vm-a3", "vm-b1"], ["vm-a4"], 8080);
 const v2 = version(["vm-b1"], ["vm-a1", "vm-a2", "vm-a3", "vm-a4"], 8443);
 
-async function publish(number: number, snapshot: TranslationSnapshot) {
+async function publish(
+  number: number,
+  snapshot: TranslationSnapshot,
+  settle = 1,
+) {
   const setId = randomUUID();
   await db.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
@@ -184,7 +189,7 @@ async function publish(number: number, snapshot: TranslationSnapshot) {
       ruleBaseValues(snapshot.base),
       [
         ...translationValues(snapshot),
-        { kind: "setting", id: "settleSeconds", value: 1 },
+        { kind: "setting", id: "settleSeconds", value: settle },
       ],
       "0".repeat(64),
       snapshot,
@@ -330,6 +335,22 @@ const nic = (step: 1 | 2, name: string) =>
   "nic" + String(step) + ":" + nicId(name).toLowerCase();
 
 const nsg = (z: Zone) => "nsg:" + z.managedNsgId.toLowerCase();
+const replan = (startedAt = new Date().toISOString()) =>
+  withDeploymentLease(db, tenantId, envId, (conn, guard) =>
+    prepareDeployment(conn, tenantId, envId, guard, startedAt),
+  );
+/** Plans Version 2 and lets its joins wait a minute after the barriers
+ * before them. The sweep that confirms the barrier after the NSG writes
+ * checks the joins against its Settle time, and on a slow runner 1 s may
+ * have passed by then. */
+async function planHeldJoins() {
+  await replan();
+  await sql`update arm_resource_write set dependencies=(select jsonb_agg(case when d->>'id' like 'barrier:%'
+      then jsonb_set(d,'{seconds}','60') else d end) from jsonb_array_elements(dependencies) d)
+    where environment_id=${envId} and version=2 and id like 'nic2:%'`.execute(
+    db,
+  );
+}
 
 it("writes the NSGs a member step holds back between the leaves and the joins through barriers", async () => {
   const fake = await estate();
@@ -433,6 +454,7 @@ it("passes no later Settle floor to a superseding Version than the edges of held
   await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
     where environment_id=${envId} and version=1`.execute(db);
   await publish(2, v2);
+  await planHeldJoins();
   const nsgs = [zone, data].map(nsg);
   const toJoins = async () =>
     (await rows(2)).find(
@@ -537,6 +559,7 @@ it("passes the NSG writes before a confirmed barrier on to a superseding Version
     2,
     crossing(["vm-b1"], ["vm-a1", "vm-a2", "vm-a3", "vm-a4"], 7200, 8443),
   );
+  await planHeldJoins();
   const nsgs = [zone, data].map(nsg);
   const toJoins = async () =>
     (await rows(2)).find(
@@ -722,11 +745,13 @@ async function remoteEstate(fake: ReturnType<typeof deploymentFixture>) {
 
 /** Version 1 deployed in both Environments, then Version 2 joins three
  * network interfaces to green as well and moves the remote NSGs from web on
- * 8080 to 8443. Runs both until the barrier from the remote NSG writes to
- * the joins is confirmed, before any join is sent. Joins alone leave the
- * pending membership of a later Commit unchanged, so its Managed ASG holds
- * queue no new Deployment here and this one plans again. */
-async function remoteJoinsBarrier() {
+ * 8080 to 8443, with `settle` as its Settle time. Plans the joins, writes
+ * the remote NSGs and confirms the barrier from them to the joins as the
+ * worker would, but without a sweep here, which sends the joins once their
+ * Settle time passed. Joins alone leave the pending membership of a later
+ * Commit unchanged, so its Managed ASG holds queue no new Deployment here
+ * and this one plans again. */
+async function remoteJoinsBarrier(settle = 1) {
   const fake = await estate();
   const remote = await remoteEstate(fake);
   const jobs = worker(fake);
@@ -738,7 +763,9 @@ async function remoteJoinsBarrier() {
   await remote.deploy(jobs, 1);
   await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
     where version=1`.execute(db);
-  await publish(2, remote.spanning(local2, 8443));
+  await publish(2, remote.spanning(local2, 8443), settle);
+  await replan();
+  await remote.deploy(jobs, 2);
   const remoteNsgs = remote.remotes.map(nsg);
   const barrier = async () =>
     (await rows(2)).find(
@@ -747,28 +774,39 @@ async function remoteJoinsBarrier() {
         w.dependencies.length > 0 &&
         w.dependencies.every((d) => remoteNsgs.includes(d.id)),
     );
-  await expect
-    .poll(
-      async () => {
-        await jobs.deploy(tenantId, remote.peer);
-        await jobs.deploy(tenantId, envId);
-        return (await barrier())?.status;
-      },
-      { timeout: 30000, interval: 100 },
-    )
-    .toBe("confirmed");
+  const planned = await barrier();
+  if (!planned) throw Error("Missing barrier");
+  expect(
+    (await confirmMemberBarriers(tenantId, envId, 2, [planned.id]).execute(db))
+      .rows,
+  ).toHaveLength(1);
   const joins = moved.map((name) => nic(2, name));
   expect(
     (await rows(2)).filter((w) => joins.includes(w.id)).map((w) => w.status),
   ).toEqual(joins.map(() => "pending"));
   const confirmed = await barrier();
-  if (!confirmed) throw Error("Missing barrier");
+  if (confirmed?.status !== "confirmed") throw Error("Barrier not confirmed");
   return { fake, jobs, remote, local2, joins, barrier: confirmed };
 }
-const replan = () =>
-  withDeploymentLease(db, tenantId, envId, (conn, guard) =>
-    prepareDeployment(conn, tenantId, envId, guard, new Date().toISOString()),
-  );
+/** Version 3 after remoteJoinsBarrier: the remote NSGs also allow ssh from
+ * vm-b1, which stays in blue. The Managed ASG holds still name both NSGs,
+ * so the Deployment of the joins plans again, but no member step holds
+ * back these writes. */
+function unheldRemoteChange(
+  remote: Awaited<ReturnType<typeof remoteEstate>>,
+  local: TranslationSnapshot,
+): TranslationSnapshot {
+  const snapshot = remote.spanning(local, 8443);
+  const ssh = rule("ssh", 104, (ips["vm-b1"] ?? "") + "/32", 22, false);
+  return {
+    ...snapshot,
+    nsgs: snapshot.nsgs.map((n) =>
+      remote.remotes.some((z) => z.id === n.zoneId)
+        ? { ...n, inbound: [ssh, ...n.inbound] }
+        : n,
+    ),
+  };
+}
 
 it("plans another barrier before the joins when a newer Version changes the NSG writes before a confirmed one in another Environment", async () => {
   const { fake, jobs, remote, local2, joins, barrier } =
@@ -833,4 +871,92 @@ it("holds the joins after a confirmed barrier while an NSG before it in another 
   );
   for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
     expect((w.started?.getTime() ?? 0) - lastNsg).toBeGreaterThanOrEqual(1000);
+}, 90000);
+
+it("releases the joins after a confirmed barrier when a newer Version changes an NSG before it in another Environment without ordering it before them, although that write fails", async () => {
+  const { fake, jobs, remote, local2, joins } = await remoteJoinsBarrier();
+  const [changed] = remote.remotes;
+  if (!changed) throw Error("Missing remote Zone");
+  await publish(3, unheldRemoteChange(remote, local2));
+  // As with edges, the joins wait only for what the new plan orders before
+  // them.
+  await replan();
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (request) => {
+    if (
+      request.method !== "PUT" ||
+      new URL(request.url).pathname.toLowerCase() !==
+        changed.managedNsgId.toLowerCase()
+    )
+      return send(request);
+    return {
+      request,
+      status: 403,
+      headers: request.headers,
+      bodyAsText: JSON.stringify({
+        error: {
+          code: "RequestDisallowedByPolicy",
+          message: "Denied by fixture",
+        },
+      }),
+    };
+  };
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, remote.peer);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from arm_resource_write where environment_id=${remote.peer} and version=3 and id=${nsg(changed)}`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("failed");
+  fake.history.length = 0;
+  await deploy(jobs, 2);
+  expect(methods(fake).sort()).toEqual(
+    joins.map((id) => "PUT " + id.slice(id.indexOf(":") + 1)).sort(),
+  );
+}, 90000);
+
+it("keeps the Settle time that a later confirmation of an NSG before a confirmed barrier started again when a newer Version no longer orders that NSG before the joins", async () => {
+  const { remote, local2, joins } = await remoteJoinsBarrier(60);
+  const [changed] = remote.remotes;
+  if (!changed) throw Error("Missing remote Zone");
+  // The Drift poll confirms the remote NSG again. As its edge, the barrier
+  // starts the Settle time of the joins again.
+  const {
+    rows: [{ at } = { at: new Date(0) }],
+  } = await sql<{
+    at: Date;
+  }>`update deployed_state set confirmed_at=now() where environment_id=${remote.peer}
+    and lower(resource_id)=${changed.managedNsgId.toLowerCase()} returning confirmed_at at`.execute(
+    db,
+  );
+  const ready = async () => {
+    const waits = await armWriteWaits(db, tenantId, envId, 2, joins);
+    return joins.map((id) => {
+      const own = waits.filter((w) => w.writeId === id);
+      return own.some((w) => w.readyAt === null)
+        ? null
+        : Math.max(...own.map((w) => w.readyAt?.getTime() ?? 0));
+    });
+  };
+  expect(await ready()).toEqual(joins.map(() => at.getTime() + 60000));
+  // Version 3 drops that NSG from the barrier, as it drops its edge, but
+  // keeps the Settle time it started. The worker that planned the joins
+  // plans them again in a later sweep, which starts no Settle time again.
+  await publish(3, unheldRemoteChange(remote, local2));
+  const {
+    rows: [{ startedAt } = { startedAt: "" }],
+  } = await sql<{
+    startedAt: string;
+  }>`update arm_deployment set settle_sweep_active=false where environment_id=${envId} and version=2
+    returning settle_from::text "startedAt"`.execute(db);
+  await replan(startedAt);
+  expect(await ready()).toEqual(joins.map(() => at.getTime() + 60000));
 }, 90000);
