@@ -1174,8 +1174,15 @@ async function publishReviewedVersion(
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
         const member = members.get(w.id);
-        if (member)
-          return { resourceId: w.resourceId, kind: w.kind, ...member };
+        if (member) {
+          const confirmed = confirmedDrift.get(w.resourceId.toLowerCase());
+          return {
+            resourceId: w.resourceId,
+            kind: w.kind,
+            ...member,
+            ...(confirmed && { confirmedDrift: confirmed }),
+          };
+        }
         const id = w.resourceId.toLowerCase(),
           zone = zones.get(id),
           prior = previous.get(id);

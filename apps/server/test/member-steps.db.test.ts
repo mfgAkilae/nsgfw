@@ -1047,7 +1047,7 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
       expect(methods(fake)).toEqual([]);
 
       await migrate(db);
-      expect((await ledger()).slice(-14)).toEqual([
+      expect((await ledger()).slice(-15)).toEqual([
         "040-terraform-github",
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
@@ -1062,6 +1062,7 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
         "048-preview-member-writes",
         "049-terraform-drift-console",
         "052-terraform-managed-asg",
+        "055-terraform-member-imports",
       ]);
       // The replica that is still running cannot claim the Environment.
       await old.deploy(tenantId, envId);

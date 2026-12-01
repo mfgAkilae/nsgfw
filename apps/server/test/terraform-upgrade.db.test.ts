@@ -88,6 +88,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "048-preview-member-writes",
         "049-terraform-drift-console",
         "052-terraform-managed-asg",
+        "055-terraform-member-imports",
       ]);
       expect(
         (

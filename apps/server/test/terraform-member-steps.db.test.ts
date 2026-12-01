@@ -16,7 +16,11 @@ import {
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { AddressObject, Workload, Zone } from "@nsgfw/model";
-import type { DeploymentDetail, DriftReport } from "@nsgfw/model/deployments";
+import type {
+  DeploymentDetail,
+  DriftReport,
+  TerraformCommitRootView,
+} from "@nsgfw/model/deployments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import { addWorkloads } from "../../../e2e/onboarding-fixture.js";
 import {
@@ -26,6 +30,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { up as terraformManagedAsg } from "../../../packages/db/src/migrations/052-terraform-managed-asg.js";
+import { commitPrecheck } from "../src/deployment-precheck.js";
 import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
@@ -39,6 +44,7 @@ import {
   inventory,
   origin,
   post,
+  restartServer,
   session,
   subscriptionId,
   tenantId,
@@ -248,6 +254,7 @@ interface Contract {
     string,
     { networkInterfaceId: string; asgKey: string }
   >;
+  imports: { asgMemberships: Record<string, string> };
 }
 
 /** Azure in a Terraform Environment whose NSGs, subnets and network
@@ -341,7 +348,9 @@ async function estate() {
  * azurerm_network_interface_application_security_group_association (v4 and
  * v5), a membership collects the ASGs of every IP configuration of the
  * network interface, IPv6 included, and writes them on the IPv4 ones. Terraform
- * creates an association of its state again when Azure lost it. */
+ * creates an association of its state again when Azure lost it. An association
+ * outside the state that Azure already holds must be imported: creating it
+ * fails, and an import of one Azure lacks fails too. */
 function apply(
   azure: Map<string, Resource>,
   contract: Contract,
@@ -402,12 +411,27 @@ function apply(
           (ref) => ref.id.toLowerCase() === entry.asgKey,
         ),
       );
+  const exists = (entry: Contract["asgMemberships"][string]) =>
+    configurations(entry).some((config) =>
+      config.properties.applicationSecurityGroups.some(
+        (ref) => ref.id.toLowerCase() === entry.asgKey,
+      ),
+    );
   // Terraform destroys an association before the Managed ASG it references.
   for (const [key, entry] of Object.entries(prior?.asgMemberships ?? {}))
     if (!(key in contract.asgMemberships)) member(entry, false);
-  for (const [key, entry] of Object.entries(contract.asgMemberships))
-    if (!(key in (prior?.asgMemberships ?? {})) || !holds(entry))
-      member(entry, true);
+  for (const [key, entry] of Object.entries(contract.asgMemberships)) {
+    if (key in (prior?.asgMemberships ?? {})) {
+      if (!holds(entry)) member(entry, true);
+    } else if (key in contract.imports.asgMemberships) {
+      if (!exists(entry))
+        throw Error("Cannot import non-existent remote object " + key);
+    } else if (exists(entry))
+      throw Error(
+        "A resource with the ID " + key + " already exists - import it",
+      );
+    else member(entry, true);
+  }
   for (const id of Object.keys(prior?.asgs ?? {}))
     if (!(id in contract.asgs)) azure.delete(id);
 }
@@ -944,7 +968,14 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
     });
   const azure = await estate();
   expect(await lease()).toBe(0);
-  expect(await lease(["nsgfw.terraform_members", "052"])).toBe(1);
+  expect(await lease(["nsgfw.terraform_members", "052"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_imports", "055"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(1);
 
   await publish(1, v1);
   const nsg = data.managedNsgId.toLowerCase();
@@ -1463,16 +1494,82 @@ it("treats a join that a timed-out step put into the Terraform state of the old 
   expect(pulls.size).toBe(2);
 }, 90000);
 
-it("keeps Drift of a network interface outside every Managed ASG out of its root's Overwrite, whose apply could not remove it", async () => {
+const importKeys = (contract: Contract | undefined) =>
+  Object.keys(contract?.imports.asgMemberships ?? {}).sort();
+const asgsOf = (azure: Map<string, Resource>, name: string) =>
+  ipConfigurations(azure, name).map((c) =>
+    c.properties.applicationSecurityGroups.map((a) => a.id.toLowerCase()),
+  );
+
+it("removes Managed ASG memberships someone attached by hand through an Overwrite that imports them in one pull request and deletes them in the next", async () => {
   const azure = await estate();
-  const { git, deploy } = pipeline(azure);
+  const { git, pulls, terraform, deploy, step } = pipeline(azure);
   await publish(1, v1);
   await deploy(1, 3);
+  // Terraform holds neither association, so a plain apply cannot remove them.
+  const [web1] = ipConfigurations(azure, "vm-web1");
+  const [web2] = ipConfigurations(azure, "vm-web2");
+  if (!web1 || !web2) throw Error("Missing IP configuration");
+  web1.properties.applicationSecurityGroups.push({ id: asgId("batch") });
+  web2.properties.applicationSecurityGroups.push({ id: asgId("admins") });
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, git);
+  const owner = await session(randomUUID());
+  const { root } = await driftRoot(owner);
+  expect(root).toMatchObject({
+    resources: [nicId("vm-web1"), nicId("vm-web2")],
+    canOverwrite: true,
+  });
+  await requestOverwrite(owner, root.reviewed);
+  const importing = await step();
+  expect(pulls.size).toBe(4);
+  expect(memberships(importing)).toEqual([
+    pair("vm-web1", "admins"),
+    pair("vm-web1", "batch"),
+    pair("vm-web2", "admins"),
+    pair("vm-web2", "batch"),
+  ]);
+  expect(importKeys(importing)).toEqual([
+    pair("vm-web1", "batch"),
+    pair("vm-web2", "admins"),
+  ]);
+  const removing = await step();
+  expect(pulls.size).toBe(5);
+  expect(memberships(removing)).toEqual([
+    pair("vm-web1", "admins"),
+    pair("vm-web2", "batch"),
+  ]);
+  expect(importKeys(removing)).toEqual([]);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (await driftRoot(owner)).root.overwrite?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("observed");
+  expect(asgsOf(azure, "vm-web1")).toEqual([[external, asgId("admins")], []]);
+  expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch")]]);
+  expect(
+    (
+      await sql`select resource_id from resource_drift where environment_id=${envId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  expect((await driftRoot(owner)).root.resources).toEqual([]);
+}, 90000);
+
+/** vm-web1 left every Managed ASG, so no association of it is in the
+ * Terraform state. Someone puts it into batch by hand. */
+async function attachedOutsideEveryAsg(azure: Map<string, Resource>) {
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
   await settledBefore();
   await publish(2, v2);
-  await deploy(2, 3);
-  // vm-web1 left every Managed ASG, so no association of it is in the
-  // Terraform state. Someone puts it into one by hand.
+  await run.deploy(2, 3);
   const [web1] = ipConfigurations(azure, "vm-web1");
   if (!web1) throw Error("Missing IP configuration");
   web1.properties.applicationSecurityGroups = [
@@ -1480,10 +1577,168 @@ it("keeps Drift of a network interface outside every Managed ASG out of its root
     { id: asgId("batch") },
   ];
   await driftPoll(azure);
-  await checkTerraformContracts(db, tenantId, envId, git);
-  const { report, root } = await driftRoot(await session(randomUUID()));
-  expect(report.resources.map((r) => r.resourceId)).toContain(nicId("vm-web1"));
-  expect(root).toMatchObject({ resources: [], canOverwrite: false });
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  const owner = await session(randomUUID());
+  const overwrite = async () => {
+    await run.terraform.deploy(tenantId, envId);
+    return (await driftRoot(owner)).root.overwrite;
+  };
+  return { ...run, owner, overwrite };
+}
+
+it("removes a Managed ASG membership someone attached by hand to a network interface outside every Managed ASG", async () => {
+  const azure = await estate();
+  const { pulls, step, owner, overwrite } =
+    await attachedOutsideEveryAsg(azure);
+  const { root } = await driftRoot(owner);
+  expect(root).toMatchObject({
+    resources: [nicId("vm-web1")],
+    canOverwrite: true,
+  });
+  await requestOverwrite(owner, root.reviewed);
+  const importing = await step();
+  expect(importKeys(importing)).toEqual([pair("vm-web1", "batch")]);
+  expect(memberships(importing)).toContain(pair("vm-web1", "batch"));
+  const removing = await step();
+  expect(memberships(removing)).not.toContain(pair("vm-web1", "batch"));
+  expect(importKeys(removing)).toEqual([]);
+  expect(pulls.size).toBe(8);
+  await expect
+    .poll(overwrite, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "observed" });
+  expect(asgsOf(azure, "vm-web1")).toEqual([[external], []]);
+  expect((await driftRoot(owner)).root.resources).toEqual([]);
+}, 90000);
+
+it("refuses the Overwrite of a membership attached by hand before its import when deleting it would copy an ASG from IPv6 onto IPv4", async () => {
+  const azure = await estate();
+  const { pulls, owner, overwrite } = await attachedOutsideEveryAsg(azure);
+  const foreign = foreignIpv6Asg(azure);
+  const { root } = await driftRoot(owner);
+  await requestOverwrite(owner, root.reviewed);
+  await expect
+    .poll(overwrite, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "closed" });
+  const error = (await overwrite())?.error ?? "";
+  expect(error).toContain(nicId("vm-web1"));
+  expect(error).toContain(foreign);
+  expect(pulls.size).toBe(6);
+}, 90000);
+
+it("imports a membership someone made by hand that the committer confirmed and the Version writes, and a later leave deletes it", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  const [web2] = ipConfigurations(azure, "vm-web2");
+  if (!web2) throw Error("Missing IP configuration");
+  web2.properties.applicationSecurityGroups.push({ id: asgId("admins") });
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  const { root } = await driftRoot(await session(randomUUID()));
+  expect(root.resources).toEqual([nicId("vm-web2")]);
+  await settledBefore();
+  // The Version keeps vm-web2 in admins, as Azure shows it.
+  const kept = version(
+    [object("admins", ["vm-web1", "vm-web2"]), object("batch", ["vm-web2"])],
+    [
+      rule("rdp", 101, asgId("admins"), 3389),
+      rule("sql", 102, asgId("batch"), 1433),
+    ],
+  );
+  await publish(2, kept);
+  const { rows, missing } = await confirmedTerraformRoots(
+    db,
+    tenantId,
+    randomUUID(),
+    1,
+    [nicId("vm-web2")],
+    [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+  );
+  expect(missing).toEqual([]);
+  await saveTerraformCommitConfirmations(db, 2, rows);
+  const [joined] = await run.deploy(2, 1);
+  expect(memberships(joined)).toContain(pair("vm-web2", "admins"));
+  expect(importKeys(joined)).toEqual([pair("vm-web2", "admins")]);
+  expect(
+    (
+      await sql`select value->'asgs' asgs from deployed_member where kind='nic' and lower(resource_id)=${nicId("vm-web2")}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ asgs: [asgId("admins"), asgId("batch")].sort() }]);
+  // Terraform now holds the association, so the leave deletes it.
+  await settledBefore();
+  await publish(3, v1);
+  const [left] = await run.deploy(3, 1);
+  expect(memberships(left)).not.toContain(pair("vm-web2", "admins"));
+  expect(importKeys(left)).toEqual([]);
+  expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch")]]);
+}, 90000);
+
+it("commits a Version whose membership write meets the confirmed membership Drift of its network interface through stage 1, and refuses it once that Drift changed", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  const [web2] = ipConfigurations(azure, "vm-web2");
+  if (!web2) throw Error("Missing IP configuration");
+  const handMade = [{ id: asgId("batch") }, { id: asgId("admins") }];
+  web2.properties.applicationSecurityGroups = [...handMade];
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  // Version 2 keeps vm-web2 in admins and is not deployed yet, so the next
+  // Commit writes that membership.
+  await publish(
+    2,
+    version(
+      [object("admins", ["vm-web1", "vm-web2"]), object("batch", ["vm-web2"])],
+      [
+        rule("rdp", 101, asgId("admins"), 3389),
+        rule("sql", 102, asgId("batch"), 1433),
+      ],
+    ),
+  );
+  await restartServer("app", {
+    commitPrecheck: commitPrecheck(db, tenantId, {
+      get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null),
+      nsgUsage: () => Promise.resolve({ currentValue: 1, limit: 5000 }),
+    }),
+  });
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "probe", "Probe", "create");
+  const roots = await app.inject({
+    url:
+      "/api/change-sets/" +
+      draft.setId +
+      "/previews/" +
+      String(draft.revision) +
+      "/terraform",
+    cookies: owner,
+  });
+  expect(roots.statusCode, roots.body).toBe(200);
+  const confirmations = roots
+    .json<TerraformCommitRootView[]>()
+    .filter((r) => r.open)
+    .map((r) => ({
+      environmentId: r.environmentId,
+      root: r.root,
+      reviewed: r.reviewed ?? "",
+    }));
+  expect(confirmations).toHaveLength(1);
+  const request = { ...draft, terraformConfirmations: confirmations };
+  // vm-web2 now lacks batch as well, beyond the confirmed finding.
+  web2.properties.applicationSecurityGroups = [{ id: asgId("admins") }];
+  const blocked = await post(app, owner, request);
+  expect(blocked.statusCode).toBe(409);
+  expect(blocked.json()).toMatchObject({ reason: "precheckFailed" });
+  expect(blocked.json<{ detail: string }>().detail.toLowerCase()).toBe(
+    "drift: " + nicId("vm-web2"),
+  );
+  web2.properties.applicationSecurityGroups = [...handMade];
+  const committed = await post(app, owner, request);
+  expect(committed.statusCode, committed.body).toBe(201);
 }, 90000);
 
 const nsgData = data.managedNsgId.toLowerCase();

@@ -21,8 +21,11 @@ import {
 } from "@nsgfw/db";
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
+import type { DriftDifference } from "@nsgfw/model/deployments";
 import {
   aheadWrites,
+  importKey,
+  importRefusal,
   ipv6CopyRefusal,
   ipv6UnionRefusal,
   rootMembers,
@@ -30,6 +33,7 @@ import {
   stageFiles,
   terraformAhead,
   type ArmReader,
+  type MemberImport,
   type Stage,
 } from "./terraform-stages.js";
 
@@ -43,6 +47,69 @@ interface Overwrite {
   findings: TerraformOverwriteFindings;
   actor: AccessActor | null;
   scopes: string[];
+  /** The stage that imports the associations someone attached by hand. The
+   * Overwrite's next stage deletes them (ADR 0010). */
+  import_position: number | null;
+}
+const overwriteColumns = sql`id,version,root,path,reviewed,findings,actor,scopes,import_position`;
+
+/** The import stage of an Overwrite, once it has one. */
+async function importStage(trx: Db, env: string, overwrite: Overwrite) {
+  if (overwrite.import_position === null) return undefined;
+  const {
+    rows: [stage],
+  } = await sql<Pick<Stage, "position" | "files" | "member_imports">>`
+    select position,files,member_imports from terraform_stage
+    where environment_id=${env} and version=${overwrite.version} and position=${overwrite.import_position}`.execute(
+    trx,
+  );
+  return stage;
+}
+
+/** Associations of Managed ASGs that someone attached by hand and the
+ * Terraform state does not hold. Creating or removing one is not in an
+ * apply's power until the state holds it, so the Overwrite imports them. */
+async function attachedByHand(
+  trx: Db,
+  env: string,
+  found: { drift: { resourceId: string; differences: unknown }[] },
+  path: string,
+) {
+  const { rows } = await sql<{
+    kind: string;
+    key: string;
+    resource_id: string;
+  }>`select kind,lower(resource_id) key,resource_id from deployed_member where environment_id=${env}`.execute(
+    trx,
+  );
+  const original = new Map(
+    rows.map((row) => [row.kind + row.key, row.resource_id]),
+  );
+  const ahead = await terraformAhead(trx, env, [path]);
+  const pairs = new Map<string, MemberImport>();
+  for (const drift of found.drift) {
+    const nic = drift.resourceId.toLowerCase();
+    if (!nic.includes("/providers/microsoft.network/networkinterfaces/"))
+      continue;
+    for (const difference of drift.differences as DriftDifference[]) {
+      const asg = /^applicationSecurityGroups\/(.+)$/.exec(
+        difference.field,
+      )?.[1];
+      const asgId = asg && original.get("asg" + asg.toLowerCase());
+      if (
+        !asgId ||
+        difference.deployed !== "false" ||
+        !["true", '"partial"'].includes(difference.azure)
+      )
+        continue;
+      const pair = {
+        networkInterfaceId: original.get("nic" + nic) ?? drift.resourceId,
+        asgId,
+      };
+      if (ahead.get(importKey(pair)) !== true) pairs.set(importKey(pair), pair);
+    }
+  }
+  return [...pairs.values()];
 }
 
 class OverwriteRejected extends Error {}
@@ -103,11 +170,10 @@ export async function terraformOverwriteStep(
   if (active) {
     const {
       rows: [overwrite],
-    } =
-      await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor,scopes from terraform_overwrite
+    } = await sql<Overwrite>`select ${overwriteColumns} from terraform_overwrite
       where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
-        trx,
-      );
+      trx,
+    );
     if (!overwrite) return null;
     if (active.status === "merged") {
       if (deadlineOnly && !active.expired) return undefined;
@@ -140,8 +206,7 @@ export async function terraformOverwriteStep(
   if (deadlineOnly) return null;
   const {
     rows: [pending],
-  } =
-    await sql<Overwrite>`select id,version,root,path,reviewed,findings,actor,scopes from terraform_overwrite
+  } = await sql<Overwrite>`select ${overwriteColumns} from terraform_overwrite
     where environment_id=${env} and not consumed for update`.execute(trx);
   if (!pending) return null;
   await dispatchOverwrite(trx, tenant, env, settings, job, pending);
@@ -187,6 +252,7 @@ async function dispatchOverwrite(
     where environment_id=${env} and version=${overwrite.version}
   `.execute(trx);
   const position = next?.position ?? 0;
+  const imports = await attachedByHand(trx, env, found, overwrite.path);
   let files: Record<string, string>;
   try {
     files = await stageFiles(
@@ -197,17 +263,53 @@ async function dispatchOverwrite(
       [],
       engineVersion,
       [overwrite.root],
+      imports,
     );
   } catch (error) {
     return reject(error instanceof Error ? error.message : "Invalid target.");
   }
   if (!isDeepStrictEqual(Object.keys(files), [overwrite.path]))
     return reject("The root module is outside this Environment.");
+  await sql`insert into terraform_stage(environment_id,version,position,write_ids,files,member_imports)
+    values (${env},${overwrite.version},${position},'{}'::text[],${JSON.stringify(files)}::jsonb,${JSON.stringify(imports)}::jsonb)`.execute(
+    trx,
+  );
+  await sql`update terraform_overwrite set consumed=true,position=${position},
+    import_position=${imports.length ? position : null} where id=${overwrite.id}`.execute(
+    trx,
+  );
+}
+
+/** After Azure showed the import stage, the next stage of the Overwrite
+ * writes the root without the imported associations, so its apply deletes
+ * them. */
+async function dispatchRemoval(
+  trx: Db,
+  env: string,
+  settings: TerraformSettings,
+  overwrite: Overwrite,
+) {
+  const {
+    rows: [next],
+  } = await sql<{ position: number }>`
+    select coalesce(max(position), -1)+1 as position from terraform_stage
+    where environment_id=${env} and version=${overwrite.version}
+  `.execute(trx);
+  const position = next?.position ?? 0;
+  const files = await stageFiles(
+    trx,
+    env,
+    settings,
+    { version: overwrite.version, position },
+    [],
+    engineVersion,
+    [overwrite.root],
+  );
   await sql`insert into terraform_stage(environment_id,version,position,write_ids,files)
     values (${env},${overwrite.version},${position},'{}'::text[],${JSON.stringify(files)}::jsonb)`.execute(
     trx,
   );
-  await sql`update terraform_overwrite set consumed=true,position=${position} where id=${overwrite.id}`.execute(
+  await sql`update terraform_overwrite set position=${position} where id=${overwrite.id}`.execute(
     trx,
   );
 }
@@ -236,9 +338,17 @@ async function overwritePrecheck(
       "Terraform Overwrite could not read " + overwrite.path,
     );
   });
+  // After the import stage the base branch holds the file it merged.
+  const imported = await importStage(trx, env, overwrite);
+  const removal = imported && imported.position !== stage.position;
+  const importedBytes = removal ? imported.files[overwrite.path] : undefined;
   if (
     (bytes === null ? null : terraformContractHash(bytes)) !==
-    findings.contract.observed
+    (removal
+      ? importedBytes === undefined
+        ? undefined
+        : terraformContractHash(importedBytes)
+      : findings.contract.observed)
   )
     throw new OverwriteRejected(
       "The Data contract changed after the review: " + overwrite.path,
@@ -246,11 +356,24 @@ async function overwritePrecheck(
   const reviewed = new Set(findings.resources);
   const checkpoints = await terraformDriftCheckpoints(trx, env);
   const baselines = await stageBaselines(trx, tenant, env, settings, stage);
-  const rewritten = aheadWrites(
-    await terraformAhead(trx, env, Object.keys(stage.files)),
-    stage.files,
+  // The Overwrite's last stage deletes the imported associations, which
+  // writes their network interfaces.
+  const attached = new Set(
+    (imported?.member_imports ?? []).map((pair) =>
+      pair.networkInterfaceId.toLowerCase(),
+    ),
   );
+  const rewritten = new Set([
+    ...aheadWrites(
+      await terraformAhead(trx, env, Object.keys(stage.files)),
+      stage.files,
+    ),
+    ...attached,
+  ]);
+  const lives = new Map<string, Awaited<ReturnType<ArmReader["get"]>>>();
   const read = async (id: string) => {
+    const known = lives.get(id.toLowerCase());
+    if (known !== undefined) return known;
     const live = await armReader.get(id).catch(() => {
       throw new OverwriteRejected("Terraform Overwrite could not read " + id);
     });
@@ -261,20 +384,11 @@ async function overwritePrecheck(
       throw new OverwriteRejected(
         "Terraform Overwrite found incomplete provisioning for " + id,
       );
+    lives.set(id.toLowerCase(), live);
     return live;
   };
-  const known = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
-  for (const id of rewritten) {
-    if (known.has(id)) continue;
-    const refusal = ipv6CopyRefusal(id, await read(id));
-    if (refusal) throw new OverwriteRejected(refusal);
-  }
-  for (const [id, baseline] of baselines) {
-    const live = await read(id);
+  const unchanged = (id: string, live: Awaited<ReturnType<typeof read>>) => {
     const key = id.toLowerCase();
-    const refusal = ipv6UnionRefusal(id, live, baseline, rewritten.has(key));
-    if (refusal) throw new OverwriteRejected(refusal);
-    if (armMatches(live, baseline)) continue;
     if (!reviewed.has(key))
       throw new OverwriteRejected(
         "Drift outside the reviewed Overwrite: " + id,
@@ -293,6 +407,25 @@ async function overwritePrecheck(
     }
     if (current === undefined || current !== findings.drift[key])
       throw new OverwriteRejected("Azure changed after the review: " + id);
+  };
+  const known = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
+  for (const id of rewritten) {
+    if (known.has(id)) continue;
+    const live = await read(id);
+    const refusal = ipv6CopyRefusal(id, live);
+    if (refusal) throw new OverwriteRejected(refusal);
+    if (attached.has(id)) unchanged(id, live);
+  }
+  for (const [id, baseline] of baselines) {
+    const live = await read(id);
+    const key = id.toLowerCase();
+    const refusal = ipv6UnionRefusal(id, live, baseline, rewritten.has(key));
+    if (refusal) throw new OverwriteRejected(refusal);
+    if (!armMatches(live, baseline)) unchanged(id, live);
+  }
+  for (const pair of stage.member_imports) {
+    const refusal = importRefusal(pair, await read(pair.networkInterfaceId));
+    if (refusal) throw new OverwriteRejected(refusal);
   }
 }
 
@@ -390,7 +523,12 @@ async function publishOverwrite(
           String(stage.position),
         recoverOnly: superseded,
         beforeCreate: precheck,
-        title: "nsgfw Overwrite " + overwrite.path,
+        title:
+          "nsgfw Overwrite " +
+          overwrite.path +
+          (stage.member_imports.length
+            ? " (import of attached memberships)"
+            : ""),
         files: new Map(
           Object.entries(stage.files).sort(([a], [b]) => a.localeCompare(b)),
         ),
@@ -488,6 +626,13 @@ async function observeOverwrite(
 ) {
   const targets = new Map<string, ArmTarget>();
   const bytes = stage.files[overwrite.path];
+  const imported = await importStage(trx, env, overwrite);
+  const importing = imported?.position === stage.position;
+  const attached = new Set(
+    (imported?.member_imports ?? []).map((pair) =>
+      pair.networkInterfaceId.toLowerCase(),
+    ),
+  );
   let matched = false;
   if (!stage.expired && stage.pull && bytes !== undefined) {
     try {
@@ -527,6 +672,7 @@ async function observeOverwrite(
             [],
             contract.engineVersion,
             [overwrite.root],
+            stage.member_imports,
           ),
           stage.files,
         )
@@ -551,9 +697,21 @@ async function observeOverwrite(
         new Set([overwrite.root]),
       ))
         targets.set(id, target);
+      // An import leaves Azure as it is. The last stage must show every
+      // network interface with an attached association in its Deployed
+      // membership, whatever Managed ASG it holds.
+      const checkpoints = importing
+        ? undefined
+        : await terraformDriftCheckpoints(trx, env);
+      for (const id of attached) {
+        const baseline = checkpoints?.get(id)?.baseline;
+        if (baseline?.kind === "nic") targets.set(id, baseline);
+        else targets.delete(id);
+      }
       const scoped = new Set(
         [
           ...(await stageBaselines(trx, tenant, env, settings, stage)).keys(),
+          ...(importing ? [] : attached),
         ].map((id) => id.toLowerCase()),
       );
       if ([...targets.keys()].some((id) => !scoped.has(id)))
@@ -591,6 +749,14 @@ async function observeOverwrite(
   `.execute(trx);
   if (!matched && !deadline?.expired) return;
   const observed = matched && !deadline?.expired;
+  if (observed && importing) {
+    await sql`update terraform_stage set status='observed'
+      where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
+      trx,
+    );
+    await dispatchRemoval(trx, env, settings, overwrite);
+    return;
+  }
   if (observed && bytes !== undefined) {
     const ids = [...targets.keys()];
     await sql`update deployed_state set confirmed_at=clock_timestamp()
