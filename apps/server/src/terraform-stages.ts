@@ -561,6 +561,15 @@ export function ipv6UnionRefusal(
     )
   )
     return undefined;
+  return ipv6CopyRefusal(id, live);
+}
+
+/** The refusal for a network interface that the apply writes. */
+export function ipv6CopyRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+) {
+  if (!live) return undefined;
   const copied = ipv6OnlyAsgs(live);
   return copied.length
     ? "Terraform would copy ASGs from an IPv6 IP configuration of " +
@@ -573,19 +582,37 @@ export function ipv6UnionRefusal(
 /** Managed ASGs and memberships that the Terraform state holds apart from
  * the Deployed state: a merged step that Azure showed only after the apply
  * timeout changed them, and no observed step of the root changed them since.
- * Keys follow the Data contract; the value tells whether the state holds it. */
-async function terraformAhead(db: Db, env: string) {
-  const { rows } = await sql<{
-    status: string;
-    files: Record<string, string>;
-  }>`select status,files from terraform_stage where environment_id=${env}
-    and status in ('observed','applyTimeout') and pull->>'state'='merged'
-    order by version,position`.execute(db);
+ * Keys follow the Data contract; the value tells whether the state holds it.
+ * Only stages of the given root paths count: a root module that moved to a
+ * new path starts with its own state. */
+export async function terraformAhead(
+  db: Db,
+  env: string,
+  paths: Iterable<string>,
+) {
   type Key = { held: boolean; timedOut: boolean };
-  const roots = new Map<string, Map<string, Key>>();
-  for (const stage of rows)
-    for (const [path, bytes] of Object.entries(stage.files)) {
-      const contract = JSON.parse(bytes) as {
+  const ahead = new Map<string, boolean>();
+  for (const path of paths) {
+    // Before the first timed-out stage every key follows the observed stage
+    // just ahead of it.
+    const { rows } = await sql<{ status: string; bytes: string }>`
+      with merged as (
+        select version,position,status,files->>${path} as bytes from terraform_stage
+        where environment_id=${env} and files ? ${path}
+        and status in ('observed','applyTimeout') and pull->>'state'='merged'
+      ), first_timeout as (
+        select array[version,position] as at from merged where status='applyTimeout'
+        order by version,position limit 1
+      )
+      select status,bytes from merged
+      where array[version,position] >= coalesce(
+        (select array[m.version,m.position] from merged m,first_timeout f
+          where array[m.version,m.position] < f.at order by m.version desc,m.position desc limit 1),
+        (select at from first_timeout))
+      order by version,position`.execute(db);
+    const keys = new Map<string, Key>();
+    for (const stage of rows) {
+      const contract = JSON.parse(stage.bytes) as {
         asgs?: Record<string, unknown>;
         asgMemberships?: Record<string, unknown>;
       };
@@ -593,8 +620,6 @@ async function terraformAhead(db: Db, env: string) {
         ...Object.keys(contract.asgs ?? {}),
         ...Object.keys(contract.asgMemberships ?? {}),
       ]);
-      const keys = roots.get(path) ?? new Map<string, Key>();
-      roots.set(path, keys);
       for (const key of new Set([...keys.keys(), ...held]))
         if ((keys.get(key)?.held ?? false) !== held.has(key))
           keys.set(key, {
@@ -602,12 +627,32 @@ async function terraformAhead(db: Db, env: string) {
             timedOut: stage.status === "applyTimeout",
           });
     }
-  return new Map(
-    [...roots.values()].flatMap((keys) =>
-      [...keys].flatMap(([key, { held, timedOut }]) =>
-        timedOut ? [[key, held] as const] : [],
+    for (const [key, { held, timedOut }] of keys)
+      if (timedOut) ahead.set(key, held);
+  }
+  return ahead;
+}
+
+/** Network interfaces whose associations in the Terraform state differ from
+ * the stage's files. The apply creates or deletes those associations, so the
+ * provider writes the network interface although the step does not. */
+export function aheadWrites(
+  ahead: ReadonlyMap<string, boolean>,
+  files: Record<string, string>,
+) {
+  const held = new Set(
+    Object.values(files).flatMap((bytes) =>
+      Object.keys(
+        (JSON.parse(bytes) as { asgMemberships?: Record<string, unknown> })
+          .asgMemberships ?? {},
       ),
     ),
+  );
+  return new Set(
+    [...ahead].flatMap(([key, inState]) => {
+      const [nic, asg] = key.split("|");
+      return asg !== undefined && nic && held.has(key) !== inState ? [nic] : [];
+    }),
   );
 }
 
@@ -682,8 +727,9 @@ async function precheck(
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
   const targets = await memberTargets(db, env, stage);
-  const ahead = await terraformAhead(db, env);
-  for (const [id, baseline] of baselines) {
+  const ahead = await terraformAhead(db, env, Object.keys(stage.files));
+  const rewritten = aheadWrites(ahead, stage.files);
+  const read = async (id: string) => {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
         "Terraform Drift pre-check could not read " + id,
@@ -696,6 +742,18 @@ async function precheck(
       throw new TerraformDrift(
         "Terraform Drift pre-check found incomplete provisioning for " + id,
       );
+    return live;
+  };
+  // A network interface outside the Deployed membership has no baseline to
+  // drift from; nsgfw's files decide what its associations become.
+  const known = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
+  for (const id of rewritten) {
+    if (known.has(id)) continue;
+    const refusal = ipv6CopyRefusal(id, await read(id));
+    if (refusal) throw new TerraformDrift(refusal);
+  }
+  for (const [id, baseline] of baselines) {
+    const live = await read(id);
     const key = id.toLowerCase();
     const target = targets.get(key) ?? null;
     if (
@@ -707,7 +765,12 @@ async function precheck(
       )
     )
       throw new TerraformDrift("Drift: " + id);
-    const refusal = ipv6UnionRefusal(id, live, baseline, targets.has(key));
+    const refusal = ipv6UnionRefusal(
+      id,
+      live,
+      baseline,
+      targets.has(key) || rewritten.has(key),
+    );
     if (refusal) throw new TerraformDrift(refusal);
   }
 }

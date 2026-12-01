@@ -20,10 +20,13 @@ import {
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
 import {
+  aheadWrites,
+  ipv6CopyRefusal,
   ipv6UnionRefusal,
   rootMembers,
   stageBaselines,
   stageFiles,
+  terraformAhead,
   type ArmReader,
   type Stage,
 } from "./terraform-stages.js";
@@ -218,7 +221,11 @@ async function overwritePrecheck(
   const reviewed = new Set(findings.resources);
   const checkpoints = await terraformDriftCheckpoints(trx, env);
   const baselines = await stageBaselines(trx, tenant, env, settings, stage);
-  for (const [id, baseline] of baselines) {
+  const rewritten = aheadWrites(
+    await terraformAhead(trx, env, Object.keys(stage.files)),
+    stage.files,
+  );
+  const read = async (id: string) => {
     const live = await armReader.get(id).catch(() => {
       throw new OverwriteRejected("Terraform Overwrite could not read " + id);
     });
@@ -229,10 +236,20 @@ async function overwritePrecheck(
       throw new OverwriteRejected(
         "Terraform Overwrite found incomplete provisioning for " + id,
       );
-    const refusal = ipv6UnionRefusal(id, live, baseline, false);
+    return live;
+  };
+  const known = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
+  for (const id of rewritten) {
+    if (known.has(id)) continue;
+    const refusal = ipv6CopyRefusal(id, await read(id));
+    if (refusal) throw new OverwriteRejected(refusal);
+  }
+  for (const [id, baseline] of baselines) {
+    const live = await read(id);
+    const key = id.toLowerCase();
+    const refusal = ipv6UnionRefusal(id, live, baseline, rewritten.has(key));
     if (refusal) throw new OverwriteRejected(refusal);
     if (armMatches(live, baseline)) continue;
-    const key = id.toLowerCase();
     if (!reviewed.has(key))
       throw new OverwriteRejected(
         "Drift outside the reviewed Overwrite: " + id,

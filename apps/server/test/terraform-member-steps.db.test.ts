@@ -1341,6 +1341,123 @@ it("refuses a member step whose network interface gains an ASG on IPv6 alone aft
   expect(pulls.get(2)?.state).toBe("closed");
 }, 90000);
 
+const adminsOnly = version(
+  [object("admins", ["vm-web1"])],
+  [rule("rdp", 101, asgId("admins"), 3389)],
+);
+// Drops the Managed ASG and changes the NSG; it writes no network interface.
+const withoutAdmins = version(
+  [],
+  [rule("https", 103, "10.0.0.0/24", 443, false)],
+);
+
+/** A merged step joins vm-web1, which holds no confirmed membership, to the
+ * admins ASG, and the pipeline applies it only after the apply timeout. */
+async function lateJoin(azure: Map<string, Resource>) {
+  const run = pipeline(azure);
+  await publish(1, adminsOnly);
+  await run.step();
+  const joined = await run.step(false);
+  expect(memberships(joined)).toEqual([pair("vm-web1", "admins")]);
+  await expect
+    .poll(
+      async () => {
+        await run.terraform.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from terraform_stage where environment_id=${envId} and version=1 and position=1`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("merged");
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and version=1 and position=1`.execute(db);
+  await run.settle(1, "failed");
+  run.apply(joined);
+  await settledBefore();
+  return run;
+}
+
+it("refuses a step that drops an association only a timed-out step put into the Terraform state when its network interface holds an ASG on IPv6 alone", async () => {
+  const azure = await estate();
+  const { pulls, settle } = await lateJoin(azure);
+  const foreign = foreignIpv6Asg(azure);
+  // The step writes no membership of vm-web1, but its apply deletes the
+  // association the Terraform state holds, so the provider writes the
+  // network interface.
+  await publish(2, withoutAdmins);
+  await settle(2, "failed");
+  const failure = (await job())?.error ?? "";
+  expect(failure).toContain(nicId("vm-web1"));
+  expect(failure).toContain(foreign);
+  expect(pulls.size).toBe(2);
+  expect(
+    ipConfigurations(azure, "vm-web1").map((c) =>
+      c.properties.applicationSecurityGroups.map((a) => a.id.toLowerCase()),
+    ),
+  ).toEqual([[external, asgId("admins")], [foreign]]);
+}, 90000);
+
+it("lets a step drop an association only a timed-out step put into the Terraform state while its network interface holds no ASG on IPv6 alone", async () => {
+  const azure = await estate();
+  const { pulls, step, settle } = await lateJoin(azure);
+  await publish(2, withoutAdmins);
+  const dropped = await step();
+  expect(memberships(dropped)).toEqual([]);
+  await settle(2);
+  expect(pulls.size).toBe(3);
+  expect(
+    ipConfigurations(azure, "vm-web1").map((c) =>
+      c.properties.applicationSecurityGroups.map((a) => a.id.toLowerCase()),
+    ),
+  ).toEqual([[external], []]);
+  expect(azure.has(asgId("admins"))).toBe(false);
+}, 90000);
+
+it("refuses an Overwrite whose apply drops an association only a timed-out step put into the Terraform state when its network interface holds an ASG on IPv6 alone", async () => {
+  const azure = await estate();
+  const { git, pulls, terraform } = await lateJoin(azure);
+  const foreign = foreignIpv6Asg(azure);
+  // Someone empties the NSG of data by hand.
+  const nsg = azure.get(data.managedNsgId.toLowerCase());
+  if (!nsg) throw Error("Missing NSG");
+  nsg.properties.securityRules = [];
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, git);
+  const owner = await session(randomUUID());
+  const { root } = await driftRoot(owner);
+  expect(root).toMatchObject({ canOverwrite: true });
+  await requestOverwrite(owner, root.reviewed);
+  const overwrite = async () => {
+    await terraform.deploy(tenantId, envId);
+    return (await driftRoot(owner)).root.overwrite;
+  };
+  await expect
+    .poll(overwrite, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "closed" });
+  const error = (await overwrite())?.error ?? "";
+  expect(error).toContain(nicId("vm-web1"));
+  expect(error).toContain(foreign);
+  expect(pulls.size).toBe(2);
+}, 90000);
+
+it("treats a join that a timed-out step put into the Terraform state of the old root path as Drift after the root path moved", async () => {
+  const azure = await estate();
+  const { pulls, settle } = await lateJoin(azure);
+  // The new root module starts with its own Terraform state, which does not
+  // hold the association.
+  await sql`update environment set terraform_settings=terraform_settings||'{"pathPattern":"moved/{subscriptionId}"}'::jsonb
+    where id=${envId}`.execute(db);
+  await publish(2, adminsOnly);
+  await settle(2, "failed");
+  expect(await job()).toMatchObject({ error: "Drift: " + nicId("vm-web1") });
+  expect(pulls.size).toBe(2);
+}, 90000);
+
 it("keeps Drift of a network interface outside every Managed ASG out of its root's Overwrite, whose apply could not remove it", async () => {
   const azure = await estate();
   const { git, deploy } = pipeline(azure);
