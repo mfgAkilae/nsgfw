@@ -45,12 +45,9 @@ vi.mock("../src/member-steps.js", async (importOriginal) => {
   };
 });
 
+// Only the tests of these files plan member steps; the others run once.
 import.meta.glob(
-  [
-    "./*.unit.test.ts",
-    "!./member-steps-equivalence.unit.test.ts",
-    "!./member-steps-property.unit.test.ts",
-  ],
+  ["./member-steps.unit.test.ts", "./preview-member-writes.unit.test.ts"],
   { eager: true },
 );
 

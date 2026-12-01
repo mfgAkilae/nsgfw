@@ -8,7 +8,7 @@ This page records the engine benchmark before and after, the load-test scenario 
 
 ## Engine benchmark
 
-`packages/engine/test/member-steps.perf.test.ts` runs in the `perf` Vitest project, which CI does not run. It moves N network interfaces of an app subnet from `asg-blue` to `asg-green`. Ten admin interfaces keep `asg-admins`. Rule sets (`packages/engine/test/member-scale.ts`):
+`packages/engine/test/member-steps.perf.test.ts` runs in the `perf` Vitest project, which exists only with `NSGFW_BENCH=1`, so neither CI nor a plain `vitest run` starts it. It moves N network interfaces of an app subnet from `asg-blue` to `asg-green`. Ten admin interfaces keep `asg-admins`. Rule sets (`packages/engine/test/member-scale.ts`):
 
 * **trivial**: three NSGs without ASG references, as in the issue.
 * **realistic**: db allows blue on 5432 and green on 1433; app allows blue in on 9100 and denies green out to web; 20 literal rules per NSG. Leaves go first, joins last, and the app NSG references both ASGs, so every leave bounds every join (N² boundary edges).
@@ -16,13 +16,17 @@ This page records the engine benchmark before and after, the load-test scenario 
 
 ```sh
 corepack pnpm exec tsc -b
-NSGFW_BENCH_OUT=bench.json corepack pnpm exec vitest run --project perf
+NSGFW_BENCH=1 NSGFW_BENCH_OUT=bench.json \
+  corepack pnpm exec vitest run --project perf member-steps.perf
 # Also time the planner before issue 209 and check that it plans the same:
-NSGFW_BENCH_REFERENCE=1 NSGFW_BENCH_SIZES=50,200 NSGFW_BENCH_RUNS=1 \
-  NSGFW_BENCH_OUT=reference.json corepack pnpm exec vitest run --project perf
+NSGFW_BENCH=1 NSGFW_BENCH_REFERENCE=1 NSGFW_BENCH_SIZES=50,200 NSGFW_BENCH_RUNS=1 \
+  NSGFW_BENCH_OUT=reference.json corepack pnpm exec vitest run --project perf member-steps.perf
+# Compare both planners on 2,000 random member steps beyond the unit test's 120:
+NSGFW_BENCH=1 NSGFW_FUZZ_OUT=fuzz.json \
+  corepack pnpm exec vitest run --project perf member-steps-property.perf
 ```
 
-`NSGFW_BENCH_SIZES`, `NSGFW_BENCH_RULES`, `NSGFW_BENCH_RUNS` (median of, default 3) and `NSGFW_BENCH_CAP_MS` (default 120 s) shape the run. Results go to `NSGFW_BENCH_OUT` as JSON, because Vitest hides the output of passing tests.
+`NSGFW_BENCH_SIZES`, `NSGFW_BENCH_RULES`, `NSGFW_BENCH_RUNS` (median of, default 3) and `NSGFW_BENCH_CAP_MS` (default 120 s) shape the run. Results go to `NSGFW_BENCH_OUT` as JSON, because Vitest hides the output of passing tests. For the random member steps, `NSGFW_FUZZ_FROM` (default 1001), `NSGFW_FUZZ_SEEDS` (default 2000) and `NSGFW_FUZZ_WIDE=1` (steps in which every network interface changes all seven ASGs, seconds each) shape the run; the tally goes to `NSGFW_FUZZ_OUT`.
 
 Windows developer host (Endorian), Node 25.4, 1 December 2026. Times in ms. *planWrites* is the whole write plan, which the Preview runs; *planner* is `planMemberSteps` alone.
 

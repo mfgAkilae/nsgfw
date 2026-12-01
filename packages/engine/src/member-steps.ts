@@ -251,15 +251,28 @@ function memberClasses(
             );
   }
   for (const [id, ips] of input.asgs)
-    if (!managed.has(key(id))) add("pinned\0" + key(id), () => ipv4(ips));
+    if (!managed.has(key(id)))
+      add("pinned\0" + key(id), () => ips.flatMap((ip) => literal(ip) ?? []));
 
   const holders = new Map<bigint, Set<string>>();
   const repeated = new Set<string>();
+  // An address is read only where a check needs it, so one that does not
+  // parse leaves its interface alone and fails there, if at all.
+  const unread = new Set<string>();
+  const pointOf = (id: string, ip: string) => {
+    try {
+      return addressRange(ip).first;
+    } catch {
+      unread.add(id);
+      return null;
+    }
+  };
   for (const member of [...input.deployedMembers, ...input.targetMembers]) {
     const id = key(member.nicId);
     for (const ip of member.ips) {
       if (ip.includes(":")) continue;
-      const point = addressRange(ip).first;
+      const point = pointOf(id, ip);
+      if (point === null) continue;
       holders.set(point, (holders.get(point) ?? new Set<string>()).add(id));
     }
   }
@@ -305,8 +318,9 @@ function memberClasses(
       after = target.get(id);
     const was = ipv4Set(before),
       will = ipv4Set(after);
-    const points = nic.ips.map((ip) => addressRange(ip).first);
+    const points = nic.ips.flatMap((ip) => pointOf(id, ip) ?? []);
     const alone =
+      unread.has(id) ||
       repeated.has(id) ||
       (was && will && was.join() !== will.join()) ||
       points.some((p) => (holders.get(p)?.size ?? 0) > 1);
@@ -532,7 +546,9 @@ export function planMemberSteps(input: MemberStepInput) {
       if (found) failures.push({ step, nics: [id], ...found });
     }
     const ids = [...byNic.keys()].sort();
-    const pair = (i: number, j: number) => {
+    // Once a pair exceeds the limit the step fails with the first such pair,
+    // so later pairs need only the cheap limit check, not the joint one.
+    const pair = (i: number, j: number, limitOnly = false) => {
       const a = nics.get(ids[i] ?? ""),
         b = nics.get(ids[j] ?? "");
       const atomsA = byNic.get(ids[i] ?? "") ?? [],
@@ -543,13 +559,16 @@ export function planMemberSteps(input: MemberStepInput) {
       if (!affects(asgsA, a, b, [ctx]) || !affects(asgsB, a, b, [ctx])) return;
       const both = [...atomsA, ...atomsB];
       if (exceeds(both, ctx)) return { limit: limit([a.nicId, b.nicId], both) };
+      if (limitOnly) return;
       const found = joint(a, b, combinations(both, ctx), ctx, base, reference);
       return found && { flow: { step, nics: [a.nicId, b.nicId], ...found } };
     };
     const members = new Map<number, number[]>();
     ids.forEach((id, i) => {
       const c = classes.of(id);
-      members.set(c, [...(members.get(c) ?? []), i]);
+      const list = members.get(c);
+      if (list) list.push(i);
+      else members.set(c, [i]);
     });
     const groups = [...members.values()];
     let first: [number, number] | undefined;
@@ -561,7 +580,7 @@ export function planMemberSteps(input: MemberStepInput) {
         const [i = -1, j = -1] =
           x === y ? p : [p[0] ?? -1, q[0] ?? -1].sort((a, b) => a - b);
         if (i < 0 || j < 0) continue;
-        const found = pair(i, j);
+        const found = pair(i, j, !!first);
         if (!found) continue;
         if ("limit" in found) {
           if (!first || i < first[0] || (i === first[0] && j < first[1]))
