@@ -49,11 +49,14 @@ export async function up(db: Kysely<unknown>) {
   await sql`update arm_environment_lease l set expires_at=clock_timestamp()
     from environment e where e.id=l.environment_id and e.deployment_mode='Terraform'
     and l.owner is not null and l.expires_at>clock_timestamp()`.execute(db);
+  // Grantees with column-level INSERT (pg_attribute.attacl) count too: the
+  // README supports column grants on version_commit for split API roles.
   await sql`do $$ declare principal record; begin
     for principal in select distinct case when a.grantee=0 then 'public'
       else quote_ident(pg_get_userbyid(a.grantee)) end as name
-      from pg_class c, lateral aclexplode(c.relacl) a where c.oid='recovery_adopted_field'::regclass
-      and a.grantee<>c.relowner and a.privilege_type='INSERT'
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='recovery_adopted_field'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select, insert on drift_adoption to %s',principal.name);
     end loop;
@@ -61,16 +64,18 @@ export async function up(db: Kysely<unknown>) {
     -- Confirm turns an earlier Leave as Drift into a confirmation.
     for principal in select distinct case when a.grantee=0 then 'public'
       else quote_ident(pg_get_userbyid(a.grantee)) end as name
-      from pg_class c, lateral aclexplode(c.relacl) a where c.oid='recovery_difference_decision'::regclass
-      and a.grantee<>c.relowner and a.privilege_type='INSERT'
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='recovery_difference_decision'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant update(confirmed) on recovery_difference_decision to %s',principal.name);
     end loop;
 
     for principal in select distinct case when a.grantee=0 then 'public'
       else quote_ident(pg_get_userbyid(a.grantee)) end as name
-      from pg_class c, lateral aclexplode(c.relacl) a where c.oid='version_commit'::regclass
-      and a.grantee<>c.relowner and a.privilege_type='INSERT'
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='version_commit'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select, insert on terraform_commit_confirmation to %s',principal.name);
       -- The Commit drops an adoption whose Rule the Change set no longer holds.
@@ -79,8 +84,9 @@ export async function up(db: Kysely<unknown>) {
 
     for principal in select distinct case when a.grantee=0 then 'public'
       else quote_ident(pg_get_userbyid(a.grantee)) end as name
-      from pg_class c, lateral aclexplode(c.relacl) a where c.oid='terraform_stage'::regclass
-      and a.grantee<>c.relowner and a.privilege_type='INSERT'
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='terraform_stage'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select on drift_adoption, terraform_commit_confirmation to %s',principal.name);
     end loop;
