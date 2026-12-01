@@ -1006,6 +1006,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "045-terraform-azure-devops",
         "046-asg-auto-adopt",
         "047-asg-membership-drift",
+        "048-preview-member-writes",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

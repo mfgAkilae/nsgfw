@@ -14,6 +14,7 @@ import {
   translateDraft,
   isLayoutOnlyDraft,
   type DraftInput,
+  type ResourceWrite,
 } from "@nsgfw/engine";
 import type { Database } from "./index.js";
 import {
@@ -43,7 +44,10 @@ import {
   readableFinding,
   readableWaiver,
 } from "./emergency.js";
-import { reviewedProjection } from "./preview-projection.js";
+import {
+  reviewedProjection,
+  visibleMemberWrites,
+} from "./preview-projection.js";
 import {
   scopedRead,
   coverageFromGrants,
@@ -766,7 +770,9 @@ export async function submittedReviewReport(
     base: number;
     description: string;
     policyPending: boolean;
+    memberWrites: ResourceWrite[] | null;
   }>`select s.id,s.revision,s.owner_id,s.base_version as base,s.description,u.policy_review,u.policy_pending as "policyPending",
+      (select jsonb_agg(w) from jsonb_array_elements(p.result#>'{plan,writes}') w where w->>'kind' in ('createAsg','deleteAsg','updateNic')) as "memberWrites",
       p.set_id is not null as "hasPreview",
       p.summary->>'status'='ready' and not exists(select from rebase_conflict c where c.set_id=s.id and c.resolved_revision is null) as ready,
       coalesce(p.summary->>'status'='blocked',false) as blocked,
@@ -850,17 +856,29 @@ export async function submittedReviewReport(
     if (includeAllStates) states.set(row.id, state);
     if (!visibleReview) continue;
     const author = await isChangeSetAuthor(trx, row.id, actor.id);
+    const reviewZones = compiled
+      ? [...compiled.draft.baseline.zones, ...compiled.draft.candidate.zones]
+      : [];
+    const readableZones = reviewZones.filter((z) => access.canReadZone(z));
     const visibleResources = new Set(
-      (compiled
-        ? [...compiled.draft.baseline.zones, ...compiled.draft.candidate.zones]
-        : []
-      )
-        .filter((z) => access.canReadZone(z))
-        .flatMap((z) => [
-          z.managedNsgId.toLowerCase(),
-          z.subnetId.toLowerCase(),
-        ]),
+      readableZones.flatMap((z) => [
+        z.managedNsgId.toLowerCase(),
+        z.subnetId.toLowerCase(),
+      ]),
     );
+    if (compiled && row.memberWrites)
+      for (const w of visibleMemberWrites(
+        row.memberWrites,
+        access,
+        readableZones.map((z) => ({ vnetId: z.vnetId, prefixes: z.prefixes })),
+        reviewZones
+          .filter((z) => !access.canReadZone(z))
+          .map((z) => ({
+            vnetId: z.vnetId,
+            prefixes: [...z.prefixes, ...z.settings.extraPrefixes],
+          })),
+      ))
+        visibleResources.add(w.resourceId.toLowerCase());
     const visibleResource = (id: string) =>
       access.instance || visibleResources.has(id.toLowerCase());
     const canWaive =

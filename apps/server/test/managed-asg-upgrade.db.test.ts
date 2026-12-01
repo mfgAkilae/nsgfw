@@ -201,6 +201,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "045-terraform-azure-devops",
         "046-asg-auto-adopt",
         "047-asg-membership-drift",
+        "048-preview-member-writes",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);

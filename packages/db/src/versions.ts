@@ -77,6 +77,10 @@ import {
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import {
+  memberPrecheckWrites,
+  plannedMembership,
+} from "./deployment-members.js";
+import {
   currentPreview,
   loadPreview,
   observedPreviewState,
@@ -1110,9 +1114,18 @@ async function publishReviewedVersion(
       .execute();
     const flush = new Map(catalog.map((e) => [e.id, e.flush_connection]));
     const held = (reviewedHeld = await heldWrites(db));
+    const members = memberPrecheckWrites(
+      reviewed.plan.writes,
+      instance.id,
+      plannedVersion,
+      plannedMembership(reviewedDraft.memberSteps, snapshot),
+    );
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
+        const member = members.get(w.id);
+        if (member)
+          return { resourceId: w.resourceId, kind: w.kind, ...member };
         const id = w.resourceId.toLowerCase(),
           zone = zones.get(id),
           prior = previous.get(id);

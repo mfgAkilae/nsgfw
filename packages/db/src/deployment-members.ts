@@ -1,10 +1,15 @@
 import { sql, type Kysely } from "kysely";
 import {
+  memberStepStates,
   targetMembership,
   type ManagedAsgState,
   type MemberNic,
+  type MemberState,
+  type PlacementInventory,
   type ResourceWrite,
+  type TranslationSnapshot,
 } from "@nsgfw/engine";
+import type { RuleBase } from "@nsgfw/model";
 import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 import { workloadCatalog } from "./managed-asg.js";
@@ -17,6 +22,14 @@ export type DeployedNic = MemberNic;
 export type DeployedMemberRow = { arm_state?: ArmTarget | null } & (
   { kind: "asg"; value: ManagedAsgState } | { kind: "nic"; value: DeployedNic }
 );
+export type HeldMemberRow = DeployedMemberRow & {
+  environment_id: string;
+  resource_id: string;
+};
+type AdoptionCatalog = Pick<
+  Awaited<ReturnType<typeof workloadCatalog>>,
+  "asgs" | "candidates"
+>;
 
 const marker = "nsgfw-managed-by";
 /** An ASG adopted in place counts as deployed with its members, but its
@@ -53,14 +66,160 @@ export async function deployedMembership(db: Kysely<Database>, tenant: string) {
   return confirmedMembership(rows);
 }
 
-/** ADR 0006: an ASG adopted in place already holds its IPv4 members. Before
- * the first Deployment plans it, seed it and them as Deployed, so it neither
- * creates the ASG nor joins those members again. An ASG counts as adopted when
- * a pin of the Version marks it so, the tool holds no row for it, and the
- * latest inventory shows it untagged with one of the Object's members. The
- * seeded ARM state expects no marker, so the first Deployment checks live
- * that nobody tagged the ASG before it writes the marker. The deployment
- * worker seeds: Commit roles may not write a Deployed ARM state. */
+const adoptedInPlace = (addresses: RuleBase["addresses"]) =>
+  new Set(
+    addresses.flatMap((o) =>
+      o.kind === "managedAsg"
+        ? o.workloads.flatMap((w) =>
+            w.adoptedInPlace && w.managedAsgId ? [key(w.managedAsgId)] : [],
+          )
+        : [],
+    ),
+  );
+const heldAsgs = (held: readonly HeldMemberRow[]) =>
+  new Set(held.flatMap((r) => (r.kind === "asg" ? [key(r.resource_id)] : [])));
+
+/** Whether a pin marks an ASG of an ARM Environment as adopted in place that
+ * the tool holds no row for. Only then does a seed need the workload
+ * catalog. */
+export function adoptsInPlace(
+  addresses: RuleBase["addresses"],
+  held: readonly HeldMemberRow[],
+  armEnvironments: ReadonlySet<string>,
+) {
+  const known = heldAsgs(held);
+  return addresses.some(
+    (o) =>
+      o.kind === "managedAsg" &&
+      o.workloads.some(
+        (w) =>
+          w.adoptedInPlace &&
+          w.managedAsgId !== undefined &&
+          !known.has(key(w.managedAsgId)) &&
+          armEnvironments.has(w.environmentId),
+      ),
+  );
+}
+
+/** ADR 0006: an ASG adopted in place already holds its IPv4 members. The rows
+ * that count it and them as Deployed before its first Deployment plans, so
+ * the plan neither creates the ASG nor joins those members again. An ASG
+ * counts as adopted when a pin marks it so, the tool holds no row for it, and
+ * the inventory shows it untagged with one of the Object's members, without
+ * a private endpoint or an IPv6 IP configuration. The seeded ARM state
+ * expects no marker, so the first Deployment checks live that nobody tagged
+ * the ASG before it writes the marker. A network interface row keeps the
+ * Managed ASGs of its held row. */
+export function adoptedAsgSeeds(
+  addresses: RuleBase["addresses"],
+  inventory: Pick<PlacementInventory, "subnets">,
+  catalog: AdoptionCatalog,
+  held: readonly HeldMemberRow[],
+  armEnvironments: ReadonlySet<string>,
+): HeldMemberRow[] {
+  const adopted = adoptedInPlace(addresses);
+  if (!adopted.size) return [];
+  const target = targetMembership(addresses, inventory);
+  const known = heldAsgs(held);
+  const at = (environment: string, nic: string) => environment + "|" + key(nic);
+  const nics = new Map(
+    held.flatMap((r) =>
+      r.kind === "nic"
+        ? [[at(r.environment_id, r.resource_id), r] as const]
+        : [],
+    ),
+  );
+  const asgs: HeldMemberRow[] = [];
+  const members = new Set<string>();
+  for (const asg of target.asgs) {
+    const id = key(asg.id);
+    const observed = catalog.asgs.get(id);
+    const pinned = new Set(
+      target.members.flatMap((m) =>
+        m.asgs.some((g) => key(g) === id) ? [key(m.nicId)] : [],
+      ),
+    );
+    if (
+      !adopted.has(id) ||
+      known.has(id) ||
+      !armEnvironments.has(asg.environmentId) ||
+      !observed ||
+      observed.owner !== undefined ||
+      observed.ipv6OnlyMemberIds.length ||
+      !observed.dualStackMemberIds ||
+      observed.dualStackMemberIds.length ||
+      observed.members.some((m) => m.privateEndpoint) ||
+      !observed.members.some((m) => pinned.has(key(m.id)))
+    )
+      continue;
+    asgs.push({
+      environment_id: asg.environmentId,
+      resource_id: asg.id,
+      kind: "asg",
+      value: asg,
+      arm_state: {
+        kind: "asg",
+        location: asg.location,
+        tags: { [marker]: null },
+      },
+    });
+    const union = (ids: readonly string[]) =>
+      [...new Set([...ids.map(key), id])].sort();
+    for (const member of observed.members) {
+      const nicId = key(member.id);
+      const pin = target.members.find((m) => key(m.nicId) === nicId);
+      const workload = catalog.candidates.get(nicId)?.workload;
+      const row = nics.get(at(asg.environmentId, nicId));
+      const prior = row?.kind === "nic" ? row : undefined;
+      const state =
+        prior?.arm_state?.kind === "nic" ? prior.arm_state : undefined;
+      nics.set(at(asg.environmentId, nicId), {
+        environment_id: asg.environmentId,
+        resource_id: prior?.resource_id ?? nicId,
+        kind: "nic",
+        value: {
+          nicId,
+          environmentId: asg.environmentId,
+          vnetId: key(pin?.vnetId ?? workload?.vnetId ?? asg.vnetId),
+          ips: member.addresses
+            .map((a) => a.address)
+            .filter((ip) => !ip.includes(":")),
+          asgs: union(prior?.value.asgs ?? []),
+          region: pin?.region ?? prior?.value.region ?? asg.location,
+        },
+        arm_state: {
+          kind: "nic",
+          asgs: union(state?.asgs ?? []),
+          managed: union(state?.managed ?? []),
+        },
+      });
+      members.add(at(asg.environmentId, nicId));
+    }
+  }
+  return [
+    ...asgs,
+    ...[...members].flatMap((k) => {
+      const row = nics.get(k);
+      return row ? [row] : [];
+    }),
+  ];
+}
+
+/** The tenant's member rows with the seeds of ASGs adopted in place. A
+ * Preview and a Commit count them in memory: Commit roles may not write a
+ * Deployed ARM state. */
+export function withAdoptedSeeds(
+  held: readonly HeldMemberRow[],
+  seeds: readonly HeldMemberRow[],
+) {
+  const id = (r: HeldMemberRow) =>
+    r.environment_id + "|" + r.kind + "|" + key(r.resource_id);
+  const seeded = new Set(seeds.map(id));
+  return [...held.filter((r) => !seeded.has(id(r))), ...seeds];
+}
+
+/** Before the first Deployment of an ASG adopted in place plans, the
+ * deployment worker seeds it and its members as Deployed (adoptedAsgSeeds). */
 export async function seedAdoptedAsgs(
   db: Kysely<Database>,
   tenant: string,
@@ -90,100 +249,51 @@ export async function seedAdoptedAsgs(
   const addresses = entities.flatMap((v) =>
     v.kind === "address" ? [v.value] : [],
   );
-  const adoptedInPlace = new Set(
-    addresses.flatMap((o) =>
-      o.kind === "managedAsg"
-        ? o.workloads.flatMap((w) =>
-            w.adoptedInPlace && w.managedAsgId ? [key(w.managedAsgId)] : [],
-          )
-        : [],
-    ),
-  );
-  if (!adoptedInPlace.size) return;
-  const target = targetMembership(addresses, stored.inventory);
-  if (!target.asgs.length) return;
-  const { rows: known } = await sql<{
-    id: string;
-  }>`select lower(d.resource_id) id from deployed_member d join environment e on e.id=d.environment_id
-    where e.tenant_id=${tenant} and d.kind='asg' and lower(d.resource_id)=any(${target.asgs.map((a) => key(a.id))}::text[])`.execute(
-    db,
-  );
+  if (!adoptedInPlace(addresses).size) return;
+  const { rows: known } =
+    await sql<HeldMemberRow>`select d.environment_id,d.resource_id,d.kind,d.value,d.arm_state
+    from deployed_member d join environment e on e.id=d.environment_id
+    where e.tenant_id=${tenant} and d.kind='asg'`.execute(db);
   const { rows: arm } = await sql<{
     id: string;
   }>`select id from environment where tenant_id=${tenant} and deployment_mode='ARM'`.execute(
     db,
   );
-  const held = new Set(known.map((r) => r.id));
   const armEnvironments = new Set(arm.map((r) => r.id));
-  const adopting = target.asgs.filter(
-    (a) =>
-      adoptedInPlace.has(key(a.id)) &&
-      !held.has(key(a.id)) &&
-      armEnvironments.has(a.environmentId),
-  );
-  if (!adopting.length) return;
+  if (!adoptsInPlace(addresses, known, armEnvironments)) return;
   const catalog = await workloadCatalog(
     db,
     tenant,
     entities.flatMap((v) => (v.kind === "zone" ? [v.value] : [])),
   );
-  for (const asg of adopting) {
-    const id = key(asg.id);
-    const observed = catalog.asgs.get(id);
-    const pinned = new Set(
-      target.members.flatMap((m) =>
-        m.asgs.some((g) => key(g) === id) ? [key(m.nicId)] : [],
-      ),
+  const seeds = (held: readonly HeldMemberRow[]) =>
+    adoptedAsgSeeds(
+      addresses,
+      stored.inventory,
+      catalog,
+      held,
+      armEnvironments,
     );
-    if (
-      !observed ||
-      observed.owner !== undefined ||
-      observed.ipv6OnlyMemberIds.length ||
-      !observed.dualStackMemberIds ||
-      observed.dualStackMemberIds.length ||
-      observed.members.some((m) => m.privateEndpoint) ||
-      !observed.members.some((m) => pinned.has(key(m.id)))
-    )
-      continue;
-    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
-      values(${asg.environmentId},'asg',${asg.id},${JSON.stringify(asg)}::jsonb,
-        ${JSON.stringify({ kind: "asg", location: asg.location, tags: { [marker]: null } })}::jsonb)
-      on conflict do nothing`.execute(db);
-    for (const member of observed.members) {
-      const nicId = key(member.id);
-      const pin = target.members.find((m) => key(m.nicId) === nicId);
-      const workload = catalog.candidates.get(nicId)?.workload;
-      const { rows } = await sql<{
-        resource_id: string;
-        value: DeployedNic;
-        arm_state: Extract<ArmTarget, { kind: "nic" }>;
-      }>`select resource_id,value,arm_state from deployed_member where environment_id=${asg.environmentId}
-        and kind='nic' and lower(resource_id)=${nicId} for update`.execute(db);
-      const [prior] = rows;
-      const union = (ids: readonly string[]) =>
-        [...new Set([...ids.map(key), id])].sort();
-      const value: DeployedNic = {
-        nicId,
-        environmentId: asg.environmentId,
-        vnetId: key(pin?.vnetId ?? workload?.vnetId ?? asg.vnetId),
-        ips: member.addresses
-          .map((a) => a.address)
-          .filter((ip) => !ip.includes(":")),
-        asgs: union(prior?.value.asgs ?? []),
-        region: pin?.region ?? prior?.value.region ?? asg.location,
-      };
-      const state = {
-        kind: "nic",
-        asgs: union(prior?.arm_state.asgs ?? []),
-        managed: union(prior?.arm_state.managed ?? []),
-      };
+  const planned = seeds(known);
+  if (!planned.length) return;
+  const nics = planned.flatMap((r) => (r.kind === "nic" ? [r.value] : []));
+  // Member steps of another Deployment can write these rows meanwhile.
+  const { rows: locked } =
+    await sql<HeldMemberRow>`select environment_id,resource_id,kind,value,arm_state from deployed_member
+    where kind='nic' and (environment_id,lower(resource_id)) in
+      (select * from unnest(${nics.map((n) => n.environmentId)}::uuid[],${nics.map((n) => n.nicId)}::text[]))
+    order by environment_id,lower(resource_id) for update`.execute(db);
+  for (const row of seeds([...known, ...locked]))
+    if (row.kind === "asg")
+      await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+        values(${row.environment_id},'asg',${row.resource_id},${JSON.stringify(row.value)}::jsonb,${JSON.stringify(row.arm_state)}::jsonb)
+        on conflict do nothing`.execute(db);
+    else
       await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
-        values(${asg.environmentId},'nic',${prior?.resource_id ?? nicId},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())
+        values(${row.environment_id},'nic',${row.resource_id},${JSON.stringify(row.value)}::jsonb,${JSON.stringify(row.arm_state)}::jsonb,clock_timestamp())
         on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
         db,
       );
-    }
-  }
 }
 
 /** Target, Deployed value and dispatch baseline of one membership write.
@@ -255,4 +365,104 @@ export function memberWrite(
       managed,
     } as ArmBaseline,
   };
+}
+
+/** The membership the Deployment of a Preview or Commit plans its member
+ * writes with (deploymentInputs): the Deployed and target membership of the
+ * Environments that run member steps, their Managed ASGs and the ASGs adopted
+ * in place. */
+export function plannedMembership(
+  steps: { environments: readonly string[]; deployed: MemberState } | undefined,
+  snapshot: Pick<TranslationSnapshot, "base" | "inventory">,
+) {
+  const states = steps
+    ? memberStepStates(
+        steps.deployed,
+        snapshot.base.addresses,
+        snapshot.inventory,
+        new Set(steps.environments),
+        new Map(),
+      )
+    : {
+        deployed: { asgs: [], members: [] },
+        target: targetMembership(snapshot.base.addresses, snapshot.inventory),
+      };
+  return {
+    deployed: states.deployed.members,
+    target: states.target.members,
+    asgs: [...states.deployed.asgs, ...states.target.asgs],
+    adopted: new Map(
+      steps?.deployed.adopted?.map((a) => [key(a.value.id), a.baseline]),
+    ),
+  };
+}
+
+/** Pre-check input of the membership writes a Preview or Commit plans. The
+ * second write on a network interface expects the first one's result, so it
+ * is checked as the final membership against the Deployed one: both managed
+ * sets together, the first write's baseline and the second write's ASGs. */
+export function memberPrecheckWrites(
+  writes: readonly ResourceWrite[],
+  instanceId: string,
+  version: number,
+  membership: {
+    deployed: readonly DeployedNic[];
+    target: readonly DeployedNic[];
+    asgs?: readonly { id: string; vnetId: string }[];
+    adopted?: ReadonlyMap<string, ArmBaseline>;
+  },
+) {
+  const deployedNics = new Map(
+    membership.deployed.map((m) => [key(m.nicId), m]),
+  );
+  const targetNics = new Map(membership.target.map((m) => [key(m.nicId), m]));
+  const planned = new Map(
+    writes.flatMap((w) =>
+      memberWriteKinds.includes(w.kind)
+        ? [
+            [
+              w.id,
+              memberWrite(
+                w,
+                instanceId,
+                version,
+                deployedNics,
+                targetNics,
+                membership.asgs,
+                membership.adopted,
+              ),
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+  const result = new Map<
+    string,
+    {
+      environmentId: string;
+      region: string | null;
+      target: ArmTarget | null;
+      previous: ArmBaseline | null;
+    }
+  >();
+  for (const [id, member] of planned) {
+    const first = id.startsWith("nic2:")
+      ? planned.get("nic1:" + id.slice(5))
+      : undefined;
+    const { environmentId, region, target, baseline } = member;
+    const previous = first?.baseline;
+    if (target?.kind === "nic" && previous?.kind === "nic") {
+      const managed = [
+        ...new Set([...previous.managed, ...target.managed]),
+      ].sort();
+      result.set(id, {
+        environmentId,
+        region,
+        target: { ...target, managed },
+        previous: { ...previous, managed },
+      });
+    } else
+      result.set(id, { environmentId, region, target, previous: baseline });
+  }
+  return result;
 }
