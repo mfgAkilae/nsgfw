@@ -285,10 +285,16 @@ export async function prepareDeployment(
       plan_version: number | null;
       member_steps_planned: boolean;
       member_writes_held: boolean;
+      adopted_asg_gone: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
           and w.status='failed' and w.error=${memberStepsRequired}) as member_writes_held,
+        exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
+          and w.kind='createAsg' and w.status in ('pending','failed') and w.member_baseline->>'kind'='asg'
+          and jsonb_typeof(w.member_baseline->'tags'->'nsgfw-managed-by') is distinct from 'string'
+          and not exists(select from deployed_member m where m.environment_id=w.environment_id and m.kind='asg'
+            and lower(m.resource_id)=lower(w.resource_id))) as adopted_asg_gone,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -400,13 +406,17 @@ export async function prepareDeployment(
     // A plan materialized by a worker without member steps held its
     // dependent writes. Plan it again with the member steps (ADR 0024).
     // Only such plans: every Deployment from before 042 lacks the flag, and
-    // a plain Retry of those must keep its plan, payloads and history.
+    // a plain Retry of those must keep its plan, payloads and history. A
+    // plan that writes the marker onto an ASG adopted in place that ARM has
+    // since proven deleted is planned again too: it creates the ASG and joins
+    // its members.
     const rematerialize =
       job.has_plan &&
-      !job.member_steps_planned &&
-      ((["running", "waiting"].includes(job.status) &&
-        job.member_writes_held) ||
-        (job.status === "failed" && job.error === memberStepsRequired));
+      ((!job.member_steps_planned &&
+        ((["running", "waiting"].includes(job.status) &&
+          job.member_writes_held) ||
+          (job.status === "failed" && job.error === memberStepsRequired))) ||
+        (["running", "waiting"].includes(job.status) && job.adopted_asg_gone));
     if (rematerialize && job.status === "failed") {
       const resumed =
         await sql<DeploymentChange>`update arm_deployment set status='running',error=null

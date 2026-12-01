@@ -83,6 +83,10 @@ export const adminMessages = {
       "Check that the mounted sign-in PEM contains a usable certificate and matching private key.",
     healthRotateCertificate:
       "Rotate the sign-in certificate and register it with Microsoft Entra.",
+    healthAsgPairs: "ASGs that an External ASG object and a Managed ASG share",
+    healthAsgPairsFix:
+      "Automatic adoption and Overwrites of these ASGs pause. Change one of the Objects so that only one of them references the ASG.",
+    healthAsgPair: "{asg}: External {external} · Managed {managed}",
     healthAttention: "Health needs attention",
     paths: "Tool paths",
     managePaths: "Manage Tool paths",
@@ -173,6 +177,11 @@ export const adminMessages = {
       "Prüfe das eingebundene Sign-in-PEM auf ein gültiges Zertifikat und den passenden Private Key.",
     healthRotateCertificate:
       "Rotiere das Sign-in-Zertifikat und registriere es bei Microsoft Entra.",
+    healthAsgPairs:
+      "ASGs, die ein External-ASG-Object und eine Managed ASG gemeinsam referenzieren",
+    healthAsgPairsFix:
+      "Automatische Übernahme und Overwrites dieser ASGs pausieren. Ändere eines der Objects, sodass nur noch eines die ASG referenziert.",
+    healthAsgPair: "{asg}: External {external} · Managed {managed}",
     healthAttention: "Zustand prüfen",
     paths: "Tool paths",
     managePaths: "Tool paths verwalten",

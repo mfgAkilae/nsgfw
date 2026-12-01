@@ -1,4 +1,4 @@
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import {
   memberStepStates,
   targetMembership,
@@ -294,6 +294,45 @@ export async function seedAdoptedAsgs(
         on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
         db,
       );
+}
+
+/** An ASG adopted in place that ARM proves deleted before the tool marked
+ * it (ResourceNotFound or ResourceGroupNotFound): the tool no longer holds
+ * its seeded row, nor the memberships seeded with it, since Azure holds no
+ * membership of a deleted ASG. The next Deployment or Retry then creates it
+ * with the marker and joins the pinned members. A write on it that may be
+ * in flight keeps the rows. Returns the ASGs no longer held. */
+export async function dropDeletedAdoptedAsgs(
+  db: Kysely<Database>,
+  environment: string,
+  deleted: readonly string[],
+) {
+  if (!deleted.length) return [];
+  const { rows } = await sql<{
+    id: string;
+  }>`delete from deployed_member m where m.environment_id=${environment} and m.kind='asg'
+    and lower(m.resource_id)=any(${deleted.map(key)}::text[])
+    and jsonb_typeof(m.arm_state->'tags'->${marker}) is distinct from 'string'
+    and not exists(select from arm_resource_write w where w.environment_id=m.environment_id
+      and lower(w.resource_id)=lower(m.resource_id) and w.status in ('inflight','uncertain'))
+    returning lower(m.resource_id) id`.execute(db);
+  const gone = rows.map((r) => r.id).sort();
+  if (!gone.length) return gone;
+  const without = (list: RawBuilder<unknown>) =>
+    sql`(select coalesce(jsonb_agg(a order by a collate "C"),'[]'::jsonb)
+      from jsonb_array_elements_text(coalesce(${list},'[]'::jsonb)) a where lower(a)<>all(${gone}::text[]))`;
+  await sql`update deployed_member m set value=jsonb_set(m.value,'{asgs}',${without(sql`m.value->'asgs'`)}),
+    arm_state=case when m.arm_state ? 'managed'
+      then jsonb_set(jsonb_set(m.arm_state,'{asgs}',${without(sql`m.arm_state->'asgs'`)}),'{managed}',${without(sql`m.arm_state->'managed'`)})
+      else jsonb_set(m.arm_state,'{asgs}',${without(sql`m.arm_state->'asgs'`)}) end,
+    confirmed_at=clock_timestamp()
+    where m.environment_id=${environment} and m.kind='nic' and exists(select from jsonb_array_elements_text(
+      coalesce(m.value->'asgs','[]'::jsonb)||coalesce(m.arm_state->'asgs','[]'::jsonb)||coalesce(m.arm_state->'managed','[]'::jsonb)) a
+      where lower(a)=any(${gone}::text[]))`.execute(db);
+  await sql`delete from resource_drift where environment_id=${environment} and kind='asg' and resource_id=any(${gone}::text[])`.execute(
+    db,
+  );
+  return gone;
 }
 
 /** Target, Deployed value and dispatch baseline of one membership write.

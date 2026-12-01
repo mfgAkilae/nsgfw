@@ -4,8 +4,103 @@ import type { PlacementInventory } from "@nsgfw/engine";
 import type { RuleBase } from "@nsgfw/model";
 import type { ObservedExternalAsg } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 
 type Op = Pick<Selectable<Database["object_operation"]>, "value" | "asg_pin">;
+const key = (id: string) => id.toLowerCase();
+
+type Named = { id: string; name: string };
+/** An ASG that an External ASG object references while a Managed ASG pin
+ * holds it too. The tool would write its membership and adopt the changes
+ * it reads back, so it is either one or the other (ADR 0006). */
+export interface AsgObjectPair {
+  asgId: string;
+  external: Named[];
+  managed: Named[];
+}
+
+export function asgObjectPairs(
+  addresses: RuleBase["addresses"],
+): AsgObjectPair[] {
+  const external = new Map<string, Named[]>();
+  const managed = new Map<string, Named[]>();
+  const add = (map: Map<string, Named[]>, id: string, o: Named) =>
+    map.set(id, [...(map.get(id) ?? []), { id: o.id, name: o.name }]);
+  for (const o of addresses)
+    if (o.kind === "externalAsg") add(external, key(o.asgId), o);
+    else if (o.kind === "managedAsg")
+      for (const id of new Set(
+        o.workloads.flatMap((w) =>
+          w.managedAsgId ? [key(w.managedAsgId)] : [],
+        ),
+      ))
+        add(managed, id, o);
+  const byId = (a: Named, b: Named) => a.id.localeCompare(b.id);
+  return [...external]
+    .flatMap(([asgId, objects]) => {
+      const pinned = managed.get(asgId);
+      return pinned
+        ? [
+            {
+              asgId,
+              external: objects.toSorted(byId),
+              managed: pinned.toSorted(byId),
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => a.asgId.localeCompare(b.asgId));
+}
+
+/** The ASGs of the pairs. */
+export const pairedAsgs = (addresses: RuleBase["addresses"]) =>
+  new Set(asgObjectPairs(addresses).map((p) => p.asgId));
+
+/** The refusal of an edit that leaves Object `id` in a pair. */
+export function asgPairRefusal(
+  addresses: RuleBase["addresses"],
+  id: string,
+  path: string,
+) {
+  const pair = asgObjectPairs(addresses).find((p) =>
+    [...p.external, ...p.managed].some((o) => o.id === id),
+  );
+  if (!pair) return undefined;
+  return {
+    status: 422,
+    body: {
+      errors: [
+        {
+          code: "asgExternalAndManaged",
+          params: {
+            path: [path],
+            value: pair.asgId,
+            objects: [...pair.external, ...pair.managed],
+          },
+        },
+      ],
+    },
+  } as const;
+}
+
+/** The pairs the newest Version holds. A Rule base from before the check can
+ * hold one: it stays valid, Health reports it, and automatic adoption and
+ * Overwrites of its ASG pause until one of the Objects changes. */
+export async function ruleBaseAsgPairs(db: Kysely<Database>) {
+  const head = await db
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirst();
+  if (!head) return [];
+  const addresses = (
+    await versionEntities(db, head.number, await ruleBaseIntervals(db))
+      .where("kind", "=", "address")
+      .where(sql<boolean>`value->>'kind' in ('managedAsg','externalAsg')`)
+      .execute()
+  ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+  return asgObjectPairs(addresses);
+}
 
 export function newExternalAsgBinding(
   previous: Op["value"] | undefined,

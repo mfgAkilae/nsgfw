@@ -1,5 +1,9 @@
 import { bindWorkloads, readableWorkload } from "./managed-asg.js";
-import { newExternalAsgBinding, observedExternalAsg } from "./external-asg.js";
+import {
+  asgPairRefusal,
+  newExternalAsgBinding,
+  observedExternalAsg,
+} from "./external-asg.js";
 import {
   afterFolder,
   folderOperations,
@@ -22,6 +26,7 @@ import {
   defaultInternalAddressSpace,
   ruleSchema,
   type Rule,
+  type RuleBase,
 } from "@nsgfw/model";
 import { baseline } from "./rule-edits.js";
 import { applyObject, prepareObject, type Collection } from "./object-edits.js";
@@ -610,6 +615,18 @@ export function resolveConflict(
         tags.flatMap((t) => t.names),
       );
       if (valid.status !== 200 || !valid.value) return 422;
+      if (
+        collection === "addresses" &&
+        asgPairRefusal(
+          [
+            ...base.addresses.filter((o) => o.id !== id),
+            valid.value as RuleBase["addresses"][number],
+          ],
+          id,
+          "asgId",
+        )
+      )
+        return 422;
       const binding = newExternalAsgBinding(
         base.addresses.find((address) => address.id === id),
         valid.value,
@@ -655,6 +672,14 @@ export function resolveConflict(
         })
         .execute();
     } else if (request.choice !== "ours") return 422;
+    else if (conflict.kind === "object") {
+      // Keeping ours must not keep an External ASG object and a Managed ASG
+      // on the same ASG.
+      const draft = await baseline(trx, set.base_version);
+      for (const o of await objectOperations(trx, set.id))
+        applyObject(draft, o.kind, o.object_id, o.value);
+      if (asgPairRefusal(draft.addresses, id, "asgId")) return 422;
+    }
     await sql`update rebase_conflict set resolved_revision=${set.revision + 1},resolution=${JSON.stringify(request.choice === "edit" ? { choice: request.choice, value: request.value } : { choice: request.choice })}::jsonb,
       resolver_tenant=${owner.tenant},resolver_id=${owner.id} where id=${conflictId}`.execute(
       trx,

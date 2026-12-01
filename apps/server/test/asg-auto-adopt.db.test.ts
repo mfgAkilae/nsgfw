@@ -1658,3 +1658,213 @@ it("seeds an ASG adopted in place expecting it untagged, under a lock on each me
     { managedAsgId: legacy.toLowerCase(), adoptedInPlace: true },
   ]);
 }, 60000);
+
+const legacyMember = (name: string, address: string) => ({
+  id: nicId(name),
+  addresses: [{ subnetId: appSubnet, address }],
+});
+/** legacy is untagged and holds app-1, aks holds app-2. */
+function pairNetwork(legacyMembers = [legacyMember("app-1", "10.1.1.10")]) {
+  const network = observed();
+  network.externalAsgs = [
+    { id: legacy, ipv6OnlyMemberIds: [], members: legacyMembers },
+    {
+      id: aks,
+      ipv6OnlyMemberIds: [],
+      members: [legacyMember("app-2", "10.1.1.11")],
+    },
+  ];
+  return network;
+}
+async function pairSetup() {
+  await enableAutoAdopt();
+  await saveNetworkRead(db, envId, 1, pairNetwork());
+  await writerEvidence();
+}
+const adoptLegacyHosts = (cookies: Cookies) =>
+  putObject(cookies, {
+    id: "legacy-hosts",
+    name: "Legacy hosts",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: legacy,
+  });
+const legacyExternal = {
+  id: "legacy-ext",
+  name: "Legacy external",
+  kind: "externalAsg",
+  asgId: legacy,
+};
+const pairRefusal = (path: string) => ({
+  errors: [
+    {
+      code: "asgExternalAndManaged",
+      params: {
+        path: [path],
+        value: legacy.toLowerCase(),
+        objects: [
+          { id: "legacy-ext", name: "Legacy external" },
+          { id: "legacy-hosts", name: "Legacy hosts" },
+        ],
+      },
+    },
+  ],
+});
+
+it.each([
+  "adoption first",
+  "External ASG object first",
+  "External ASG object edited onto it",
+] as const)(
+  "refuses an External ASG object and a Managed ASG on the same ASG in one draft and names both objects (%s)",
+  async (order) => {
+    const admin = await session(randomUUID());
+    await pairSetup();
+    if (order === "adoption first") {
+      expect((await adoptLegacyHosts(admin)).statusCode).toBe(200);
+      const refused = await putObject(admin, legacyExternal);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("asgId"));
+    } else if (order === "External ASG object first") {
+      expect((await putObject(admin, legacyExternal)).statusCode).toBe(200);
+      const refused = await adoptLegacyHosts(admin);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("adoptAsgId"));
+    } else {
+      const other = { ...legacyExternal, asgId: aks };
+      expect((await putObject(admin, other)).statusCode).toBe(200);
+      expect((await adoptLegacyHosts(admin)).statusCode).toBe(200);
+      const refused = await editObject(admin, legacyExternal);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("asgId"));
+    }
+    const objects = (await workspace(admin)).objects.filter((o) =>
+      ["legacy-ext", "legacy-hosts"].includes(o.id),
+    );
+    expect(
+      objects.filter(
+        (o) =>
+          o.kind === "externalAsg" &&
+          o.asgId.toLowerCase() === legacy.toLowerCase(),
+      ).length + objects.filter((o) => o.kind === "managedAsg").length,
+    ).toBe(1);
+  },
+  60000,
+);
+
+type ConflictReport = {
+  revision: number;
+  token: string;
+  conflicts: { id: string; kind: string; entity_id: string; peer: string }[];
+};
+it("turns an External ASG object that meets an adoption of its ASG at rebase into an object conflict that names both objects", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  await allowCommit(other);
+  await pairSetup();
+  expect((await putObject(author, legacyExternal)).statusCode).toBe(200);
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, other, hosts);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const report = (
+    await app.inject({
+      url: "/api/change-sets/current/conflicts",
+      cookies: author,
+    })
+  ).json<ConflictReport>();
+  expect(report.conflicts).toMatchObject([
+    { kind: "object", entity_id: "legacy-ext", peer: "legacy-hosts" },
+  ]);
+  const [conflict] = report.conflicts;
+  if (!conflict) throw new Error("Missing conflict");
+  const resolve = (choice: string, value?: unknown) =>
+    app.inject({
+      url: "/api/change-sets/current/conflicts/" + conflict.id,
+      method: "POST",
+      cookies: author,
+      headers: { origin },
+      payload: {
+        revision: report.revision,
+        token: report.token,
+        choice,
+        ...(value !== undefined && { value }),
+      },
+    });
+  expect((await resolve("ours")).statusCode).toBe(422);
+  expect((await resolve("edit", legacyExternal)).statusCode).toBe(422);
+  const taken = await resolve("theirs");
+  expect(taken.statusCode, taken.body).toBe(204);
+  expect((await workspace(author)).objects.map((o) => o.id)).not.toContain(
+    "legacy-ext",
+  );
+}, 60000);
+
+it("keeps a Rule base that already holds both valid, reports the pair in Health and pauses the automatic adoption of its External ASG", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  await allowCommit(author);
+  await allowCommit(other);
+  await pairSetup();
+  const external = { ...legacyExternal, adoptMemberChanges: true };
+  expect((await putObject(author, external)).statusCode).toBe(200);
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, other, hosts)).statusCode).toBe(201);
+  // A Rule base from before the check: nothing flagged the pair.
+  await sql`delete from rebase_conflict`.execute(db);
+  const access = await edit(author, "ext", "External access", "create", {
+    source: ["legacy-ext"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, author, access);
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  const health = await app.inject({
+    url: "/api/health/readiness",
+    cookies: author,
+  });
+  expect(health.json()).toMatchObject({
+    asgPairs: [
+      {
+        asgId: legacy.toLowerCase(),
+        external: [{ id: "legacy-ext", name: "Legacy external" }],
+        managed: [{ id: "legacy-hosts", name: "Legacy hosts" }],
+      },
+    ],
+  });
+  // Other edits go on; an edit that keeps the pair does not.
+  const unrelated = await putObject(author, {
+    id: "web",
+    name: "Web",
+    kind: "ip",
+    address: "10.0.0.9",
+  });
+  expect(unrelated.statusCode, unrelated.body).toBe(200);
+  const kept = await editObject(author, { ...external, name: "Renamed" });
+  expect(kept.statusCode, kept.body).toBe(422);
+
+  // app-2 joins legacy in Azure. The External ASG object adopts member
+  // changes, but for this ASG the change waits for Approval.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    pairNetwork([
+      legacyMember("app-1", "10.1.1.10"),
+      legacyMember("app-2", "10.1.1.11"),
+    ]),
+  );
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing External ASG Adopt");
+  expect(adopt.adopt.automatic).toBeUndefined();
+}, 90000);

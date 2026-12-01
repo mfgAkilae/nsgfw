@@ -10,6 +10,7 @@ import {
   environmentCatalog,
   setupStatus,
   hideSetup,
+  ruleBaseAsgPairs,
   type AccessActor,
 } from "@nsgfw/db";
 import {
@@ -85,19 +86,21 @@ export function adminRoutes(
     const { grants } = actor(req);
     const problems = await permissionHealth(db, tenantId, grants);
     if (!hasRole(grants, "viewer", ["instance"])) return { problems };
-    const [settings, jobs, certificate] = await Promise.all([
+    const [settings, jobs, certificate, asgPairs] = await Promise.all([
       instanceSettings(db, tenantId, accessContact),
       jobHealth(db).catch(() => {
         req.log.warn("Job health unavailable.");
         return null;
       }),
       certificateHealth(options.certificatePath),
+      ruleBaseAsgPairs(db),
     ]);
     return {
       problems,
       alertConfigured: settings.alertChannel !== null,
       jobs,
       certificate,
+      asgPairs,
     };
   });
   app.get("/api/admin/setup", async (req, reply) => {
