@@ -195,6 +195,9 @@ export const driftReportSchema = z.object({
       /** A Managed ASG adopted in place that someone else marked before the
        * tool did: only a Handover takes it over. */
       handover: z.boolean().optional(),
+      /** The Overwrite writes a Managed ASG that an External ASG object also
+       * references: it pauses until one of the Objects changes. */
+      asgPair: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
         .optional(),
@@ -282,6 +285,7 @@ export const terraformCommitRootSchema = z.object({
   drift: z.int(),
   open: z.boolean(),
   outsideZones: z.boolean().optional(),
+  confirmationForbidden: z.boolean().optional(),
 });
 export type TerraformContractFile = z.infer<typeof terraformContractFileSchema>;
 export type TerraformCommitRootView = z.infer<typeof terraformCommitRootSchema>;

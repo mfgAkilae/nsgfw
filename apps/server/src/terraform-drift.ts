@@ -168,14 +168,9 @@ export async function liveContractEdits(
       (bytes !== null && reference.pending.includes(bytes))
     )
       continue;
-    const commit = await (
-      git.lastCommit?.(settings, reference.path, revision) ??
-      Promise.resolve(null)
-    ).catch(() => null);
     edits.push({
       path: reference.path,
       root: reference.root,
-      commit: commit?.sha ?? null,
       observed: bytes === null ? null : terraformContractHash(bytes),
     });
   }

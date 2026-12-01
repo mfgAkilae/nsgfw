@@ -842,25 +842,45 @@ async function publishReviewedVersion(
 ) {
   const { tenantId } = settings;
   // A scheduled run names the root modules whose findings changed since the
-  // person confirmed them; a person sees them again in the Commit dialog.
-  const terraformRefusal = (missing: readonly TerraformCommitRoot[]) =>
-    "scheduleId" in actor
+  // person confirmed them, or whose Drift the person may no longer confirm; a
+  // person sees them again in the Commit dialog.
+  const terraformRefusal = ({
+    missing,
+    forbidden,
+  }: {
+    missing: readonly TerraformCommitRoot[];
+    forbidden: readonly TerraformCommitRoot[];
+  }) => {
+    const named = (roots: readonly TerraformCommitRoot[]) =>
+      roots
+        .map((root) => root.environmentName + " · " + (root.path ?? root.root))
+        .join(", ");
+    if (forbidden.length)
+      return "scheduleId" in actor
+        ? ({
+            status: 403,
+            body: {
+              reason: "terraformConfirmationForbidden",
+              detail: named(forbidden),
+            },
+          } as const)
+        : ({
+            status: 403,
+            body: { reason: "terraformConfirmationForbidden" },
+          } as const);
+    return "scheduleId" in actor
       ? ({
           status: 409,
           body: {
             reason: "terraformConfirmationChanged",
-            detail: missing
-              .map(
-                (root) =>
-                  root.environmentName + " · " + (root.path ?? root.root),
-              )
-              .join(", "),
+            detail: named(missing),
           },
         } as const)
       : ({
           status: 409,
           body: { reason: "terraformConfirmationRequired" },
         } as const);
+  };
   const prior = await lockedReceipt(db, tenantId, actor.id, request);
   if (prior) return prior;
   if ((await recoveryStatus(db)).mode !== "normal")
@@ -994,11 +1014,13 @@ async function publishReviewedVersion(
     reviewedDraft.edits.every((e) => e.kind === "inventory");
   const reviewedAuto =
     qualifiesForAutomaticAdopt &&
-    automaticAdoptEnvironments(
+    (await automaticAdoptEnvironments(
+      db,
+      tenantId,
       source.adopt,
       reviewedDraft.candidate,
       reviewedOrdinary,
-    );
+    ));
   if (
     reviewedAuto &&
     !(await validInventoryProposal(db, tenantId, request.setId))
@@ -1155,7 +1177,7 @@ async function publishReviewedVersion(
     const adopted = await driftAdoptions(db, request.setId, request.revision);
     const terraformRoots =
       "automatic" in actor
-        ? { rows: [], missing: [] }
+        ? { rows: [], missing: [], forbidden: [] }
         : await confirmedTerraformRoots(
             db,
             tenantId,
@@ -1163,12 +1185,10 @@ async function publishReviewedVersion(
             request.revision,
             reviewed.plan.writes.map((w) => w.resourceId),
             request.terraformConfirmations ?? [],
-            "scheduleId" in actor
-              ? await publisherGrants(db, tenantId, actor)
-              : undefined,
+            grants,
           );
-    if (terraformRoots.missing.length)
-      return terraformRefusal(terraformRoots.missing);
+    if (terraformRoots.missing.length || terraformRoots.forbidden.length)
+      return terraformRefusal(terraformRoots);
     const confirmedDrift = terraformConfirmedDrift(terraformRoots.rows);
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
@@ -1389,7 +1409,13 @@ async function publishReviewedVersion(
     const automaticAdoptEnvironmentIds =
       qualifiesForAutomaticAdopt &&
       draft.edits.every((e) => e.kind === "inventory") &&
-      automaticAdoptEnvironments(source.adopt, draft.candidate, ordinary);
+      (await automaticAdoptEnvironments(
+        trx,
+        tenantId,
+        source.adopt,
+        draft.candidate,
+        ordinary,
+      ));
     if (!isDeepStrictEqual(automaticAdoptEnvironmentIds, reviewedAuto))
       return { status: 409, body: { reason: "inventoryChanged" } } as const;
     const translated = automaticAdoptEnvironmentIds
@@ -1737,7 +1763,7 @@ async function publishReviewedVersion(
     // schedule keeps the confirmation, and its run checks it again.
     const terraformCheck = () =>
       "automatic" in actor
-        ? Promise.resolve({ rows: [], missing: [] })
+        ? Promise.resolve({ rows: [], missing: [], forbidden: [] })
         : confirmedTerraformRoots(
             trx,
             tenantId,
@@ -1745,14 +1771,15 @@ async function publishReviewedVersion(
             request.revision,
             actual.plan.writes.map((w) => w.resourceId),
             request.terraformConfirmations ?? [],
-            "scheduleId" in actor ? grants : undefined,
+            grants,
           );
     if (
       !("automatic" in actor || "scheduleId" in actor) &&
       (waiting || schedule)
     ) {
-      const { missing } = await terraformCheck();
-      if (missing.length) return terraformRefusal(missing);
+      const roots = await terraformCheck();
+      if (roots.missing.length || roots.forbidden.length)
+        return terraformRefusal(roots);
     }
     if (waiting && !schedule) {
       await reconcileRetranslation(
@@ -1807,8 +1834,8 @@ async function publishReviewedVersion(
       return { status: 202, body: { reason: "scheduled" } } as const;
     }
     const terraformRoots = await terraformCheck();
-    if (terraformRoots.missing.length)
-      return terraformRefusal(terraformRoots.missing);
+    if (terraformRoots.missing.length || terraformRoots.forbidden.length)
+      return terraformRefusal(terraformRoots);
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
       draft.candidate.rules,

@@ -75,6 +75,7 @@ import * as managedAsg from "./migrations/039c-managed-asg.js";
 import * as terraformBootstrapUpgrade from "./migrations/040c-terraform-bootstrap.js";
 import * as terraformPublicationGrants from "./migrations/040d-terraform-publication-grants.js";
 import * as terraformAzureDevOps from "./migrations/045-terraform-azure-devops.js";
+import * as previewSettings from "./migrations/050-preview-settings.js";
 import * as terraformSettingsUpgrade from "./migrations/040b-terraform-settings.js";
 import * as terraformGithub from "./migrations/040-terraform-github.js";
 import * as memberSteps from "./migrations/042-asg-member-steps.js";
@@ -83,6 +84,7 @@ import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
 import * as terraformDriftConsole from "./migrations/049-terraform-drift-console.js";
+import * as peDualstackAdopt from "./migrations/051-pe-dualstack-adopt.js";
 import * as terraformManagedAsg from "./migrations/052-terraform-managed-asg.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
@@ -93,6 +95,7 @@ import * as approvals from "./migrations/029-change-set-approval.js";
 export { listChangeSets, manageChangeSets } from "./change-sets.js";
 export * from "./rule-expiry.js";
 export { claimInventoryProposal } from "./inventory-adopt.js";
+export { ruleBaseAsgPairs, type AsgObjectPair } from "./external-asg.js";
 import type { PreviewTables } from "./draft-previews.js";
 import type { InventoryTables } from "./network-inventory.js";
 export * from "./network-inventory.js";
@@ -189,6 +192,7 @@ export interface Database
     sharing_enabled: Generated<boolean>;
     azure_devops_enabled: Generated<boolean>;
     asg_auto_adopt_enabled: Generated<boolean>;
+    pe_dualstack_adopt_enabled: Generated<boolean>;
     approval_level: import("./versions.js").ApprovalLevel;
   };
   nsgfw_instance: { singleton: Generated<boolean>; id: Generated<string> };
@@ -270,6 +274,8 @@ const migrations = {
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
   "049-terraform-drift-console": terraformDriftConsole,
+  "050-preview-settings": previewSettings,
+  "051-pe-dualstack-adopt": peDualstackAdopt,
   "052-terraform-managed-asg": terraformManagedAsg,
 } satisfies Record<string, Migration>;
 
@@ -280,13 +286,30 @@ export function databaseUrlForWorker(db: Kysely<Database>) {
   if (!url) throw new Error("Missing worker database configuration.");
   return url;
 }
+/** pg's own default pool size. */
+export const defaultDatabasePoolSize = 10;
+export interface DatabaseOptions {
+  /** Connections this pool may open. */
+  poolSize?: number;
+  /** Delay before a Preview of this pool's Change set writes is due. Unset
+   * keeps the trigger's 500 ms. */
+  previewDebounceMs?: number;
+}
 export function openDatabase(
   connectionString: string,
   mode: "runtime" | "migrate" = "runtime",
+  options: DatabaseOptions = {},
 ) {
+  const { previewDebounceMs } = options;
+  if (
+    previewDebounceMs !== undefined &&
+    (!Number.isSafeInteger(previewDebounceMs) || previewDebounceMs < 0)
+  )
+    throw new Error("Invalid Preview debounce.");
   const pool = new pg.Pool({
     application_name: "nsgfw-recovery-aware",
     ...connectionOptions(connectionString),
+    max: options.poolSize ?? defaultDatabasePoolSize,
     connectionTimeoutMillis: 3000,
     ...(mode === "runtime" && { statement_timeout: 3000, query_timeout: 4000 }),
   });
@@ -307,6 +330,12 @@ export function openDatabase(
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.member_write_reader = '048'"),
         );
+        if (previewDebounceMs !== undefined)
+          await connection.executeQuery(
+            CompiledQuery.raw(
+              `set nsgfw.preview_debounce_ms = '${String(previewDebounceMs)}'`,
+            ),
+          );
       },
     }),
   });

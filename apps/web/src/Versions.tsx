@@ -155,6 +155,7 @@ const commitErrors: Partial<Record<string, MessageId>> = {
   unknownToolPath: "unknownToolPath",
   candidateUnavailable: "candidateUnavailable",
   terraformConfirmationRequired: "commitTerraformChanged",
+  terraformConfirmationForbidden: "commitTerraformForbidden",
   rebaseRequired: "commitRebase",
   invalidFolder: "invalidFolder",
   busy: "commitBusy",
@@ -326,7 +327,10 @@ export function CommitDialog({
         if (result.reason === "policyReviewChanged")
           refreshPolicy((n) => n + 1);
         if (result.reason === "writerHandoverChanged") handover.refresh();
-        if (result.reason === "terraformConfirmationRequired") {
+        if (
+          result.reason === "terraformConfirmationRequired" ||
+          result.reason === "terraformConfirmationForbidden"
+        ) {
           setTerraformConfirmed([]);
           terraform.refresh();
         }
