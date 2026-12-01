@@ -30,6 +30,7 @@ import {
   passedBarrierWaits,
   recordLegacySettle,
   onlyPeerWork,
+  peerTargetMoved,
   pendingPeerReplan,
 } from "./arm-write-waits.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
@@ -334,8 +335,10 @@ export async function prepareDeployment(
       member_steps_planned: boolean;
       member_writes_held: boolean;
       adopted_asg_gone: boolean;
+      peer_target_moved: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
+        ${peerTargetMoved} as peer_target_moved,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
           and w.status='failed' and w.error=${memberStepsRequired}) as member_writes_held,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
@@ -486,10 +489,15 @@ export async function prepareDeployment(
       await auditDeployment(trx, record, tenant, resumed.rows);
       job.status = "running";
     }
+    // Another Environment that planned the same Version from another Deployed
+    // state confirmed a network interface with another target than this plan
+    // waits for (issue 245). Plan again from the Deployed state with it.
     const replan =
       rematerialize ||
       (["running", "waiting"].includes(job.status) &&
-        (job.plan_version === null || job.plan_version < job.latest));
+        (job.plan_version === null ||
+          job.plan_version < job.latest ||
+          job.peer_target_moved));
     if (job.status !== "queued" && !replan) {
       // 013c marked unsent local descendants failed. Repair them while holding
       // the worker lease; schema migration itself never mutates leased rows.
@@ -1219,9 +1227,15 @@ export async function prepareDeployment(
       ) where environment_id=${env} and version=${version} and status='pending'`.execute(
         trx,
       );
-      await sql`update arm_deployment set plan_version=${planVersion} where environment_id=${env} and version=${version}`.execute(
-        trx,
-      );
+      // The new plan no longer waits for a network interface that the other
+      // Environment confirmed with another target, and keeps no witness of
+      // it: that confirmation can come from an Overwrite or a Drift poll,
+      // without a write among the recent ones above. Every write here starts
+      // its Settle time again, so none starts earlier than its edge would
+      // have (issue 245).
+      await sql`update arm_deployment set plan_version=${planVersion},
+        settle_from=case when ${job.peer_target_moved} then greatest(settle_from,clock_timestamp()) else settle_from end
+        where environment_id=${env} and version=${version}`.execute(trx);
       await auditDeployment(trx, record, tenant, [
         { environment_id: env, version, status: "replanned" },
       ]);
@@ -1252,7 +1266,8 @@ export async function prepareDeployment(
     const started =
       await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
         member_steps_planned=true,error=null,settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
-          ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and (status='queued' or ${rematerialize})
+          ${recoveryFloor}::timestamptz,case when ${job.peer_target_moved} then clock_timestamp() end)
+          where environment_id=${env} and version=${version} and (status='queued' or ${rematerialize})
           returning environment_id,version,status`.execute(trx);
     await auditDeployment(trx, record, tenant, started.rows);
   });

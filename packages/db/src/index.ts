@@ -400,6 +400,7 @@ export {
   confirmMemberBarriers,
   heldMemberBarriers,
   memberBarrier,
+  peerTargetMoved,
   type ArmWriteWait,
   type HeldMemberBarrier,
 } from "./arm-write-waits.js";

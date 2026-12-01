@@ -55,6 +55,9 @@ const wait = z.object({
   seconds: z.int(),
   readyAt: z.string().nullable(),
   error: z.string().nullable(),
+  // Issue 245: the other Environment confirmed this network interface with
+  // another target. API replicas before it omit it.
+  reason: z.enum(["target"]).optional(),
   crossings: z.array(
     z.object({
       sourceZone: z.string(),
@@ -99,6 +102,9 @@ const write = z.object({
         resourceId: z.string(),
         // API replicas before issue 221 omit it.
         kind: writeKind.optional(),
+        // Issue 235: why this write holds a confirmed member-step barrier
+        // again. API replicas before it omit it.
+        reason: z.enum(["handover", "write", "drift", "target"]).optional(),
       }),
     )
     .optional(),

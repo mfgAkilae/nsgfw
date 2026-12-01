@@ -95,8 +95,8 @@ export function writeWaitQuery(
   held?: readonly HeldMemberBarrier[],
 ) {
   const barriers = held
-    ? sql`select version,id,"peerEnvironment","provenAt" from jsonb_to_recordset(${JSON.stringify(held)}::jsonb)
-        h(version int,id text,"peerEnvironment" uuid,"provenAt" timestamptz)`
+    ? sql`select version,id,"peerEnvironment","peerResource","peerWrite","provenAt" from jsonb_to_recordset(${JSON.stringify(held)}::jsonb)
+        h(version int,id text,"peerEnvironment" uuid,"peerResource" text,"peerWrite" text,"provenAt" timestamptz)`
     : heldBarriers(
         environmentId,
         sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w
@@ -108,7 +108,8 @@ export function writeWaitQuery(
     select w.id as "writeId",dep.id as "dependencyId",
     case when dep."peerEnvironment" is not null then p.version when dep.id is not null then coalesce(dep.version,w.version) end as "dependencyVersion",
     case when dep."legacyConfirmedAt" is not null then 'confirmed' else p.status end as "dependencyStatus",
-    coalesce(dep."peerEnvironment",hold."peerEnvironment") as "peerEnvironment",dep."peerResource",p.error as "dependencyError",coalesce(dep.wait,case when dep.seconds=0 then 'succeeded' else 'settle' end) as wait,
+    coalesce(dep."peerEnvironment",hold."peerEnvironment") as "peerEnvironment",coalesce(dep."peerResource",hold."peerResource") as "peerResource",
+    hold."peerWrite",p.error as "dependencyError",coalesce(dep.wait,case when dep.seconds=0 then 'succeeded' else 'settle' end) as wait,
     dep.seconds,deadline.at as "readyAt",coalesce(dep.crossings,'[]'::jsonb) as crossings
     from arm_resource_write w join arm_deployment job using(environment_id,version)
     join environment e on e.id=w.environment_id
@@ -121,10 +122,10 @@ export function writeWaitQuery(
         from (${legacy}) l
     ) dep
     left join lateral (select prior.version,prior.status,prior.error,prior.confirmed_at,prior.succeeded_at
-      from arm_resource_write prior where prior.id=dep.id and
-        (case when dep."peerEnvironment" is null then prior.version=coalesce(dep.version,w.version)
-          else prior.environment_id=dep."peerEnvironment" end)
-      order by prior.version desc limit 1) p on true
+        from arm_resource_write prior where dep."peerEnvironment" is null and (prior.version,prior.id)=(coalesce(dep.version,w.version),dep.id)
+      union all (select prior.version,prior.status,prior.error,prior.confirmed_at,prior.succeeded_at
+        from arm_resource_write prior where prior.environment_id=dep."peerEnvironment" and prior.id=dep.id
+        order by prior.version desc limit 1)) p on true
     left join held_barrier hold on dep."peerEnvironment" is null and p.status='confirmed' and (hold.version,hold.id)=(p.version,dep.id)
     left join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment"
       and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))
@@ -143,13 +144,15 @@ export function writeWaitQuery(
 export const memberBarrier = "memberBarrier";
 
 /** A confirmed member-step barrier that holds the writes after it again for a
- * write before it in another Environment (peerEnvironment), or whose writes
- * after it wait a Settle time from a later confirmation of a resource before
- * it (provenAt). */
+ * write before it in another Environment (peerEnvironment, with that write
+ * and its resource), or whose writes after it wait a Settle time from a
+ * later confirmation of a resource before it (provenAt). */
 export interface HeldMemberBarrier {
   version: number;
   id: string;
   peerEnvironment: string | null;
+  peerResource: string | null;
+  peerWrite: string | null;
   /** Text keeps the microseconds the worker hands back to the query. */
   provenAt: string | null;
 }
@@ -170,7 +173,8 @@ export interface HeldMemberBarrier {
 // reader may not read its Drift or Handover. Offset 0 keeps the filter on
 // environment_id inside the view; unnest keeps the planner at a few
 // Environments, where distinct over the CTE assumes 100 and the estimate
-// crosses the JIT threshold.
+// crosses the JIT threshold. Of several writes before it that hold it, the
+// barrier names the first it lists, so each read names the same one.
 //
 // An NSG or subnet write before it is compared again through
 // peer_write_confirmation, as by its edge, the membership of its
@@ -201,15 +205,17 @@ function heldBarriers(
       join peer_state s on (s.environment_id,s.resource)=(x."peerEnvironment",x."peerResource")
       group by x.version,x.id
     )
-    select b.version,b.id,bad."peerEnvironment",proven.at as "provenAt" from referenced b
+    select b.version,b.id,bad."peerEnvironment",bad."peerResource",bad.id as "peerWrite",proven.at as "provenAt" from referenced b
     left join proven using(version,id)
-    left join lateral (select dep."peerEnvironment" from jsonb_to_recordset(b.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
+    left join lateral (select dep.id,dep."peerEnvironment",dep."peerResource"
+      from rows from (jsonb_to_recordset(b.dependencies) as (id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb))
+        with ordinality dep(id,"peerEnvironment","peerResource","peerTarget",ord)
       where dep."peerEnvironment" in (select s.environment_id from peer_state s where s.resource is null)
         or (dep."peerEnvironment",dep."peerResource") in (select s.environment_id,s.resource from peer_state s where s.held)
         or (dep."peerEnvironment" is not null and (dep.id like 'nsg:%' or dep.id like 'subnet:%') and not exists(
           select from peer_write_confirmation proof where proof.environment_id=dep."peerEnvironment"
             and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))))
-      limit 1) bad on true
+      order by dep.ord limit 1) bad on true
     where bad."peerEnvironment" is not null or proven.at>b.succeeded`;
 }
 
@@ -221,7 +227,7 @@ export async function heldMemberBarriers(
   environmentId: string,
 ) {
   const { rows } =
-    await sql<HeldMemberBarrier>`select version,id,"peerEnvironment","provenAt"::text as "provenAt" from (${heldBarriers(
+    await sql<HeldMemberBarrier>`select version,id,"peerEnvironment","peerResource","peerWrite","provenAt"::text as "provenAt" from (${heldBarriers(
       environmentId,
       sql`select coalesce(dep.version,w.version),dep.id from arm_resource_write w join environment e on e.id=w.environment_id
       cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
@@ -229,6 +235,50 @@ export async function heldMemberBarriers(
         and w.status in ('pending','inflight')`,
     )}) held`.execute(db);
   return rows;
+}
+
+/** Why a write of this Environment holds a confirmed member-step barrier of
+ * another Environment again. */
+export type BarrierHoldReason = "handover" | "write" | "drift" | "target";
+
+/** The confirmed member-step barriers of other Environments of the tenant
+ * that a write of this Environment holds again while a write after them still
+ * waits, one row per such write (peerWrite), with the reason. The conditions
+ * are those of heldBarriers, read from this side: an open Handover of this
+ * Environment, a write in flight or uncertain on the resource, Drift on it,
+ * or an NSG or subnet that lacks the target the barrier waits for.
+ * member_barrier_peer_state holds a resource only for Drift or such a write,
+ * so a held resource without a write in flight has Drift: the Deployment
+ * reader may not read resource_drift (053). */
+export function barrierHolds(tenant: string, environmentId: string) {
+  return sql<{
+    environmentId: string;
+    version: number;
+    id: string;
+    peerWrite: string;
+    reason: BarrierHoldReason;
+  }>`with barrier as materialized (
+      select b.environment_id,b.version,b.id,b.dependencies from arm_resource_write b join environment e on e.id=b.environment_id
+      where e.tenant_id=${tenant} and e.id<>${environmentId} and b.kind=${memberBarrier} and b.status='confirmed'
+        and b.dependencies @> jsonb_build_array(jsonb_build_object('peerEnvironment',${environmentId}::text))
+        and exists(select from arm_resource_write w cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
+          where w.environment_id=b.environment_id and w.status in ('pending','inflight') and dep."peerEnvironment" is null
+            and (coalesce(dep.version,w.version),dep.id)=(b.version,b.id))
+    ), state as materialized (
+      select s.resource,s.held from member_barrier_peer_state s where s.environment_id=${environmentId} offset 0
+    )
+    select b.environment_id as "environmentId",b.version,b.id,dep.id as "peerWrite",why.reason from barrier b
+    cross join lateral jsonb_to_recordset(b.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
+    cross join lateral (select case
+      when exists(select from state s where s.resource is null) then 'handover'
+      when dep."peerResource" in (select lower(x.resource_id) from arm_resource_write x
+        where x.environment_id=${environmentId} and x.status in ('inflight','uncertain')) then 'write'
+      when dep."peerResource" in (select s.resource from state s where s.held) then 'drift'
+      when (dep.id like 'nsg:%' or dep.id like 'subnet:%') and not exists(select from peer_write_confirmation proof
+        where proof.environment_id=dep."peerEnvironment" and proof.resource=dep."peerResource"
+          and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))) then 'target'
+      end as reason) why
+    where dep."peerEnvironment"=${environmentId} and why.reason is not null`;
 }
 
 // The writes before barrier b and when each of them succeeded: a write of
@@ -326,7 +376,28 @@ export async function passedBarrierWaits(
 }
 
 /** In the scheduler and worker this expression is correlated with Deployment d.
- * A local chain whose root is waiting for a peer also releases the lease. */
+ * A local chain whose root is waiting for a peer also releases the lease.
+ *
+ * Every pending write must wait for a peer or for a pending write of the same
+ * Version. While the local edges of a Version form no cycle, following such
+ * waits always ends at a write that waits for a peer: the chain the old
+ * recursive walk found, without walking it. With hash joins on both sides
+ * the check reads each write and each of its dependencies once (issue 235).
+ * The SQL does not force them: the planner estimates local_work from the
+ * average Deployment, and for one much larger than the others it picks
+ * nested loops, so the check turns quadratic above about 5,000 writes
+ * (issue 250).
+ *
+ * The engine refuses a plan with a cycle ("Not orderable."). A Deployment
+ * that plans again under a newer Commit keeps its local edges and barriers
+ * and adds the barriers of the new plan (prepareDeployment); no engine
+ * checks that union. It has no cycle either: every barrier, and every edge
+ * between writes of different kinds, leads forward through a created ASG,
+ * the first member step, the NSG and subnet writes, the last member step and
+ * a deleted ASG. Only the edges among NSG and subnet writes stay within one
+ * kind, and a new plan adds none of them. Should a cycle arise anyway, the
+ * walk kept its Deployment running, while this check parks it as waiting
+ * once another of its writes waits for a peer. */
 export function onlyPeerWork(tenant: string) {
   const waits = writeWaitQuery(
     tenant,
@@ -334,18 +405,89 @@ export function onlyPeerWork(tenant: string) {
     sql`d.version`,
     sql`array(select id from local_work)`,
   );
-  return sql`(with recursive local_work as materialized (
+  return sql`(with local_work as materialized (
     select id,status,dependencies from arm_resource_write local where
       (local.environment_id,local.version)=(d.environment_id,d.version) and local.id not like 'overwrite/%'
-  ), held(id) as (
-    select a."writeId" from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
-    union select w.id from local_work w join held h on exists(
-      select from jsonb_array_elements(w.dependencies) witness cross join lateral jsonb_to_record(witness) edge(id text,version int,"peerEnvironment" uuid)
-      where edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version and edge.id=h.id)
-    where w.status='pending'
-  ) select exists(select from held) and not exists(select from local_work w where
-    w.status in ('inflight','failed','uncertain') or (w.status='pending' and not exists(select from held where id=w.id))))`;
+  ), peer_wait as materialized (
+    select a."writeId" as id from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
+  ), held as materialized (
+    select id from peer_wait
+    union select w.id from local_work w
+      cross join lateral jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
+      join local_work before on before.id=edge.id
+    where w.status='pending' and before.status='pending' and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
+  ) select exists(select from peer_wait) and not exists(select from local_work w left join held h on h.id=w.id where
+    w.status in ('inflight','failed','uncertain') or (w.status='pending' and h.id is null)))`;
 }
+
+/** In the worker this expression is correlated with running Deployment d.
+ * A write that failed or is uncertain ends the Deployment once nothing is in
+ * flight and every pending write waits for it or for a peer, directly or
+ * through pending writes before it. As in onlyPeerWork, each pending write
+ * must wait for a peer or for a pending, failed or uncertain write of the
+ * same Version, which decides this without walking the chain while the
+ * local edges form no cycle (issue 235). On a cycle the walk kept the
+ * Deployment running; this check ends it as failed. */
+export function failureEndsWork(tenant: string) {
+  const waits = writeWaitQuery(
+    tenant,
+    sql`d.environment_id`,
+    sql`d.version`,
+    sql`array(select id from local_work where status='pending')`,
+  );
+  return sql`(with local_work as materialized (
+    select id,status,dependencies from arm_resource_write local where (local.environment_id,local.version)=(d.environment_id,d.version)
+  ), peer_wait as materialized (
+    select a."writeId" as id from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
+  ), blocked as materialized (
+    select id from peer_wait
+    union select w.id from local_work w
+      cross join lateral jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
+      join local_work before on before.id=edge.id
+    where w.status='pending' and before.status in ('pending','failed','uncertain') and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
+  ) select exists(select from local_work w where w.status in ('failed','uncertain')) and not exists(select from local_work w
+    left join blocked b on b.id=w.id where w.status='inflight' or (w.status='pending' and b.id is null)))`;
+}
+
+/** The other Environment (`peer`) wrote network interface `resource` in a
+ * Deployment planned from Version `planVersion` or later and has no write of
+ * it left open or failed there. Until a newer Version, its confirmed state
+ * stays, so a wait for another target ends only when the waiting Deployment
+ * plans again (issue 245). */
+export function peerNicWritten(
+  peer: RawBuilder<unknown>,
+  resource: RawBuilder<unknown>,
+  planVersion: RawBuilder<unknown>,
+) {
+  return sql`exists(select from (select p.version,bool_or(p.status='confirmed') and bool_and(p.status in ('confirmed','superseded')) done
+      from arm_resource_write p where p.environment_id=${peer} and p.id in ('nic1:'||${resource},'nic2:'||${resource})
+      group by p.version order by p.version desc limit 1) written
+    join arm_deployment n on (n.environment_id,n.version)=(${peer},written.version)
+    where written.done and coalesce(n.plan_version,n.version)>=${planVersion})`;
+}
+
+/** In the scheduler and worker this expression is correlated with Deployment
+ * d. A write of d waits for a network interface of another Environment to
+ * reach the target d recorded when it planned its member steps, but that
+ * Environment planned them from another Deployed state and confirmed another
+ * target (issue 245). The edges waited until a newer Commit; d plans again
+ * now. Drift, a write in flight or an open Handover there keeps the wait:
+ * peer_write_confirmation then lists no state for the interface.
+ *
+ * d plans again once for each confirmation: the replan moves settle_from past
+ * it. The new plan can wait there for another target again, when the
+ * Deployed row moved without a write, and would otherwise plan again on
+ * every tick. settle_from moves only in prepareDeployment, under the
+ * publication lock and after this check, and every confirmation sets
+ * confirmed_at under that lock too, so a later move hides no confirmation
+ * this check has not seen. */
+export const peerTargetMoved = sql`exists(select from arm_resource_write w
+  cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
+  join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment" and proof.resource=dep."peerResource"
+  where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status='pending' and dep.id ~ '^nic[12]:'
+    and proof.target_hash<>sha256(convert_to(dep."peerTarget"::text,'UTF8'))
+    and (d.settle_from is null or proof.confirmed_at>d.settle_from)
+    and ${peerNicWritten(sql`dep."peerEnvironment"`, sql`dep."peerResource"`, sql`coalesce(d.plan_version,d.version)`)})`;
 
 // An accepted PUT outlives its lease. A newer Commit may remove the pairing.
 export const pendingPeerReplan = sql`exists(select from arm_resource_write old where

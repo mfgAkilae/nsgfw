@@ -72,3 +72,45 @@ it.each(["en", "de"] as const)(
     expect(html).toContain("V2 · nsg-b");
   },
 );
+
+it.each(["en", "de"] as const)(
+  "names why a write holds a confirmed member-step boundary in another Environment again in %s",
+  (locale) => {
+    const barrier = (reason: string, digit: string) => ({
+      environmentId: "peer",
+      version: 2,
+      resourceId: "barrier:" + digit.repeat(32),
+      kind: "memberBarrier" as const,
+      reason: reason as "drift",
+    });
+    const html = render(locale, [
+      write({
+        status: "confirmed",
+        waitingWrites: [
+          barrier("drift", "1"),
+          barrier("write", "2"),
+          barrier("handover", "3"),
+          barrier("target", "4"),
+          // A newer API replica can name a reason this console does not know.
+          barrier("future", "5"),
+        ],
+      }),
+    ]);
+    const reasons =
+      locale === "en"
+        ? [
+            "held by Drift on this resource",
+            "held while a write to this resource is in flight or its outcome uncertain",
+            "held until the Handover of this Environment is confirmed",
+            "held until this resource is confirmed with the content the boundary waits for",
+          ]
+        : [
+            "gehalten durch Drift an dieser Ressource",
+            "gehalten, solange ein Schreibvorgang auf diese Ressource läuft oder sein Ergebnis ungewiss ist",
+            "gehalten, bis der Handover dieses Environments bestätigt ist",
+            "gehalten, bis diese Ressource mit dem Inhalt bestätigt ist, auf den die Grenze wartet",
+          ];
+    for (const reason of reasons) expect(html).toContain(" · " + reason);
+    expect(html.match(/ · (held|gehalten)/g)).toHaveLength(4);
+  },
+);

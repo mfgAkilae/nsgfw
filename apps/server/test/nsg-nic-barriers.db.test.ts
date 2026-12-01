@@ -30,6 +30,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { terraformPlanNeeded } from "../src/terraform-github.js";
 import {
   app,
   base,
@@ -808,6 +809,81 @@ function unheldRemoteChange(
   };
 }
 
+it("keeps the local writes of a Deployment that plans again under a newer Version free of cycles", async () => {
+  const fake = await estate();
+  const remote = await remoteEstate(fake);
+  const jobs = worker(fake);
+  await publish(1, remote.spanning(v1, 8080));
+  await deploy(jobs, 1);
+  await remote.deploy(jobs, 1);
+  // Version 2 moves the interfaces and changes the local NSGs: leaves,
+  // NSG writes and joins, ordered through barriers.
+  await publish(2, remote.spanning(v2, 8443));
+  await planHeldJoins();
+  const before = await rows(2);
+  // Version 3 changes only the remote NSGs, so the Deployment of Version 2
+  // plans again: it keeps its local edges and barriers and adds those of the
+  // new plan.
+  await publish(3, remote.spanning(v2, 9443));
+  await replan();
+  expect(await job()).toMatchObject({ version: 2, status: "running" });
+  const after = await rows(2);
+  const added = after.filter(
+    (w) => w.kind === "memberBarrier" && !before.some((old) => old.id === w.id),
+  );
+  expect(added.length).toBeGreaterThan(0);
+  const ids = new Set(after.map((w) => w.id));
+  const local = after.flatMap((w) =>
+    w.dependencies
+      .filter(
+        (d) =>
+          ids.has(d.id) && !("peerEnvironment" in d) && (d.version ?? 2) === 2,
+      )
+      .map((d) => [d.id, w.id] as const),
+  );
+  // Every plan orders the first member step before the NSG and subnet
+  // writes and those before the last member step, through edges and
+  // barriers alike, and a created ASG before and a deleted one after its
+  // users. Only edges between NSG and subnet writes keep one rank, and a
+  // new plan adds none of them, so the union has no cycle.
+  const kinds = new Map(after.map((w) => [w.id, w.kind]));
+  const rank = (id: string): number => {
+    if (kinds.get(id) === "createAsg") return 0;
+    if (kinds.get(id) === "deleteAsg") return 8;
+    if (id.startsWith("nic1:")) return 2;
+    if (id.startsWith("nsg:") || id.startsWith("subnet:")) return 4;
+    if (id.startsWith("nic2:")) return 6;
+    // A barrier sits between the writes before it and those after it.
+    const befores = local.filter(([, a]) => a === id).map(([b]) => rank(b));
+    const afters = local.filter(([b]) => b === id).map(([, a]) => rank(a));
+    const at = Math.max(0, ...befores) + 1;
+    return at < Math.min(8, ...afters) ? at : Number.NaN;
+  };
+  expect(local.filter(([b, a]) => !(rank(b) <= rank(a)))).toEqual([]);
+  const original = new Set(
+    before.flatMap((w) => w.dependencies.map((d) => d.id + " " + w.id)),
+  );
+  expect(
+    local.filter(([b, a]) => rank(b) === rank(a) && !original.has(b + " " + a)),
+  ).toEqual([]);
+  // And directly: no write of the Version reaches itself.
+  const next = new Map<string, string[]>();
+  for (const [b, a] of local) next.set(b, [...(next.get(b) ?? []), a]);
+  const cyclic = [...ids].filter((start) => {
+    const seen = new Set<string>();
+    const stack = [...(next.get(start) ?? [])];
+    while (stack.length) {
+      const id = stack.pop() ?? "";
+      if (id === start) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      stack.push(...(next.get(id) ?? []));
+    }
+    return false;
+  });
+  expect(cyclic).toEqual([]);
+}, 90000);
+
 it("plans another barrier before the joins when a newer Version changes the NSG writes before a confirmed one in another Environment", async () => {
   const { fake, jobs, remote, local2, joins, barrier } =
     await remoteJoinsBarrier();
@@ -856,10 +932,17 @@ it("holds the joins after a confirmed barrier while an NSG before it in another 
       .map((w) => [w.writeId, w.dependencyId])
       .sort();
   expect(await held()).toEqual(joins.map((id) => [id, barrier.id]).sort());
+  // The first NSG before it that lacks its target holds it.
+  const [first] = barrier.dependencies as {
+    id: string;
+    peerResource?: string;
+  }[];
   expect(await heldMemberBarriers(db, tenantId, envId)).toContainEqual({
     version: 2,
     id: barrier.id,
     peerEnvironment: remote.peer,
+    peerResource: first?.peerResource,
+    peerWrite: first?.id,
     provenAt: expect.any(String) as string,
   });
   // The plan for Version 3 releases them.
@@ -1202,6 +1285,15 @@ async function peerLeavesBarrier() {
     ).toContain(barrier.id);
   return { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier };
 }
+/** How often the Deployment of Version 2 planned again. */
+async function replans() {
+  return (
+    await sql<{
+      count: number;
+    }>`select count(*)::int count from audit_entry where "tenantId"=${tenantId} and action='armDeployment'
+      and result='replanned' and subject=${"V2 · " + envId}`.execute(db)
+  ).rows[0]?.count;
+}
 
 it("releases the joins after a pending barrier once the network interfaces before it in another Environment confirm the new targets of a replan", async () => {
   const { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier } =
@@ -1305,4 +1397,377 @@ it("releases the joins after a pending barrier once the network interfaces befor
   expect((await barriers()).map((b) => [b.id, b.status]).sort()).toEqual(
     replanned.map((b) => [b.id, "confirmed"]).sort(),
   );
+}, 120000);
+
+it("plans the joins again without a newer Commit once a network interface before a pending barrier confirms another target in the other Environment", async () => {
+  const { fake, remote, jobs, peer, leaves, joins, barrier } =
+    await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  const recorded = barrier.dependencies.find((d) => d.id === p1) as
+    { peerTarget?: { asgs: string[] } } | undefined;
+  expect(recorded?.peerTarget?.asgs).toEqual([]);
+  // vm-a4 joins y in this Environment's first member step, and the
+  // Deployment waits for the other Environment.
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  // The other Environment plans only now, from the Deployed state with vm-a4
+  // in y, and writes vm-p1 into red in step one. No Commit follows.
+  fake.history.length = 0;
+  await remote.deploy(jobs, 2);
+  const red = [peer.asgId("red").toLowerCase()];
+  expect(
+    (
+      await sql<{
+        asgs: string[];
+      }>`select value->'asgs' asgs from deployed_member where environment_id=${remote.peer}
+        and lower(resource_id)=${p1.slice(5)}`.execute(db)
+    ).rows[0]?.asgs,
+  ).toEqual(red);
+  // The Deployment view tells why the barrier still waits for vm-p1.
+  const response = await app.inject({
+    url: "/api/deployments/" + envId + "/2",
+    cookies: await session(randomUUID()),
+  });
+  expect(response.statusCode).toBe(200);
+  expect(
+    response
+      .json<DeploymentDetail>()
+      .writes.find((w) => w.id === barrier.id)
+      ?.waits?.filter((w) => w.reason === "target")
+      .map((w) => w.resourceId?.toLowerCase()),
+  ).toEqual([p1.slice(5)]);
+  // The scheduler finds the waiting Deployment due, and it plans again.
+  expect((await jobs.due()).map((e) => e.id)).toContain(envId);
+  await deploy(jobs, 2);
+  const proven = (
+    await sql<{
+      at: Date;
+    }>`select max(confirmed_at) at from deployed_member where environment_id=${remote.peer}
+      and kind='nic' and lower(resource_id)=any(${leaves.map((id) => id.slice(5))}::text[])`.execute(
+      db,
+    )
+  ).rows[0]?.at;
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect(
+      (w.started?.getTime() ?? 0) - (proven?.getTime() ?? Infinity),
+    ).toBeGreaterThanOrEqual(1000);
+  const sent = methods(fake);
+  for (const id of leaves)
+    expect(sent.indexOf("PUT " + id.slice(5))).toBeLessThan(
+      sent.indexOf("PUT " + nicId("vm-a1").toLowerCase()),
+    );
+  expect(await replans()).toBe(1);
+}, 120000);
+
+it("keeps the joins waiting without planning again, as the edges did, while the other Environment's write of a network interface before a pending barrier failed", async () => {
+  const { fake, remote, jobs, leaves, barrier } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (request) => {
+    if (
+      request.method !== "PUT" ||
+      new URL(request.url).pathname.toLowerCase() !== p1.slice(5)
+    )
+      return send(request);
+    return {
+      request,
+      status: 403,
+      headers: request.headers,
+      bodyAsText: JSON.stringify({
+        error: {
+          code: "RequestDisallowedByPolicy",
+          message: "Denied by fixture",
+        },
+      }),
+    };
+  };
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, remote.peer);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from arm_resource_write where environment_id=${remote.peer} and version=2
+            and lower(resource_id)=${p1.slice(5)}`.execute(db)
+        ).rows.map((w) => w.status);
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toContain("failed");
+  for (let sweep = 0; sweep < 3; sweep++) await jobs.deploy(tenantId, envId);
+  expect(await job()).toMatchObject({ version: 2, status: "waiting" });
+  expect((await jobs.due()).map((e) => e.id)).not.toContain(envId);
+  expect(await replans()).toBe(0);
+  expect(
+    (await rows(2)).find((w) => w.id === barrier.id)?.dependencies,
+  ).toEqual(barrier.dependencies);
+}, 120000);
+
+/** vm-a4 joins y in this Environment's first member step, and the
+ * Deployment waits for the other Environment. */
+async function joinFirstStep(jobs: ReturnType<typeof worker>) {
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+}
+/** When the other Environment last confirmed the network interface of
+ * write `id`. */
+async function proof(remote: Remote, id: string) {
+  const at = (
+    await sql<{
+      at: Date;
+    }>`select confirmed_at at from deployed_member where environment_id=${remote.peer}
+      and kind='nic' and lower(resource_id)=${id.slice(5)}`.execute(db)
+  ).rows[0]?.at;
+  if (!at) throw Error("Missing Deployed row");
+  return at.getTime();
+}
+/** The Deployed row of the network interface of write `id` in the other
+ * Environment moves to `asgs` without a write there and without a Version,
+ * as a deleted Managed ASG or a deleted network interface moves it. */
+async function moveDeployed(remote: Remote, id: string, asgs: string[]) {
+  await sql`update deployed_member set value=jsonb_set(value,'{asgs}',${JSON.stringify(asgs)}::jsonb),confirmed_at=clock_timestamp()
+    where environment_id=${remote.peer} and kind='nic' and lower(resource_id)=${id.slice(5)}`.execute(
+    db,
+  );
+}
+
+it("starts the Settle time of the joins no earlier than an edge would when a running Deployment plans again for a network interface that an Overwrite confirmed with another target in the other Environment", async () => {
+  const { remote, jobs, leaves, joins } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  await remote.deploy(jobs, 2);
+  await sql`update arm_resource_write set dependencies=(select jsonb_agg(case when d->>'id' like 'barrier:%'
+      then jsonb_set(d,'{seconds}','60') else d end) from jsonb_array_elements(dependencies) d)
+    where environment_id=${envId} and version=2 and id like 'nic2:%'`.execute(
+    db,
+  );
+  // An hour later a write here still waits for its Settle time, so the
+  // Deployment runs. Drift on vm-p1 held its wait until an Overwrite in the
+  // other Environment confirms vm-p1 in red now; no write of a network
+  // interface there falls into the Settle time.
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where version=2 and environment_id in (${envId},${remote.peer})`.execute(
+    db,
+  );
+  await sql`update deployed_member set confirmed_at=confirmed_at-interval '1 hour'
+    where environment_id in (${envId},${remote.peer})`.execute(db);
+  await sql`update arm_deployment set status='running',settle_from=settle_from-interval '1 hour'
+    where environment_id=${envId} and version=2`.execute(db);
+  await sql`update deployed_member set confirmed_at=clock_timestamp() where environment_id=${remote.peer}
+    and kind='nic' and lower(resource_id)=${p1.slice(5)}`.execute(db);
+  const proven = await proof(remote, p1);
+  // A worker that started long ago plans again, and its sweep confirms the
+  // barriers whose writes before them succeeded.
+  await replan(new Date(0).toISOString());
+  expect(await replans()).toBe(1);
+  await confirmMemberBarriers(
+    tenantId,
+    envId,
+    2,
+    (await rows(2))
+      .filter((w) => w.kind === "memberBarrier" && w.status === "pending")
+      .map((w) => w.id),
+  ).execute(db);
+  // An edge to vm-p1 would have held each join a minute from there.
+  const waits = await armWriteWaits(db, tenantId, envId, 2, joins);
+  for (const id of joins)
+    expect(
+      Math.max(
+        ...waits
+          .filter((w) => w.writeId === id)
+          .map((w) => w.readyAt?.getTime() ?? Infinity),
+      ),
+    ).toBeGreaterThanOrEqual(proven + 60000);
+}, 120000);
+
+it("plans the joins again once for each confirmation in the other Environment, also when the new plan waits there for another target again", async () => {
+  const { remote, jobs, peer, leaves } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  await remote.deploy(jobs, 2);
+  // The new plan waits for vm-p1 to leave blue again, which nothing there
+  // writes before a newer Commit.
+  await moveDeployed(remote, p1, [peer.asgId("blue").toLowerCase()]);
+  expect((await jobs.due()).map((e) => e.id)).toContain(envId);
+  for (let sweep = 0; sweep < 3; sweep++) await jobs.deploy(tenantId, envId);
+  expect(await replans()).toBe(1);
+  expect(await job()).toMatchObject({ version: 2, status: "waiting" });
+  expect((await jobs.due()).map((e) => e.id)).not.toContain(envId);
+  // A later confirmation there plans it again, once.
+  await moveDeployed(remote, p1, [peer.asgId("blue").toLowerCase()]);
+  for (let sweep = 0; sweep < 3; sweep++) await jobs.deploy(tenantId, envId);
+  expect(await replans()).toBe(2);
+}, 120000);
+
+it("gives another target in the other Environment as the reason of a wait only for a pending write of a running or waiting Deployment", async () => {
+  const { remote, jobs, leaves, barrier } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  await remote.deploy(jobs, 2);
+  const reasons = async () => {
+    const response = await app.inject({
+      url: "/api/deployments/" + envId + "/2",
+      cookies: await session(randomUUID()),
+    });
+    expect(response.statusCode).toBe(200);
+    return response
+      .json<DeploymentDetail>()
+      .writes.find((w) => w.id === barrier.id)
+      ?.waits?.flatMap((w) => (w.reason ? [w.reason] : []));
+  };
+  expect(await reasons()).toEqual(["target"]);
+  // A failed Deployment does not plan again for it.
+  await sql`update arm_deployment set status='failed',error='Fixture' where environment_id=${envId} and version=2`.execute(
+    db,
+  );
+  expect(await reasons()).toEqual([]);
+  // Nor does a write that waits for a failed one.
+  await sql`update arm_deployment set status='waiting',error=null where environment_id=${envId} and version=2`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='failed',error='Dependency failed.'
+    where environment_id=${envId} and version=2 and id=${barrier.id}`.execute(
+    db,
+  );
+  expect(await reasons()).toEqual([]);
+}, 120000);
+
+it("plans a running Terraform Deployment again once for each confirmation of another target in the other Environment, and only while no stage is open", async () => {
+  const { remote, jobs, peer, leaves } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  await sql`update arm_deployment set status='running' where environment_id=${envId} and version=2`.execute(
+    db,
+  );
+  expect(await terraformPlanNeeded(db, envId)).toBe(false);
+  await remote.deploy(jobs, 2);
+  await moveDeployed(remote, p1, [peer.asgId("blue").toLowerCase()]);
+  expect(await terraformPlanNeeded(db, envId)).toBe(true);
+  await sql`insert into terraform_stage(environment_id,version,position,write_ids,files,status)
+    values(${envId},2,0,array[]::text[],'{}'::jsonb,'open')`.execute(db);
+  expect(await terraformPlanNeeded(db, envId)).toBe(false);
+  await sql`delete from terraform_stage where environment_id=${envId}`.execute(
+    db,
+  );
+  // Terraform plans with the epoch as its worker start.
+  await replan(new Date(0).toISOString());
+  expect(await replans()).toBe(1);
+  expect(await terraformPlanNeeded(db, envId)).toBe(false);
+  await moveDeployed(remote, p1, [peer.asgId("blue").toLowerCase()]);
+  expect(await terraformPlanNeeded(db, envId)).toBe(true);
+}, 120000);
+
+it("plans the joins again once across worker restarts and holds them a Settle time after the other Environment confirmed", async () => {
+  const { remote, jobs, leaves, joins } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  await sql`update arm_deployment set status='running' where environment_id=${envId} and version=2`.execute(
+    db,
+  );
+  await remote.deploy(jobs, 2);
+  const proven = await proof(remote, p1);
+  // Each new worker moves the Settle floor of a running Deployment only
+  // after it checked for another target.
+  await replan(new Date().toISOString());
+  expect(await replans()).toBe(1);
+  await replan(new Date().toISOString());
+  expect(await replans()).toBe(1);
+  await deploy(jobs, 2);
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect((w.started?.getTime() ?? 0) - proven).toBeGreaterThanOrEqual(1000);
+  expect(await replans()).toBe(1);
+}, 120000);
+
+it("keeps the joins waiting for a network interface the other Environment still writes after another one there confirmed another target", async () => {
+  const { fake, remote, jobs, leaves, joins } = await peerLeavesBarrier();
+  const [p1, p2] = leaves;
+  if (!p1 || !p2) throw Error("Missing leave");
+  await joinFirstStep(jobs);
+  // ARM accepts the other Environment's write of vm-p2 and keeps it running.
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (request) => {
+    if (
+      request.method !== "PUT" ||
+      new URL(request.url).pathname.toLowerCase() !== p2.slice(5)
+    )
+      return send(request);
+    fake.control.synchronous = false;
+    try {
+      return await send(request);
+    } finally {
+      fake.control.synchronous = true;
+    }
+  };
+  const written = async () =>
+    (
+      await sql<{
+        id: string;
+        status: string;
+      }>`select id,status from arm_resource_write where environment_id=${remote.peer} and version=2
+        and id=any(${[p1, p2]}::text[]) order by id`.execute(db)
+    ).rows.map((w) => [w.id, w.status]);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, remote.peer);
+        return written();
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toEqual(
+      [
+        [p1, "confirmed"],
+        [p2, "inflight"],
+      ].sort(([a], [b]) => String(a).localeCompare(String(b))),
+    );
+  await jobs.deploy(tenantId, envId);
+  expect(await replans()).toBe(1);
+  expect(
+    [
+      ...new Set(
+        (await armWriteWaits(db, tenantId, envId, 2, joins))
+          .filter((w) => w.readyAt === null)
+          .map((w) => w.writeId),
+      ),
+    ].sort(),
+  ).toEqual([...joins].sort());
+  // ARM completes vm-p2, and the joins wait a Settle time from there.
+  fake.control.completed = true;
+  await remote.deploy(jobs, 2);
+  const proven = await proof(remote, p2);
+  await deploy(jobs, 2);
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect((w.started?.getTime() ?? 0) - proven).toBeGreaterThanOrEqual(1000);
+  expect(await replans()).toBe(1);
 }, 120000);
