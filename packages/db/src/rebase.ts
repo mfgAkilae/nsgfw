@@ -26,6 +26,7 @@ import {
 import type { Database } from "./index.js";
 import { replayRules } from "./rule-operations.js";
 import { baseline } from "./rule-edits.js";
+import { asgObjectPairs } from "./external-asg.js";
 import {
   zoneOperations,
   replayZones,
@@ -953,6 +954,46 @@ export async function rebaseOpenSets(
     }
     for (const id of reboundObjects)
       await rebaseObject(db, set, head, ours, id, objects);
+    // An Object of the draft that now shares its ASG with an Object of the
+    // other role is a conflict naming that Object, unless head already
+    // held that pair.
+    if (editedObjects.size) {
+      const merged = head.addresses.filter((o) => !editedObjects.has(o.id));
+      for (const id of editedObjects) {
+        const value = ours.addresses.find((o) => o.id === id);
+        if (value) merged.push(value);
+      }
+      const known = new Set(
+        asgObjectPairs(head.addresses).flatMap((p) =>
+          [...p.external, ...p.managed].map((o) => p.asgId + "|" + o.id),
+        ),
+      );
+      for (const pair of asgObjectPairs(merged))
+        for (const [mine, others] of [
+          [pair.external, pair.managed],
+          [pair.managed, pair.external],
+        ] as const)
+          for (const object of mine) {
+            const peer = others.find((o) => o.id !== object.id);
+            if (
+              !peer ||
+              !editedObjects.has(object.id) ||
+              known.has(pair.asgId + "|" + object.id)
+            )
+              continue;
+            await record(
+              db,
+              set,
+              version,
+              "object",
+              object.id,
+              peer.id,
+              entity(base, "object", object.id),
+              entity(head, "object", object.id),
+              entity(ours, "object", object.id),
+            );
+          }
+    }
     const evidence = new Map(
       set.rebase_positions.map((p) => [pairKey(p.id, p.peer), p]),
     );

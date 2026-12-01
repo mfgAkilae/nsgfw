@@ -1,6 +1,7 @@
 import { revertFolderLayout } from "./history-folders.js";
 import { isDeepStrictEqual } from "node:util";
 import { versionFolders, type FolderLayout } from "./folder-layout.js";
+import { asgPairRefusal } from "./external-asg.js";
 import { revertPublisher } from "./prepared-revert.js";
 import { rebaseOpenSets } from "./rebase.js";
 import { publicationLock } from "./deployment-plan.js";
@@ -421,6 +422,28 @@ async function historyScopes(
   return [...scopes, ...editScopes(candidate, after, inventory)];
 }
 
+/** The refusal of a history draft whose Objects leave an External ASG object
+ * and a Managed ASG on an ASG that Version `head` does not pair. */
+async function historyPairRefusal(
+  trx: Kysely<Database>,
+  head: number,
+  objects: Plan["objects"],
+) {
+  if (!objects.some((o) => o.kind === "addresses")) return undefined;
+  const { addresses } = await baseline(trx, head, {
+    ids: [],
+    ruleOrder: false,
+    kinds: ["address"],
+  });
+  const after = new Map(addresses.map((a) => [a.id, a]));
+  for (const op of objects) {
+    if (op.kind !== "addresses") continue;
+    if (op.value) after.set(op.id, op.value as (typeof addresses)[number]);
+    else after.delete(op.id);
+  }
+  return asgPairRefusal(addresses, [...after.values()], "asgId");
+}
+
 export async function historyDraft(
   db: Kysely<Database>,
   tenant: string,
@@ -638,6 +661,8 @@ export async function historyDraft(
         !plan.folderRestore
       )
         return { status: 409, body: { reason: "noChanges" } } as const;
+      const paired = await historyPairRefusal(trx, head, objects);
+      if (paired) return paired;
       const set = await writeHistoryDraft(
         trx,
         tenant,
@@ -789,17 +814,22 @@ export async function prepareEmergencyRevert(
     );
     if (reinstated.some((z) => excluded.has(z.subnetId.toLowerCase()))) return;
   }
+  const head = await trx
+    .selectFrom("rule_base_version")
+    .select("number")
+    .orderBy("number", "desc")
+    .executeTakeFirstOrThrow();
+  // On a later Version, Rebase records such a pair as an Object conflict.
+  if (head.number === version) {
+    const paired = await historyPairRefusal(trx, version, plan.objects);
+    if (paired) return paired;
+  }
   const actor = revertPublisher;
   await trx
     .insertInto("user_preferences")
     .values({ tenant_id: tenant, object_id: actor.id })
     .onConflict((c) => c.columns(["tenant_id", "object_id"]).doNothing())
     .execute();
-  const head = await trx
-    .selectFrom("rule_base_version")
-    .select("number")
-    .orderBy("number", "desc")
-    .executeTakeFirstOrThrow();
   const set = await writeHistoryDraft(
     trx,
     tenant,

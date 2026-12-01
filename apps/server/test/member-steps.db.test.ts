@@ -1047,7 +1047,7 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
       expect(methods(fake)).toEqual([]);
 
       await migrate(db);
-      expect((await ledger()).slice(-14)).toEqual([
+      expect((await ledger()).slice(-17)).toEqual([
         "040-terraform-github",
         "040b-terraform-settings",
         "040c-terraform-bootstrap",
@@ -1060,6 +1060,9 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
         "046-asg-auto-adopt",
         "047-asg-membership-drift",
         "048-preview-member-writes",
+        "049-terraform-drift-console",
+        "050-preview-settings",
+        "051-pe-dualstack-adopt",
         "052-terraform-managed-asg",
         "053-member-barriers",
       ]);

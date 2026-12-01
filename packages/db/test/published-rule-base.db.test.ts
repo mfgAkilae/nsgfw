@@ -96,6 +96,9 @@ it("rechecks version, current database visibility and transactional changes befo
       "046-asg-auto-adopt",
       "047-asg-membership-drift",
       "048-preview-member-writes",
+      "049-terraform-drift-console",
+      "050-preview-settings",
+      "051-pe-dualstack-adopt",
       "052-terraform-managed-asg",
       "053-member-barriers",
     ]);

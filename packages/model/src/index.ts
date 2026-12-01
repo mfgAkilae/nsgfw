@@ -1,7 +1,12 @@
 export type * from "./flows.js";
 export { transportProtocol } from "./flows.js";
 import { z } from "zod";
-import { ruleBaseFields, type RuleBase } from "./schemas.js";
+import {
+  ruleBaseFields,
+  zoneSchema,
+  type RuleBase,
+  type Zone,
+} from "./schemas.js";
 import { checkReferences } from "./references.js";
 import type { RelationCode } from "./references.js";
 
@@ -30,11 +35,16 @@ export type {
   ServiceGroup,
 } from "./schemas.js";
 
-export const ruleBaseSchema = ruleBaseFields.superRefine((base, ctx) => {
+function relations(base: RuleBase, ctx: z.RefinementCtx) {
   checkReferences(base, (code, path, value) => {
     ctx.addIssue({ code: "custom", path, params: { modelCode: code, value } });
   });
-});
+}
+export const ruleBaseSchema = ruleBaseFields.superRefine(relations);
+// Each Zone already parsed unchanged with zoneSchema, so it adds no issue.
+const checkedZonesSchema = ruleBaseFields
+  .extend({ zones: z.array(z.custom<Zone>()) })
+  .superRefine(relations);
 
 export type ModelErrorCode =
   | RelationCode
@@ -93,6 +103,61 @@ function modelErrors(issue: z.core.$ZodIssue): ModelError[] {
 
 export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
   const result = ruleBaseSchema.safeParse(input);
+  return result.success
+    ? { ok: true, data: result.data }
+    : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
+}
+function isFrozenJson(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return true;
+  return Object.isFrozen(value) && Object.values(value).every(isFrozenJson);
+}
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (
+    Array.isArray(a) !== Array.isArray(b) ||
+    Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)
+  )
+    return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) &&
+        sameJson(
+          (a as Record<string, unknown>)[key],
+          (b as Record<string, unknown>)[key],
+        ),
+    )
+  );
+}
+// A deeply frozen Zone cannot change, so its zoneSchema result holds.
+const checkedZones = new WeakSet<object>(),
+  rejectedZones = new WeakSet<object>();
+function checkedZone(zone: unknown) {
+  if (zone === null || typeof zone !== "object") return false;
+  if (checkedZones.has(zone)) return true;
+  if (rejectedZones.has(zone) || !isFrozenJson(zone)) return false;
+  const result = zoneSchema.safeParse(zone);
+  const checked = result.success && sameJson(result.data, zone);
+  (checked ? checkedZones : rejectedZones).add(zone);
+  return checked;
+}
+/** As validateRuleBase. Skips the Zone parse when every Zone is deeply frozen
+ * and already parsed unchanged with zoneSchema. */
+export function validateRuleBaseReusingFrozenZones(
+  input: unknown,
+): ValidationResult<RuleBase> {
+  const zones =
+    input !== null && typeof input === "object" && "zones" in input
+      ? input.zones
+      : undefined;
+  const result = (
+    Array.isArray(zones) && zones.every(checkedZone)
+      ? checkedZonesSchema
+      : ruleBaseSchema
+  ).safeParse(input);
   return result.success
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };

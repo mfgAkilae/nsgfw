@@ -45,6 +45,7 @@ import { regionalWriteBudget } from "./write-budget.js";
 import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 import { memberStepsRequired } from "./deployment-managed-asg.js";
+import { adoptionKept } from "./terraform-drift.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -68,6 +69,8 @@ export interface ArmWrite {
   overwriteActor?: AccessActor | null;
   recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
   overwrite?: DriftDifference[] | null;
+  /** Azure differences that the Version's Adopt takes; nothing else may differ. */
+  adopted?: DriftDifference[] | null;
   /** The reviewed Deployed checkpoint, and whether this write completes the
    * Overwrite. A membership Overwrite closes before it opens (ADR 0024). */
   overwriteBaseline?: ArmBaseline | null;
@@ -163,6 +166,13 @@ const writeRegion = sql<
 >`coalesce(w.region, w.target->>'location', s.arm_state->>'location',
   (select p->>'region' from version_translation v, lateral jsonb_array_elements(v.inventory->'subnets') p
    where w.kind='associateSubnet' and v.version=w.version and lower(p->>'id')=lower(w.resource_id) limit 1))`;
+// The exact Azure differences that the Adopt of the write's Version takes.
+const adoptedDifferences = sql<
+  DriftDifference[] | null
+>`(select jsonb_agg(a.difference)
+  from drift_adoption a join version_commit c on c.set_id=a.set_id
+  where c.number=w.version and a.environment_id=w.environment_id and lower(a.resource_id)=lower(w.resource_id)
+    and ${adoptionKept(sql<number>`c.revision`)})`;
 
 async function checkDeploymentStart(
   db: Db,
@@ -190,12 +200,12 @@ async function checkDeploymentStart(
   // Stage 2 compares regular plan writes with their Deployed State. An
   // Overwrite checks its confirmed drift and current ETag at dispatch.
   const { rows: writes } = await sql<
-    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target"> & {
+    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target" | "adopted"> & {
       related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,
+  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
     case when w.kind not in ('createAsg','deleteAsg','updateNic') then s.value end as value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
@@ -220,6 +230,7 @@ async function checkDeploymentStart(
             target: w.target,
             previous: deployedBaseline(w.arm_state, w.value),
             ...(w.related && { related: w.related }),
+            ...(w.adopted && { adoptedDrift: w.adopted }),
           })),
           { stage: "deployment", version: job.version, environmentId: env },
         )
@@ -332,7 +343,8 @@ async function runWrites(
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior,
     case when w.kind in ('createAsg','deleteAsg','updateNic') then w.member_baseline
-      else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous
+      else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous,
+    ${adoptedDifferences} adopted
     from arm_resource_write w join arm_deployment d using(environment_id,version)
     left join drift_overwrite q on (w.id='overwrite/'||q.id or w.id like 'overwrite/'||q.id||'/%') and q.environment_id=w.environment_id
     left join lateral(select m->'baseline' baseline,m->'differences' differences from jsonb_array_elements(coalesce(q.members,'[]'::jsonb)) m

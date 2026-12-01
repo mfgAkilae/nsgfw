@@ -23,6 +23,7 @@ const refusals = {
   vnetNsgBusy: "driftOverwriteVnetNsgBusy",
   vnetMemberBusy: "driftOverwriteVnetMemberBusy",
   workerUpgrade: "driftOverwriteWorkerUpgrade",
+  asgObjectPair: "driftOverwriteAsgPair",
 } as const;
 
 async function overwriteFailure(response: Response) {
@@ -58,6 +59,7 @@ export function Drift({
     | "driftOverwriteVnetNsgBusy"
     | "driftOverwriteVnetMemberBusy"
     | "driftOverwriteWorkerUpgrade"
+    | "driftOverwriteAsgPair"
     | null
   >(null);
   const [queued, setQueued] = useState("");
@@ -149,7 +151,7 @@ export function Drift({
     filtered?.find((row) => resourceKey(row) === selected) ?? filtered?.[0];
   const roots = openTerraformRoots(report, environment);
   const activeRoot = active && terraformRootOf(report, active);
-  // Terraform Drift resolves through the root module, which a Zone reader may not see.
+  // Terraform Overwrite goes through the root module, which a Zone reader may not see.
   const terraform = active?.deploymentMode === "Terraform";
 
   return (
@@ -241,6 +243,9 @@ export function Drift({
             )}
             {active.deleted && <p role="status">{t("driftNicDeleted")}</p>}
             {active.handover && <p role="status">{t("driftAsgHandover")}</p>}
+            {active.asgPair && (
+              <p role="status">{t("driftOverwriteAsgPair")}</p>
+            )}
             {error && <p role="alert">{t(error)}</p>}
             <div className="version-table">
               <table>
@@ -262,7 +267,6 @@ export function Drift({
                         <pre>{valueText(change.azure)}</pre>
                         {!overwriteOnly &&
                           active.canResolve &&
-                          !terraform &&
                           change.field.startsWith("securityRules/") && (
                             <button
                               type="button"

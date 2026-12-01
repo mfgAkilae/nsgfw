@@ -24,10 +24,10 @@ import { readConfig, readToolPathsConfig, StartupError } from "./config.js";
 
 export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
   const config = readConfig(process.argv.slice(2), process.env);
-  const db = openDatabase(
-    config.databaseUrl,
-    config.role === "migrate" ? "migrate" : "runtime",
-  );
+  const db =
+    config.role === "migrate"
+      ? openDatabase(config.databaseUrl, "migrate")
+      : openDatabase(config.databaseUrl, "runtime", config.database);
   if (config.role === "migrate") {
     try {
       await migrateJobQueue(config.databaseUrl);
@@ -168,6 +168,9 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
         ...(paths && { paths }),
         ...(config.previewWorkers !== undefined && {
           previewWorkers: config.previewWorkers,
+        }),
+        ...(config.ruleWriteLimit !== undefined && {
+          ruleWriteLimit: config.ruleWriteLimit,
         }),
         ...(azure && { azure }),
         ...(credential && {

@@ -1,16 +1,50 @@
 import { isDeepStrictEqual } from "node:util";
 import { armDifferences } from "@nsgfw/azure";
 import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import type { DriftDifference } from "@nsgfw/model/deployments";
 import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
 import {
+  terraformDriftHash,
   verifiedPrecheckScopes,
   type DeploymentPrecheck,
   type openDatabase,
+  type PrecheckResource,
 } from "@nsgfw/db";
 import { boundedMap } from "./bounded-map.js";
 import { precheckConcurrency } from "./policy-precheck.js";
 
 type Reader = Pick<ReturnType<typeof deploymentArm>, "get" | "nsgUsage">;
+
+/** Azure differs from the Deployed state only by differences an Adopt takes. */
+export function adoptedOnly(
+  differences: readonly DriftDifference[],
+  adopted: readonly DriftDifference[],
+) {
+  return (
+    differences.length > 0 &&
+    differences.every((difference) =>
+      adopted.some((a) => isDeepStrictEqual(a, difference)),
+    )
+  );
+}
+
+/** Azure shows exactly the Drift finding whose hash the committer confirmed. */
+function confirmedOnly(
+  live: Awaited<ReturnType<Reader["get"]>>,
+  confirmed: NonNullable<PrecheckResource["confirmedDrift"]>,
+) {
+  if (!confirmed.baseline) return false;
+  try {
+    return (
+      terraformDriftHash(
+        confirmed.checkpoint,
+        armDifferences(live, confirmed.baseline),
+      ) === confirmed.hash
+    );
+  } catch {
+    return false;
+  }
+}
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
 // these writes. Drift and quota checks share the same pinned resource list.
@@ -60,7 +94,14 @@ export function deploymentPrecheck(
               isDeepStrictEqual(
                 armDifferences(live, item.target),
                 item.reviewedDrift,
-              ))
+              )) ||
+            (item.adoptedDrift &&
+              item.previous &&
+              adoptedOnly(
+                armDifferences(live, item.previous),
+                item.adoptedDrift,
+              )) ||
+            (item.confirmedDrift && confirmedOnly(live, item.confirmedDrift))
           ) ||
           (item.region &&
             typeof live?.location === "string" &&

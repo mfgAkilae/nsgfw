@@ -39,7 +39,7 @@ export function auditHash(e: Omit<AuditEntry, "hash">) {
     .digest("hex");
 }
 
-async function append(trx: Transaction<Database>, events: AuditEvent[]) {
+async function append(trx: Db, events: AuditEvent[]) {
   // Take this last, after domain locks. Read the committed tail in a new
   // READ COMMITTED statement after the lock, including for the genesis entry.
   await sql`select pg_advisory_xact_lock(1314080582, 65)`.execute(trx);
@@ -71,6 +71,11 @@ async function append(trx: Transaction<Database>, events: AuditEvent[]) {
       .execute();
     previousHash = hash;
   }
+}
+
+/** Append inside a worker transaction; the delivery loop emits the entries. */
+export async function appendAudit(trx: Db, events: AuditEvent[]) {
+  if (events.length) await append(trx, events);
 }
 
 export async function auditTransaction<T>(

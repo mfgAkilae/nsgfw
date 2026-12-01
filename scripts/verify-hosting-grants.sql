@@ -33,7 +33,7 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('change_set_submission','handover'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
       ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at'),
-      ('rule_expiry_notice','reason')) as needed(tbl,col)
+      ('rule_expiry_notice','reason'),('recovery_difference_decision','confirmed')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
@@ -45,7 +45,9 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),
       ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE'),
-      ('emergency_commit','SELECT'),('emergency_commit','INSERT')) as needed(tbl,priv)
+      ('emergency_commit','SELECT'),('emergency_commit','INSERT'),
+      ('drift_adoption','SELECT'),('drift_adoption','INSERT'),('drift_adoption','DELETE'),
+      ('terraform_commit_confirmation','SELECT'),('terraform_commit_confirmation','INSERT')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok
