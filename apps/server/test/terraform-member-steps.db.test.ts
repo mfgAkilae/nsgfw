@@ -31,6 +31,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { up as terraformManagedAsg } from "../../../packages/db/src/migrations/052-terraform-managed-asg.js";
+import { fenceTerraformDispatch } from "../../../packages/db/src/migrations/055-terraform-member-imports.js";
 import { commitPrecheck } from "../src/deployment-precheck.js";
 import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
@@ -875,6 +876,180 @@ it("puts each member step into its own pull request after Azure shows the previo
   ).toEqual([]);
 }, 90000);
 
+/** The Zone of the network interfaces references both ASGs, so every
+ * leave of blue bounds every join of green: one barrier, not six edges
+ * (#221). */
+function tiers(blue: string[], green: string[], withBlue: boolean) {
+  return {
+    ...first,
+    base: {
+      ...first.base,
+      addresses: [
+        ...(blue.length ? [object("blue", blue)] : []),
+        object("green", green),
+      ],
+    },
+    nsgs: first.nsgs.map((n) =>
+      n.zoneId === zone.id
+        ? {
+            ...n,
+            inbound: [
+              ...(withBlue
+                ? [rule("blue-metrics", 101, asgId("blue"), 9100)]
+                : []),
+              rule("green-metrics", 102, asgId("green"), 9101),
+              ...n.inbound,
+            ],
+            outbound: [egress, ...n.outbound],
+          }
+        : {
+            ...n,
+            inbound: [
+              ...(withBlue ? [rule("blue-pg", 101, asgId("blue"), 5432)] : []),
+              rule("green-sql", 102, asgId("green"), 1433),
+              ...n.inbound,
+            ],
+          },
+    ),
+  };
+}
+
+it("opens no pull request for a member-step barrier and opens the joins behind it a Settle time after the leaves (#221)", async () => {
+  const azure = await estate();
+  const { deploy } = pipeline(azure);
+  await publish(1, tiers(["vm-web1", "vm-web2", "vm-app1"], ["vm-web1"], true));
+  await deploy(1, 3);
+  await settledBefore();
+  await publish(2, tiers([], ["vm-web1", "vm-web2", "vm-app1"], false));
+  await deploy(2, 3);
+  const { rows } = await sql<{
+    id: string;
+    kind: string;
+    status: string;
+    terraform_step: number | null;
+  }>`select id,kind,status,terraform_step from arm_resource_write
+    where environment_id=${envId} and version=2 order by position,id`.execute(
+    db,
+  );
+  const barrier = rows.find((w) => w.kind === "memberBarrier");
+  expect(barrier).toMatchObject({ status: "confirmed", terraform_step: null });
+  const { rows: stages } = await sql<{
+    write_ids: string[];
+    opened_at: Date;
+    succeeded: Date;
+  }>`select s.write_ids,s.opened_at,
+      (select max(w.succeeded_at) from arm_resource_write w where w.environment_id=s.environment_id
+        and w.version=s.version and w.id=any(s.write_ids)) succeeded
+    from terraform_stage s where s.environment_id=${envId} and s.version=2 order by s.position`.execute(
+    db,
+  );
+  expect(stages.map((s) => [...s.write_ids].sort())).toEqual([
+    ["vm-app1", "vm-web1", "vm-web2"].map((n) => "nic1:" + nicId(n)),
+    [
+      "nsg:" + data.managedNsgId.toLowerCase(),
+      "nsg:" + zone.managedNsgId.toLowerCase(),
+    ].sort(),
+    [
+      "asg:" + asgId("blue"),
+      "nic2:" + nicId("vm-app1"),
+      "nic2:" + nicId("vm-web2"),
+    ],
+  ]);
+  expect(
+    (stages[2]?.opened_at.getTime() ?? 0) -
+      (stages[0]?.succeeded.getTime() ?? 0),
+  ).toBeGreaterThanOrEqual(1000);
+  expect((await detail(2)).totalWrites).toBe(rows.length - 1);
+}, 90000);
+
+it("holds a member-step barrier and the joins behind it when its leaves time out, and a Retry of a leave releases them (#221)", async () => {
+  const azure = await estate();
+  const { pulls, revisions, terraform, deploy, step, settle, apply } =
+    pipeline(azure);
+  await publish(1, tiers(["vm-web1", "vm-web2", "vm-app1"], ["vm-web1"], true));
+  await deploy(1, 3);
+  await settledBefore();
+  await publish(2, tiers([], ["vm-web1", "vm-web2", "vm-app1"], false));
+  // The pipeline does not apply the leaves before the apply timeout.
+  await step(false);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from terraform_stage where environment_id=${envId} and version=2`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("merged");
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and version=2`.execute(db);
+  await settle(2, "failed");
+  const states = async () =>
+    (
+      await sql<{
+        kind: string;
+        status: string;
+        error: string | null;
+      }>`select kind,status,error from arm_resource_write where environment_id=${envId} and version=2
+        and (kind='memberBarrier' or id like 'nic2:%') order by position,id`.execute(
+        db,
+      )
+    ).rows.map((w) => [w.kind, w.status, w.error]);
+  /** Merge and apply every pull request the worker opens until the
+   * Deployment ends. */
+  let merged = pulls.size;
+  const run = async () => {
+    const limit = pulls.size + 5;
+    for (;;) {
+      await terraform.deploy(tenantId, envId);
+      if ((await job())?.status !== "running") return;
+      while (merged < pulls.size) {
+        merged++;
+        const bytes = revisions.get("merge-" + String(merged))?.get(path);
+        const pull = pulls.get(merged);
+        if (!bytes || !pull) throw Error("Missing Terraform pull request");
+        pull.state = "merged";
+        revisions.set("main", new Map([[path, bytes]]));
+        apply(JSON.parse(bytes) as Contract);
+      }
+      if (pulls.size > limit) throw Error("Too many pull requests");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  const retry = async (writeId?: string) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/deployments/" + envId + "/2/retry",
+      headers: { origin },
+      cookies: await session(randomUUID()),
+      ...(writeId && { payload: { writeId } }),
+    });
+    expect(response.statusCode, response.body).toBe(202);
+  };
+  // The leaves failed as one pull request; the barrier and the joins behind
+  // it stay unsent.
+  expect(await states()).toEqual([
+    ["memberBarrier", "pending", null],
+    ["updateNic", "pending", null],
+    ["updateNic", "pending", null],
+  ]);
+  // A Retry of a leave writes its pull request again and releases them.
+  await retry("nic1:" + nicId("vm-web1"));
+  await run();
+  expect(await job()).toMatchObject({ version: 2, status: "deployed" });
+  expect((await states()).map(([, status]) => status)).toEqual([
+    "confirmed",
+    "confirmed",
+    "confirmed",
+  ]);
+}, 90000);
+
 it("ends a Terraform Deployment whose writes are held for member steps as failed, as an ARM Deployment", async () => {
   const azure = await estate();
   const { pulls, terraform, deploy, step, settle } = pipeline(azure);
@@ -953,7 +1128,7 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
   const lease = (...configured: [string, string][]) =>
     db.transaction().execute(async (trx) => {
       await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),
-        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','049',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
+        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','054',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
         trx,
       );
       for (const [name, value] of configured)
@@ -989,7 +1164,11 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
     values(${envId},1,${"nsg:" + nsg},0,${data.managedNsgId},'updateNsg','{}'::jsonb,'{}'::jsonb,'[]'::jsonb,'[]'::jsonb,'failed','Managed ASG member steps required.',0)`.execute(
     db,
   );
-  await db.transaction().execute((trx) => terraformManagedAsg(trx));
+  await db.transaction().execute(async (trx) => {
+    await terraformManagedAsg(trx);
+    // Running 052 again put back its own fence; restore the current one.
+    await fenceTerraformDispatch(trx);
+  });
   expect(
     (
       await sql`select member_steps_planned from arm_deployment where environment_id=${envId} and version=1`.execute(
@@ -1563,6 +1742,179 @@ it("removes Managed ASG memberships someone attached by hand through an Overwrit
   expect((await driftRoot(owner)).root.resources).toEqual([]);
 }, 90000);
 
+/** Someone attaches batch to vm-web1 by hand, and an owner requests the
+ * Overwrite of the root, which imports the association first. */
+async function attachedOverwrite(
+  azure: Map<string, Resource>,
+  git: ReturnType<typeof pipeline>["git"],
+) {
+  const [web1] = ipConfigurations(azure, "vm-web1");
+  if (!web1) throw Error("Missing IP configuration");
+  web1.properties.applicationSecurityGroups.push({ id: asgId("batch") });
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, git);
+  const owner = await session(randomUUID());
+  await requestOverwrite(owner, (await driftRoot(owner)).root.reviewed);
+}
+
+/** Run the worker until nsgfw opened the given pull request. */
+async function opened(
+  { terraform, pulls }: ReturnType<typeof pipeline>,
+  number: number,
+) {
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return pulls.size;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe(number);
+  const pull = pulls.get(number);
+  if (pull?.state !== "open") throw Error("Missing open pull request");
+  return pull;
+}
+
+async function startRecoveryMode() {
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/instance/recovery",
+    headers: { origin },
+    cookies: await session(randomUUID()),
+    payload: { reason: "restore drill" },
+  });
+  expect(response.statusCode, response.body).toBe(204);
+}
+
+async function withdrawals() {
+  return (
+    await sql<{
+      subject: string;
+      result: string;
+    }>`select subject,result from audit_entry where action='withdrawAutoMerge' order by id`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("withdraws auto-merge from the pull request that deletes the memberships an Overwrite imported when Recovery mode starts, and fails the Overwrite that someone merges in the mode", async () => {
+  const azure = await estate();
+  const scenario = pipeline(azure);
+  const { git, pulls, revisions, terraform, deploy, step, apply } = scenario;
+  await publish(1, v1);
+  await deploy(1, 3);
+  await attachedOverwrite(azure, git);
+  expect(importKeys(await step())).toEqual([pair("vm-web1", "batch")]);
+  // Azure cannot show an import, so the deleting pull request opens at once.
+  const removal = await opened(scenario, 5);
+  const bytes = revisions.get("merge-5")?.get(path);
+  if (!bytes) throw Error("Missing Data contract");
+  expect(importKeys(JSON.parse(bytes) as Contract)).toEqual([]);
+
+  await startRecoveryMode();
+  await terraform.deploy(tenantId, envId);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.objectContaining({ owner: "test" }),
+    5,
+  );
+  expect(await withdrawals()).toEqual([
+    { subject: removal.url, result: "withdrawn" },
+  ]);
+
+  // Someone merges it in the mode, and the pipeline deletes the association.
+  removal.state = "merged";
+  revisions.set("main", new Map([[path, bytes]]));
+  apply(JSON.parse(bytes) as Contract);
+  expect(asgsOf(azure, "vm-web1")).toEqual([[external, asgId("admins")], []]);
+  await terraform.deploy(tenantId, envId);
+  await sql`update instance_recovery set since=null,reason=null`.execute(db);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  // Recovery mode ended every session.
+  const reader = await session(randomUUID());
+  expect((await driftRoot(reader)).root.overwrite).toMatchObject({
+    status: "failed",
+    number: 5,
+    error: "The Overwrite pull request merged during Recovery mode.",
+  });
+  expect(
+    (
+      await sql`select position,status from terraform_stage
+        where environment_id=${envId} and position>=3 order by position`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { position: 3, status: "observed" },
+    { position: 4, status: "closed" },
+  ]);
+  expect(pulls.size).toBe(5);
+}, 90000);
+
+it("fails an Overwrite whose import pull request someone merges in Recovery mode, opens no pull request to delete the association, and imports it again in the next Overwrite", async () => {
+  const azure = await estate();
+  const scenario = pipeline(azure);
+  const { git, pulls, revisions, terraform, deploy, step, apply } = scenario;
+  await publish(1, v1);
+  await deploy(1, 3);
+  await attachedOverwrite(azure, git);
+  const importing = await opened(scenario, 4);
+  const bytes = revisions.get("merge-4")?.get(path);
+  if (!bytes) throw Error("Missing Data contract");
+  expect(importKeys(JSON.parse(bytes) as Contract)).toEqual([
+    pair("vm-web1", "batch"),
+  ]);
+
+  await startRecoveryMode();
+  await terraform.deploy(tenantId, envId);
+  expect(await withdrawals()).toEqual([
+    { subject: importing.url, result: "withdrawn" },
+  ]);
+  // Someone merges it in the mode, and the pipeline imports the association.
+  importing.state = "merged";
+  revisions.set("main", new Map([[path, bytes]]));
+  apply(JSON.parse(bytes) as Contract);
+  await terraform.deploy(tenantId, envId);
+  await sql`update instance_recovery set since=null,reason=null`.execute(db);
+  for (let run = 0; run < 3; run++) await terraform.deploy(tenantId, envId);
+  // Recovery mode ended every session.
+  const next = await session(randomUUID());
+  const { root } = await driftRoot(next);
+  expect(root.overwrite).toMatchObject({
+    status: "failed",
+    number: 4,
+    error: "The Overwrite pull request merged during Recovery mode.",
+  });
+  expect(pulls.size).toBe(4);
+  expect(root.resources).toEqual([nicId("vm-web1")]);
+  expect(asgsOf(azure, "vm-web1")[0]).toContain(asgId("batch").toLowerCase());
+
+  // The next poll finds the merged import file as a hand edit. nsgfw never
+  // counted that import, so the next Overwrite imports again.
+  await sql`update terraform_contract_check set checked_at=null,
+    attempted_at=now()-interval '1 minute' where environment_id=${envId}`.execute(
+    db,
+  );
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, git);
+  const checked = (await driftRoot(next)).root;
+  expect(checked.handEdit?.resources).toEqual([pair("vm-web1", "batch")]);
+  await requestOverwrite(next, checked.reviewed);
+  expect(importKeys(await step())).toEqual([pair("vm-web1", "batch")]);
+  expect(importKeys(await step())).toEqual([]);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return (await driftRoot(next)).root.overwrite?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("observed");
+  expect(asgsOf(azure, "vm-web1")).toEqual([[external, asgId("admins")], []]);
+}, 90000);
+
 it("removes a Managed ASG that someone moved a network interface into by hand, after the import restored the membership it left", async () => {
   const azure = await estate();
   const { git, pulls, terraform, deploy, step } = pipeline(azure);
@@ -1837,6 +2189,7 @@ it("imports a membership someone made by hand that the committer confirmed and t
     1,
     [nicId("vm-web2")],
     [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
   );
   expect(missing).toEqual([]);
   await saveTerraformCommitConfirmations(db, 2, rows);
@@ -1959,6 +2312,7 @@ async function confirmedRoot(azure: Map<string, Resource>) {
     1,
     [data.managedNsgId],
     [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
   );
   expect(missing).toEqual([]);
   expect(rows.map((row) => Object.keys(row.drift).sort())).toEqual([
@@ -2022,6 +2376,7 @@ async function confirmedAttachment(
     1,
     resourceIds,
     [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
   );
   expect(missing).toEqual([]);
   await saveTerraformCommitConfirmations(db, 2, rows);

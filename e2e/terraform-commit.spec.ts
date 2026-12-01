@@ -95,3 +95,67 @@ test("asks to confirm the hand edit and the Drift of a touched Terraform root mo
     expect.objectContaining({ terraformConfirmations: confirmation }),
   ]);
 });
+
+test("offers no confirmation for Drift in Zones where the committer is not an editor", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.goto("/#/admin/instance");
+  // The previous test of this file may have set it already.
+  const level = page.getByLabel("Instance Approval level");
+  await expect(level).toBeEnabled();
+  if ((await level.inputValue()) !== "none") {
+    await level.selectOption("none");
+    await page.getByRole("button", { name: "Save Approval level" }).click();
+    await expect(
+      page.getByText("Approval level saved.", { exact: true }),
+    ).toBeVisible();
+  }
+  await page.goto("/#/rules");
+  await page.getByRole("button", { name: "New Rule" }).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByLabel("Name", { exact: true }).fill("Allow outbound mail");
+  await editor.getByLabel("Action", { exact: true }).selectOption("allow");
+  await editor
+    .getByLabel("Source", { exact: true })
+    .selectOption("fixture-zone");
+  await editor
+    .getByLabel("Destination", { exact: true })
+    .selectOption("builtin:any-address");
+  await editor.getByRole("button", { name: "Add Rule" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.route("**/previews/*/terraform", (route) =>
+    route.fulfill({
+      json: [
+        {
+          environmentId: randomUUID(),
+          environmentName: "Production",
+          root: ".",
+          path: "nsgfw.contract.json",
+          reviewed: "b".repeat(64),
+          handEdit: false,
+          drift: 1,
+          open: true,
+          confirmationForbidden: true,
+        },
+      ],
+    }),
+  );
+
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Commit Change set" });
+  const terraform = dialog.getByRole("region", { name: "Terraform" });
+  await expect(terraform).toContainText(
+    "The apply overwrites Drift in Zones where you are not an editor. An editor of the Zones with this Drift must confirm it in their Commit, or overwrite it first.",
+  );
+  await expect(
+    dialog.getByLabel("I confirm this for nsgfw.contract.json in Production."),
+  ).toHaveCount(0);
+  await dialog.getByLabel("Description").fill("Open outbound mail");
+  await expect(
+    dialog.getByRole("button", { name: "Create Version" }),
+  ).toBeDisabled();
+});

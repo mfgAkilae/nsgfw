@@ -46,7 +46,7 @@ Windows developer host (Endorian), Node 25.4, 1 December 2026. Times in ms. *pla
 
 The before columns ran on base `73e0b4c1`: planWrites through the unchanged engine, planner through the copy in `packages/engine/test/reference/member-steps.ts`. The trivial row matches the issue (52 ms, 0.84 s, 3.1 s).
 
-**The realistic rule set stays above target.** Its N² boundary edges are the planner's output, not its work: 4 million edges at 2,000 interfaces take 9.1 of the 9.6 s, and as Preview JSON with Azure resource IDs they would need about 1.3 GB, more than a V8 string holds. Keeping the plan identical keeps those edges. A boundary that stands for "every first-step write of these interfaces before every last-step write" would need a change to ADR 0024 and to the plan format.
+**The realistic rule set stays above target.** Its N² boundary edges are the planner's output, not its work: 4 million edges at 2,000 interfaces take 9.1 of the 9.6 s, and as Preview JSON with Azure resource IDs they would need about 1.3 GB, more than a V8 string holds. Keeping the plan identical keeps those edges. A boundary that stands for "every first-step write of these interfaces before every last-step write" would need a change to ADR 0024 and to the plan format. Issue 221 made that change: [member-barriers-221](../member-barriers-221/MEASURE.md).
 
 ## Equivalence
 

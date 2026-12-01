@@ -44,6 +44,7 @@ import {
 } from "./effective-operations.js";
 
 import {
+  asgPairRefusal,
   externalAsgPins,
   newExternalAsgBinding,
   observedExternalAsg,
@@ -214,6 +215,9 @@ export async function ruleWorkspace(
   ownSubnets: readonly string[] = [],
   flowIdentity?: string,
   readWriters?: ReadWriterEvidence,
+  /** "minimal" answers an instance reader's Rule create or edit with the
+   * written rows only. Other readers and requests get the workspace. */
+  response: "full" | "minimal" = "full",
 ) {
   const scope = { db, tenant: author.tenant, actor: author };
   const readsSettings =
@@ -483,6 +487,71 @@ export async function ruleWorkspace(
       const serviceTags = [
         ...new Set(catalog.flatMap((row) => row.names)),
       ].sort();
+      function lostPlacements(
+        visible: ReadonlySet<string>,
+        projected: ReturnType<typeof projectFolders>,
+      ) {
+        const lostFolders = new Set<string>();
+        for (const op of operations) {
+          if (op.verb === "edit") continue;
+          if (
+            op.placement_folder_lost &&
+            visible.has(op.rule_id) &&
+            !projected.membership[op.rule_id]
+          )
+            lostFolders.add(op.rule_id);
+          else lostFolders.delete(op.rule_id);
+        }
+        return lostFolders;
+      }
+      function changeSetView(visible: ReadonlySet<string>) {
+        return set
+          ? {
+              id: set.id,
+              revision: set.revision,
+              baseVersion: set.base_version,
+              changedRuleIds: [...changed].filter((id) => visible.has(id)),
+              changedObjectIds: [...changedObjects],
+            }
+          : null;
+      }
+      // The written rows for a client that keeps the rest of its workspace.
+      // An instance reader sees every Rule, so no other row changes visibility,
+      // number or Rule hit beyond the shift a created row causes.
+      function writtenRules(ids: ReadonlySet<string>) {
+        const visible = new Set(rules.map((r) => r.id));
+        const projected = projectFolders(layout, rules, visible);
+        const lostFolders = lostPlacements(visible, projected);
+        const written: typeof rules = [];
+        const ruleNumbers: Record<string, number> = {};
+        for (const [i, rule] of rules.entries())
+          if (ids.has(rule.id)) {
+            written.push(rule);
+            ruleNumbers[rule.id] = i + 1;
+          }
+        return {
+          status: 200,
+          minimal: true,
+          body: {
+            rules: written,
+            ruleNumbers,
+            ruleFolders: Object.fromEntries(
+              written.flatMap(({ id }) => {
+                const folder = projected.membership[id];
+                return folder === undefined ? [] : [[id, folder]];
+              }),
+            ) as Record<string, string>,
+            folders: projected.folders,
+            ...(lostFolders.size && {
+              folderPlacementNotices: [...lostFolders],
+            }),
+            totalRules: rules.length,
+            token,
+            authorId: author.id,
+            changeSet: changeSetView(visible),
+          },
+        } as const;
+      }
       async function workspace() {
         const { visible, throughChangeSet } = await visibility();
         const readable = workloadReader(base.zones, access);
@@ -498,17 +567,7 @@ export async function ruleWorkspace(
               )
             ).rows
           : [];
-        const lostFolders = new Set<string>();
-        for (const op of operations) {
-          if (op.verb === "edit") continue;
-          if (
-            op.placement_folder_lost &&
-            visible.has(op.rule_id) &&
-            !projected.membership[op.rule_id]
-          )
-            lostFolders.add(op.rule_id);
-          else lostFolders.delete(op.rule_id);
-        }
+        const lostFolders = lostPlacements(visible, projected);
         const option = ({ id, name }: { id: string; name: string }) => ({
           id,
           name,
@@ -557,15 +616,7 @@ export async function ruleWorkspace(
             scoped: !access.instance,
             token,
             authorId: author.id,
-            changeSet: set
-              ? {
-                  id: set.id,
-                  revision: set.revision,
-                  baseVersion: set.base_version,
-                  changedRuleIds: [...changed].filter((id) => visible.has(id)),
-                  changedObjectIds: [...changedObjects],
-                }
-              : null,
+            changeSet: changeSetView(visible),
             objects: [
               ...base.addresses.map((o) =>
                 o.kind === "managedAsg" && !access.instance
@@ -1389,6 +1440,21 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         }
         if (result.status !== 200) return result;
         if (result.unchanged) return workspace();
+        if (ruleEdit.collection === "addresses" && result.value) {
+          const value = result.value as RuleBase["addresses"][number];
+          const refused = asgPairRefusal(
+            base.addresses,
+            [...base.addresses.filter((o) => o.id !== ruleEdit.id), value],
+            value.kind === "externalAsg"
+              ? "asgId"
+              : ruleEdit.value &&
+                  typeof ruleEdit.value === "object" &&
+                  "adoptAsgId" in ruleEdit.value
+                ? "adoptAsgId"
+                : "workloads",
+          );
+          if (refused) return refused;
+        }
         const previous = base[ruleEdit.collection].find(
           (o) => o.id === ruleEdit.id,
         );
@@ -1496,7 +1562,8 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
       if ("status" in plan) return plan;
       const pending = plan.operations;
       const first = pending[0]?.value;
-      if (!first) return workspace();
+      const minimal = response === "minimal" && access.instance && !fromFlow;
+      if (!first) return minimal ? writtenRules(new Set()) : workspace();
       const active = await ensureChangeSet();
       const publishedScopes = unchangedCatalog
         ? publishedEditScopeResolver(
@@ -1588,6 +1655,7 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         workspaceOperations,
         folderOps.at(-1),
       );
+      if (minimal) return writtenRules(touched);
       const result = await workspace();
       return fromFlow
         ? {

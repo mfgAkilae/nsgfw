@@ -5,6 +5,8 @@ grant update(status,attempts,due_at) on alert_delivery to :"worker_role";
 grant select on kysely_migration to :"worker_role", :"api_role";
 grant select, insert, update on terraform_stage to :"worker_role";
 grant select(environment_id,version,position,pull,status) on terraform_stage to :"api_role";
+grant select, insert, update, delete on terraform_recovery_pull to :"worker_role";
+grant select on terraform_recovery_pull to :"api_role";
 grant select on terraform_contract_check, terraform_contract_file to :"worker_role", :"api_role";
 grant select, update(consumed,position,error,import_position) on terraform_overwrite to :"worker_role";
 grant select, insert(environment_id,version,root,path,reviewed,findings,scopes,actor_name,actor) on terraform_overwrite to :"api_role";
@@ -107,3 +109,5 @@ grant select,insert on recovery_adopted_field to :"api_role";
 
 -- Extend the configured column grants to the engine review fields.
 select grant_retranslation_runtime();
+-- Derive Adopt, Commit confirmation and Recovery Confirm grants, just as migration 049 does.
+select grant_terraform_drift_console_roles();

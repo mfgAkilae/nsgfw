@@ -42,6 +42,9 @@ const en = {
   recoveryMove: "Move and keep Instance ID",
   recoveryCopy: "Copy with new Instance ID",
   recoveryHandovers: "Pending handovers",
+  recoveryArmedPulls: "Terraform pull requests still armed",
+  recoveryArmedHelp:
+    "Auto-merge or auto-complete is still set. The worker tries again to withdraw it; until then the pull request can merge and its apply reaches Azure.",
   recoveryHandover: "Confirm Handover",
   handoverStopped: "The previous Instance no longer writes here.",
   changedAzure: "Changed in Azure",
@@ -244,6 +247,8 @@ const en = {
   asgMemberUnsupported:
     "A member of this ASG is not a network interface the tool can manage.",
   asgWithoutMembers: "This ASG has no members to adopt.",
+  asgExternalAndManaged:
+    "{objects} reference the same ASG as External ASG object and as Managed ASG. An ASG is either one or the other.",
   cidr: "CIDR prefix",
   ipExample: "192.0.2.1 or 2001:db8::1",
   cidrExample: "192.0.2.0/24 or 2001:db8::/64",
@@ -361,6 +366,8 @@ const en = {
   badField: "Enter a valid value.",
   editFailure: "The edit could not be recorded. Try again.",
   stale: "Your workspace has changed. Reload it before editing again.",
+  refreshFailure:
+    "The edit was recorded, but the Rule workspace could not be refreshed. It refreshes when you close the editor or reload.",
   close: "Close",
   done: "Done",
   addRule: "Add Rule",
@@ -466,6 +473,9 @@ const de: Record<keyof typeof en, string> = {
   recoveryMove: "Umzug mit bestehender Instanz-ID",
   recoveryCopy: "Kopie mit neuer Instanz-ID",
   recoveryHandovers: "Ausstehende Übergaben",
+  recoveryArmedPulls: "Terraform Pull Requests mit aktivem Auto-merge",
+  recoveryArmedHelp:
+    "Auto-merge oder Auto-complete ist noch gesetzt. Der Worker versucht erneut, es zurückzuziehen; bis dahin kann der Pull Request mergen und sein Apply Azure erreichen.",
   recoveryHandover: "Übergabe bestätigen",
   handoverStopped: "Die vorherige Instanz schreibt hier nicht mehr.",
   changedAzure: "In Azure geändert",
@@ -671,6 +681,8 @@ const de: Record<keyof typeof en, string> = {
   asgMemberUnsupported:
     "Ein Member dieser ASG ist kein Network Interface, das das Tool verwalten kann.",
   asgWithoutMembers: "Diese ASG hat keine Members zum Übernehmen.",
+  asgExternalAndManaged:
+    "{objects} referenzieren dieselbe ASG als External-ASG-Object und als Managed ASG. Eine ASG ist entweder das eine oder das andere.",
   cidr: "CIDR-Präfix",
   ipExample: "192.0.2.1 oder 2001:db8::1",
   cidrExample: "192.0.2.0/24 oder 2001:db8::/64",
@@ -790,6 +802,8 @@ const de: Record<keyof typeof en, string> = {
     "Die Änderung konnte nicht gespeichert werden. Versuche es erneut.",
   stale:
     "Dein Workspace wurde geändert. Lade ihn vor der nächsten Änderung erneut.",
+  refreshFailure:
+    "Die Änderung wurde gespeichert, aber der Rule-Workspace konnte nicht aktualisiert werden. Er wird beim Schließen des Editors oder beim Neuladen aktualisiert.",
   close: "Schließen",
   done: "Fertig",
   addRule: "Rule hinzufügen",

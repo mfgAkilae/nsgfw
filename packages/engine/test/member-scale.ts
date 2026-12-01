@@ -177,15 +177,22 @@ const nic = (id: string, ip: string, asgs: string[]): NicMembership => ({
 const appIp = (i: number) =>
   `10.1.${String(16 + Math.floor((i + 4) / 256))}.${String((i + 4) % 256)}`;
 
+/** An Azure resource ID prefix for network interfaces (issue 221). */
+export const azureNics =
+  "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/";
+
 /** `count` network interfaces in the app subnet leave asg-blue and join
- * asg-green. Ten admin interfaces in web keep asg-admins. */
-export function memberMove(count: number, rules: RuleSet) {
+ * asg-green. Ten admin interfaces in web keep asg-admins. `prefix` goes in
+ * front of every interface ID. */
+export function memberMove(count: number, rules: RuleSet, prefix = "") {
   const admins = Array.from({ length: 10 }, (_, i) =>
-    nic("admin-" + String(i), "10.1.1." + String(10 + i), ["asg-admins"]),
+    nic(prefix + "admin-" + String(i), "10.1.1." + String(10 + i), [
+      "asg-admins",
+    ]),
   );
   const tier = (asg: string) =>
     Array.from({ length: count }, (_, i) =>
-      nic("app-" + String(i).padStart(5, "0"), appIp(i), [asg]),
+      nic(prefix + "app-" + String(i).padStart(5, "0"), appIp(i), [asg]),
     );
   const ips = Array.from({ length: count }, (_, i) => appIp(i));
   const asgs = ["asg-admins", "asg-blue", "asg-green"].map(group);

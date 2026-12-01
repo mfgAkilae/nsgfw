@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type {
   DriftDifference,
@@ -20,7 +20,7 @@ import {
   sessionGrants,
   type AccessActor,
 } from "./access.js";
-import { auditTransaction, zoneScopes } from "./audit-log.js";
+import { appendAudit, auditTransaction, zoneScopes } from "./audit-log.js";
 import { publicationLock } from "./deployment-plan.js";
 import {
   armBaseline,
@@ -73,12 +73,12 @@ function sortedFields(value: unknown): unknown {
     : value;
 }
 
-/** Fingerprint of a hand edit: the last commit of the Data contract file and its bytes. */
-export function terraformEditFingerprint(
-  commit: string | null,
-  observed: string | null,
-) {
-  return terraformContractHash(JSON.stringify([commit, observed]));
+/**
+ * Fingerprint of a hand edit: the bytes of the Data contract file. Its last
+ * commit is only shown, because a failed history read would change it.
+ */
+export function terraformEditFingerprint(observed: string | null) {
+  return terraformContractHash(JSON.stringify([observed]));
 }
 
 /** Fingerprint of one Drift finding: the Deployed checkpoint and how Azure differs from it. */
@@ -518,7 +518,7 @@ export async function terraformRootFindings(
 }
 
 function editorRoles(
-  grants: AccessGrant[],
+  grants: readonly AccessGrant[],
   nodes: Awaited<ReturnType<typeof scopeNodes>>,
   scope: ReturnType<typeof resourceScope>,
   env: string,
@@ -851,6 +851,8 @@ export interface TerraformCommitRoot {
   open: boolean;
   /** The findings reach Zones the reader cannot see, which keeps their detail hidden. */
   outsideZones?: boolean;
+  /** The apply overwrites Drift where the reader lacks the editor Role. */
+  confirmationForbidden?: boolean;
 }
 
 export interface TerraformCommitConfirmation {
@@ -936,6 +938,40 @@ async function touchedTerraformRoots(
   return result;
 }
 
+type TouchedRoot = Awaited<ReturnType<typeof touchedTerraformRoots>>[number];
+
+/**
+ * Confirming that the apply overwrites Drift takes the editor Role in each
+ * Zone of that Drift, or in the Environment, as its Overwrite does.
+ */
+async function driftEditor(
+  db: Db,
+  tenant: string,
+  grants: readonly AccessGrant[],
+  roots: readonly TouchedRoot[],
+) {
+  const scope = roots.some((root) => root.overwritten.length)
+    ? {
+        nodes: await scopeNodes(db, tenant),
+        zones: await currentZones(db, tenant),
+      }
+    : undefined;
+  return (root: TouchedRoot) =>
+    !root.overwritten.length ||
+    (scope !== undefined &&
+      editorRoles(
+        grants,
+        scope.nodes,
+        resourceScope(
+          scope.zones,
+          root.view.environmentId,
+          root.overwritten.map((d) => d.resourceId),
+          false,
+        ),
+        root.view.environmentId,
+      ).editor);
+}
+
 /**
  * The Terraform root modules that the writes of a Change set revision touch,
  * for its Commit dialog. An open root has a hand-edited Data contract file
@@ -980,16 +1016,22 @@ export async function changeSetTerraformRoots(
         )
       )
         return undefined;
+      const touched = await touchedTerraformRoots(
+        trx,
+        tenant,
+        (preview.writes ?? []).map((w) => w.resourceId),
+        setId,
+        revision,
+      );
+      const editor = await driftEditor(trx, tenant, access.grants, touched);
       return readerRoots(
         trx,
         tenant,
         access.grants,
-        await touchedTerraformRoots(
-          trx,
-          tenant,
-          (preview.writes ?? []).map((w) => w.resourceId),
-          setId,
-          revision,
+        touched.map((root) =>
+          editor(root)
+            ? root
+            : { ...root, view: { ...root.view, confirmationForbidden: true } },
         ),
       );
     },
@@ -1043,8 +1085,9 @@ async function readerRoots(
 
 /**
  * Every open root needs the committer's confirmation of its current findings.
- * Returns the rows to store with the Version and the open roots that lack one,
- * as the reader with these grants may see them when given.
+ * Returns the rows to store with the Version, the open roots that lack one and
+ * the open roots whose Drift the committer may not confirm, as the committer
+ * with these grants may see them.
  */
 export async function confirmedTerraformRoots(
   db: Db,
@@ -1053,18 +1096,26 @@ export async function confirmedTerraformRoots(
   revision: number,
   resourceIds: readonly string[],
   confirmations: readonly TerraformCommitConfirmation[],
-  reader?: readonly AccessGrant[],
+  grants: readonly AccessGrant[],
 ) {
   const rows = [];
   const unconfirmed = [];
-  for (const { view, found, overwritten } of await touchedTerraformRoots(
+  const forbidden = [];
+  const touched = await touchedTerraformRoots(
     db,
     tenant,
     resourceIds,
     setId,
     revision,
-  )) {
+  );
+  const editor = await driftEditor(db, tenant, grants, touched);
+  for (const root of touched) {
+    const { view, found, overwritten } = root;
     if (!view.open) continue;
+    if (!editor(root)) {
+      forbidden.push(root);
+      continue;
+    }
     if (
       !found ||
       !confirmations.some(
@@ -1090,15 +1141,19 @@ export async function confirmedTerraformRoots(
       checkpoints: new Map(overwritten.map((d) => [d.resourceId, d.baseline])),
       handEdit: view.handEdit,
       edit: found.file?.edit
-        ? terraformEditFingerprint(found.file.edit.commit, found.file.observed)
+        ? terraformEditFingerprint(found.file.observed)
         : null,
     });
   }
-  const missing =
-    reader && unconfirmed.length
-      ? await readerRoots(db, tenant, reader, unconfirmed)
-      : unconfirmed.map((root) => root.view);
-  return { rows, missing };
+  return {
+    rows,
+    missing: unconfirmed.length
+      ? await readerRoots(db, tenant, grants, unconfirmed)
+      : [],
+    forbidden: forbidden.length
+      ? await readerRoots(db, tenant, grants, forbidden)
+      : [],
+  };
 }
 
 type ConfirmedRoots = Awaited<
@@ -1137,8 +1192,9 @@ export async function saveTerraformCommitConfirmations(
 }
 
 /**
- * The hand edits that the base branch holds now and that the committer of a
- * person's Version did not confirm, by path.
+ * The hand edits that the base branch holds now and that the committer of the
+ * Version did not confirm, by path. A Version the tool committed on its own
+ * restores them without a confirmation (automatic).
  */
 export async function terraformUnconfirmedEdits(
   db: Db,
@@ -1147,11 +1203,10 @@ export async function terraformUnconfirmedEdits(
   edits: readonly {
     path: string;
     root: string;
-    commit: string | null;
     observed: string | null;
   }[],
 ) {
-  if (!edits.length) return [];
+  if (!edits.length) return { automatic: false, paths: [] };
   const {
     rows: [commit],
   } = await sql<{
@@ -1163,20 +1218,67 @@ export async function terraformUnconfirmedEdits(
     from version_commit v join change_set s on s.id=v.set_id where v.number=${version}`.execute(
     db,
   );
-  if (commit?.automatic) return [];
-  return edits
-    .filter(
-      (edit) =>
-        commit?.confirmed?.[edit.root] !==
-        terraformEditFingerprint(edit.commit, edit.observed),
-    )
-    .map((edit) => edit.path)
-    .sort();
+  return {
+    automatic: Boolean(commit?.automatic),
+    paths: edits
+      .filter(
+        (edit) =>
+          commit?.confirmed?.[edit.root] !==
+          terraformEditFingerprint(edit.observed),
+      )
+      .map((edit) => edit.path)
+      .sort(),
+  };
+}
+
+/** The pull request of an automatic Version restores hand edits that nobody confirmed. */
+export async function auditRestoredHandEdits(
+  db: Db,
+  tenant: string,
+  env: string,
+  version: number,
+  paths: readonly string[],
+) {
+  if (!paths.length) return;
+  const zones = await currentZones(db, tenant, env);
+  const resources = new Map(
+    (
+      await sql<{
+        path: string;
+        edit_resources: string[] | null;
+      }>`select path,edit_resources from terraform_contract_file
+        where environment_id=${env} and path=any(${paths}::text[])`.execute(db)
+    ).rows.map((row) => [row.path, row.edit_resources ?? []]),
+  );
+  await appendAudit(
+    db,
+    paths.map((path) => {
+      // A hand edit pushed after the last Drift poll keeps the Environment.
+      const edited = resources.get(path) ?? [];
+      return {
+        tenantId: tenant,
+        actorId: "nsgfw",
+        actor: "nsgfw",
+        kind: "automatic",
+        action: "restoreUnconfirmedHandEdit",
+        subject: "V" + String(version) + " · " + path,
+        reason:
+          "The pull request of an automatic Version restores the hand-edited Data contract file without a confirmation.",
+        result: "restored",
+        scopes: scopeList(
+          env,
+          resourceScope(zones, env, edited, edited.length >= editLimit),
+        ),
+      };
+    }),
+  );
 }
 
 // An adoption holds while the latest operation at the revision on each adopted
 // Rule or object still carries the adopted value.
-const adoptionKept = (revision: number) => sql`not exists(
+export const adoptionKept = (
+  revision: number | RawBuilder<number>,
+) => sql`not exists(
   select from jsonb_array_elements(a.adopted) x where x->'value' is distinct from (
     select case when o.verb<>'delete' then o.value end from (
       select r.verb,r.value,r.revision from rule_operation r where r.set_id=a.set_id
@@ -1230,9 +1332,12 @@ export async function terraformAcceptedDrift(
     rows: [commit],
   } = await sql<{
     set_id: string;
-  }>`select set_id from version_commit where number=${version}`.execute(db);
+    revision: number;
+  }>`select set_id,revision from version_commit where number=${version}`.execute(
+    db,
+  );
   const adopted = commit
-    ? await driftAdoptions(db, commit.set_id)
+    ? await driftAdoptions(db, commit.set_id, commit.revision)
     : new Map<string, DriftDifference[]>();
   const confirmed = new Map<string, string>();
   for (const row of (

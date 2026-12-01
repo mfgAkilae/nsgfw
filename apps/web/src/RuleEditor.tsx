@@ -9,7 +9,12 @@ import {
 import type { Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
-import { writeRule, type FieldError, type RuleWorkspace } from "./rule-api.js";
+import {
+  writeRule,
+  writtenWorkspace,
+  type FieldError,
+  type RuleWorkspace,
+} from "./rule-api.js";
 
 import { ObjectEditor, type ObjectDraft } from "./ObjectEditor.js";
 import { ObjectPicker } from "./ObjectPicker.js";
@@ -48,7 +53,9 @@ export function RuleEditor({
   const [rule, setRule] = useState(initial),
     [errors, setErrors] = useState<FieldError[]>([]),
     [incompleteExpiry, setIncompleteExpiry] = useState(false),
-    [failure, setFailure] = useState<"editFailure" | "stale" | null>(null),
+    [failure, setFailure] = useState<
+      "editFailure" | "refreshFailure" | "stale" | null
+    >(null),
     [busy, setBusy] = useState(false);
   type Selection = "source" | "destination" | "service";
   const [objectDraft, setObjectDraft] = useState<
@@ -61,6 +68,7 @@ export function RuleEditor({
     setBusy(false);
   }
   const token = useRef(data.token),
+    workspace = useRef(data),
     last = useRef<Rule | undefined>(creating ? undefined : initial);
   const queue = useRef(Promise.resolve(true)),
     stale = useRef(false);
@@ -99,9 +107,10 @@ export function RuleEditor({
         return true;
       }
       try {
+        const sent = token.current;
         const response = await writeRule(
           value,
-          token.current,
+          sent,
           last.current ? "edit" : "create",
           after,
         );
@@ -117,12 +126,19 @@ export function RuleEditor({
           return false;
         }
         if (!response.ok) throw new Error("Rule write failed");
-        const next = (await response.json()) as RuleWorkspace;
+        // Queued writes merge into the workspace of the previous write, which
+        // the parent may not have rendered yet.
+        const next = await writtenWorkspace(response, workspace.current, sent);
         token.current = next.token;
         last.current = value;
-        setFailure(null);
         setErrors([]);
-        onUpdate(next);
+        if (!next.workspace) {
+          setFailure("refreshFailure");
+          return true;
+        }
+        workspace.current = next.workspace;
+        setFailure(null);
+        onUpdate(next.workspace);
         return true;
       } catch {
         setFailure("editFailure");
@@ -354,13 +370,15 @@ export function RuleEditor({
       </dialog>
       {objectDraft && (
         <ObjectEditor
-          data={data}
+          data={{ ...data, token: token.current }}
           draft={objectDraft}
           onClose={() => {
             setObjectDraft(null);
           }}
           onSave={(next, obj) => {
+            workspace.current = next;
             token.current = next.token;
+            setFailure((prev) => (prev === "refreshFailure" ? null : prev));
             onUpdate(next);
             if (objectDraft.creating && obj) {
               const field = objectDraft.field;

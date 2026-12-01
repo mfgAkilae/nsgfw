@@ -4,6 +4,11 @@ import {
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
 import {
+  mergedInRecovery,
+  recoveryMergeFailure,
+  releaseRecoveryPull,
+} from "./terraform-recovery.js";
+import {
   armDifferences,
   armMatches,
   ipv6OnlyAsgs,
@@ -26,7 +31,10 @@ import {
 } from "@nsgfw/git";
 import {
   armWriteWaits,
+  auditRestoredHandEdits,
+  confirmMemberBarriers,
   deployedBaseline,
+  memberBarrier,
   terraformAcceptedDrift,
   terraformDriftCheckpoints,
   terraformDriftHash,
@@ -934,12 +942,13 @@ async function precheck(
     throw new TerraformDrift(
       "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
     );
-  const [edited] = await terraformUnconfirmedEdits(
+  const unconfirmed = await terraformUnconfirmedEdits(
     db,
     env,
     stage.version,
     edits,
   );
+  const [edited] = unconfirmed.automatic ? [] : unconfirmed.paths;
   if (edited)
     throw new TerraformDrift(
       "The Data contract file " +
@@ -1007,6 +1016,8 @@ async function precheck(
     );
     if (refusal) throw new TerraformDrift(refusal);
   }
+  // The hand edits an automatic Version restores without a confirmation.
+  return unconfirmed.automatic ? unconfirmed.paths : [];
 }
 
 async function foreignMerge(
@@ -1113,6 +1124,27 @@ export async function terraformStep(
   if (deadlineOnly) return;
   if (!active) {
     if (job.status !== "running" || batched) return;
+    // A member-step barrier is no part of a pull request (issue 221).
+    const barriers = (
+      await sql<{
+        id: string;
+      }>`select id from arm_resource_write where environment_id=${env}
+        and version=${job.version} and kind=${memberBarrier} and status='pending'`.execute(
+        trx,
+      )
+    ).rows.map((row) => row.id);
+    if (barriers.length) {
+      const held = new Set(
+        (await armWriteWaits(trx, tenant, env, job.version, barriers)).map(
+          (wait) => wait.writeId,
+        ),
+      );
+      const done = barriers.filter((id) => !held.has(id));
+      if (done.length)
+        await confirmMemberBarriers(tenant, env, job.version, done).execute(
+          trx,
+        );
+    }
     const { rows } = await sql<
       PlannedWrite & { status: string; error: string | null }
     >`
@@ -1143,7 +1175,10 @@ export async function terraformStep(
         }
     }
     const pending = rows.filter(
-      (write) => write.status === "pending" && !blocked.has(write.id),
+      (write) =>
+        write.status === "pending" &&
+        !blocked.has(write.id) &&
+        write.kind !== memberBarrier,
     );
     if (!pending.length) {
       if (rows.every((write) => write.status === "confirmed"))
@@ -1171,12 +1206,16 @@ export async function terraformStep(
     const current = pending.filter(
       (write) => (write.terraform_step ?? 0) === phase,
     );
-    const isolated = (write: PlannedWrite) =>
-      write.dependencies.some(
-        (dep) =>
-          dep.peerEnvironment ||
-          (dep.version !== undefined && dep.version !== job.version),
-      );
+    const byId = new Map(rows.map((write) => [write.id, write]));
+    const isolated = (write: PlannedWrite): boolean =>
+      write.dependencies.some((dep) => {
+        const barrier = dep.id === undefined ? undefined : byId.get(dep.id);
+        return (
+          !!dep.peerEnvironment ||
+          (dep.version !== undefined && dep.version !== job.version) ||
+          (barrier?.kind === memberBarrier && isolated(barrier))
+        );
+      });
     const groups = [
       current.filter((write) => !isolated(write)),
       ...current.filter(isolated).map((write) => [write]),
@@ -1263,8 +1302,16 @@ export async function terraformStep(
       pull = await git.publish(settings, {
         branch,
         recoverOnly: superseded,
-        beforeCreate: () =>
-          precheck(trx, tenant, env, settings, git, stage, armReader),
+        // The merge gate reads the files again; the opening records the restore.
+        beforeCreate: async () => {
+          await auditRestoredHandEdits(
+            trx,
+            tenant,
+            env,
+            stage.version,
+            await precheck(trx, tenant, env, settings, git, stage, armReader),
+          );
+        },
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -1310,6 +1357,7 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    await releaseRecoveryPull(trx, env, stage);
     // Azure DevOps auto-complete has no head guard and survives a push.
     const moved = observed.headSha !== expectedHead;
     if (moved)
@@ -1322,7 +1370,9 @@ export async function terraformStep(
             settings,
             observed.number,
             expectedHead,
-            () => precheck(trx, tenant, env, settings, git, stage, armReader),
+            async () => {
+              await precheck(trx, tenant, env, settings, git, stage, armReader);
+            },
           );
       }
     } catch (error) {
@@ -1339,13 +1389,11 @@ export async function terraformStep(
       observed = await git.pullRequest(settings, observed.number);
     }
   }
-  const foreign = await foreignMerge(
-    settings,
-    git,
-    active,
-    observed,
-    expectedHead,
-  );
+  const foreign =
+    (await foreignMerge(settings, git, active, observed, expectedHead)) ??
+    ((await mergedInRecovery(trx, env, active, observed))
+      ? recoveryMergeFailure
+      : undefined);
   rejection = foreign ?? rejection;
   const status = foreign ? "closed" : observed.state;
   // opened_at records a charged admission. Keep pure closing PRs out of

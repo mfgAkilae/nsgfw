@@ -47,6 +47,8 @@ export const deploymentMessages = {
       "NSG Overwrite is locked: membership Drift or unfinished membership writes are open in this VNet. Overwrite the membership first or wait for the writes, then refresh the finding.",
     driftOverwriteWorkerUpgrade:
       "Membership Overwrite waits for the upgrade: an older worker still holds this Environment. Try again once every worker runs the current release.",
+    driftOverwriteAsgPair:
+      "An External ASG object references a Managed ASG this Overwrite writes. The Overwrite pauses until one of the Objects changes; Health lists the pair.",
     driftOverwriteMembers:
       "The Overwrite restores the membership of every network interface with membership Drift in this VNet:",
     driftIpv6Leave:
@@ -145,6 +147,8 @@ export const deploymentMessages = {
     depCreateAsg: "Create Managed ASG",
     depDeleteAsg: "Delete Managed ASG",
     depUpdateNic: "Update ASG membership",
+    depMemberBarrier: "Member-step boundary",
+    depUnknownWrite: "Resource write",
     depBack: "All Deployments",
     depOpen: "Open Deployment",
     depStatusFailed: "A Deployment failed",
@@ -160,12 +164,16 @@ export const deploymentMessages = {
       "{environment}: a touched root module has hand edits or Drift that reach Zones outside yours. The next pull request restores its Data contract file, and the apply overwrites its Drift.",
     commitTerraformConfirmOutside:
       "I confirm this for the root module {root} in {environment}.",
+    commitTerraformForbidden:
+      "The apply overwrites Drift in Zones where you are not an editor. An editor of the Zones with this Drift must confirm it in their Commit, or overwrite it first.",
     commitTerraformUnavailable:
       "The touched Terraform root modules could not be checked.",
     commitTerraformChanged:
       "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
     scheduleTerraform:
       "The hand edits or Drift in {roots} changed after the confirmation. Commit again and confirm them.",
+    scheduleTerraformForbidden:
+      "The apply overwrites Drift in {roots} in Zones where you are no longer an editor. An editor of those Zones must confirm it or overwrite it first.",
     envContractFile: "File",
     envContractRevision: "Revision",
     envContractWritten: "Last write by nsgfw",
@@ -230,6 +238,8 @@ export const deploymentMessages = {
       "NSG-Overwrite gesperrt: In dieser VNet sind Membership-Drift oder offene Membership-Writes offen. Überschreibe zuerst die Membership oder warte auf die Writes und aktualisiere dann den Drift.",
     driftOverwriteWorkerUpgrade:
       "Membership-Overwrite wartet auf das Upgrade: Ein älterer Worker hält dieses Environment noch. Versuche es erneut, sobald alle Worker das aktuelle Release ausführen.",
+    driftOverwriteAsgPair:
+      "Ein External-ASG-Object referenziert eine Managed ASG, die dieser Overwrite schreibt. Der Overwrite pausiert, bis sich eines der Objects ändert; Health listet das Paar.",
     driftOverwriteMembers:
       "Der Overwrite stellt die Membership aller Network Interfaces mit Membership-Drift in dieser VNet wieder her:",
     driftIpv6Leave:
@@ -327,6 +337,8 @@ export const deploymentMessages = {
     depCreateAsg: "Managed ASG erstellen",
     depDeleteAsg: "Managed ASG löschen",
     depUpdateNic: "ASG Membership aktualisieren",
+    depMemberBarrier: "Member-Step-Grenze",
+    depUnknownWrite: "Ressourcen-Schreibvorgang",
     depBack: "Alle Deployments",
     depOpen: "Deployment öffnen",
     depStatusFailed: "Ein Deployment ist fehlgeschlagen",
@@ -342,12 +354,16 @@ export const deploymentMessages = {
       "{environment}: Ein berührtes Root-Modul hat Handänderungen oder Drift, die Zonen außerhalb Ihrer erreichen. Der nächste Pull Request stellt seine Datenvertrag-Datei wieder her, und das Apply überschreibt seine Drift.",
     commitTerraformConfirmOutside:
       "Ich bestätige das für das Root-Modul {root} in {environment}.",
+    commitTerraformForbidden:
+      "Das Apply überschreibt Drift in Zonen, in denen Sie nicht Editor sind. Ein Editor der Zonen mit dieser Drift muss sie in seinem Commit bestätigen oder vorher überschreiben.",
     commitTerraformUnavailable:
       "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
     commitTerraformChanged:
       "Handänderungen oder Drift in einem berührten Terraform-Root-Modul haben sich geändert. Bitte erneut prüfen und bestätigen.",
     scheduleTerraform:
       "Handänderungen oder Drift in {roots} haben sich nach der Bestätigung geändert. Bitte erneut committen und bestätigen.",
+    scheduleTerraformForbidden:
+      "Das Apply überschreibt Drift in {roots} in Zonen, in denen Sie nicht mehr Editor sind. Ein Editor dieser Zonen muss sie bestätigen oder vorher überschreiben.",
     envContractFile: "Datei",
     envContractRevision: "Revision",
     envContractWritten: "Zuletzt von nsgfw geschrieben",

@@ -1,4 +1,8 @@
-import { RecoveryPanel } from "./RecoveryPanel.js";
+import {
+  ArmedPullRequests,
+  RecoveryPanel,
+  type ArmedPullRequest,
+} from "./RecoveryPanel.js";
 import { useQuery } from "@tanstack/react-query";
 import { useIntl } from "react-intl";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -29,13 +33,17 @@ const jobProblems = [
   ["retrying", "healthRetryingJobs"],
   ["stalled", "healthStalledJobs"],
 ] as const;
+type Named = { id: string; name: string };
 type Readiness = {
   problems: Problem[];
+  /** ASGs that an External ASG object and a Managed ASG share. */
+  asgPairs?: { asgId: string; external: Named[]; managed: Named[] }[];
   alertConfigured?: boolean;
   certificate?: { status: keyof typeof certificateStatus; expiresAt?: string };
   jobs?:
     | { name: string; retrying: number; failed: number; stalled: number }[]
     | null;
+  armedPullRequests?: ArmedPullRequest[];
 };
 
 function useReadiness(grants: AccessGrant[]) {
@@ -59,8 +67,10 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
   const certificate = data?.certificate?.status;
   return broken ||
     data?.problems.length ||
+    data?.asgPairs?.length ||
     data?.jobs?.length ||
     data?.jobs === null ||
+    data?.armedPullRequests?.length ||
     data?.alertConfigured === false ||
     (certificate &&
       certificate !== "valid" &&
@@ -203,6 +213,7 @@ export function Health({
         <p>{t("healthRotateCertificate")}</p>
       )}
       {data?.jobs === null && <p>{t("healthReadJobs")}</p>}
+      <ArmedPullRequests pulls={data?.armedPullRequests ?? []} />
       {jobProblems.map(([field, label]) => {
         const affected = data?.jobs?.filter((job) => job[field] > 0);
         if (!affected?.length) return null;
@@ -219,6 +230,23 @@ export function Health({
           </section>
         );
       })}
+      {data?.asgPairs?.length ? (
+        <section>
+          <h3>{t("healthAsgPairs")}</h3>
+          <p>{t("healthAsgPairsFix")}</p>
+          <ul>
+            {data.asgPairs.map((pair) => (
+              <li key={pair.asgId}>
+                {t("healthAsgPair", {
+                  asg: pair.asgId.split("/").at(-1) ?? pair.asgId,
+                  external: intl.formatList(pair.external.map((o) => o.name)),
+                  managed: intl.formatList(pair.managed.map((o) => o.name)),
+                })}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {[...permissionGroups(data?.problems ?? [])].map(
         ([key, { action, label, rows }]) => (
           <section key={key}>

@@ -8,7 +8,7 @@ import type {
   DeploymentDetail,
   DeploymentWait,
 } from "@nsgfw/model/deployments";
-import { useText } from "./messages.js";
+import { useText, type MessageId } from "./messages.js";
 import {
   deploymentLink,
   retryDeployment,
@@ -38,7 +38,11 @@ const operations = {
   createAsg: "depCreateAsg",
   deleteAsg: "depDeleteAsg",
   updateNic: "depUpdateNic",
+  memberBarrier: "depMemberBarrier",
 } as const;
+// A newer API replica can name a kind this console does not know yet.
+const operation = (kind: string): MessageId =>
+  (operations as Partial<Record<string, MessageId>>)[kind] ?? "depUnknownWrite";
 
 export function VersionDeploymentBadges({
   version,
@@ -175,7 +179,7 @@ export function WaitReason({ wait }: { wait: DeploymentWait }) {
     </div>
   );
 }
-function WritePlan({ job }: { job: DeploymentDetail }) {
+export function WritePlan({ job }: { job: DeploymentDetail }) {
   const { writes } = job;
   const t = useText();
   return (
@@ -193,7 +197,7 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
                     {t(
                       write.id.startsWith("overwrite/")
                         ? "driftOverwrite"
-                        : operations[write.kind],
+                        : operation(write.kind),
                     )}
                   </strong>
                   <code>{write.resourceId}</code>
@@ -250,7 +254,11 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
                 >
                   <a href={deploymentLink(peer.environmentId, peer.version)}>
                     {t("depWaitingWrite", {
-                      resource: `V${String(peer.version)} · ${peer.resourceId}`,
+                      resource: `V${String(peer.version)} · ${
+                        peer.kind === "memberBarrier"
+                          ? t("depMemberBarrier")
+                          : peer.resourceId
+                      }`,
                     })}
                   </a>
                 </p>

@@ -330,16 +330,30 @@ it.each(["keep", "disable", "delete"] as const)(
     );
 
     // Without stage 1 the Commit drops the adoption: stage 2 fails and nothing is written.
+    const adoptions = async () =>
+      (
+        await sql<{
+          environment_id: string;
+          resource_id: string;
+          difference: unknown;
+          adopted: unknown;
+        }>`select environment_id,resource_id,difference,adopted from drift_adoption where set_id=${draft.setId}`.execute(
+          db,
+        )
+      ).rows;
+    const recorded = await adoptions();
     await restartServer("app", {});
     const unchecked = await post(app, owner, draft);
     expect(unchecked.statusCode, unchecked.body).toBe(201);
-    expect(
-      (
-        await sql`select from drift_adoption where set_id=${draft.setId}`.execute(
-          db,
-        )
-      ).rows,
-    ).toHaveLength(0);
+    expect(await adoptions()).toHaveLength(0);
+    // A replica without 049 keeps the adoption; stage 2 does not take it either.
+    for (const row of recorded)
+      await sql`insert into drift_adoption(set_id,environment_id,resource_id,difference,adopted)
+        values(${draft.setId},${row.environment_id},${row.resource_id},
+          ${JSON.stringify(row.difference)}::jsonb,${JSON.stringify(row.adopted)}::jsonb)`.execute(
+        db,
+      );
+    expect(recorded).toHaveLength(1);
     expect(await deploy()).toMatchObject({
       status: "failed",
       error: expect.stringMatching(/^Drift/) as unknown,
