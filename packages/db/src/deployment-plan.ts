@@ -131,23 +131,8 @@ async function deploymentInputs(
   const adopted = new Map(
     membership.adopted.map((a) => [a.value.id.toLowerCase(), a.baseline]),
   );
-  const { deployed: confirmed, target: desiredMembers } = memberStepStates(
-    membership,
-    addresses,
-    stored.inventory,
-    arm,
-    asgMembers,
-  );
-  // An adopted ASG the Version still uses gets its marker through a write
-  // against the adopted state. Otherwise it is deleted like any other.
-  const targeted = new Set(desiredMembers.asgs.map((a) => a.id.toLowerCase()));
-  const confirmedMembers = {
-    ...confirmed,
-    asgs: confirmed.asgs.filter(
-      (a) =>
-        !adopted.has(a.id.toLowerCase()) || !targeted.has(a.id.toLowerCase()),
-    ),
-  };
+  const { deployed: confirmedMembers, target: desiredMembers } =
+    memberStepStates(membership, addresses, stored.inventory, arm, asgMembers);
   // Only membership that member steps cannot write still holds writes.
   const stepped = new Set(
     [...confirmedMembers.asgs, ...desiredMembers.asgs].map((a) =>
