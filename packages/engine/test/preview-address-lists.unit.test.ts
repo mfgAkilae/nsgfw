@@ -5,6 +5,7 @@ import {
   computeDraftPreview,
   createTranslationSnapshot,
   expandPreviewNsgs,
+  storedPreview,
   targetMembership,
   translateDraft,
   versionWriteState,
@@ -225,27 +226,46 @@ it("keeps the usage counts of the NSGs the Preview changes only", () => {
   );
 });
 
-it("empties the address lists that no visible NSG row references", () => {
+it("keeps only the address lists that visible NSG rows reference and numbers them anew", () => {
   const { preview } = moveScenario(40, 3);
   const artifact = ready(preview);
   const lists = [["a"], ...(artifact.preview.addressLists ?? [])];
-  const nsgs = artifact.preview.nsgs.map((n) => ({
-    ...n,
-    rules: n.rules.map((c) =>
-      c.kind === "changed"
-        ? {
-            ...c,
-            before: {
-              ...c.before,
-              rule: { ...c.before.rule, source: { list: 1 } },
-            },
-          }
-        : c,
-    ),
-  }));
-  expect(visibleAddressLists(lists, nsgs)).toEqual([[], blueBefore(40)]);
-  expect(visibleAddressLists(lists, [])).toEqual([[], []]);
-  expect(visibleAddressLists(undefined, nsgs)).toBeUndefined();
+  const withSource = (source: { list: number }) =>
+    artifact.preview.nsgs.map((n) => ({
+      ...n,
+      rules: n.rules.map((c) =>
+        c.kind === "changed"
+          ? {
+              ...c,
+              before: { ...c.before, rule: { ...c.before.rule, source } },
+            }
+          : c,
+      ),
+    }));
+  const nsgs = withSource({ list: 1 });
+  // A gap would tell the reader how many lists hidden NSGs hold.
+  expect(visibleAddressLists(lists, nsgs)).toEqual({
+    nsgs: withSource({ list: 0 }),
+    addressLists: [blueBefore(40)],
+  });
+  expect(visibleAddressLists(lists, [])).toEqual({ nsgs: [] });
+  expect(visibleAddressLists(undefined, nsgs)).toEqual({ nsgs });
+});
+
+it("turns a stored Preview from before issue 238 into the stored form and keeps the stored form", () => {
+  const { input, preview } = moveScenario(40, 3, 10);
+  const artifact = ready(preview);
+  const json = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
+  const { addressLists, ...rest } = artifact.preview;
+  expect(addressLists).toHaveLength(1);
+  const legacy = {
+    ...rest,
+    nsgs: expandPreviewNsgs(artifact.preview),
+    usage: translateDraft(input).preview.usage,
+  };
+  expect(legacy.usage.length).toBeGreaterThan(rest.usage.length);
+  expect(storedPreview(json(legacy))).toEqual(json(artifact.preview));
+  expect(storedPreview(json(artifact.preview))).toEqual(json(artifact.preview));
 });
 
 // Issue 238: with the write plan of issue 230 (5.6 MB at the #230 harness)

@@ -26,7 +26,8 @@ interface NsgChange<R> {
   rules: R[];
 }
 interface TranslatedPreview {
-  nsgs: NsgChange<RuleChange>[];
+  nsgs: readonly NsgChange<RuleChange | PreviewRuleChange>[];
+  addressLists?: readonly (readonly string[])[];
   associations: readonly {
     before?: { managedNsgId: string };
     after?: { managedNsgId: string };
@@ -54,7 +55,9 @@ function mapRows<A, B>(
 
 /** The Preview as the artifact stores it: an address list that several NSG
  * rows repeat, such as the IPs of a Managed ASG that NSGs without ASG
- * support list, is stored once; usage counts cover the changed NSGs. */
+ * support list, is stored once; usage counts cover the changed NSGs.
+ * A stored Preview comes back unchanged, and one stored before issue 238
+ * comes back as computeDraftPreview stores it now. */
 export function storedPreview<P extends TranslatedPreview>(
   preview: P,
 ): StoredPreview<P> {
@@ -67,13 +70,14 @@ export function storedPreview<P extends TranslatedPreview>(
   const counts = new Map<string, number>();
   for (const row of rows)
     for (const list of [row.source, row.destination])
-      if (list.length >= sharedMinimum) {
+      if (!("list" in list) && list.length >= sharedMinimum) {
         const key = JSON.stringify(list);
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
-  const lists: string[][] = [];
-  const indices = new Map<string, number>();
-  const share = (list: readonly string[]): AddressList => {
+  const lists = (preview.addressLists ?? []).map((list) => [...list]);
+  const indices = new Map(lists.map((list, i) => [JSON.stringify(list), i]));
+  const share = (list: AddressList): AddressList => {
+    if ("list" in list) return list;
     const key = JSON.stringify(list);
     if ((counts.get(key) ?? 0) < 2) return list;
     let index = indices.get(key);
@@ -87,7 +91,7 @@ export function storedPreview<P extends TranslatedPreview>(
     ...n,
     rules: n.rules.map(
       (c) =>
-        mapRows(c, (side: LocatedRule) => ({
+        mapRows(c, (side: LocatedRule | PreviewLocatedRule) => ({
           ...side,
           rule: {
             ...side.rule,
@@ -151,23 +155,38 @@ export function expandPreviewNsgs(preview: {
   }));
 }
 
-/** Empties the stored lists that none of the visible NSG rows references,
- * so a projected Preview shows no IPs of NSGs its reader cannot see. */
+/** The visible NSG rows with the stored lists they reference, numbered in
+ * the order the rows use them. A projected Preview shows neither the IPs
+ * of NSGs its reader cannot see nor how many lists those NSGs hold. */
 export function visibleAddressLists(
   lists: readonly (readonly string[])[] | undefined,
   nsgs: readonly NsgChange<PreviewRuleChange>[],
-) {
-  if (!lists) return undefined;
-  const used = new Set<number>();
-  for (const n of nsgs)
-    for (const c of n.rules)
-      for (const side of [
-        "before" in c ? c.before : undefined,
-        "after" in c ? c.after : undefined,
-      ])
-        for (const list of side
-          ? [side.rule.source, side.rule.destination]
-          : [])
-          if ("list" in list) used.add(list.list);
-  return lists.map((list, i) => (used.has(i) ? [...list] : []));
+): { nsgs: NsgChange<PreviewRuleChange>[]; addressLists?: string[][] } {
+  if (!lists) return { nsgs: [...nsgs] };
+  const kept: string[][] = [];
+  const numbers = new Map<number, number>();
+  const renumber = (list: AddressList): AddressList => {
+    if (!("list" in list)) return list;
+    let index = numbers.get(list.list);
+    if (index === undefined) {
+      index = kept.push([...addressList(list, lists)]) - 1;
+      numbers.set(list.list, index);
+    }
+    return { list: index };
+  };
+  const visible = nsgs.map((n) => ({
+    ...n,
+    rules: n.rules.map(
+      (c) =>
+        mapRows(c, (side: PreviewLocatedRule) => ({
+          ...side,
+          rule: {
+            ...side.rule,
+            source: renumber(side.rule.source),
+            destination: renumber(side.rule.destination),
+          },
+        })) as PreviewRuleChange,
+    ),
+  }));
+  return { nsgs: visible, ...(kept.length && { addressLists: kept }) };
 }

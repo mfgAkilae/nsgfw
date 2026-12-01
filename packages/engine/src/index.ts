@@ -30,6 +30,7 @@ export { previewResources } from "./preview.js";
 export {
   addressList,
   expandPreviewNsgs,
+  storedPreview,
   visibleAddressLists,
   type AddressList,
   type PreviewRow,

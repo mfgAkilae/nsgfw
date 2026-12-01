@@ -5,11 +5,16 @@ import {
   computeDraftPreview,
   createTranslationSnapshot,
   expandPreviewNsgs,
+  translateDraft,
   versionWriteState,
   type DraftPreview,
 } from "@nsgfw/engine";
 import type { AddressObject, Zone } from "@nsgfw/model";
-import { loadPreview, materializePreview } from "@nsgfw/db";
+import {
+  loadPreview,
+  materializePreview,
+  publishScheduledCommits,
+} from "@nsgfw/db";
 import {
   ruleBaseValues,
   translationValues,
@@ -18,11 +23,17 @@ import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import {
   app,
+  approvalKey,
   base,
   db,
   edit,
   envId,
   inventory,
+  options,
+  origin,
+  post,
+  readyPreview,
+  schema,
   session,
   subscriptionId,
   tenantId,
@@ -98,17 +109,14 @@ const paths = [
 
 async function published() {
   const deployed = versionWriteState(v1);
-  for (const [kind, items, key] of [
-    ["nsg", deployed.nsgs, "managedNsgId"],
-    ["subnet", deployed.subnets, "subnetId"],
-  ] as const)
-    for (const value of items) {
-      const id = (value as Record<typeof key, string>)[key];
-      await sql`insert into deployed_state(environment_id,kind,resource_id,value) values(${envId},${kind},${id},${JSON.stringify(value)}::jsonb)
-        on conflict(environment_id,kind,resource_id) do update set value=excluded.value`.execute(
-        db,
-      );
-    }
+  for (const [kind, id, value] of [
+    ...deployed.nsgs.map((n) => ["nsg", n.managedNsgId, n] as const),
+    ...deployed.subnets.map((s) => ["subnet", s.subnetId, s] as const),
+  ])
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value) values(${envId},${kind},${id},${JSON.stringify(value)}::jsonb)
+      on conflict(environment_id,kind,resource_id) do update set value=excluded.value`.execute(
+      db,
+    );
   await db
     .insertInto("permission_check")
     .values({
@@ -251,8 +259,210 @@ it("stores an address list that rows of several NSGs repeat once, matches the un
     where tenant_id=${tenantId} and object_id=${ownerId}`.execute(db);
   const limited = await ready(owner, draft);
   expect(sources(limited)).toEqual({ x: [fleet] });
-  expect(limited.preview.addressLists?.filter((list) => list.length)).toEqual([
-    fleet,
-  ]);
+  // Neither crew's list nor an empty place for it.
+  expect(limited.preview.addressLists).toEqual([fleet]);
   expect(JSON.stringify(limited)).not.toContain('"' + crewIp(0) + '"');
+}, 60000);
+
+type Ready = Extract<DraftPreview, { status: "ready" }>;
+function call(
+  cookies: Cookies,
+  method: "GET" | "PUT" | "POST",
+  url: string,
+  payload?: object,
+) {
+  return app.inject({
+    method,
+    url,
+    cookies,
+    headers: { origin },
+    ...(payload && { payload }),
+  });
+}
+async function current(cookies: Cookies) {
+  return (await call(cookies, "GET", "/api/change-sets/current/preview")).json<{
+    revision: number;
+    token: string;
+    schedule?: { id: string; at: string };
+  }>();
+}
+async function submitAndApprove(
+  owner: Cookies,
+  reviewer: Cookies,
+  draft: { setId: string; revision: number },
+) {
+  const path = "/api/change-sets/" + draft.setId;
+  const { token } = (await call(owner, "GET", "/api/change-sets")).json<{
+    token: string;
+  }>();
+  const details = await call(owner, "PUT", path + "/details", {
+    token,
+    description: "Address lists",
+    ticket: "",
+  });
+  expect(details.statusCode, details.body).toBe(204);
+  for (const [cookies, decision] of [
+    [owner, "submit"],
+    [reviewer, "approve"],
+  ] as const) {
+    const decided = await call(cookies, "POST", path + "/decision", {
+      revision: draft.revision,
+      decision,
+      ...(decision === "approve" && {
+        approvalKey: await approvalKey(cookies, path, draft.revision),
+      }),
+    });
+    expect(decided.statusCode, decision + " " + decided.body).toBe(204);
+  }
+}
+// The form of a Preview computed before issue 238: every row carries its
+// address list, and usage counts every NSG of the Version.
+async function storeLegacyPreview(draft: { setId: string; revision: number }) {
+  const key = { set_id: draft.setId, revision: draft.revision };
+  const source = await loadPreview(db, key, paths);
+  if (!source) throw Error("Missing Preview source");
+  const { usage } = translateDraft(materializePreview(source)).preview;
+  const {
+    rows: [row],
+  } = await sql<{
+    preview: Ready["preview"];
+  }>`select result->'preview' as preview from change_set_preview
+    where set_id=${draft.setId} and revision=${draft.revision} and summary->>'status'='ready'`.execute(
+    db,
+  );
+  if (!row) throw Error("Missing ready Preview");
+  const { addressLists, ...preview } = row.preview;
+  expect(addressLists?.length).toBeGreaterThan(0);
+  expect(usage.length).toBeGreaterThan(preview.usage.length);
+  await sql`update change_set_preview set result=jsonb_set(result,'{preview}',${JSON.stringify(
+    { ...preview, nsgs: expandPreviewNsgs(row.preview), usage },
+  )}::jsonb) where set_id=${draft.setId} and revision=${draft.revision}`.execute(
+    db,
+  );
+}
+// Fleet reaches x and y but not z, so usage of the new form leaves out z.
+async function fleetDraft(owner: Cookies) {
+  const draft = await edit(
+    owner,
+    "fleet-in",
+    "Fleet in",
+    "create",
+    { action: "allow", source: ["fleet"], destination: ["x", "y"] },
+    false,
+  );
+  await ready(owner, draft);
+  return draft;
+}
+const commits = async (setId: string) =>
+  (await sql`select from version_commit where set_id=${setId}`.execute(db)).rows
+    .length;
+
+it("submits, approves and commits a Preview computed before issue 238", async () => {
+  await published();
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  const draft = await fleetDraft(owner);
+  await storeLegacyPreview(draft);
+  await submitAndApprove(owner, reviewer, draft);
+  const committed = await post(app, owner, {
+    ...draft,
+    token: (await current(owner)).token,
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  expect(await commits(draft.setId)).toBe(1);
+}, 60000);
+
+it("keeps the schedule of a Preview computed before issue 238 through a Folder layout edit and commits it", async () => {
+  await published();
+  const owner = await session(randomUUID()),
+    reviewer = await session(randomUUID());
+  const draft = await fleetDraft(owner);
+  await storeLegacyPreview(draft);
+  await submitAndApprove(owner, reviewer, draft);
+  const scheduled = await call(owner, "POST", "/api/versions/schedule", {
+    ...draft,
+    token: (await current(owner)).token,
+    schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+  });
+  expect(scheduled.statusCode, scheduled.body).toBe(202);
+  const schedule = (await current(owner)).schedule;
+  if (!schedule) throw Error("Missing schedule");
+  const folder = await call(owner, "POST", "/api/folders/actions", {
+    token: (await current(owner)).token,
+    action: "create",
+    name: "Layout",
+  });
+  expect(folder.statusCode, folder.body).toBe(200);
+  await readyPreview(owner);
+  const layout = await current(owner);
+  expect(layout.schedule).toEqual(schedule);
+  await storeLegacyPreview({ setId: draft.setId, revision: layout.revision });
+  await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await publishScheduledCommits(
+    db,
+    { tenantId, paths: options.paths },
+    options.commitPrecheck,
+  );
+  expect(
+    (await sql`select reason from scheduled_commit_notice`.execute(db)).rows,
+  ).toEqual([]);
+  expect(await commits(draft.setId)).toBe(1);
+}, 60000);
+
+it("keeps a Preview with shared address lists away from replicas before 056", async () => {
+  expect(
+    (
+      await sql<{
+        reader: string | null;
+      }>`select current_setting('nsgfw.preview_list_reader',true) as reader`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ reader: "056" }]);
+  const setId = randomUUID();
+  await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
+    db,
+  );
+  await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},0,2)`.execute(
+    db,
+  );
+  const insert = (revision: number, preview: object) =>
+    sql`insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,read_member_writes,read_member_barriers,result,summary)
+      values(${setId},${revision},true,true,true,true,true,true,true,true,true,true,${JSON.stringify({ status: "ready", preview })}::jsonb,'{}')`.execute(
+      db,
+    );
+  await insert(1, { nsgs: [], usage: [] });
+  await insert(2, { nsgs: [], usage: [], addressLists: [[fleetIp(0)]] });
+  const role = "nsgfw_238_" + randomUUID().replaceAll("-", "");
+  await sql`create role ${sql.id(role)}`.execute(db);
+  try {
+    await sql`grant usage on schema ${sql.id(schema)} to ${sql.id(role)}`.execute(
+      db,
+    );
+    await sql`grant select on change_set_preview,managed_asg_hold,rule_base_value,version_fact to ${sql.id(role)}`.execute(
+      db,
+    );
+    const visible = (reader: string) =>
+      db.transaction().execute(async (trx) => {
+        await sql`set local role ${sql.id(role)}`.execute(trx);
+        await sql`select set_config('nsgfw.preview_list_reader',${reader},true)`.execute(
+          trx,
+        );
+        return (
+          await sql<{
+            revision: number;
+          }>`select revision from change_set_preview where set_id=${setId} order by revision`.execute(
+            trx,
+          )
+        ).rows.map((row) => row.revision);
+      });
+    expect(await visible("056")).toEqual([1, 2]);
+    // An older replica would read the rows of revision 2 without their list.
+    expect(await visible("")).toEqual([1]);
+  } finally {
+    await sql`drop owned by ${sql.id(role)}`.execute(db);
+    await sql`drop role ${sql.id(role)}`.execute(db);
+  }
 }, 60000);

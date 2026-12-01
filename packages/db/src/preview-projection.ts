@@ -301,8 +301,10 @@ export async function projectPreview(
             vnetId: m.vnetId,
           })),
     );
-  const nsgs = p.nsgs.filter((n) => resource(n.managedNsgId));
-  const addressLists = visibleAddressLists(p.addressLists, nsgs);
+  const { nsgs, addressLists } = visibleAddressLists(
+    p.addressLists,
+    p.nsgs.filter((n) => resource(n.managedNsgId)),
+  );
   const preview = {
     ...(p.privateEndpoints && {
       privateEndpoints: p.privateEndpoints.filter(

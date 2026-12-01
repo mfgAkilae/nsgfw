@@ -71,6 +71,7 @@ import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
+  storedPreview,
   versionWriteState,
   type DraftPreview,
   type Flow,
@@ -1563,7 +1564,9 @@ async function publishReviewedVersion(
       refreshedAsgs.length > 0 ||
       actual.status !== "ready" ||
       !isDeepStrictEqual(
-        set.result,
+        set.result && "preview" in set.result
+          ? { ...set.result, preview: storedPreview(set.result.preview) }
+          : set.result,
         JSON.parse(
           JSON.stringify(
             automaticAdoptEnvironmentIds

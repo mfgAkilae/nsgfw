@@ -8,7 +8,7 @@ import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.j
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
-import { armSecurityRules } from "@nsgfw/engine";
+import { armSecurityRules, expandPreviewNsgs } from "@nsgfw/engine";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { azureRead, azureEnvironmentAccess, deploymentArm } from "@nsgfw/azure";
@@ -561,7 +561,9 @@ it("persists both Rule directions for two Managed ASGs and the IP-only endpoint 
     .where("version", "=", published.json<{ number: number }>().number)
     .executeTakeFirstOrThrow();
   for (const nsg of [zone.managedNsgId, zone.managedNsgId + "-b"]) {
-    const planned = artifact.preview.nsgs.find((n) => n.managedNsgId === nsg);
+    const planned = expandPreviewNsgs(artifact.preview).find(
+      (n) => n.managedNsgId === nsg,
+    );
     const saved = stored.nsgs.find((n) => n.managedNsgId === nsg);
     if (!planned || !saved) throw Error("Missing Zone translation");
     for (const [direction, side, ruleId] of [
@@ -1014,6 +1016,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "053-member-barriers",
         "054-recovery-automerge",
         "055-terraform-member-imports",
+        "056-preview-address-lists",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
