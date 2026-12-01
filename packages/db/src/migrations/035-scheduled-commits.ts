@@ -2,6 +2,7 @@ import { sql, type Kysely } from "kysely";
 
 import {
   armSecurityRules,
+  expandPreviewNsgs,
   snapshotPolicy,
   type DraftPreview,
   type ManagedNsg,
@@ -37,7 +38,7 @@ async function retainLegacyContent(db: Kysely<unknown>) {
   for (const { set_id, revision, scope, result, nsg, resource } of rows) {
     if (result.status !== "ready") continue;
     const id = resource ?? nsg?.managedNsgId;
-    const delta = result.preview.nsgs.find(
+    const delta = expandPreviewNsgs(result.preview).find(
       (n) => n.managedNsgId.toLowerCase() === id?.toLowerCase(),
     );
     const adoption = result.imports?.find(

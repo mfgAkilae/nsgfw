@@ -50,6 +50,8 @@ export const previewMessages = {
     previewNoChanges: "No changes",
     previewBlocked: "Change set blocked",
     previewInvalid: "The saved inputs cannot be translated.",
+    previewListMissing:
+      "This rule refers to an address list missing from the Preview.",
     previewMissing: "The Deployed state of a resource is missing.",
     previewCycle: "The write order has a cycle.",
     previewMemberSteps:
@@ -118,6 +120,8 @@ export const previewMessages = {
     previewNoChanges: "Keine Änderungen",
     previewBlocked: "Change set blockiert",
     previewInvalid: "Die gespeicherten Inputs lassen sich nicht übersetzen.",
+    previewListMissing:
+      "Diese Rule verweist auf eine Address-List, die in der Preview fehlt.",
     previewMissing: "Der Deployed State einer Resource fehlt.",
     previewCycle: "Der Write-Plan enthält einen Cycle.",
     previewMemberSteps:

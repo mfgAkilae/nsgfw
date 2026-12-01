@@ -21,6 +21,7 @@ import {
 import { managedAsgs, membershipLimitFindings } from "./managed-asg.js";
 import { addressUnion, coveredBy } from "./prefixes.js";
 import { previewResources, ruleDiff } from "./preview.js";
+import { storedPreview } from "./preview-lists.js";
 import { targetInventory } from "./translation-result.js";
 import { policyDeltas } from "./flow-space.js";
 import { frame } from "./frame.js";
@@ -504,6 +505,17 @@ export function isLayoutOnlyDraft(
 }
 
 export function computeDraftPreview(
+  input: DraftInput,
+  translated?: ReturnType<typeof translateDraft>,
+  comparePolicyRules?: ComparePolicyRules,
+) {
+  const artifact = draftPreview(input, translated, comparePolicyRules);
+  return "preview" in artifact
+    ? { ...artifact, preview: storedPreview(artifact.preview) }
+    : artifact;
+}
+
+function draftPreview(
   input: DraftInput,
   translated?: ReturnType<typeof translateDraft>,
   comparePolicyRules?: ComparePolicyRules,
