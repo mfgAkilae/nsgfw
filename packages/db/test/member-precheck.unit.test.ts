@@ -50,13 +50,10 @@ const writes: ResourceWrite[] = [
 ];
 
 it("checks a second member write as the final membership against the Deployed one", () => {
-  const checked = memberPrecheckWrites(
-    writes,
-    "instance",
-    7,
-    [{ ...value([asg("a"), asg("b")]), region: "eastus" }],
-    [{ ...value([asg("c")]), region: "eastus" }],
-  );
+  const checked = memberPrecheckWrites(writes, "instance", 7, {
+    deployed: [{ ...value([asg("a"), asg("b")]), region: "eastus" }],
+    target: [{ ...value([asg("c")]), region: "eastus" }],
+  });
   expect([...checked.keys()]).toEqual([
     "asg:" + asg("c"),
     "nic1:" + nic,
@@ -105,11 +102,30 @@ it("checks a lone second member write against its own baseline", () => {
     writes.filter((w) => w.id === "nic2:" + nic),
     "instance",
     7,
-    [],
-    [],
+    { deployed: [], target: [] },
   ).values();
   expect(lone).toMatchObject({
     previous: { kind: "nic", asgs: [], managed: [asg("c")] },
     target: { kind: "nic", asgs: [asg("c")], managed: [asg("c")] },
+  });
+});
+
+it("checks an ASG adopted in place against its adopted state and a member write against every Managed ASG of its VNet", () => {
+  const adopted = {
+    kind: "asg" as const,
+    location: "eastus",
+    tags: { "nsgfw-managed-by": null },
+  };
+  const checked = memberPrecheckWrites(writes, "instance", 7, {
+    deployed: [{ ...value([asg("a"), asg("b")]), region: "eastus" }],
+    target: [{ ...value([asg("c")]), region: "eastus" }],
+    asgs: ["a", "b", "c", "d"].map(group),
+    adopted: new Map([[asg("c"), adopted]]),
+  });
+  expect(checked.get("asg:" + asg("c"))?.previous).toEqual(adopted);
+  expect(checked.get("nic1:" + nic)?.target).toEqual({
+    kind: "nic",
+    asgs: [],
+    managed: [asg("a"), asg("b"), asg("c"), asg("d")],
   });
 });

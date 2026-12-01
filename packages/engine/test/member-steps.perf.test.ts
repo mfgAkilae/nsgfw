@@ -6,9 +6,10 @@ import { planMemberSteps, planWrites } from "../src/index.js";
 import { memberMove, type RuleSet } from "./member-scale.js";
 import { referencePlanMemberSteps } from "./reference/member-steps.js";
 
-// Issue 209. Run with `pnpm exec vitest run --project perf`; the rows go to
-// NSGFW_BENCH_OUT as JSON. NSGFW_BENCH_REFERENCE=1 also times the planner
-// before issue 209 and checks that it returns the same plan.
+// Issue 209. Run with
+// `NSGFW_BENCH=1 pnpm exec vitest run --project perf member-steps.perf`;
+// the rows go to NSGFW_BENCH_OUT as JSON. NSGFW_BENCH_REFERENCE=1 also times
+// the planner before issue 209 and checks that it returns the same plan.
 const list = (name: string, fallback: string) =>
   (process.env[name] ?? fallback).split(",").filter(Boolean);
 const sizes = list("NSGFW_BENCH_SIZES", "200,1000,2000").map(Number);

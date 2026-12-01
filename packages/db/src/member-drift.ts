@@ -13,7 +13,11 @@ import type { ArmBaseline } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import { deployedPlanInputs } from "./deployment-plan.js";
-import { memberWrite, type DeployedNic } from "./deployment-members.js";
+import {
+  deployedMembership,
+  memberWrite,
+  type DeployedNic,
+} from "./deployment-members.js";
 
 type Db = Kysely<Database>;
 const key = (id: string) => id.toLowerCase();
@@ -39,6 +43,11 @@ export function nicCheckpoint(
 
 /** The checkpoint of a deployed_member row m. */
 export const memberCheckpoint = sql`case m.kind when 'nic' then ${nicCheckpoint(sql`m.environment_id`, sql`m.arm_state`, sql`m.value->>'vnetId'`)} else m.arm_state end`;
+
+/** Drift row d of a Managed ASG adopted in place that the tool has not
+ * marked yet. Its checkpoint expects no marker, and only a Handover takes
+ * the ASG over (ADR 0006), so it has no Overwrite. */
+export const unmarkedAsgDrift = sql<boolean>`(d.kind='asg' and jsonb_typeof(d.baseline->'tags'->'nsgfw-managed-by') is distinct from 'string')`;
 
 /** The current checkpoint a membership Drift row d was measured against. */
 export const memberDriftBaseline = sql`coalesce((select ${memberCheckpoint} from deployed_member m
@@ -281,7 +290,16 @@ async function memberOverwriteStates(
   );
   if (!job) return "Incomplete write plan inputs.";
   const inputs = await deployedPlanInputs(trx, tenant, job.plan);
-  const deployed = inputs.deployed;
+  // The Deployment plan leaves out a Managed ASG adopted in place until it
+  // writes the marker. Its memberships are Deployed all the same.
+  const planned = new Set((inputs.deployed.asgs ?? []).map((a) => key(a.id)));
+  const adopted = (await deployedMembership(trx, tenant)).adopted
+    .map((a) => a.value)
+    .filter((a) => !planned.has(key(a.id)));
+  const deployed: WriteState = {
+    ...inputs.deployed,
+    asgs: [...(inputs.deployed.asgs ?? []), ...adopted],
+  };
   const managed = new Set((deployed.asgs ?? []).map((a) => key(a.id)));
   const current = new Map(
     (deployed.members ?? []).map((m) => [key(m.nicId), m as DeployedNic]),
@@ -372,6 +390,8 @@ export async function planMemberOverwrite(
     const asg = overwrite.value as ManagedAsgState | null;
     if (overwrite.baseline.kind !== "asg" || !asg)
       return "Incomplete write plan inputs.";
+    if (typeof overwrite.baseline.tags["nsgfw-managed-by"] !== "string")
+      return "Not overwritable: Managed ASG adopted in place without marker.";
     return [
       {
         id: base,

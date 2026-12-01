@@ -469,4 +469,49 @@ describe("Member steps (ADR 0024)", () => {
     // the NSG write that removes the rule.
     expect(result.steps).toEqual([["nic1:web4"], ["nsg:db"], ["nic2:web3"]]);
   });
+
+  it("creates an ASG adopted in place that the Version still uses against its adopted state and deletes one it no longer uses", () => {
+    const pin = (id: string) => ({
+      kind: "managedAsg" as const,
+      id,
+      name: id,
+      workloads: [
+        {
+          kind: "nic" as const,
+          id: "web1",
+          name: "web1",
+          vnetId: vnet,
+          environmentId: "env",
+          managedAsgId: id,
+          adoptedInPlace: true as const,
+          addresses: [{ subnetId: web.subnetId, address: "10.1.1.4" }],
+        },
+      ],
+    });
+    const baseline = { kind: "asg" as const, location: null, tags: {} };
+    const { deployed, target } = memberStepStates(
+      {
+        asgs: [group("kept"), group("dropped")],
+        members: [nic("web1", "10.1.1.4", ["dropped", "kept"])],
+        adopted: [
+          { value: group("kept"), baseline },
+          { value: group("dropped"), baseline },
+        ],
+      },
+      [pin("kept")],
+      { subnets: [] },
+      new Set(["env"]),
+      new Map(),
+    );
+    expect(deployed.asgs.map((a) => a.id)).toEqual(["dropped"]);
+    expect(target.asgs.map((a) => a.id)).toEqual(["kept"]);
+    const policies = [...unchanged, nsg("db")];
+    const result = plan(
+      { ...state(policies, [], []), ...deployed },
+      { ...state(policies, [], []), ...target },
+    );
+    expect(result.writes.map((w) => w.id).sort()).toEqual(
+      ["asg:dropped", "asg:kept", "nic1:web1"].sort(),
+    );
+  });
 });
