@@ -1493,9 +1493,40 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
   ).toBe(0);
   expect(
     await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  // Migration 055 fences a worker that does not import associations.
+  expect(
+    await lease(
       ["nsgfw.terraform_worker", "054"],
       ["nsgfw.terraform_providers", "045"],
       ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
     ),
   ).toBe(1);
 
@@ -1620,6 +1651,13 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       ["nsgfw.terraform_members", "052"],
     ),
   ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
   expect(await lease(["nsgfw.terraform_worker", "054"])).toBe(0);
   expect(
     await lease(
@@ -1631,6 +1669,19 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
     await lease(
       ["nsgfw.terraform_worker", "054"],
       ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
     ),
   ).toBe(1);
 });

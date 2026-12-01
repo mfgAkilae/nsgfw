@@ -88,6 +88,7 @@ import * as peDualstackAdopt from "./migrations/051-pe-dualstack-adopt.js";
 import * as terraformManagedAsg from "./migrations/052-terraform-managed-asg.js";
 import * as memberBarriers from "./migrations/053-member-barriers.js";
 import * as recoveryAutoMerge from "./migrations/054-recovery-automerge.js";
+import * as terraformMemberImports from "./migrations/055-terraform-member-imports.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -281,6 +282,7 @@ const migrations = {
   "052-terraform-managed-asg": terraformManagedAsg,
   "053-member-barriers": memberBarriers,
   "054-recovery-automerge": recoveryAutoMerge,
+  "055-terraform-member-imports": terraformMemberImports,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

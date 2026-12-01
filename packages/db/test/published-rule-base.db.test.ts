@@ -102,6 +102,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "052-terraform-managed-asg",
       "053-member-barriers",
       "054-recovery-automerge",
+      "055-terraform-member-imports",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

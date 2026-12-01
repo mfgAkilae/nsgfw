@@ -1013,6 +1013,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "052-terraform-managed-asg",
         "053-member-barriers",
         "054-recovery-automerge",
+        "055-terraform-member-imports",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

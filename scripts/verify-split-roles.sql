@@ -11,6 +11,7 @@ do $$ begin
     or has_table_privilege('nsgfw_api','terraform_contract_check','INSERT,UPDATE,DELETE')
     or has_any_column_privilege('nsgfw_api','terraform_overwrite','UPDATE')
     or not has_column_privilege('nsgfw_runtime','terraform_overwrite','consumed','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','terraform_overwrite','import_position','UPDATE')
     or not has_table_privilege('nsgfw_runtime','drift_adoption','SELECT')
     or not has_table_privilege('nsgfw_runtime','drift_adoption','DELETE')
     or not has_table_privilege('nsgfw_api','drift_adoption','SELECT')

@@ -40,7 +40,7 @@ grant insert, update, delete on security_layer_read to :"runtime_role";
 \endif
 \if :terraform_drift
 grant insert, update, delete on terraform_contract_check, terraform_contract_file to :"runtime_role";
-grant update(consumed,position,error) on terraform_overwrite to :"runtime_role";
+grant update(consumed,position,error,import_position) on terraform_overwrite to :"runtime_role";
 \endif
 \else
 do $$ begin raise exception 'Drift worker needs the ARM checkpoint UPDATE grant'; end $$;
