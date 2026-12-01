@@ -148,7 +148,7 @@ export async function dueArmDeployments(db: Db, tenant: string) {
     or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
     or exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan}
       and (d.replan_hold is not null or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id)
-        or ${peerTargetMoved} or not ${onlyPeerWork(tenant)}))
+        or not ${onlyPeerWork(tenant)}))
     or exists(select from arm_deployment d join arm_resource_write w using(environment_id,version)
       where d.environment_id=e.id and d.status='failed' and w.status='uncertain'
       and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version)
@@ -160,7 +160,23 @@ export async function dueArmDeployments(db: Db, tenant: string) {
     or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`.execute(
     db,
   );
-  return rows;
+  const { rows: moved } = await peerTargetMovedQuery(tenant).execute(db);
+  const due = new Map([...rows, ...moved].map((e) => [e.id, e]));
+  return [...due.values()].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+}
+/** The ARM Environments of the tenant with a waiting Deployment that plans
+ * again for another target in another Environment (issue 245). A query of
+ * its own: inside the correlated OR of dueArmDeployments, the check raised
+ * the plan cost past jit_above_cost. */
+export function peerTargetMovedQuery(tenant: string) {
+  return sql<{
+    id: string;
+    tenant_id: string;
+  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
+    not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
+    exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan} and ${peerTargetMoved})`;
 }
 // A recovery worker can encounter a plan materialized before migration 022.
 const writeRegion = sql<

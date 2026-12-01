@@ -1227,9 +1227,15 @@ export async function prepareDeployment(
       ) where environment_id=${env} and version=${version} and status='pending'`.execute(
         trx,
       );
-      await sql`update arm_deployment set plan_version=${planVersion} where environment_id=${env} and version=${version}`.execute(
-        trx,
-      );
+      // The new plan no longer waits for a network interface that the other
+      // Environment confirmed with another target, and keeps no witness of
+      // it: that confirmation can come from an Overwrite or a Drift poll,
+      // without a write among the recent ones above. Every write here starts
+      // its Settle time again, so none starts earlier than its edge would
+      // have (issue 245).
+      await sql`update arm_deployment set plan_version=${planVersion},
+        settle_from=case when ${job.peer_target_moved} then greatest(settle_from,clock_timestamp()) else settle_from end
+        where environment_id=${env} and version=${version}`.execute(trx);
       await auditDeployment(trx, record, tenant, [
         { environment_id: env, version, status: "replanned" },
       ]);
@@ -1260,7 +1266,8 @@ export async function prepareDeployment(
     const started =
       await sql<DeploymentChange>`update arm_deployment set status='running',plan_version=${planVersion},write_order_recorded=true,prechecked=false,precheck_due_at=null,
         member_steps_planned=true,error=null,settle_sweep_active=true,settle_from=greatest(settle_from,${workerStartedAt}::timestamptz,
-          ${recoveryFloor}::timestamptz) where environment_id=${env} and version=${version} and (status='queued' or ${rematerialize})
+          ${recoveryFloor}::timestamptz,case when ${job.peer_target_moved} then clock_timestamp() end)
+          where environment_id=${env} and version=${version} and (status='queued' or ${rematerialize})
           returning environment_id,version,status`.execute(trx);
     await auditDeployment(trx, record, tenant, started.rows);
   });

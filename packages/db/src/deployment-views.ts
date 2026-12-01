@@ -381,8 +381,10 @@ export async function deploymentDetail(
                 and exists(select from visible_zones z where z.id=c->>'destinationZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
             ),'[]'::jsonb)) ||
             -- The other Environment confirmed this network interface with
-            -- another target than the one this Deployment waits for (issue 245).
-            case when a."readyAt" is null and a."dependencyId" ~ '^nic[12]:' and exists(select from peer_write_confirmation proof
+            -- another target than the one this pending write of a running or
+            -- waiting Deployment waits for (issue 245).
+            case when j.status in ('running','waiting') and w.status='pending'
+              and a."readyAt" is null and a."dependencyId" ~ '^nic[12]:' and exists(select from peer_write_confirmation proof
               where proof.environment_id=a."peerEnvironment" and proof.resource=a."peerResource")
               and ${peerNicWritten(sql`a."peerEnvironment"`, sql`a."peerResource"`, sql`coalesce(j.plan_version,j.version)`)}
             then jsonb_build_object('reason','target') else '{}'::jsonb end order by a."dependencyVersion",a."dependencyId")

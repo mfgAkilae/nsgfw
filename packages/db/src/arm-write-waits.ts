@@ -370,12 +370,21 @@ export function peerNicWritten(
  * Environment planned them from another Deployed state and confirmed another
  * target (issue 245). The edges waited until a newer Commit; d plans again
  * now. Drift, a write in flight or an open Handover there keeps the wait:
- * peer_write_confirmation then lists no state for the interface. */
+ * peer_write_confirmation then lists no state for the interface.
+ *
+ * d plans again once for each confirmation: the replan moves settle_from past
+ * it. The new plan can wait there for another target again, when the
+ * Deployed row moved without a write, and would otherwise plan again on
+ * every tick. settle_from moves only in prepareDeployment, under the
+ * publication lock and after this check, and every confirmation sets
+ * confirmed_at under that lock too, so a later move hides no confirmation
+ * this check has not seen. */
 export const peerTargetMoved = sql`exists(select from arm_resource_write w
   cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
   join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment" and proof.resource=dep."peerResource"
   where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status='pending' and dep.id ~ '^nic[12]:'
     and proof.target_hash<>sha256(convert_to(dep."peerTarget"::text,'UTF8'))
+    and (d.settle_from is null or proof.confirmed_at>d.settle_from)
     and ${peerNicWritten(sql`dep."peerEnvironment"`, sql`dep."peerResource"`, sql`coalesce(d.plan_version,d.version)`)})`;
 
 // An accepted PUT outlives its lease. A newer Commit may remove the pairing.

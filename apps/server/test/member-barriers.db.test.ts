@@ -33,6 +33,7 @@ import {
 } from "../../../packages/db/src/version-values.js";
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
+import { peerTargetMovedQuery } from "../../../packages/db/src/arm-deployments.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import {
   app,
@@ -1143,4 +1144,67 @@ it("keeps Previews with barriers away from older Preview workers and readers", a
     await sql`drop owned by ${sql.id(role)}`.execute(db);
     await sql`drop role ${sql.id(role)}`.execute(db);
   }
+}, 60000);
+
+it("plans the scheduler's check for another target in another Environment below the JIT threshold", async () => {
+  await publish(1, v1);
+  const peer = await peerEnvironment();
+  const barrierId = "barrier:" + "8".repeat(32);
+  const before = nic(1, "vm-a1");
+  const resource = nicId("vm-a1").toLowerCase();
+  await sql`insert into arm_deployment(environment_id,version) values(${peer},1)`.execute(
+    db,
+  );
+  await sql`update arm_deployment set status=case when environment_id=${peer} then 'waiting' else 'deployed' end,
+    prechecked=true,plan_version=1,settle_from=now()-interval '1 hour' where version=1 and environment_id in (${envId},${peer})`.execute(
+    db,
+  );
+  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,confirmed_at,succeeded_at)
+    values(${envId},1,${before},0,${resource},'updateNic','[]','[]','confirmed',now(),now())`.execute(
+    db,
+  );
+  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes)
+    values(${peer},1,${barrierId},0,${barrierId},'memberBarrier',${JSON.stringify(
+      [
+        {
+          id: before,
+          wait: "succeeded",
+          crossings: [],
+          seconds: 0,
+          peerEnvironment: envId,
+          peerResource: resource,
+          peerTarget: { nicId: nicId("vm-a1"), asgs: [] },
+        },
+      ],
+    )}::jsonb,'[]'),
+      (${peer},1,${nic(2, "vm-p1")},1,${nicId("vm-p1").toLowerCase()},'updateNic',${JSON.stringify(
+        [{ id: barrierId, wait: "settle", crossings: [], seconds: 60 }],
+      )}::jsonb,'[]')`.execute(db);
+  // This Environment confirmed vm-a1 in y, where the peer waits for it in
+  // no Managed ASG.
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'nic',${nicId("vm-a1")},${JSON.stringify({ nicId: nicId("vm-a1"), asgs: [asgId("y").toLowerCase()] })}::jsonb,'{}',now())`.execute(
+    db,
+  );
+  // Without statistics, as in a new schema. Above jit_above_cost PostgreSQL
+  // would compile the query on every tick.
+  const {
+    rows: [plan],
+  } = await sql<{
+    "QUERY PLAN": [{ Plan: { "Total Cost": number } }];
+  }>`explain (format json) ${peerTargetMovedQuery(tenantId)}`.execute(db);
+  const {
+    rows: [jit],
+  } = await sql<{
+    cost: number;
+  }>`select current_setting('jit_above_cost')::float8 as cost`.execute(db);
+  expect(plan?.["QUERY PLAN"][0].Plan["Total Cost"]).toBeLessThan(
+    jit?.cost ?? 0,
+  );
+  expect(
+    (await peerTargetMovedQuery(tenantId).execute(db)).rows.map((e) => e.id),
+  ).toEqual([peer]);
+  expect((await dueArmDeployments(db, tenantId)).map((e) => e.id)).toContain(
+    peer,
+  );
 }, 60000);

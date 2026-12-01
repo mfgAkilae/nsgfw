@@ -110,6 +110,26 @@ const heldPlan = sql`not d.member_steps_planned and not exists(select from arm_d
     and exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
       and w.status='failed' and w.error=${memberStepsRequired})))`;
 
+/** The Terraform Environment `id` plans before its next step: no stage is
+ * open, and its latest Deployment is queued or waiting, has a Retry, holds
+ * writes for member steps, or runs or waits for a network interface that
+ * another Environment confirmed with another target (issue 245). */
+export async function terraformPlanNeeded(conn: Db, id: string) {
+  const {
+    rows: [plan],
+  } = await sql<{ needed: boolean }>`
+    select not exists(select from terraform_stage where environment_id=${id}
+        and status in ('publishing','open','merged'))
+      and (exists(select from (select status from arm_deployment where environment_id=${id} order by version desc limit 1) latest
+        where status in ('queued','waiting'))
+      or exists(select from arm_deployment_retry where environment_id=${id})
+      or exists(select from arm_deployment d where d.environment_id=${id} and ${heldPlan})
+      or exists(select from (select * from arm_deployment where environment_id=${id} order by version desc limit 1) d
+        where d.status in ('running','waiting') and ${peerTargetMoved})) as needed
+  `.execute(conn);
+  return plan?.needed ?? false;
+}
+
 export function terraformGithubJobs(
   db: Db,
   tenant: string,
@@ -249,27 +269,16 @@ export function terraformGithubJobs(
           ) {
             if (
               !active?.active &&
-              (await recoveryStatus(conn)).mode === "normal"
-            ) {
-              const {
-                rows: [plan],
-              } = await sql<{ needed: boolean }>`
-              select exists(select from (select status from arm_deployment where environment_id=${id} order by version desc limit 1) latest
-                where status in ('queued','waiting'))
-                or exists(select from arm_deployment_retry where environment_id=${id})
-                or exists(select from arm_deployment d where d.environment_id=${id} and ${heldPlan})
-                or exists(select from (select * from arm_deployment where environment_id=${id} order by version desc limit 1) d
-                  where d.status in ('running','waiting') and ${peerTargetMoved}) as needed
-            `.execute(conn);
-              if (plan?.needed)
-                await prepareDeployment(
-                  conn,
-                  tenant,
-                  id,
-                  guard,
-                  new Date(0).toISOString(),
-                );
-            }
+              (await recoveryStatus(conn)).mode === "normal" &&
+              (await terraformPlanNeeded(conn, id))
+            )
+              await prepareDeployment(
+                conn,
+                tenant,
+                id,
+                guard,
+                new Date(0).toISOString(),
+              );
             await runStep();
             return;
           }
