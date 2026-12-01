@@ -36,7 +36,7 @@ export async function withDriftRoles(
         db,
       );
       if (!beforePeerUpgrade) {
-        await sql`grant select on peer_write_confirmation to ${role}`.execute(
+        await sql`grant select on peer_write_confirmation, member_barrier_peer_state to ${role}`.execute(
           db,
         );
         await sql`grant select on inventory_poll,inventory_zone_flag to ${role}`.execute(

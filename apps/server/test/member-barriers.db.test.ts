@@ -651,21 +651,26 @@ it("passes on only the writes before a barrier that a write after it still waits
         ${succeeded === undefined ? "pending" : "confirmed"},now()-${succeeded ?? null}::int*interval '1 second',now()-${succeeded ?? null}::int*interval '1 second')`.execute(
       db,
     );
-  // Three writes before it succeeded 3, 5 and 20 seconds ago, one did not.
+  // Three writes before it succeeded 30, 50 and 200 seconds ago, one did not.
   const before = moved.map((name) => nic(1, name)).concat(nic(1, "vm-a4"));
   for (const [index, id] of before.entries())
-    await insert(index, id, "updateNic", [], [3, 5, 20][index]);
+    await insert(index, id, "updateNic", [], [30, 50, 200][index]);
   await insert(
     4,
     barrierId,
     "memberBarrier",
     before.map((id) => ({ id, wait: "succeeded", crossings: [], seconds: 0 })),
   );
-  // The writes after it wait 1 and 10 seconds.
+  // The writes after it wait 10 and 100 seconds.
   const after = [nic(2, "vm-p1"), nic(2, "vm-p2")];
   for (const [index, id] of after.entries())
     await insert(5 + index, id, "updateNic", [
-      { id: barrierId, wait: "settle", crossings: [], seconds: [1, 10][index] },
+      {
+        id: barrierId,
+        wait: "settle",
+        crossings: [],
+        seconds: [10, 100][index],
+      },
     ]);
   const passed = await passedBarrierWaits(
     db,
@@ -678,7 +683,7 @@ it("passes on only the writes before a barrier that a write after it still waits
     new Set(before.slice(0, 2).map((id) => [id, 1].join())),
   );
   expect(passed.after).toEqual([
-    { writeId: after[1], wait: "settle", seconds: 10 },
+    { writeId: after[1], wait: "settle", seconds: 100 },
   ]);
 }, 60000);
 
@@ -751,7 +756,7 @@ it("holds a barrier on the writes before it in another Environment, releases its
   const joins = ["vm-p1", "vm-p2", "vm-p3"].map((name) => nic(2, name));
   for (const [index, id] of joins.entries())
     await insert(peer, index + 1, id, "updateNic", [
-      { id: barrierId, wait: "settle", crossings: [], seconds: 1 },
+      { id: barrierId, wait: "settle", crossings: [], seconds: 60 },
     ]);
 
   const onlyPeer = async () =>
@@ -839,7 +844,7 @@ it("holds a barrier on the writes before it in another Environment, releases its
   expect(after.map((w) => w.writeId)).toEqual(joins);
   for (const wait of after)
     expect(wait.readyAt?.getTime()).toBeGreaterThanOrEqual(
-      (barrier?.succeeded.getTime() ?? 0) + 1000,
+      (barrier?.succeeded.getTime() ?? 0) + 60000,
     );
   expect((await view()).writes.map((w) => w.waitingWrites)).toEqual(
     leaves.map(() => []),
@@ -885,14 +890,14 @@ it("holds the writes after a confirmed barrier like an edge while the network in
   const x = nic(2, "vm-p1"),
     y = nic(2, "vm-p2");
   await insert(peer, 1, x, "updateNic", [
-    { id: barrierId, wait: "settle", crossings: [], seconds: 1 },
+    { id: barrierId, wait: "settle", crossings: [], seconds: 60 },
   ]);
-  await insert(peer, 2, y, "updateNic", [edge("settle", 1)]);
+  await insert(peer, 2, y, "updateNic", [edge("settle", 60)]);
   await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
-    values(${envId},'nic',${nicId("vm-a1")},${JSON.stringify(target)}::jsonb,'{}',now()-interval '10 seconds')`.execute(
+    values(${envId},'nic',${nicId("vm-a1")},${JSON.stringify(target)}::jsonb,'{}',now()-interval '10 minutes')`.execute(
     db,
   );
-  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '10 seconds',succeeded_at=now()-interval '10 seconds'
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '10 minutes',succeeded_at=now()-interval '10 minutes'
     where environment_id=${envId} and id=${before}`.execute(db);
   expect(
     (await confirmMemberBarriers(tenantId, peer, 1, [barrierId]).execute(db))
@@ -960,7 +965,7 @@ it("holds the writes after a confirmed barrier like an edge while the network in
         db,
       )
     ).rows[0]?.at ?? new Date(0);
-  const settled = new Date((await reconfirm(sql`now()`)).getTime() + 1000);
+  const settled = new Date((await reconfirm(sql`now()`)).getTime() + 60000);
   expect(await held()).toEqual([
     [x, settled],
     [y, settled],
@@ -974,7 +979,7 @@ it("holds the writes after a confirmed barrier like an edge while the network in
       (w) => w.readyAt,
     ),
   ).toEqual([settled]);
-  await reconfirm(sql`now()-interval '2 seconds'`);
+  await reconfirm(sql`now()-interval '2 minutes'`);
   expect(await held()).toEqual([]);
 
   // A membership Overwrite of that network interface in flight.
@@ -1008,12 +1013,12 @@ it("holds the writes after a confirmed barrier like an edge while the network in
   // its target once and waits only a Settle time from the new confirmation.
   await sql`update deployed_member set value=${JSON.stringify({ ...target, asgs: [asgId("green")] })}::jsonb
     where environment_id=${envId}`.execute(db);
-  const next = new Date((await reconfirm(sql`now()`)).getTime() + 1000);
+  const next = new Date((await reconfirm(sql`now()`)).getTime() + 60000);
   expect(await held()).toEqual([
     [x, next],
     [y, null],
   ]);
-  await reconfirm(sql`now()-interval '2 seconds'`);
+  await reconfirm(sql`now()-interval '2 minutes'`);
   expect(await held()).toEqual([[y, null]]);
 }, 60000);
 

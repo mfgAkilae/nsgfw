@@ -44,6 +44,8 @@ do $$ begin
     or not has_column_privilege('nsgfw_runtime','deployed_state','confirmed_at','UPDATE')
     or not has_table_privilege('nsgfw_api','peer_write_confirmation','SELECT')
     or not has_table_privilege('nsgfw_runtime','peer_write_confirmation','SELECT')
+    or not has_table_privilege('nsgfw_api','member_barrier_peer_state','SELECT')
+    or not has_table_privilege('nsgfw_runtime','member_barrier_peer_state','SELECT')
     or not has_column_privilege('nsgfw_api','change_set_submission','handover','UPDATE')
     or not has_column_privilege('nsgfw_runtime','change_set_submission','handover','UPDATE')
     or exists (
