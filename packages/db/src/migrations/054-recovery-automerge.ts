@@ -1,5 +1,25 @@
 import { sql, type Kysely } from "kysely";
 
+/**
+ * A 049 worker would take a pull request that merged in Recovery mode as the
+ * stage's result once the mode ends. The 052 fence stays: a worker without
+ * Terraform member steps holds every Managed ASG write. Tests that run an
+ * older migration again restore this fence with it.
+ */
+export async function fenceTerraformDispatch(db: Kysely<unknown>) {
+  await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
+    begin
+      if exists(select from environment where id=new.environment_id and deployment_mode='Terraform'
+        and (current_setting('nsgfw.terraform_worker',true) is distinct from '054'
+          or current_setting('nsgfw.terraform_members',true) is distinct from '052'
+          or (coalesce(terraform_settings->>'provider','GitHub')<>'GitHub'
+            and current_setting('nsgfw.terraform_providers',true) is distinct from '045'))) then
+        return null;
+      end if;
+      return new;
+    end $$`.execute(db);
+}
+
 export async function up(db: Kysely<unknown>) {
   await sql`lock table arm_environment_lease in exclusive mode`.execute(db);
   // A stage or Overwrite pull request that was open while Recovery mode
@@ -17,20 +37,7 @@ export async function up(db: Kysely<unknown>) {
     primary key(environment_id,version,position),
     foreign key(environment_id,version,position) references terraform_stage on delete cascade
   )`.execute(db);
-  // A 049 worker would take a pull request that merged in Recovery mode as
-  // the stage's result once the mode ends. The 052 fence stays: a worker
-  // without Terraform member steps holds every Managed ASG write.
-  await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
-    begin
-      if exists(select from environment where id=new.environment_id and deployment_mode='Terraform'
-        and (current_setting('nsgfw.terraform_worker',true) is distinct from '054'
-          or current_setting('nsgfw.terraform_members',true) is distinct from '052'
-          or (coalesce(terraform_settings->>'provider','GitHub')<>'GitHub'
-            and current_setting('nsgfw.terraform_providers',true) is distinct from '045'))) then
-        return null;
-      end if;
-      return new;
-    end $$`.execute(db);
+  await fenceTerraformDispatch(db);
   await sql`update arm_environment_lease l set expires_at=clock_timestamp()
     from environment e where e.id=l.environment_id and e.deployment_mode='Terraform'
     and l.owner is not null and l.expires_at>clock_timestamp()`.execute(db);
