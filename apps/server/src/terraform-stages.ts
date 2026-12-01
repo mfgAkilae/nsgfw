@@ -3,7 +3,12 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
-import { armMatches, ipv6OnlyAsgs, type deploymentArm } from "@nsgfw/azure";
+import {
+  armDifferences,
+  armMatches,
+  ipv6OnlyAsgs,
+  type deploymentArm,
+} from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import {
@@ -538,13 +543,25 @@ export async function stageBaselines(
   return baselines;
 }
 
-/** An apply would copy the ASGs of an IPv6 IP configuration of the network
- * interface onto its IPv4 ones (ADR 0006). */
+/** The provider writes a network interface only when the apply creates or
+ * deletes one of its associations: for a membership write of the step, or
+ * where Azure differs from its confirmed membership. That write copies the
+ * ASGs of an IPv6 IP configuration onto the IPv4 ones (ADR 0006). */
 export function ipv6UnionRefusal(
   id: string,
   live: Awaited<ReturnType<ArmReader["get"]>>,
+  baseline: ArmBaseline | null,
+  written: boolean,
 ) {
-  const copied = live ? ipv6OnlyAsgs(live) : [];
+  if (!live || baseline?.kind !== "nic") return undefined;
+  if (
+    !written &&
+    !armDifferences(live, baseline).some((difference) =>
+      difference.field.startsWith("applicationSecurityGroups/"),
+    )
+  )
+    return undefined;
+  const copied = ipv6OnlyAsgs(live);
   return copied.length
     ? "Terraform would copy ASGs from an IPv6 IP configuration of " +
         id +
@@ -553,10 +570,78 @@ export function ipv6UnionRefusal(
     : undefined;
 }
 
-/** Targets of the stage's membership writes. A merged step that Azure showed
- * only after the apply timeout already holds them in the Terraform state, so
- * Azure may show them before this step (ADR 0010). The content Version of a
- * Managed ASG follows with the apply. */
+/** Managed ASGs and memberships that the Terraform state holds apart from
+ * the Deployed state: a merged step that Azure showed only after the apply
+ * timeout changed them, and no observed step of the root changed them since.
+ * Keys follow the Data contract; the value tells whether the state holds it. */
+async function terraformAhead(db: Db, env: string) {
+  const { rows } = await sql<{
+    status: string;
+    files: Record<string, string>;
+  }>`select status,files from terraform_stage where environment_id=${env}
+    and status in ('observed','applyTimeout') and pull->>'state'='merged'
+    order by version,position`.execute(db);
+  type Key = { held: boolean; timedOut: boolean };
+  const roots = new Map<string, Map<string, Key>>();
+  for (const stage of rows)
+    for (const [path, bytes] of Object.entries(stage.files)) {
+      const contract = JSON.parse(bytes) as {
+        asgs?: Record<string, unknown>;
+        asgMemberships?: Record<string, unknown>;
+      };
+      const held = new Set([
+        ...Object.keys(contract.asgs ?? {}),
+        ...Object.keys(contract.asgMemberships ?? {}),
+      ]);
+      const keys = roots.get(path) ?? new Map<string, Key>();
+      roots.set(path, keys);
+      for (const key of new Set([...keys.keys(), ...held]))
+        if ((keys.get(key)?.held ?? false) !== held.has(key))
+          keys.set(key, {
+            held: held.has(key),
+            timedOut: stage.status === "applyTimeout",
+          });
+    }
+  return new Map(
+    [...roots.values()].flatMap((keys) =>
+      [...keys].flatMap(([key, { held, timedOut }]) =>
+        timedOut ? [[key, held] as const] : [],
+      ),
+    ),
+  );
+}
+
+/** Whether every association or Managed ASG that the write changes is one
+ * the Terraform state already holds as the write's target. */
+function aheadAsTarget(
+  ahead: ReadonlyMap<string, boolean>,
+  id: string,
+  baseline: ArmBaseline | null,
+  target: ArmTarget | null,
+) {
+  const changes: [string, boolean][] = [];
+  if (baseline?.kind === "nic" || target?.kind === "nic") {
+    const asgs = (state: ArmBaseline | null) =>
+      new Set(
+        state?.kind === "nic" ? state.asgs.map((a) => a.toLowerCase()) : [],
+      );
+    const before = asgs(baseline),
+      after = asgs(target);
+    for (const asg of new Set([...before, ...after]))
+      if (before.has(asg) !== after.has(asg))
+        changes.push([id + "|" + asg, after.has(asg)]);
+  } else if ((baseline === null) !== (target === null))
+    changes.push([id, target !== null]);
+  return (
+    changes.length > 0 &&
+    changes.every(([key, held]) => ahead.get(key) === held)
+  );
+}
+
+/** Targets of the stage's membership writes. Azure may show them before this
+ * step only where a merged step that timed out put them into the Terraform
+ * state (ADR 0010). The content Version of a Managed ASG follows with the
+ * apply. */
 async function memberTargets(db: Db, env: string, stage: Stage) {
   const { rows } = await sql<{
     resource_id: string;
@@ -597,6 +682,7 @@ async function precheck(
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
   const targets = await memberTargets(db, env, stage);
+  const ahead = await terraformAhead(db, env);
   for (const [id, baseline] of baselines) {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
@@ -611,12 +697,17 @@ async function precheck(
         "Terraform Drift pre-check found incomplete provisioning for " + id,
       );
     const key = id.toLowerCase();
+    const target = targets.get(key) ?? null;
     if (
       !armMatches(live, baseline) &&
-      !(targets.has(key) && armMatches(live, targets.get(key) ?? null))
+      !(
+        targets.has(key) &&
+        armMatches(live, target) &&
+        aheadAsTarget(ahead, key, baseline, target)
+      )
     )
       throw new TerraformDrift("Drift: " + id);
-    const refusal = baseline?.kind === "nic" && ipv6UnionRefusal(id, live);
+    const refusal = ipv6UnionRefusal(id, live, baseline, targets.has(key));
     if (refusal) throw new TerraformDrift(refusal);
   }
 }

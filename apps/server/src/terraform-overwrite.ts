@@ -229,7 +229,7 @@ async function overwritePrecheck(
       throw new OverwriteRejected(
         "Terraform Overwrite found incomplete provisioning for " + id,
       );
-    const refusal = baseline?.kind === "nic" && ipv6UnionRefusal(id, live);
+    const refusal = ipv6UnionRefusal(id, live, baseline, false);
     if (refusal) throw new OverwriteRejected(refusal);
     if (armMatches(live, baseline)) continue;
     const key = id.toLowerCase();

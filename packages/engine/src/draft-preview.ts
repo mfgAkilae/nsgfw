@@ -457,16 +457,18 @@ export function computeDraftPreview(
         if (groups.has(member.asg))
           checkWriter(member.owner, member.asg, member.nic);
     }
-    // The repository pipeline only creates Managed ASGs (ADR 0010).
+    // The repository pipeline only creates Managed ASGs (ADR 0010). A Draft
+    // that drops an adoption leaves the ASG alone.
     const terraform = new Set(input.terraformEnvironments);
     const deployedAsgs = new Set(
       input.memberSteps?.deployed.asgs.map((a) => a.id.toLowerCase()),
     );
-    const adoptions = changedGroups.flatMap((group) =>
-      terraform.has(group.environmentId) &&
-      !deployedAsgs.has(group.id.toLowerCase()) &&
-      group.members.some((m) => m.adoptedInPlace)
-        ? [group.id]
+    const adoptions = (preview.managedAsgs ?? []).flatMap((change) =>
+      "after" in change &&
+      terraform.has(change.after.environmentId) &&
+      !deployedAsgs.has(change.after.id.toLowerCase()) &&
+      change.after.members.some((m) => m.adoptedInPlace)
+        ? [change.after.id]
         : [],
     );
     if (adoptions.length)

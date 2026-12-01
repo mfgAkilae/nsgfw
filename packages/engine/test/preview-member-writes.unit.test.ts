@@ -148,3 +148,33 @@ it("blocks a Preview that adopts an ASG in place in a Terraform Environment", ()
     status: "ready",
   });
 });
+
+it("lets a Preview in a Terraform Environment drop an ASG adopted in place and plans no write on it", () => {
+  const adopted = ruleBaseSchema.parse({
+    ...baseline,
+    addresses: [
+      {
+        id: "admins",
+        name: "Admins",
+        kind: "managedAsg",
+        workloads: [{ ...nic, adoptedInPlace: true }],
+      },
+    ],
+  });
+  const artifact = preview(["example"], {
+    baseline: adopted,
+    stored: createTranslationSnapshot(adopted, facts),
+    candidate: { ...adopted, rules: [], addresses: [] },
+    terraformEnvironments: ["example"],
+    edits: [
+      { revision: 1, kind: "rule", verb: "delete", id: "rdp", name: "rdp" },
+    ],
+  });
+  if (artifact.status !== "ready") throw Error(JSON.stringify(artifact));
+  expect(artifact.preview.managedAsgs).toMatchObject([
+    { kind: "removed", before: { id: nic.managedAsgId.toLowerCase() } },
+  ]);
+  expect(artifact.plan.writes.map((w) => w.kind)).not.toEqual(
+    expect.arrayContaining(["deleteAsg"]),
+  );
+});

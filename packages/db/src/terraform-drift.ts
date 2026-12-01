@@ -351,6 +351,8 @@ export async function terraformRootFindings(
   }));
   // Every apply of a root writes its confirmed membership (ADR 0010). A
   // deleted network interface leaves through an Adopt instead (ADR 0006).
+  // An interface outside every Managed ASG has no association the apply
+  // could remove, so its Drift stays with the resource.
   const drift = (
     await sql<{
       environment_id: string;
@@ -364,7 +366,8 @@ export async function terraformRootFindings(
         or (d.kind in ('asg','nic') and d.member->>'privateEndpoint' is null
           and not (d.kind='nic' and d.differences @> '[{"field":"resource"}]'::jsonb)
           and exists(select from deployed_member m where m.environment_id=d.environment_id
-            and m.kind=d.kind and lower(m.resource_id)=d.resource_id and ${memberCheckpoint}=d.baseline)))
+            and m.kind=d.kind and lower(m.resource_id)=d.resource_id and ${memberCheckpoint}=d.baseline
+            and (m.kind='asg' or jsonb_array_length(m.value->'asgs')>0))))
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
         and lower(w.resource_id)=d.resource_id and w.status='inflight')
       order by d.resource_id`.execute(db)
