@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import { sql } from "kysely";
+import { sql, type RawBuilder } from "kysely";
 import {
   armWriteWaits,
   confirmMemberBarriers,
@@ -10,7 +10,10 @@ import {
   sharedReadBudget,
   withDeploymentLease,
 } from "@nsgfw/db";
-import { onlyPeerWork } from "../../../packages/db/src/arm-write-waits.js";
+import {
+  onlyPeerWork,
+  passedBarrierWaits,
+} from "../../../packages/db/src/arm-write-waits.js";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
 import {
   armSecurityRules,
@@ -630,6 +633,55 @@ it("passes the Settle time of the writes before a barrier that succeeded on to t
   expect(await sends(worker(fake))).toEqual([]);
 }, 60000);
 
+it("passes on only the writes before a barrier that a write after it still waits for, and only those writes after it", async () => {
+  await publish(1, v1);
+  await sql`update arm_deployment set settle_from=now()-interval '1 hour' where environment_id=${envId} and version=1`.execute(
+    db,
+  );
+  const barrierId = "barrier:" + "3".repeat(32);
+  const insert = (
+    position: number,
+    id: string,
+    kind: string,
+    dependencies: unknown[],
+    succeeded?: number,
+  ) =>
+    sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,confirmed_at,succeeded_at)
+      values(${envId},1,${id},${position},${id},${kind},${JSON.stringify(dependencies)}::jsonb,'[]',
+        ${succeeded === undefined ? "pending" : "confirmed"},now()-${succeeded ?? null}::int*interval '1 second',now()-${succeeded ?? null}::int*interval '1 second')`.execute(
+      db,
+    );
+  // Three writes before it succeeded 3, 5 and 20 seconds ago, one did not.
+  const before = moved.map((name) => nic(1, name)).concat(nic(1, "vm-a4"));
+  for (const [index, id] of before.entries())
+    await insert(index, id, "updateNic", [], [3, 5, 20][index]);
+  await insert(
+    4,
+    barrierId,
+    "memberBarrier",
+    before.map((id) => ({ id, wait: "succeeded", crossings: [], seconds: 0 })),
+  );
+  // The writes after it wait 1 and 10 seconds.
+  const after = [nic(2, "vm-p1"), nic(2, "vm-p2")];
+  for (const [index, id] of after.entries())
+    await insert(5 + index, id, "updateNic", [
+      { id: barrierId, wait: "settle", crossings: [], seconds: [1, 10][index] },
+    ]);
+  const passed = await passedBarrierWaits(
+    db,
+    tenantId,
+    envId,
+    1,
+    after.concat(barrierId),
+  );
+  expect(new Set(passed.before.map((w) => [w.id, w.version].join()))).toEqual(
+    new Set(before.slice(0, 2).map((id) => [id, 1].join())),
+  );
+  expect(passed.after).toEqual([
+    { writeId: after[1], wait: "settle", seconds: 10 },
+  ]);
+}, 60000);
+
 /** An Environment of another subscription, a copy of this one. */
 async function peerEnvironment() {
   const peer = randomUUID();
@@ -878,7 +930,12 @@ it("holds the writes after a confirmed barrier like an edge while the network in
   // after them wait without reading the writes before them again.
   const sweep = await heldMemberBarriers(db, tenantId, peer);
   expect(sweep).toEqual([
-    { version: 1, id: barrierId, peerEnvironment: envId },
+    {
+      version: 1,
+      id: barrierId,
+      peerEnvironment: envId,
+      provenAt: expect.any(String) as string,
+    },
   ]);
   expect(
     (await armWriteWaits(db, tenantId, peer, 1, [x], false, sweep)).map(
@@ -893,6 +950,32 @@ it("holds the writes after a confirmed barrier like an edge while the network in
   );
   expect(await held()).toEqual([]);
   expect(await heldMemberBarriers(db, tenantId, peer)).toEqual([]);
+  // The Drift poll that finds the network interface repaired confirms it
+  // again. The barrier, like the edge, waits a Settle time from there.
+  const reconfirm = async (at: RawBuilder<unknown>) =>
+    (
+      await sql<{
+        at: Date;
+      }>`update deployed_member set confirmed_at=${at} where environment_id=${envId} returning confirmed_at at`.execute(
+        db,
+      )
+    ).rows[0]?.at ?? new Date(0);
+  const settled = new Date((await reconfirm(sql`now()`)).getTime() + 1000);
+  expect(await held()).toEqual([
+    [x, settled],
+    [y, settled],
+  ]);
+  expect(await onlyPeer()).toBe(false);
+  // The worker's sweep carries that new start, so its check before a write
+  // holds it as the send permit does.
+  const restarted = await heldMemberBarriers(db, tenantId, peer);
+  expect(
+    (await armWriteWaits(db, tenantId, peer, 1, [x], false, restarted)).map(
+      (w) => w.readyAt,
+    ),
+  ).toEqual([settled]);
+  await reconfirm(sql`now()-interval '2 seconds'`);
+  expect(await held()).toEqual([]);
 
   // A membership Overwrite of that network interface in flight.
   const overwrite = "overwrite/" + randomUUID();
@@ -922,9 +1005,15 @@ it("holds the writes after a confirmed barrier like an edge while the network in
 
   // The other Environment writes that network interface's next member step.
   // The edge waits for a target Azure no longer holds; the barrier compared
-  // its target once and stays released.
-  await sql`update deployed_member set value=${JSON.stringify({ ...target, asgs: [asgId("green")] })}::jsonb,confirmed_at=now()
+  // its target once and waits only a Settle time from the new confirmation.
+  await sql`update deployed_member set value=${JSON.stringify({ ...target, asgs: [asgId("green")] })}::jsonb
     where environment_id=${envId}`.execute(db);
+  const next = new Date((await reconfirm(sql`now()`)).getTime() + 1000);
+  expect(await held()).toEqual([
+    [x, next],
+    [y, null],
+  ]);
+  await reconfirm(sql`now()-interval '2 seconds'`);
   expect(await held()).toEqual([[y, null]]);
 }, 60000);
 
