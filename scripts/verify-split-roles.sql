@@ -11,6 +11,7 @@ do $$ begin
     or has_table_privilege('nsgfw_api','terraform_contract_check','INSERT,UPDATE,DELETE')
     or has_any_column_privilege('nsgfw_api','terraform_overwrite','UPDATE')
     or not has_column_privilege('nsgfw_runtime','terraform_overwrite','consumed','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','terraform_overwrite','import_position','UPDATE')
     or not has_table_privilege('nsgfw_runtime','drift_adoption','SELECT')
     or not has_table_privilege('nsgfw_runtime','drift_adoption','DELETE')
     or not has_table_privilege('nsgfw_api','drift_adoption','SELECT')
@@ -20,6 +21,12 @@ do $$ begin
     or not has_table_privilege('nsgfw_runtime','terraform_commit_confirmation','INSERT')
     or not has_table_privilege('nsgfw_api','terraform_commit_confirmation','INSERT')
     or not has_column_privilege('nsgfw_api','recovery_difference_decision','confirmed','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','SELECT')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','INSERT')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','DELETE')
+    or not has_table_privilege('nsgfw_api','terraform_recovery_pull','SELECT')
+    or has_table_privilege('nsgfw_api','terraform_recovery_pull','INSERT,UPDATE,DELETE')
     -- Confirm only flips a recorded decision; adoptions and Commit confirmations are never rewritten.
     or exists (
       select from pg_attribute col where col.attrelid='recovery_difference_decision'::regclass

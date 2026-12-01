@@ -42,6 +42,11 @@ const en = {
   recoveryMove: "Move and keep Instance ID",
   recoveryCopy: "Copy with new Instance ID",
   recoveryHandovers: "Pending handovers",
+  recoveryArmedPulls: "Terraform pull requests still armed",
+  recoveryArmedHelp:
+    "Auto-merge or auto-complete is still set. The worker tries again to withdraw it; until then the pull request can merge and its apply reaches Azure.",
+  recoveryArmedUnread:
+    "Could not read which pull requests are still armed. Check the PostgreSQL grants used by the API, and check the open nsgfw pull requests in each repository.",
   recoveryHandover: "Confirm Handover",
   handoverStopped: "The previous Instance no longer writes here.",
   changedAzure: "Changed in Azure",
@@ -470,6 +475,11 @@ const de: Record<keyof typeof en, string> = {
   recoveryMove: "Umzug mit bestehender Instanz-ID",
   recoveryCopy: "Kopie mit neuer Instanz-ID",
   recoveryHandovers: "Ausstehende Übergaben",
+  recoveryArmedPulls: "Terraform Pull Requests mit aktivem Auto-merge",
+  recoveryArmedHelp:
+    "Auto-merge oder Auto-complete ist noch gesetzt. Der Worker versucht erneut, es zurückzuziehen; bis dahin kann der Pull Request mergen und sein Apply Azure erreichen.",
+  recoveryArmedUnread:
+    "Konnte nicht lesen, welche Pull Requests noch Auto-merge haben. Prüfe die PostgreSQL Grants der API und die offenen nsgfw Pull Requests in jedem Repository.",
   recoveryHandover: "Übergabe bestätigen",
   handoverStopped: "Die vorherige Instanz schreibt hier nicht mehr.",
   changedAzure: "In Azure geändert",

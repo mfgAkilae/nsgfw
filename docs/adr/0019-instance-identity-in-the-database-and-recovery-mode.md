@@ -46,4 +46,4 @@ What Recovery mode does, case by case:
 
 - In Azure, a point-in-time restore of Azure Database for PostgreSQL flexible server always creates a new server with a new name and copies neither private endpoints nor server parameters ([backup and restore concepts](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore), page date 2026-07-16, retrieved 2026-11-10). The recovery runbook therefore goes through the `instance` module, which also passes the restore marker.
 - The Deployed state holds the tag value, so an Overwrite writes it back with the content.
-- A copied database in a test installation must get the Copy choice before it can write anything.
+- A copied database in a test installation must get the Copy choice before it can write anything. The one exception is the withdrawal of auto-merge and auto-complete from Terraform pull requests, which runs before that choice and before any Handover, because withdrawing is the safe direction. A copy whose original still runs withdraws it from the original's pull requests too; the original requests it again on its next run.

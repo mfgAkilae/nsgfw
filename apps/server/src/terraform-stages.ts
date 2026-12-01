@@ -4,6 +4,11 @@ import {
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
 import {
+  mergedInRecovery,
+  recoveryMergeFailure,
+  releaseRecoveryPull,
+} from "./terraform-recovery.js";
+import {
   armDifferences,
   armMatches,
   ipv6OnlyAsgs,
@@ -64,6 +69,7 @@ interface PlannedWrite {
   }[];
   ready: boolean;
   kind?: string;
+  member_baseline?: ArmBaseline | null;
 }
 const memberKinds = new Set(["createAsg", "deleteAsg", "updateNic"]);
 const isMember = (write: Pick<PlannedWrite, "kind">) =>
@@ -102,6 +108,14 @@ export async function rootMembers(
   }
   return targets;
 }
+/** An association that Azure shows outside the Terraform state. */
+export interface MemberImport {
+  networkInterfaceId: string;
+  asgId: string;
+}
+export const importKey = (pair: MemberImport) =>
+  pair.networkInterfaceId.toLowerCase() + "|" + pair.asgId.toLowerCase();
+
 export interface Stage {
   version: number;
   position: number;
@@ -110,6 +124,9 @@ export interface Stage {
   pull: PullRequest | null;
   expired?: boolean;
   status: "publishing" | "open" | "merged";
+  /** Associations this stage's files import, persisted so that the
+   * observation replays the same files (ADR 0010). */
+  member_imports: MemberImport[];
 }
 
 export async function stageFiles(
@@ -123,6 +140,7 @@ export async function stageFiles(
   >[],
   contractEngineVersion = engineVersion,
   extraRoots: readonly string[] = [],
+  imports: readonly MemberImport[] = [],
 ) {
   const instance = await db
     .selectFrom("nsgfw_instance")
@@ -243,6 +261,19 @@ export async function stageFiles(
         networkInterfaceId: nic.nicId,
         asgId: asg,
       });
+  for (const pair of imports) {
+    const root = rootOf(pair.networkInterfaceId.toLowerCase());
+    if (!root) continue;
+    const index = root.asgMemberships.findIndex(
+      (m) => importKey(m) === importKey(pair),
+    );
+    const entry = {
+      ...(root.asgMemberships[index] ?? pair),
+      importExisting: true,
+    };
+    if (index < 0) root.asgMemberships.push(entry);
+    else root.asgMemberships[index] = entry;
+  }
   return renderDataContracts({
     instanceId: instance.id,
     engineVersion: contractEngineVersion,
@@ -320,6 +351,8 @@ async function observeStage(
           stage,
           writes,
           identity.engineVersion,
+          [],
+          stage.member_imports,
         );
         matched =
           Object.keys(expected).length === Object.keys(stage.files).length &&
@@ -589,9 +622,138 @@ export function ipv6CopyRefusal(
     : undefined;
 }
 
-/** Managed ASGs and memberships that the Terraform state holds apart from
+/** An import of an association that Azure no longer shows fails the apply. */
+export function importRefusal(
+  pair: MemberImport,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+) {
+  const asg = pair.asgId.toLowerCase();
+  const shown = (() => {
+    try {
+      return (
+        !!live &&
+        armDifferences(live, { kind: "nic", asgs: [], managed: [asg] }).some(
+          (d) => d.field === "applicationSecurityGroups/" + asg,
+        )
+      );
+    } catch {
+      return false;
+    }
+  })();
+  return shown
+    ? undefined
+    : "Terraform would import an association that Azure no longer shows: " +
+        pair.networkInterfaceId +
+        " in " +
+        pair.asgId;
+}
+
+/** Confirmed membership Drift that no apply of the step settles: an
+ * association someone attached by hand outside the Terraform state that the
+ * Data contract leaves out, which the apply cannot delete, or keeps while
+ * Azure shows it on some IPv4 IP configurations only, which an import leaves
+ * as it is. The step would end with the apply timeout; the Overwrite of the
+ * root removes such an association (ADR 0010). */
+function attachedRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  baseline: ArmBaseline | null,
+  ahead: ReadonlyMap<string, boolean>,
+  files: Record<string, string>,
+) {
+  if (baseline?.kind !== "nic") return undefined;
+  let differences;
+  try {
+    differences = armDifferences(live, baseline);
+  } catch {
+    return undefined;
+  }
+  const held = new Set(
+    Object.values(files).flatMap((bytes) =>
+      Object.keys(
+        (JSON.parse(bytes) as { asgMemberships?: Record<string, unknown> })
+          .asgMemberships ?? {},
+      ),
+    ),
+  );
+  for (const difference of differences) {
+    const asg = /^applicationSecurityGroups\/(.+)$/.exec(difference.field)?.[1];
+    if (!asg || difference.deployed !== "false") continue;
+    const key = id.toLowerCase() + "|" + asg;
+    if (ahead.get(key) === true) continue;
+    if (!held.has(key))
+      return (
+        "Terraform cannot delete " +
+        asg +
+        ", which someone attached to " +
+        id +
+        " outside its state. Overwrite the root module, then retry the Deployment."
+      );
+    if (difference.azure === '"partial"')
+      return (
+        "Terraform cannot complete " +
+        asg +
+        ", which someone attached to some IPv4 IP configurations of " +
+        id +
+        " outside its state. Overwrite the root module, then retry the Deployment."
+      );
+  }
+  return undefined;
+}
+
+/** Associations that membership writes add although Azure already shows
+ * them and the Terraform state does not hold them: someone made them by
+ * hand, and the Version keeps them as its committer confirmed. Creating such
+ * an association fails, so the pull request imports it (ADR 0010). The
+ * Drift poll's finding decides, not a live read, and the stage persists the
+ * result for the observation's replay. */
+async function writeImports(
+  db: Db,
+  env: string,
+  writes: readonly Pick<
+    PlannedWrite,
+    "kind" | "engine_value" | "member_baseline"
+  >[],
+  paths: Iterable<string>,
+) {
+  const added = new Map<string, MemberImport>();
+  for (const write of writes) {
+    if (write.kind !== "updateNic" || !write.engine_value) continue;
+    const nic = write.engine_value as MemberNic;
+    const baseline = write.member_baseline;
+    const before = new Set(
+      baseline?.kind === "nic"
+        ? baseline.asgs.map((asg) => asg.toLowerCase())
+        : [],
+    );
+    for (const asg of nic.asgs)
+      if (!before.has(asg.toLowerCase())) {
+        const pair = { networkInterfaceId: nic.nicId, asgId: asg };
+        added.set(importKey(pair), pair);
+      }
+  }
+  if (!added.size) return [];
+  const nics = [
+    ...new Set([...added.values()].map((p) => p.networkInterfaceId)),
+  ].map((id) => id.toLowerCase());
+  const { rows } = await sql<{ key: string }>`
+    select lower(d.resource_id)||'|'||lower(substr(x->>'field',length('applicationSecurityGroups/')+1)) as key
+    from resource_drift d, jsonb_array_elements(d.differences) x
+    where d.environment_id=${env} and d.kind='nic' and lower(d.resource_id)=any(${nics}::text[])
+      and x->>'field' like 'applicationSecurityGroups/%' and x->>'deployed'='false'
+      and x->>'azure' in ('true','"partial"')`.execute(db);
+  const shown = new Set(rows.map((row) => row.key));
+  const ahead = await terraformAhead(db, env, paths);
+  return [...added]
+    .filter(([key]) => shown.has(key) && ahead.get(key) !== true)
+    .map(([, pair]) => pair);
+}
+
+/** Managed ASGs and memberships that the Terraform state may hold apart from
  * the Deployed state: a merged step that Azure showed only after the apply
- * timeout changed them, and no observed step of the root changed them since.
+ * timeout changed them, or an observed stage imported them, and no observed
+ * step of the root changed them since. Azure cannot show an import, and the
+ * Overwrite deletes an imported association only in its next pull request.
  * Keys follow the Data contract; the value tells whether the state holds it.
  * Only stages of the given root paths count: a root module that moved to a
  * new path starts with its own state. */
@@ -603,15 +765,17 @@ export async function terraformAhead(
   type Key = { held: boolean; timedOut: boolean };
   const ahead = new Map<string, boolean>();
   for (const path of paths) {
-    // Before the first timed-out stage every key follows the observed stage
-    // just ahead of it.
+    // Before the first timed-out or importing stage every key follows the
+    // observed stage just ahead of it.
     const { rows } = await sql<{ status: string; bytes: string }>`
       with merged as (
-        select version,position,status,files->>${path} as bytes from terraform_stage
+        select version,position,status,files->>${path} as bytes,
+          (files->>${path})::jsonb#>'{imports,asgMemberships}' not in ('{}'::jsonb,'null'::jsonb) as imports
+        from terraform_stage
         where environment_id=${env} and files ? ${path}
         and status in ('observed','applyTimeout') and pull->>'state'='merged'
       ), first_timeout as (
-        select array[version,position] as at from merged where status='applyTimeout'
+        select array[version,position] as at from merged where status='applyTimeout' or imports
         order by version,position limit 1
       )
       select status,bytes from merged
@@ -625,16 +789,20 @@ export async function terraformAhead(
       const contract = JSON.parse(stage.bytes) as {
         asgs?: Record<string, unknown>;
         asgMemberships?: Record<string, unknown>;
+        imports?: { asgMemberships?: Record<string, unknown> };
       };
       const held = new Set([
         ...Object.keys(contract.asgs ?? {}),
         ...Object.keys(contract.asgMemberships ?? {}),
       ]);
+      const imported = new Set(
+        Object.keys(contract.imports?.asgMemberships ?? {}),
+      );
       for (const key of new Set([...keys.keys(), ...held]))
         if ((keys.get(key)?.held ?? false) !== held.has(key))
           keys.set(key, {
             held: held.has(key),
-            timedOut: stage.status === "applyTimeout",
+            timedOut: stage.status === "applyTimeout" || imported.has(key),
           });
     }
     for (const [key, { held, timedOut }] of keys)
@@ -818,6 +986,10 @@ async function precheck(
     const refusal = ipv6CopyRefusal(id, await read(id));
     if (refusal) throw new TerraformDrift(refusal);
   }
+  for (const pair of stage.member_imports) {
+    const refusal = importRefusal(pair, await read(pair.networkInterfaceId));
+    if (refusal) throw new TerraformDrift(refusal);
+  }
   for (const [id, baseline] of baselines) {
     const live = await read(id);
     const key = id.toLowerCase();
@@ -832,6 +1004,10 @@ async function precheck(
       !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
     )
       throw new TerraformDrift("Drift: " + id);
+    if (!armMatches(live, baseline) && accepted.confirmed.has(key)) {
+      const attached = attachedRefusal(id, live, baseline, ahead, stage.files);
+      if (attached) throw new TerraformDrift(attached);
+    }
     const refusal = ipv6UnionRefusal(
       id,
       live,
@@ -902,7 +1078,7 @@ export async function terraformStep(
   if (!job) return;
   let active = (
     await sql<Stage>`
-    select version,position,write_ids,files,pull,status,
+    select version,position,write_ids,files,pull,status,member_imports,
       merged_at + ${settings.applyTimeoutMinutes} * interval '1 minute' <= clock_timestamp() as expired from terraform_stage
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
@@ -972,7 +1148,7 @@ export async function terraformStep(
     const { rows } = await sql<
       PlannedWrite & { status: string; error: string | null }
     >`
-      select id,position,terraform_step,resource_id,kind,target,engine_value,dependencies,status,error,due_at<=statement_timestamp() as ready
+      select id,position,terraform_step,resource_id,kind,target,engine_value,member_baseline,dependencies,status,error,due_at<=statement_timestamp() as ready
       from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
     `.execute(trx);
     // A write held for member steps fails without a stage. Like an ARM
@@ -1076,22 +1252,30 @@ export async function terraformStep(
       where environment_id=${env} and version=${job.version}
     `.execute(trx);
     const position = next?.position ?? 0;
-    active = {
-      version: job.version,
-      position,
-      write_ids: selected.map((write) => write.id),
-      files: await stageFiles(
+    const planned = { version: job.version, position };
+    let files = await stageFiles(trx, env, settings, planned, selected);
+    const imports = await writeImports(trx, env, selected, Object.keys(files));
+    if (imports.length)
+      files = await stageFiles(
         trx,
         env,
         settings,
-        { version: job.version, position },
+        planned,
         selected,
-      ),
+        engineVersion,
+        [],
+        imports,
+      );
+    active = {
+      ...planned,
+      write_ids: selected.map((write) => write.id),
+      files,
       pull: null,
       status: "publishing",
+      member_imports: imports,
     };
-    await sql`insert into terraform_stage(environment_id,version,position,write_ids,files)
-      values (${env},${active.version},${active.position},${active.write_ids}::text[],${JSON.stringify(active.files)}::jsonb)`.execute(
+    await sql`insert into terraform_stage(environment_id,version,position,write_ids,files,member_imports)
+      values (${env},${active.version},${active.position},${active.write_ids}::text[],${JSON.stringify(active.files)}::jsonb,${JSON.stringify(imports)}::jsonb)`.execute(
       trx,
     );
     // Reserve these writes before making a provider request. The peer
@@ -1173,6 +1357,7 @@ export async function terraformStep(
   let rejection: string | undefined;
   if (observed.state === "open") {
     const stage = active;
+    await releaseRecoveryPull(trx, env, stage);
     // Azure DevOps auto-complete has no head guard and survives a push.
     const moved = observed.headSha !== expectedHead;
     if (moved)
@@ -1204,20 +1389,23 @@ export async function terraformStep(
       observed = await git.pullRequest(settings, observed.number);
     }
   }
-  const foreign = await foreignMerge(
-    settings,
-    git,
-    active,
-    observed,
-    expectedHead,
-  );
+  const foreign =
+    (await foreignMerge(settings, git, active, observed, expectedHead)) ??
+    ((await mergedInRecovery(trx, env, active, observed))
+      ? recoveryMergeFailure
+      : undefined);
   rejection = foreign ?? rejection;
   const status = foreign ? "closed" : observed.state;
+  const receipt = foreign
+    ? foreign === recoveryMergeFailure
+      ? { ...observed, recoveryMerge: true }
+      : observed
+    : { ...observed, headSha: expectedHead };
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =
     !active.pull && !(active.version === job.version && batchExempt);
-  await sql`update terraform_stage set pull=${JSON.stringify(foreign ? observed : { ...observed, headSha: expectedHead })}::jsonb,
+  await sql`update terraform_stage set pull=${JSON.stringify(receipt)}::jsonb,
     opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
