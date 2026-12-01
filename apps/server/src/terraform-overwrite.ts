@@ -285,6 +285,7 @@ async function dispatchOverwrite(
  * them. */
 async function dispatchRemoval(
   trx: Db,
+  tenant: string,
   env: string,
   settings: TerraformSettings,
   overwrite: Overwrite,
@@ -296,15 +297,28 @@ async function dispatchRemoval(
     where environment_id=${env} and version=${overwrite.version}
   `.execute(trx);
   const position = next?.position ?? 0;
-  const files = await stageFiles(
-    trx,
-    env,
-    settings,
-    { version: overwrite.version, position },
-    [],
-    engineVersion,
-    [overwrite.root],
-  );
+  const reject = async (error: string) => {
+    await sql`update terraform_overwrite set error=${error} where id=${overwrite.id}`.execute(
+      trx,
+    );
+    await auditOutcome(trx, tenant, overwrite, "closed", error);
+  };
+  let files: Record<string, string>;
+  try {
+    files = await stageFiles(
+      trx,
+      env,
+      settings,
+      { version: overwrite.version, position },
+      [],
+      engineVersion,
+      [overwrite.root],
+    );
+  } catch (error) {
+    return reject(error instanceof Error ? error.message : "Invalid target.");
+  }
+  if (!isDeepStrictEqual(Object.keys(files), [overwrite.path]))
+    return reject("The root module is outside this Environment.");
   await sql`insert into terraform_stage(environment_id,version,position,write_ids,files)
     values (${env},${overwrite.version},${position},'{}'::text[],${JSON.stringify(files)}::jsonb)`.execute(
     trx,
@@ -363,6 +377,40 @@ async function overwritePrecheck(
       pair.networkInterfaceId.toLowerCase(),
     ),
   );
+  // The import stage's apply writes the confirmed membership of the root,
+  // and it leaves each imported association as Azure showed it, on every
+  // IPv4 IP configuration or on some.
+  const importedAsgs = new Map<string, Set<string>>();
+  for (const pair of removal ? imported.member_imports : []) {
+    const nic = pair.networkInterfaceId.toLowerCase();
+    importedAsgs.set(
+      nic,
+      (importedAsgs.get(nic) ?? new Set()).add(pair.asgId.toLowerCase()),
+    );
+  }
+  const afterImport = (
+    key: string,
+    live: Awaited<ReturnType<ArmReader["get"]>>,
+  ) => {
+    const asgs = importedAsgs.get(key);
+    const baseline = checkpoints.get(key)?.baseline;
+    if (!asgs || baseline?.kind !== "nic") return false;
+    try {
+      return armDifferences(live, {
+        ...baseline,
+        asgs: [...baseline.asgs, ...asgs],
+      }).every((difference) => {
+        const asg = /^applicationSecurityGroups\/(.+)$/.exec(
+          difference.field,
+        )?.[1];
+        return (
+          asg !== undefined && asgs.has(asg) && difference.azure === '"partial"'
+        );
+      });
+    } catch {
+      return false;
+    }
+  };
   const rewritten = new Set([
     ...aheadWrites(
       await terraformAhead(trx, env, Object.keys(stage.files)),
@@ -414,14 +462,15 @@ async function overwritePrecheck(
     const live = await read(id);
     const refusal = ipv6CopyRefusal(id, live);
     if (refusal) throw new OverwriteRejected(refusal);
-    if (attached.has(id)) unchanged(id, live);
+    if (attached.has(id) && !afterImport(id, live)) unchanged(id, live);
   }
   for (const [id, baseline] of baselines) {
     const live = await read(id);
     const key = id.toLowerCase();
     const refusal = ipv6UnionRefusal(id, live, baseline, rewritten.has(key));
     if (refusal) throw new OverwriteRejected(refusal);
-    if (!armMatches(live, baseline)) unchanged(id, live);
+    if (!armMatches(live, baseline) && !afterImport(key, live))
+      unchanged(id, live);
   }
   for (const pair of stage.member_imports) {
     const refusal = importRefusal(pair, await read(pair.networkInterfaceId));
@@ -690,20 +739,29 @@ async function observeOverwrite(
         contract.subnetAssociations,
       ))
         targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
-      for (const [id, target] of await rootMembers(
+      const members = await rootMembers(
         trx,
         env,
         settings,
         new Set([overwrite.root]),
-      ))
-        targets.set(id, target);
+      );
+      for (const [id, target] of members) targets.set(id, target);
       // An import leaves Azure as it is. The last stage must show every
-      // network interface with an attached association in its Deployed
-      // membership, whatever Managed ASG it holds.
+      // network interface with an attached association, and every reviewed
+      // one outside every Managed ASG, in its Deployed membership, whatever
+      // Managed ASG it holds.
+      const outside = Object.keys(overwrite.findings.drift)
+        .map((id) => id.toLowerCase())
+        .filter(
+          (id) =>
+            id.includes("/providers/microsoft.network/networkinterfaces/") &&
+            !members.has(id),
+        );
+      const last = new Set([...attached, ...outside]);
       const checkpoints = importing
         ? undefined
         : await terraformDriftCheckpoints(trx, env);
-      for (const id of attached) {
+      for (const id of last) {
         const baseline = checkpoints?.get(id)?.baseline;
         if (baseline?.kind === "nic") targets.set(id, baseline);
         else targets.delete(id);
@@ -711,7 +769,7 @@ async function observeOverwrite(
       const scoped = new Set(
         [
           ...(await stageBaselines(trx, tenant, env, settings, stage)).keys(),
-          ...(importing ? [] : attached),
+          ...(importing ? [] : last),
         ].map((id) => id.toLowerCase()),
       );
       if ([...targets.keys()].some((id) => !scoped.has(id)))
@@ -754,7 +812,10 @@ async function observeOverwrite(
       where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
       trx,
     );
-    await dispatchRemoval(trx, env, settings, overwrite);
+    // The base branch holds the import's file now.
+    await sql`update terraform_contract_check set checked_at=null,attempted_at=clock_timestamp()-interval '1 minute'
+      where environment_id=${env}`.execute(trx);
+    await dispatchRemoval(trx, tenant, env, settings, overwrite);
     return;
   }
   if (observed && bytes !== undefined) {

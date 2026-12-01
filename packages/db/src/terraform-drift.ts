@@ -389,7 +389,11 @@ export async function terraformRootFindings(
   // deleted network interface leaves through an Adopt instead (ADR 0006).
   // An association someone attached outside the Terraform state is imported
   // and then deleted by the root Overwrite, also on an interface outside
-  // every Managed ASG.
+  // every Managed ASG. There only such an IPv4 association counts: no apply
+  // removes an ASG from an IPv6 IP configuration, so that Drift stays with
+  // the resource.
+  const inManagedAsg = sql`exists(select from deployed_member m where m.environment_id=d.environment_id
+    and m.kind='nic' and lower(m.resource_id)=d.resource_id and jsonb_array_length(m.value->'asgs')>0)`;
   const drift = (
     await sql<{
       environment_id: string;
@@ -398,8 +402,7 @@ export async function terraformRootFindings(
       differences: unknown;
       outside: boolean;
     }>`select d.environment_id,d.resource_id,d.baseline,d.differences,
-        d.kind='nic' and not exists(select from deployed_member m where m.environment_id=d.environment_id
-          and m.kind='nic' and lower(m.resource_id)=d.resource_id and jsonb_array_length(m.value->'asgs')>0) outside
+        d.kind='nic' and not ${inManagedAsg} outside
       from resource_drift d
       where d.environment_id=any(${ids}::uuid[]) and (exists(select from deployed_state s
         where s.environment_id=d.environment_id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
@@ -409,7 +412,9 @@ export async function terraformRootFindings(
             and m.kind='asg' and lower(m.resource_id)=d.resource_id and ${memberCheckpoint}=d.baseline))
         or (d.kind='nic' and d.member->>'privateEndpoint' is null
           and not d.differences @> '[{"field":"resource"}]'::jsonb
-          and ${memberDriftBaseline}=d.baseline))
+          and ${memberDriftBaseline}=d.baseline
+          and (${inManagedAsg} or exists(select from jsonb_array_elements(d.differences) x
+            where x->>'field' like 'applicationSecurityGroups/%' and x->>'deployed'='false'))))
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
         and lower(w.resource_id)=d.resource_id and w.status='inflight')
       order by d.resource_id`.execute(db)
@@ -656,9 +661,11 @@ export async function terraformDriftView(
           ? {
               status: (!overwrite.consumed
                 ? "queued"
-                : // A merge nsgfw cannot vouch for closes the stage.
-                  overwrite.status === "closed" &&
-                    overwrite.pull?.state === "merged"
+                : // A merge nsgfw cannot vouch for closes the stage, and an
+                  // import stage stays observed when the next one fails.
+                  (overwrite.status === "closed" &&
+                      overwrite.pull?.state === "merged") ||
+                    (overwrite.status === "observed" && overwrite.error)
                   ? "failed"
                   : (overwrite.status ??
                     (overwrite.error

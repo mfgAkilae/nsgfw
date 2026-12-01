@@ -119,6 +119,8 @@ done
   and has_table_privilege('nsgfw_runtime','drift_check','UPDATE')
   and has_table_privilege('nsgfw_api','resource_drift','SELECT')
   and has_table_privilege('nsgfw_runtime','security_layer_read','UPDATE')
+  and has_column_privilege('nsgfw_runtime','terraform_overwrite','import_position','UPDATE')
+  and not has_any_column_privilege('nsgfw_api','terraform_overwrite','UPDATE')
   and has_table_privilege('nsgfw_api','security_layer_read','SELECT')
   and not has_table_privilege('nsgfw_api','security_layer_read','INSERT,UPDATE,DELETE')
   and not has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')

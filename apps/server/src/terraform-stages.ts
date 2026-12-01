@@ -640,6 +640,59 @@ export function importRefusal(
         pair.asgId;
 }
 
+/** Confirmed membership Drift that no apply of the step settles: an
+ * association someone attached by hand outside the Terraform state that the
+ * Data contract leaves out, which the apply cannot delete, or keeps while
+ * Azure shows it on some IPv4 IP configurations only, which an import leaves
+ * as it is. The step would end with the apply timeout; the Overwrite of the
+ * root removes such an association (ADR 0010). */
+function attachedRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  baseline: ArmBaseline | null,
+  ahead: ReadonlyMap<string, boolean>,
+  files: Record<string, string>,
+) {
+  if (baseline?.kind !== "nic") return undefined;
+  let differences;
+  try {
+    differences = armDifferences(live, baseline);
+  } catch {
+    return undefined;
+  }
+  const held = new Set(
+    Object.values(files).flatMap((bytes) =>
+      Object.keys(
+        (JSON.parse(bytes) as { asgMemberships?: Record<string, unknown> })
+          .asgMemberships ?? {},
+      ),
+    ),
+  );
+  for (const difference of differences) {
+    const asg = /^applicationSecurityGroups\/(.+)$/.exec(difference.field)?.[1];
+    if (!asg || difference.deployed !== "false") continue;
+    const key = id.toLowerCase() + "|" + asg;
+    if (ahead.get(key) === true) continue;
+    if (!held.has(key))
+      return (
+        "Terraform cannot delete " +
+        asg +
+        ", which someone attached to " +
+        id +
+        " outside its state. Overwrite the root module, then retry the Deployment."
+      );
+    if (difference.azure === '"partial"')
+      return (
+        "Terraform cannot complete " +
+        asg +
+        ", which someone attached to some IPv4 IP configurations of " +
+        id +
+        " outside its state. Overwrite the root module, then retry the Deployment."
+      );
+  }
+  return undefined;
+}
+
 /** Associations that membership writes add although Azure already shows
  * them and the Terraform state does not hold them: someone made them by
  * hand, and the Version keeps them as its committer confirmed. Creating such
@@ -942,6 +995,10 @@ async function precheck(
       !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
     )
       throw new TerraformDrift("Drift: " + id);
+    if (!armMatches(live, baseline) && accepted.confirmed.has(key)) {
+      const attached = attachedRefusal(id, live, baseline, ahead, stage.files);
+      if (attached) throw new TerraformDrift(attached);
+    }
     const refusal = ipv6UnionRefusal(
       id,
       live,
