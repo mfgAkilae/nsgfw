@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
-import type { DraftPreview } from "@nsgfw/engine";
+import { expandPreviewNsgs, type DraftPreview } from "@nsgfw/engine";
 import {
   finishPreview,
   lockAccess,
@@ -1464,7 +1464,7 @@ it("reuses the verified pinned External ASG Address through the Zone Import REST
   if (artifact.status !== "ready")
     throw new Error("Expected a ready Import Preview");
   expect(artifact.imports?.[0]?.changes).toEqual([]);
-  const usesReference = artifact.preview.nsgs.some((change) =>
+  const usesReference = expandPreviewNsgs(artifact.preview).some((change) =>
     change.rules.some(
       (entry) =>
         "after" in entry &&

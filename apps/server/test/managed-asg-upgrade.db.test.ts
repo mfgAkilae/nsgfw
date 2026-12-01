@@ -209,6 +209,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "053-member-barriers",
         "054-recovery-automerge",
         "055-terraform-member-imports",
+        "056-preview-address-lists",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);
