@@ -182,7 +182,7 @@ terraform {
   }
 }
 HCL
-sed 's/<instance-name>.tfstate/<instance-name>-access.tfstate/' \
+sed 's/\.tfstate"/-access.tfstate"/' \
   "$release/infra/installation/backend.tf" > "$release/infra/installation/access/backend.tf"
 ```
 

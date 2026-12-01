@@ -233,8 +233,9 @@ scopes with the [environment-access module](../environment-access) and the
 cp .env.example .env
 ```
 
-Edit `.env`. Compose stops with the message in the last column when a required
-value is missing. Leave `NSGFW_IMAGE` as the archive set it.
+Edit `.env`. Compose stops when a required value is missing (see
+[Troubleshooting](#troubleshooting) for the exact messages). Leave `NSGFW_IMAGE`
+as the archive set it.
 
 | Variable                     | Required | Example                                | Meaning                                                                                                                            |
 | ---------------------------- | -------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |

@@ -103,13 +103,13 @@ jobs:
           docker buildx imagetools inspect --raw "${target%:main}@$pushed" > "$RUNNER_TEMP/pushed-index.json"
           docker buildx imagetools inspect --raw "$target" > "$RUNNER_TEMP/image-index.json"
           digest="sha256:$(sha256sum "$RUNNER_TEMP/image-index.json" | cut -d ' ' -f 1)"
-          jq -e --slurpfile pushed "$RUNNER_TEMP/pushed-index.json" --arg description "$IMAGE_DESCRIPTION" \
-            '.manifests == $pushed[0].manifests and .annotations["org.opencontainers.image.description"] == $description' \
+          jq -e --slurpfile pushed "$RUNNER_TEMP/pushed-index.json" --arg description "$IMAGE_DESCRIPTION" --arg licenses "$IMAGE_LICENSES" \
+            '.manifests == $pushed[0].manifests and .annotations["org.opencontainers.image.description"] == $description and .annotations["org.opencontainers.image.licenses"] == $licenses' \
             "$RUNNER_TEMP/image-index.json" > /dev/null
           repo_digest="${target%:main}@$digest"
           docker buildx imagetools inspect "$repo_digest" > /dev/null
           mkdir -p "$RUNNER_TEMP/installation"
-          git archive "$GITHUB_SHA" infra scripts packages/azure/src/roles.json \
+          git archive "$GITHUB_SHA" README.md infra scripts packages/azure/src/roles.json \
             docs/runbooks/backup-recovery-exit.md docs/runbooks/nightly-azure.md docs/runbooks/alert-channel.md \
             .github/workflows/ci.yml .github/workflows/azure-nightly.yml .github/workflows/contract-nightly.yml \
             packages/contract/test/nightly/README.md \
