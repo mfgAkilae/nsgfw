@@ -16,6 +16,18 @@ export default defineConfig({
       {
         test: { name: "azure", include: ["packages/azure/**/*.azure.test.ts"] },
       },
+      // Benchmarks run for minutes, so only when asked for.
+      ...(process.env.NSGFW_BENCH === "1"
+        ? [
+            {
+              test: {
+                name: "perf",
+                include: ["packages/**/*.perf.test.ts"],
+                testTimeout: 0,
+              },
+            },
+          ]
+        : []),
     ],
   },
 });
