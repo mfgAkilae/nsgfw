@@ -2,13 +2,22 @@
 
 nsgfw is a firewall console for Azure Network Security Groups. The [architecture](docs/design/architecture.md) describes the product and its package boundaries. The [implementation backlog](https://github.com/mfgAkilae/nsgfw/issues/48) tracks its delivery.
 
-## Azure installation
+## Install
+
+Install a release from the `nsgfw-installation` archive that each successful CI run on `main` attaches. The archive pins the image digest that `ghcr.io/mfgakilae/nsgfw` published in the same run. Do not pull the moving `main` tag.
+
+| Target                            | Guide                                                                   | What you need                                                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| One Linux host with Docker        | [On-premises installation with Docker Compose](infra/compose/README.md) | Docker Compose, OpenSSL, `setfacl`, the GitHub CLI, an Entra app registration with a certificate, a web certificate |
+| Azure Container Apps in your VNet | [Azure installation](infra/installation/README.md)                      | Azure CLI, Terraform or OpenTofu, `jq`, `psql`, rights to create the resources and the Entra application            |
+
+### Azure installation
 
 Use the [guided Instance installation](infra/installation/README.md) with the release image digest.
 
-## On-premises installation
+### On-premises installation
 
-Use the [Docker Compose example](infra/compose/README.md) with PostgreSQL and a mounted Entra certificate.
+Follow the [step-by-step Docker Compose guide](infra/compose/README.md). It sets up PostgreSQL with TLS, the Deployment Worker and an HTTPS proxy, with the Tool identity's certificate mounted from a protected directory.
 
 ## Local development
 
