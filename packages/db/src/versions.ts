@@ -95,6 +95,16 @@ import {
 } from "./version-values.js";
 import type { Database } from "./index.js";
 import { readManagedAsgWriterScopes } from "./managed-asg.js";
+import {
+  confirmedTerraformRoots,
+  saveTerraformCommitConfirmations,
+  terraformContractPath,
+  terraformConfirmedDrift,
+  driftAdoptions,
+  dropChangedAdoptions,
+  type TerraformCommitConfirmation,
+  type TerraformCommitRoot,
+} from "./terraform-drift.js";
 import { refreshExternalAsgPins } from "./external-asg.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
 import {
@@ -171,6 +181,8 @@ export interface CommitRequest {
   ticket?: string;
   handoverConfirmationId?: string;
   toolPathConfirmation?: { reviewKey: string; reason: string };
+  /** The touched Terraform root modules whose findings the committer confirmed. */
+  terraformConfirmations?: TerraformCommitConfirmation[];
 }
 interface PublicationSettings {
   tenantId: string;
@@ -829,6 +841,46 @@ async function publishReviewedVersion(
   emergencyEvidence?: EmergencyEvidence,
 ) {
   const { tenantId } = settings;
+  // A scheduled run names the root modules whose findings changed since the
+  // person confirmed them, or whose Drift the person may no longer confirm; a
+  // person sees them again in the Commit dialog.
+  const terraformRefusal = ({
+    missing,
+    forbidden,
+  }: {
+    missing: readonly TerraformCommitRoot[];
+    forbidden: readonly TerraformCommitRoot[];
+  }) => {
+    const named = (roots: readonly TerraformCommitRoot[]) =>
+      roots
+        .map((root) => root.environmentName + " · " + (root.path ?? root.root))
+        .join(", ");
+    if (forbidden.length)
+      return "scheduleId" in actor
+        ? ({
+            status: 403,
+            body: {
+              reason: "terraformConfirmationForbidden",
+              detail: named(forbidden),
+            },
+          } as const)
+        : ({
+            status: 403,
+            body: { reason: "terraformConfirmationForbidden" },
+          } as const);
+    return "scheduleId" in actor
+      ? ({
+          status: 409,
+          body: {
+            reason: "terraformConfirmationChanged",
+            detail: named(missing),
+          },
+        } as const)
+      : ({
+          status: 409,
+          body: { reason: "terraformConfirmationRequired" },
+        } as const);
+  };
   const prior = await lockedReceipt(db, tenantId, actor.id, request);
   if (prior) return prior;
   if ((await recoveryStatus(db)).mode !== "normal")
@@ -1120,6 +1172,22 @@ async function publishReviewedVersion(
       plannedVersion,
       plannedMembership(reviewedDraft.memberSteps, snapshot),
     );
+    const adopted = await driftAdoptions(db, request.setId, request.revision);
+    const terraformRoots =
+      "automatic" in actor
+        ? { rows: [], missing: [], forbidden: [] }
+        : await confirmedTerraformRoots(
+            db,
+            tenantId,
+            request.setId,
+            request.revision,
+            reviewed.plan.writes.map((w) => w.resourceId),
+            request.terraformConfirmations ?? [],
+            grants,
+          );
+    if (terraformRoots.missing.length || terraformRoots.forbidden.length)
+      return terraformRefusal(terraformRoots);
+    const confirmedDrift = terraformConfirmedDrift(terraformRoots.rows);
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
@@ -1140,6 +1208,8 @@ async function publishReviewedVersion(
           : deployedBaseline(prior?.arm_state ?? null, prior?.value ?? null);
         const environmentId =
           zone?.environmentId ?? prior?.environment_id ?? "";
+        const adoptedDrift = adopted.get(id);
+        const confirmed = confirmedDrift.get(id);
         const region =
           pins.get(zone?.subnetId.toLowerCase() ?? id) ??
           (baseline?.kind === "nsg" ? baseline.location : null);
@@ -1179,6 +1249,8 @@ async function publishReviewedVersion(
             (w.kind === "associateSubnet"
               ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
               : null),
+          ...(adoptedDrift && { adoptedDrift }),
+          ...(confirmed && { confirmedDrift: confirmed }),
         };
       });
     if (request.emergency) {
@@ -1673,6 +1745,29 @@ async function publishReviewedVersion(
         } as const;
     } else if (outstanding.length)
       return { status: 403, body: { reason: "approvalRequired" } } as const;
+    // The Commit dialog asks to confirm what the next pull request and its
+    // apply change beyond the Change set in each touched root module. A
+    // schedule keeps the confirmation, and its run checks it again.
+    const terraformCheck = () =>
+      "automatic" in actor
+        ? Promise.resolve({ rows: [], missing: [], forbidden: [] })
+        : confirmedTerraformRoots(
+            trx,
+            tenantId,
+            request.setId,
+            request.revision,
+            actual.plan.writes.map((w) => w.resourceId),
+            request.terraformConfirmations ?? [],
+            grants,
+          );
+    if (
+      !("automatic" in actor || "scheduleId" in actor) &&
+      (waiting || schedule)
+    ) {
+      const roots = await terraformCheck();
+      if (roots.missing.length || roots.forbidden.length)
+        return terraformRefusal(roots);
+    }
     if (waiting && !schedule) {
       await reconcileRetranslation(
         trx,
@@ -1725,6 +1820,9 @@ async function publishReviewedVersion(
         });
       return { status: 202, body: { reason: "scheduled" } } as const;
     }
+    const terraformRoots = await terraformCheck();
+    if (terraformRoots.missing.length || terraformRoots.forbidden.length)
+      return terraformRefusal(terraformRoots);
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
       draft.candidate.rules,
@@ -1744,6 +1842,7 @@ async function publishReviewedVersion(
       await sql`select set_config('nsgfw.layout_only_publication',${request.setId},true)`.execute(
         trx,
       );
+    await dropChangedAdoptions(trx, request.setId, request.revision);
     const carryOwed = await publishVersion(
       trx,
       number,
@@ -1777,6 +1876,30 @@ async function publishReviewedVersion(
         source.zones.length === 0 &&
         Boolean(closingAdoptEnvironments(ordinary)),
     );
+    await saveTerraformCommitConfirmations(trx, number, terraformRoots.rows);
+    for (const root of terraformRoots.rows)
+      record({
+        tenantId,
+        actorId: actor.id,
+        actor: actor.name,
+        kind: "commits",
+        action: "confirmTerraformRoot",
+        setId: request.setId,
+        subject:
+          "V" + String(number) + " · " + terraformContractPath(root.root),
+        reason: [
+          ...(root.handEdit
+            ? [
+                "The next pull request restores the hand-edited Data contract file.",
+              ]
+            : []),
+          ...(Object.keys(root.drift).length
+            ? ["The apply overwrites the Drift in the root module."]
+            : []),
+        ].join(" "),
+        result: root.reviewed,
+        scopes: ["environment:" + root.environmentId],
+      });
     if (request.emergency && emergencyEvidence)
       await sql`insert into emergency_commit(version,request,policy,owed)
         values(${number},${JSON.stringify(request.emergency)}::jsonb,${JSON.stringify(emergencyEvidence.policy)}::jsonb,${JSON.stringify([...new Map([...owedScopes(requirements, outstanding), ...carryOwed].map((r) => [r.scope, r])).values()])}::jsonb)`.execute(

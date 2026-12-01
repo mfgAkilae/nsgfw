@@ -434,7 +434,11 @@ function HistoryRow({ j }: { j: DeploymentSummary }) {
       <tr>
         <th>
           {j.overwriteId ? (
-            t("driftOverwrite")
+            t(
+              j.overwriteId.startsWith("terraform/")
+                ? "depTerraformOverwrite"
+                : "driftOverwrite",
+            )
           ) : (
             <a
               href={deploymentLink(j.environmentId, j.version)}
@@ -485,7 +489,12 @@ function HistoryRow({ j }: { j: DeploymentSummary }) {
       {open && (
         <tr>
           <td colSpan={7}>
-            <HistoryWrites job={j} />
+            {j.overwriteId?.startsWith("terraform/") ? (
+              // A Terraform Overwrite is a pull request without writes.
+              <p>{j.error ?? j.description}</p>
+            ) : (
+              <HistoryWrites job={j} />
+            )}
           </td>
         </tr>
       )}

@@ -82,6 +82,7 @@ import * as terraformDrift from "./migrations/044-terraform-drift.js";
 import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
+import * as terraformDriftConsole from "./migrations/049-terraform-drift-console.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -268,6 +269,7 @@ const migrations = {
   "046-asg-auto-adopt": asgAutoAdopt,
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
+  "049-terraform-drift-console": terraformDriftConsole,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

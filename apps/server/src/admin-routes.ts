@@ -10,6 +10,7 @@ import {
   environmentCatalog,
   setupStatus,
   hideSetup,
+  terraformContractFiles,
   ruleBaseAsgPairs,
   type AccessActor,
 } from "@nsgfw/db";
@@ -140,6 +141,24 @@ export function adminRoutes(
         hasRole(grants, "admin", ["instance", "environment:" + e.id]),
       );
   });
+  app.get<{ Params: { id: string } }>(
+    "/api/environments/:id/terraform-contract",
+    async (req, reply) => {
+      const id = subscriptionId.safeParse(req.params.id);
+      if (!id.success) return reply.code(400).send();
+      // Repository metadata follows the Deployment view: Environment readers only.
+      if (
+        !hasRole(actor(req).grants, "viewer", [
+          "environment:" + id.data,
+          "instance",
+        ])
+      )
+        return reply.code(403).send();
+      const files = await terraformContractFiles(db, tenantId, id.data);
+      if (!files) return reply.code(404).send();
+      return reply.header("Cache-Control", "no-store").send(files);
+    },
+  );
   for (const [method, path, schema] of [
     ["PATCH", "settings", environmentSettingsInput.partial()],
     [

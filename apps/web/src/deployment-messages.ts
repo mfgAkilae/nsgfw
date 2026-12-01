@@ -151,6 +151,42 @@ export const deploymentMessages = {
     depOpen: "Open Deployment",
     depStatusFailed: "A Deployment failed",
     depStatusActive: "A Deployment is in progress",
+    commitTerraformSteps:
+      "{environment}: each step of the write order is a pull request.",
+    commitTerraformRestore:
+      "The next pull request restores the hand-edited Data contract file {path}.",
+    commitTerraformOverwrite:
+      "{count, plural, one {The apply overwrites the Drift on # resource in the root module of {path}.} other {The apply overwrites the Drift on # resources in the root module of {path}.}}",
+    commitTerraformConfirm: "I confirm this for {path} in {environment}.",
+    commitTerraformOutside:
+      "{environment}: a touched root module has hand edits or Drift that reach Zones outside yours. The next pull request restores its Data contract file, and the apply overwrites its Drift.",
+    commitTerraformConfirmOutside:
+      "I confirm this for the root module {root} in {environment}.",
+    commitTerraformForbidden:
+      "The apply overwrites Drift in Zones where you are not an editor. An editor of the Zones with this Drift must confirm it in their Commit, or overwrite it first.",
+    commitTerraformUnavailable:
+      "The touched Terraform root modules could not be checked.",
+    commitTerraformChanged:
+      "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
+    scheduleTerraform:
+      "The hand edits or Drift in {roots} changed after the confirmation. Commit again and confirm them.",
+    scheduleTerraformForbidden:
+      "The apply overwrites Drift in {roots} in Zones where you are no longer an editor. An editor of those Zones must confirm it or overwrite it first.",
+    envContractFile: "File",
+    envContractRevision: "Revision",
+    envContractWritten: "Last write by nsgfw",
+    envContractObserved: "Last seen in Azure",
+    envContractHandEdit: "Hand edit",
+    envContractNone: "No Data contract file compared yet.",
+    envContractLoading: "Loading Data contract files…",
+    envContractFailure: "Data contract files could not be loaded.",
+    depTerraformOverwrite: "Terraform Overwrite",
+    recoveryConfirm: "Confirm",
+    recoveryConfirmHint:
+      "Terraform has no single-resource Overwrite. Confirm records that the difference was seen and is wanted; it stays Drift. Recovery mode opens no pull requests. After the mode, the Commit dialog asks again before a pull request overwrites it.",
+    recoveryConfirmed: "Confirmed",
+    recoveryTerraformOpen:
+      "{environment}: no pull requests while Recovery mode lasts. {count, plural, one {# difference is} other {# differences are}} neither adopted nor confirmed.",
   },
   de: {
     depPreviousError: "Vorheriger Fehler",
@@ -303,5 +339,42 @@ export const deploymentMessages = {
     depOpen: "Deployment öffnen",
     depStatusFailed: "Ein Deployment ist fehlgeschlagen",
     depStatusActive: "Ein Deployment läuft",
+    commitTerraformSteps:
+      "{environment}: Jeder Schritt der Schreibreihenfolge ist ein Pull Request.",
+    commitTerraformRestore:
+      "Der nächste Pull Request stellt die von Hand geänderte Datenvertrag-Datei {path} wieder her.",
+    commitTerraformOverwrite:
+      "{count, plural, one {Das Apply überschreibt die Drift an # Ressource im Root-Modul von {path}.} other {Das Apply überschreibt die Drift an # Ressourcen im Root-Modul von {path}.}}",
+    commitTerraformConfirm: "Ich bestätige das für {path} in {environment}.",
+    commitTerraformOutside:
+      "{environment}: Ein berührtes Root-Modul hat Handänderungen oder Drift, die Zonen außerhalb Ihrer erreichen. Der nächste Pull Request stellt seine Datenvertrag-Datei wieder her, und das Apply überschreibt seine Drift.",
+    commitTerraformConfirmOutside:
+      "Ich bestätige das für das Root-Modul {root} in {environment}.",
+    commitTerraformForbidden:
+      "Das Apply überschreibt Drift in Zonen, in denen Sie nicht Editor sind. Ein Editor der Zonen mit dieser Drift muss sie in seinem Commit bestätigen oder vorher überschreiben.",
+    commitTerraformUnavailable:
+      "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
+    commitTerraformChanged:
+      "Handänderungen oder Drift in einem berührten Terraform-Root-Modul haben sich geändert. Bitte erneut prüfen und bestätigen.",
+    scheduleTerraform:
+      "Handänderungen oder Drift in {roots} haben sich nach der Bestätigung geändert. Bitte erneut committen und bestätigen.",
+    scheduleTerraformForbidden:
+      "Das Apply überschreibt Drift in {roots} in Zonen, in denen Sie nicht mehr Editor sind. Ein Editor dieser Zonen muss sie bestätigen oder vorher überschreiben.",
+    envContractFile: "Datei",
+    envContractRevision: "Revision",
+    envContractWritten: "Zuletzt von nsgfw geschrieben",
+    envContractObserved: "Zuletzt in Azure gesehen",
+    envContractHandEdit: "Handänderung",
+    envContractNone: "Noch keine Datenvertrag-Datei verglichen.",
+    envContractLoading: "Datenvertrag-Dateien werden geladen…",
+    envContractFailure:
+      "Die Datenvertrag-Dateien konnten nicht geladen werden.",
+    depTerraformOverwrite: "Terraform-Überschreiben",
+    recoveryConfirm: "Bestätigen",
+    recoveryConfirmHint:
+      "Terraform kennt kein Überschreiben einzelner Ressourcen. Bestätigen hält fest, dass die Abweichung gesehen wurde und gewollt ist; sie bleibt Drift. Im Recovery-Modus gibt es keine Pull Requests. Nach dem Modus fragt der Commit-Dialog erneut, bevor ein Pull Request sie überschreibt.",
+    recoveryConfirmed: "Bestätigt",
+    recoveryTerraformOpen:
+      "{environment}: keine Pull Requests, solange der Recovery-Modus dauert. {count, plural, one {# Abweichung ist} other {# Abweichungen sind}} weder übernommen noch bestätigt.",
   },
 };

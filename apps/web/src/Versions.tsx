@@ -10,6 +10,11 @@ import {
 } from "./EmergencyReview.js";
 import { useWriterHandover, WriterHandover } from "./WriterHandover.js";
 import {
+  TerraformCommitReview,
+  terraformConfirmationKey,
+  useTerraformCommitRoots,
+} from "./TerraformCommit.js";
+import {
   StepUpDialog,
   type StepUpChallenge,
   type StepUpOutcome,
@@ -149,6 +154,8 @@ const commitErrors: Partial<Record<string, MessageId>> = {
   missingToolPaths: "missingToolPaths",
   unknownToolPath: "unknownToolPath",
   candidateUnavailable: "candidateUnavailable",
+  terraformConfirmationRequired: "commitTerraformChanged",
+  terraformConfirmationForbidden: "commitTerraformForbidden",
   rebaseRequired: "commitRebase",
   invalidFolder: "invalidFolder",
   busy: "commitBusy",
@@ -232,6 +239,9 @@ export function CommitDialog({
     };
   }, [draft.setId, draft.revision, draft.token, emergency, policyRun]);
   const handover = useWriterHandover(draft.setId, draft.revision);
+  const terraform = useTerraformCommitRoots(draft.setId, draft.revision);
+  const [terraformConfirmed, setTerraformConfirmed] = useState<string[]>([]);
+  const openRoots = terraform.roots?.filter((root) => root.open) ?? [];
   const review = draft.summary?.toolPaths;
   const closing = review?.hold === "closingToolPath";
   const incomplete =
@@ -246,6 +256,11 @@ export function CommitDialog({
     (closing && (!confirmed || !pathReason.trim())) ||
     handover.loading ||
     handover.failed ||
+    terraform.loading ||
+    terraform.failed ||
+    openRoots.some(
+      (root) => !terraformConfirmed.includes(terraformConfirmationKey(root)),
+    ) ||
     handover.review?.stale ||
     (handover.review?.required && !handover.review.confirmation);
   async function commit() {
@@ -282,6 +297,13 @@ export function CommitDialog({
             reason: pathReason.trim(),
           },
         }),
+        ...(openRoots.length && {
+          terraformConfirmations: openRoots.map((root) => ({
+            environmentId: root.environmentId,
+            root: root.root,
+            reviewed: root.reviewed,
+          })),
+        }),
       };
       const response = emergency
         ? await action.send(
@@ -305,6 +327,13 @@ export function CommitDialog({
         if (result.reason === "policyReviewChanged")
           refreshPolicy((n) => n + 1);
         if (result.reason === "writerHandoverChanged") handover.refresh();
+        if (
+          result.reason === "terraformConfirmationRequired" ||
+          result.reason === "terraformConfirmationForbidden"
+        ) {
+          setTerraformConfirmed([]);
+          terraform.refresh();
+        }
         return;
       }
       if (response.status === 202) {
@@ -535,6 +564,12 @@ export function CommitDialog({
           </button>
         )}
         {handover.review && <WriterHandover review={handover.review} />}
+        <TerraformCommitReview
+          roots={terraform.roots}
+          failed={terraform.failed}
+          confirmed={terraformConfirmed}
+          setConfirmed={setTerraformConfirmed}
+        />
         {handover.review?.required && !handover.review.confirmation && (
           <p role="alert">{t("writerSubmitRequired")}</p>
         )}
