@@ -26,6 +26,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { up as terraformManagedAsg } from "../../../packages/db/src/migrations/052-terraform-managed-asg.js";
+import { fenceTerraformDispatch } from "../../../packages/db/src/migrations/054-recovery-automerge.js";
 import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
@@ -1101,7 +1102,7 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
   const lease = (...configured: [string, string][]) =>
     db.transaction().execute(async (trx) => {
       await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),
-        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','049',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
+        set_config('nsgfw.managed_asg_planner','042',true),set_config('nsgfw.terraform_worker','054',true),set_config('nsgfw.terraform_providers','045',true)`.execute(
         trx,
       );
       for (const [name, value] of configured)
@@ -1130,7 +1131,11 @@ it("fences a Terraform worker without member steps and plans the Deployment it h
     values(${envId},1,${"nsg:" + nsg},0,${data.managedNsgId},'updateNsg','{}'::jsonb,'{}'::jsonb,'[]'::jsonb,'[]'::jsonb,'failed','Managed ASG member steps required.',0)`.execute(
     db,
   );
-  await db.transaction().execute((trx) => terraformManagedAsg(trx));
+  await db.transaction().execute(async (trx) => {
+    await terraformManagedAsg(trx);
+    // Running 052 again put back its own fence; restore the current one.
+    await fenceTerraformDispatch(trx);
+  });
   expect(
     (
       await sql`select member_steps_planned from arm_deployment where environment_id=${envId} and version=1`.execute(
